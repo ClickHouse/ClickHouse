@@ -271,27 +271,21 @@ public:
         absl::FunctionRef<void(size_t, bool)> add_bytes,
         const ArrivedRows * arrived);
 
-    /// Each slot reserves its share of `keys_to_reserve` at its first insert.
-    void reserve(size_t keys_to_reserve) { slots.setReserve(keys_to_reserve); }
-
     /// The arrival of a block in a two-phase build: fills `arrived` where the key type keeps prebuilt keys or hashes for a
     /// later `insert` or `hasNewKeys`, if they take at most `max_kept_bytes`. If `sketch` is set, adds to it the keys of the
     /// rows that `insert` takes, skipping those with a `NULL` key or filtered out by the `ON` mask.
     template <typename Maps>
     void arrive(const InsertRows & rows, ArrivedRows & arrived, JoinKeySketch * sketch, size_t max_kept_bytes) const
     {
-        if constexpr (std::is_same_v<Maps, HashJoin::MapsAsof>)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A two-phase build has no ASOF join");
-        else
-            dispatchType(
-                [&]<Type TYPE>()
-                {
-                    using KeyGetter = typename KeyGetterForType<TYPE, JoinMapOf<TYPE, Maps>>::Type;
-                    if (sketch)
-                        arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch, max_kept_bytes);
-                    else if constexpr (PreparedKeyGetter<KeyGetter> || arrivalKeepsMapHash(TYPE))
-                        arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, nullptr, max_kept_bytes);
-                });
+        dispatchType(
+            [&]<Type TYPE>()
+            {
+                using KeyGetter = typename KeyGetterForType<TYPE, JoinMapOf<TYPE, Maps>>::Type;
+                if (sketch)
+                    arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch, max_kept_bytes);
+                else if constexpr (PreparedKeyGetter<KeyGetter> || arrivalKeepsMapHash(TYPE))
+                    arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, nullptr, max_kept_bytes);
+            });
     }
 
     /// Whether a row of `rows` that the insert would take has a key that the map does not hold. `arrived` is what `arrive` kept
@@ -316,11 +310,9 @@ public:
         round_unsized = false;
     }
 
-    /// The inserts of the next round do not size the buckets: each gets the smallest reserve of an insert without rounds, and
-    /// grows as the keys come.
+    /// The inserts of the next round do not size the buckets: they grow as the keys come.
     void leaveRoundUnsized()
     {
-        slots.setReserve(0);
         slots.allowGrowth();
         round_unsized = true;
     }

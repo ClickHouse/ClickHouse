@@ -14,6 +14,9 @@ namespace DB
 class JoinSpillBudget
 {
 public:
+    /// The limit of a join that cannot spill: no threshold, no temporary disk, or a join that `GraceHashJoin` cannot run.
+    static constexpr size_t unlimited = std::numeric_limits<size_t>::max();
+
     explicit JoinSpillBudget(size_t limit_)
         : limit(limit_)
     {

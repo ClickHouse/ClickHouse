@@ -251,12 +251,11 @@ public:
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block,
         bool any_take_last_row_,
-        size_t reserve_num_,
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
 
-    /// A join without a reserve or an instance id.
+    /// A join without an instance id.
     static std::shared_ptr<HashJoin> create(
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block,
@@ -268,7 +267,6 @@ public:
             std::move(table_join_),
             std::move(right_sample_block),
             any_take_last_row_,
-            /*reserve_num_=*/0,
             /*instance_id_=*/"",
             build_layout_,
             stats_collecting_params_);
@@ -279,6 +277,7 @@ public:
     std::string getName() const override { return "HashJoin"; }
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::HASH); }
+    const HashJoinBuildLayout & getBuildLayout() const { return build_layout; }
 
     const TableJoin & getTableJoin() const override { return *table_join; }
 
@@ -338,6 +337,9 @@ public:
     bool closeBuildWave();
     /// Stops an in-progress build wave and waits until all active workers exit.
     void stopBuildWave();
+    /// Inserts the blocks that wait in one unchecked round on this thread: for a join that no build wave finishes, and for
+    /// `StorageJoin` after each block, so that its readers see the rows.
+    void insertWaitingBlocks();
 
     /// Inserts waiting blocks early when repeated keys can free memory; returns freed bytes if `>= at_least_bytes`, else `0`.
     size_t tryFreeByEarlyRound(size_t at_least_bytes);
@@ -552,8 +554,8 @@ public:
             HashMapTable,
             BITS_FOR_BUCKET_SERIAL>>;
 
-    /// A bucket starts with 2 cells and gets its initial size at the first insert of its slot, see `BuildSlots::reserveOnFirstInsert`,
-    /// or in a round of a two-phase build, see `BuildSlots::sizeForRound`.
+    /// A bucket starts with 2 cells and gets its size in a round of the two-phase build, see `BuildSlots::sizeForRound`, or at
+    /// the first insert of its slot in an unsized round, see `BuildSlots::reserveOnFirstInsert`.
     using JoinTwoLevelHashTableGrower = JoinHashTableGrower<TwoLevelHashTableGrower<1>>;
 
     template <typename Key, typename Mapped, typename Hash>
@@ -849,7 +851,7 @@ public:
 
     void debugKeys() const;
 
-    void shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_optimize = false, size_t stream = 0);
+    void shrinkStoredBlocksToFit();
 
     void setMaxJoinedBlockRows(size_t value) { max_joined_block_rows = value; }
     void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
@@ -879,7 +881,7 @@ private:
         SharedHeader right_sample_block_,
         HashJoinBuildLayout build_layout_) const
     {
-        return std::make_shared<HashJoin>(table_join_, right_sample_block_, any_take_last_row, reserve_num, instance_id, build_layout_);
+        return std::make_shared<HashJoin>(table_join_, right_sample_block_, any_take_last_row, instance_id, build_layout_);
     }
 
     std::shared_ptr<TableJoin> table_join;
@@ -890,7 +892,6 @@ private:
     bool from_storage_join = false;
 
     const bool any_take_last_row; /// Overwrite existing values when encountering the same key again
-    const size_t reserve_num;
     const String instance_id;
     const HashJoinBuildLayout build_layout;
     std::optional<TypeIndex> asof_type;

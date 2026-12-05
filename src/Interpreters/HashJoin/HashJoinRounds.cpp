@@ -113,10 +113,14 @@ size_t keyColumnBytes(const ColumnRawPtrs & key_columns)
 /// The key columns of a waiting block as its insert reads them, see `WaitingKeySource`.
 struct WaitingKeys
 {
-    explicit WaitingKeys(const HashJoinWaitingBlock & waiting)
+    /// The keys of clause `clause`, or of the only clause.
+    explicit WaitingKeys(const HashJoinWaitingBlock & waiting, size_t clause = 0)
     {
-        for (const auto & source : waiting.key_sources)
+        const size_t begin = clause ? waiting.clause_key_ends[clause - 1] : 0;
+        const size_t end = waiting.clause_key_ends.empty() ? waiting.key_sources.size() : waiting.clause_key_ends[clause];
+        for (size_t i = begin; i < end; ++i)
         {
+            const auto & source = waiting.key_sources[i];
             ColumnPtr column = source.kept ? source.kept : waiting.block->columns.at(source.stored_position);
             if (source.replace_negative_zeros)
                 column = replaceNegativeZeros(column);
@@ -182,36 +186,40 @@ void HashJoinWaitingBlock::clearMetadata(HashJoin & join)
     }
     arrived = {};
     key_sources.clear();
+    clause_key_ends.clear();
+    clause_masks.clear();
     null_map_holder.reset();
     null_map = nullptr;
 }
 
 void HashJoin::enableTwoPhaseBuild(JoinSpillBudgetPtr budget, bool limit_stops_each_stream)
 {
-    if (!budget || from_storage_join || strictness == JoinStrictness::Asof || !table_join->oneDisjunct() || data->rows_to_join != 0)
+    if (!budget || data->rows_to_join != 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Two-phase build cannot be enabled for this HashJoin");
 
     spill_budget = std::move(budget);
     two_phase = std::make_unique<TwoPhaseBuild>(data->build_streams.size());
+    two_phase->unlimited = spill_budget->getLimit() == JoinSpillBudget::unlimited;
 
     const size_t initial_map_bytes = data->bucket_bytes.load(std::memory_order_relaxed);
     spill_budget->acquireUnchecked(initial_map_bytes);
     two_phase->maps_budget_bytes.store(initial_map_bytes, std::memory_order_relaxed);
 
     const HashJoinTable & table = *data->tables.front();
-    two_phase->drops_blocks
-        = !needUsedFlagsForPerRightTableRow(table_join) && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
+    two_phase->drops_blocks = table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
+        && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
     const Type type = keyType();
     two_phase->string_keys
         = arrivalKeepsMapHash(type) || type == Type::low_cardinality_key_string || type == Type::low_cardinality_key_fixed_string;
-    two_phase->right_condition_column = table_join->getOnlyClause().condColumnNames().second;
+    if (table_join->oneDisjunct())
+        two_phase->right_condition_column = table_join->getOnlyClause().condColumnNames().second;
     two_phase->limits = table_join->sizeLimits();
     two_phase->limit_stops_each_stream = limit_stops_each_stream;
 }
 
 void HashJoin::accountInsertedMapBytes(size_t bytes, bool buffers)
 {
-    if (!two_phase || bytes == 0)
+    if (bytes == 0)
         return;
 
     if (buffers)
@@ -248,21 +256,21 @@ size_t HashJoin::getJoinBudgetBytes() const
 size_t HashJoin::getKeyCountEstimate() const
 {
     const size_t keys = getTotalRowCount();
-    if (!two_phase || !two_phase->waiting_rows.load(std::memory_order_relaxed))
+    if (!two_phase->waiting_rows.load(std::memory_order_relaxed))
         return keys;
     return std::max(keys, two_phase->estimated_keys.load(std::memory_order_relaxed));
 }
 
 size_t HashJoin::getNextRoundBytes() const
 {
-    if (!two_phase || !two_phase->waiting_rows.load(std::memory_order_relaxed))
+    if (!two_phase->waiting_rows.load(std::memory_order_relaxed))
         return 0;
     return two_phase->next_round_bytes.load(std::memory_order_relaxed);
 }
 
 bool HashJoin::hasWaitingBlocks() const
 {
-    return two_phase && std::ranges::any_of(two_phase->streams, [](const auto & stream) { return !stream.blocks.empty(); });
+    return std::ranges::any_of(two_phase->streams, [](const auto & stream) { return !stream.blocks.empty(); });
 }
 
 bool HashJoin::hasWaitingRows() const
@@ -272,7 +280,7 @@ bool HashJoin::hasWaitingRows() const
 
 bool HashJoin::earlyRoundMayFree() const
 {
-    if (!two_phase || !two_phase->drops_blocks)
+    if (!two_phase->drops_blocks)
         return false;
     const size_t waiting_rows = two_phase->waiting_rows.load(std::memory_order_relaxed);
     const size_t table_keys = data->tables.front()->keys();
@@ -282,7 +290,7 @@ bool HashJoin::earlyRoundMayFree() const
     return waiting_rows && new_keys * (keys_stopped_rows_per_new_key + 1) < waiting_rows * keys_stopped_rows_per_new_key;
 }
 
-bool HashJoin::limitReached() const { return two_phase && two_phase->limit_reached.load(std::memory_order_relaxed); }
+bool HashJoin::limitReached() const { return two_phase->limit_reached.load(std::memory_order_relaxed); }
 
 bool HashJoin::stopStream(size_t stream)
 {
@@ -484,6 +492,26 @@ HashJoinArrival HashJoin::prepareWaitingBlock(
     HashJoinArrival arrival;
     HashJoinWaitingBlock & waiting = arrival.waiting;
     waiting.stream = stream;
+
+    /// With `OR` the rounds are unsized, so the arrival only keeps the keys and the `ON` mask of each clause.
+    if (!table_join->oneDisjunct())
+    {
+        waiting.key_sources = key_sources;
+        size_t keys_end = 0;
+        for (const auto & clause : table_join->getClauses())
+        {
+            keys_end += clause.key_names_right.size();
+            waiting.clause_key_ends.push_back(keys_end);
+            auto & mask = waiting.clause_masks.emplace_back(JoinCommon::getColumnAsMask(block, clause.condColumnNames().second));
+            if (mask.getKind() == JoinCommon::JoinMask::Kind::Unknown)
+                waiting.bytes += mask.getSize();
+        }
+        for (const auto & source : waiting.key_sources)
+            if (source.kept)
+                waiting.bytes += source.kept->allocatedBytes();
+        return arrival;
+    }
+
     for (const auto & column : key_columns)
         arrival.key_columns.push_back(column.get());
     arrival.null_map_holder = extractNestedColumnsAndNullMap(arrival.key_columns, arrival.null_map);
@@ -496,12 +524,15 @@ HashJoinArrival HashJoin::prepareWaitingBlock(
         const HashJoinTable::InsertRows insert_rows{
             arrival.key_columns, stored.selector, 0, arrival.null_map, waiting.join_mask, block.rows()};
         JoinKeySketch & sketch = state.sketchOf(stream);
+        /// The insert of an `ASOF` join reads the `ASOF` column too, and that of a block that stores no column takes its rows from
+        /// the key columns, so their arrival builds nothing ahead.
+        const size_t max_kept_bytes = strictness == JoinStrictness::Asof || stored.columns.empty() ? 0 : arrivalMaxKeptBytes();
         dispatchJoinShape(
             kind,
             strictness,
             getMapsKind(),
             [&]<JoinKind, JoinStrictness, typename Maps>()
-            { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch, arrivalMaxKeptBytes()); });
+            { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch, max_kept_bytes); });
     }
 
     const bool keys_built = !waiting.arrived.prebuilt_keys.empty();
@@ -579,7 +610,7 @@ void HashJoin::addWaitingBlock(
 
     const size_t stored_bytes = stored.allocatedBytes();
     const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
-    if (checked)
+    if (checked && !state.unlimited)
     {
         /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
@@ -665,7 +696,7 @@ void HashJoin::addWaitingBlock(
     if (context.joinChecksLimits())
     {
         state.checks_limits.store(true, std::memory_order_relaxed);
-        /// As `shrinkStoredBlocksToFit` decides. A waiting block still holds its key columns, so its round shrinks it.
+        /// As `shouldShrinkStoredBlocks` decides. A waiting block still holds its key columns, so its round shrinks it.
         if (!shrink_blocks.load(std::memory_order_relaxed) && shouldShrinkStoredBlocks(getTotalByteCount()))
             shrink_blocks.store(true, std::memory_order_relaxed);
         const auto & limits = state.limits;
@@ -1051,6 +1082,33 @@ bool HashJoin::closeBuildWave()
     return result == RoundResult::Done;
 }
 
+void HashJoin::insertWaitingBlocks()
+{
+    if (!hasWaitingBlocks())
+        return;
+    try
+    {
+        bool fit = true;
+        if (openBuildWave(/*checked=*/false, fit))
+        {
+            runBuildWave(/*stream=*/0);
+            closeBuildWave();
+        }
+    }
+    catch (...)
+    {
+        /// `StorageJoin` goes on with the rows inserted before the throw.
+        {
+            std::lock_guard lock(two_phase->build_wave_mutex);
+            two_phase->build_wave.reset();
+        }
+        std::lock_guard lock(two_phase->failure_mutex);
+        two_phase->failure = nullptr;
+        two_phase->failed.store(false, std::memory_order_release);
+        throw;
+    }
+}
+
 HashJoinRound::~HashJoinRound()
 {
     for (auto & waiting : blocks)
@@ -1147,7 +1205,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             sparser = with_old_buffers(*candidate);
     if (auto query_context = CurrentThread::tryGetQueryContext())
         round->query_status = query_context->getProcessListElement();
-    if (checked)
+    if (checked && !state.unlimited)
     {
         auto admit = [&](const RoundPlan & candidate, size_t also_fits = 0)
         {
@@ -1197,6 +1255,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
+        /// Without a limit the round takes the smaller tables if only they fit in the memory limits, and the larger ones if
+        /// neither does: the inserts then fail at the memory limit, as they would without rounds.
+        if (state.unlimited && JoinSpillBudget::add(plan.bytes(), plan.overflow_node_bytes) > getQueryHardRoom())
+            if (const auto smaller = smallerPlan(keys, plan))
+                plan = with_old_buffers(*smaller);
         spill_budget->acquireUnchecked(plan.reserved_bytes);
     }
 
@@ -1207,12 +1270,16 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     /// Of the limits, only `max_bytes_in_join` counts the tables. It stops the join at the same block as an insert without rounds
     /// only if the tables grow as the keys come: then it counts only the tables of the keys inserted so far. An unchecked round
     /// has no budget to stay in, so its buckets may grow too.
-    const bool grows_with_keys = round->checks_limits && bytes_can_reach;
+    /// The sketch counts the keys of one clause, so with `OR` the tables grow too.
+    const bool grows_with_keys = (round->checks_limits && bytes_can_reach) || !table_join->oneDisjunct();
     if (grows_with_keys)
-        data->tables.front()->leaveRoundUnsized();
+    {
+        for (auto & clause_table : data->tables)
+            clause_table->leaveRoundUnsized();
+    }
     else if (plan.bucket_cells)
     {
-        data->tables.front()->setRoundSize(plan.bucket_cells, plan.robin_hood, /*may_grow=*/!checked);
+        data->tables.front()->setRoundSize(plan.bucket_cells, plan.robin_hood, /*may_grow=*/!checked || state.unlimited);
         if (plan.robin_hood && table.robinHoodOnMemoryPressure())
             ProfileEvents::increment(ProfileEvents::JoinRobinHoodSwitchesOnMemoryPressure, buckets);
     }
@@ -1269,10 +1336,28 @@ void HashJoin::insertRoundShare(Round & round, size_t stream)
             if (waiting.block->block_no > stream_state.joins_up_to)
                 continue;
             ClauseInsertResult inserted;
+            if (waiting.clause_masks.empty())
             {
                 const WaitingKeys keys(waiting);
                 inserted = insertClause(
                     0, *waiting.block, keys.columns, keys.null_map, keys.null_map_holder, waiting.join_mask, stream, &waiting.arrived);
+            }
+            else
+            {
+                for (size_t clause = 0; clause < waiting.clause_masks.size(); ++clause)
+                {
+                    const WaitingKeys keys(waiting, clause);
+                    const auto clause_inserted = insertClause(
+                        clause,
+                        *waiting.block,
+                        keys.columns,
+                        keys.null_map,
+                        keys.null_map_holder,
+                        waiting.clause_masks[clause],
+                        stream,
+                        &waiting.arrived);
+                    inserted.referenced |= clause_inserted.referenced;
+                }
             }
             if (inserted.full)
             {
@@ -1309,7 +1394,7 @@ void HashJoin::insertRoundShare(Round & round, size_t stream)
                     return held > round.not_inserted_bytes ? held - round.not_inserted_bytes : 0;
                 };
                 size_t total_bytes = inserted_bytes();
-                /// Decided after each block, as `shrinkStoredBlocksToFit` does without rounds: the blocks inserted so far are
+                /// Decided after each block, by `shouldShrinkStoredBlocks`: the blocks inserted so far are
                 /// shrunk now, the rest of the round at their insert. One worker inserts in order, so the blocks up to `i` are in.
                 if (!round.shrinks && shouldShrinkStoredBlocks(total_bytes))
                 {

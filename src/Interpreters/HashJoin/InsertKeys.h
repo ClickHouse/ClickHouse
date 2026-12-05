@@ -14,7 +14,6 @@
 
 namespace ProfileEvents
 {
-extern const Event HashJoinPreallocatedElementsInHashTables;
 extern const Event JoinPackedStringKeysInline;
 extern const Event JoinPackedStringKeysHashed;
 }
@@ -379,8 +378,8 @@ BuildResult HashJoinTable::insertTyped(
                 args.growth_stop = &stop;
             }
         }
-        else if (const size_t reserved = slots.reserveOnFirstInsert(map, slot))
-            ProfileEvents::increment(ProfileEvents::HashJoinPreallocatedElementsInHashTables, reserved);
+        else
+            slots.reserveOnFirstInsert(map, slot);
 
         auto insert_rows = [&]<bool row_list>()
         {

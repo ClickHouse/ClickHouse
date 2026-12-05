@@ -31,6 +31,9 @@ struct HashJoinWaitingBlock
     ColumnPtr null_map_holder;
     ConstNullMapPtr null_map = nullptr;
     JoinCommon::JoinMask join_mask;
+    /// With `OR`, the keys of clause `i` end at `clause_key_ends[i]` in `key_sources`, and its `ON` mask is `clause_masks[i]`.
+    VectorWithMemoryTracking<size_t> clause_key_ends;
+    VectorWithMemoryTracking<JoinCommon::JoinMask> clause_masks;
     ArrivedRows arrived;
     /// An insert on arrival stopped in this block at a full bucket. Keys in the tables point into it, so the round keeps it.
     bool partly_inserted = false;
@@ -167,6 +170,8 @@ struct TwoPhaseBuild
     std::atomic<bool> checks_limits{false};
 
     /// What is fixed for the join, read once, see `HashJoin::enableTwoPhaseBuild`.
+    /// The budget has no limit: nothing is refused, and the tables of a round may grow.
+    bool unlimited = false;
     bool drops_blocks = false;
     bool string_keys = false;
     String right_condition_column;

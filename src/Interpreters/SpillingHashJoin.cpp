@@ -64,11 +64,13 @@ SpillingHashJoin::SpillingHashJoin(
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(max_bytes_before_external_join_.value_or(table_join->maxBytesBeforeExternalJoin()))
-    , spill_budget(std::make_shared<JoinSpillBudget>(max_bytes_before_external_join))
+    , can_spill(max_bytes_before_external_join > 0 && tmp_data && GraceHashJoin::isSupported(table_join))
+    , spill_budget(std::make_shared<JoinSpillBudget>(can_spill ? max_bytes_before_external_join : JoinSpillBudget::unlimited))
 {
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
-    hash_join->keepRightBlocksForAnotherAlgorithm();
+    if (can_spill)
+        hash_join->keepRightBlocksForAnotherAlgorithm();
     hash_join->enableTwoPhaseBuild(spill_budget, /*limit_stops_each_stream=*/true);
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
 }
@@ -148,6 +150,8 @@ bool SpillingHashJoin::addBlockAfterSwitch(const Block & block, size_t num_rows,
 
 std::string SpillingHashJoin::getName() const
 {
+    if (!can_spill)
+        return hash_join->getName();
     static constexpr auto name_format = "SpillingHashJoin({})";
 
     return fmt::format(name_format, hash_join->getName());
@@ -156,6 +160,30 @@ std::string SpillingHashJoin::getName() const
 bool SpillingHashJoin::isCloneForShardSupported() const
 {
     return state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
+}
+
+bool SpillingHashJoin::isCloneSupported() const
+{
+    return !can_spill && state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
+}
+
+std::shared_ptr<IJoin> SpillingHashJoin::clone(
+    const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const
+{
+    auto cloned = std::make_shared<SpillingHashJoin>(
+        table_join_,
+        std::move(left_sample_block_),
+        std::move(right_sample_block_),
+        tmp_data,
+        initial_num_buckets,
+        max_num_buckets,
+        hash_join->getBuildLayout(),
+        HashJoinStatsCollectingParams{},
+        any_take_last_row,
+        /*max_bytes_before_external_join_=*/0);
+    if (keep_left_block_order)
+        cloned->keepLeftPipelineInOrder();
+    return cloned;
 }
 
 std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
@@ -167,7 +195,7 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     /// A shard has one stream.
     const size_t share = max_bytes_before_external_join / std::max<size_t>(1, num_shards);
     const size_t least_share = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream);
-    const size_t shard_threshold = std::max<size_t>({1, share, least_share});
+    const size_t shard_threshold = can_spill ? std::max<size_t>({1, share, least_share}) : 0;
 
     /// A shard is built by one stream, so its in-memory join has the serial layout. The statistics of
     /// the sizes of the hash table are about the whole right side: a shard neither uses nor updates them.
@@ -249,13 +277,14 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
             return res;
     }
 
+    chassert(can_spill);
     switchToExternalJoin(context);
     return addBlockAfterSwitch(block, num_rows, context);
 }
 
 ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
 {
-    if (wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
+    if (!can_spill || wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
         return {};
 
     const State cur_state = state.load(std::memory_order_acquire);
@@ -282,7 +311,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
 
 size_t SpillingHashJoin::spill(size_t at_least_bytes)
 {
-    if (!at_least_bytes || wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
+    if (!can_spill || !at_least_bytes || wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
         return 0;
 
     std::unique_lock lock(switch_mutex);
@@ -496,7 +525,7 @@ size_t SpillingHashJoin::beginNextBuildWave()
     wave_stage.store(WaveStage::Sealed, std::memory_order_release);
     lock.unlock();
     chosen_join->onBuildPhaseFinish();
-    if (chosen_join == hash_join)
+    if (chosen_join == hash_join && can_spill)
         hash_join->dropRightBlocksKeptForAnotherAlgorithm();
     if (chosen_join->hasPostBuildPhase())
         chosen_join->runPostBuildPhase();
@@ -558,6 +587,8 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// The in-memory join processes the probe side when the build fits under the threshold, so it
     /// must preserve the order on its own.
     bool in_memory_join_preserves_order = hash_join->preservesLeftBlockOrder();
+    if (!can_spill)
+        return in_memory_join_preserves_order;
 
     /// Hash-key equality must survive the switch: the hash join matches the key's byte
     /// representation while MergeJoin matches with `compareAt`, and for some types the two

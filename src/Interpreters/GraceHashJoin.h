@@ -139,9 +139,9 @@ private:
 
     void initBuckets();
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t parallel_streams = 0);
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
-    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0, size_t parallel_streams = 0);
+    void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     /// `popped` releases its budget share under `hash_join_mutex` once the disk buckets are flushed.

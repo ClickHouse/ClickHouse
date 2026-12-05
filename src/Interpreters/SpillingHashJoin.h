@@ -76,6 +76,11 @@ public:
     /// The join itself has no `clone`: the plan optimizations which replace a join with its clone were
     /// not made for a join which can change its algorithm (see `JoinStep::clone`).
     bool isCloneForShardSupported() const override;
+    /// Only a join that cannot spill, which stays the in-memory join it wraps.
+    bool isCloneSupported() const override;
+    std::shared_ptr<IJoin> clone(
+        const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const override;
+    bool canSpill() const { return can_spill; }
     std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
@@ -122,7 +127,7 @@ public:
     IBlocksStreamPtr getDelayedBlocks() override;
     /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
     /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
-    bool hasDelayedBlocks() const override { return !keep_left_block_order; }
+    bool hasDelayedBlocks() const override { return can_spill && !keep_left_block_order; }
     bool isDelayedBlocksProcessingEnabled() const override;
 
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
@@ -185,6 +190,9 @@ private:
     size_t max_num_buckets;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
+    /// Without a threshold, a temporary disk or a join that `GraceHashJoin` can run, the budget has no limit and the join stays
+    /// in memory, as `HashJoin` alone would.
+    bool can_spill;
 
     /// Lock hierarchy when both are taken: `wave_mutex` before `switch_mutex`.
     SharedMutex wave_mutex;

@@ -38,7 +38,8 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
     /// HashJoin with external limits check
 
     join->addBlockToJoin(block, num_rows, context.callerChecksLimits());
-    size_t rows = join->getTotalRowCount();
+    /// The keys of the blocks that wait for a round are not in the tables yet.
+    size_t rows = assert_cast<HashJoin *>(join.get())->getKeyCountEstimate();
     size_t bytes = join->getTotalByteCount();
 
     if (!limits.softCheck(rows, bytes))

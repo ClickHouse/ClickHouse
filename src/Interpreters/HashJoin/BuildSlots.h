@@ -73,28 +73,18 @@ public:
         }
     }
 
-    /// Reserving every bucket up front would be serial work before the build. So each slot reserves its
-    /// share of `reserve_keys_` keys at its first insert, under its own lock.
-    void setReserve(size_t reserve_keys_) { reserve_keys = reserve_keys_; }
-
-    /// Call under the lock of `slot`. On the first insert of `slot` into `map`, reserves the
-    /// slot's share of `reserve_keys` over the slot's buckets, and at least `min_keys_per_bucket` keys in each.
-    /// Returns the share of `reserve_keys`. The caller uses it only for `HashJoinPreallocatedElementsInHashTables`.
+    /// Call under the lock of `slot`. On the first insert of `slot` into `map` in an unsized round, reserves `min_keys_per_bucket`
+    /// keys in each bucket of the slot, so that the buckets grow from the size of a `TwoLevelHashTableGrower<>` bucket.
     template <typename Map>
-    size_t reserveOnFirstInsert(Map & map, size_t slot)
+    void reserveOnFirstInsert(Map & map, size_t slot)
     {
-        /// A `PartitionedFixedHashTable` has all its cells from the start.
-        if constexpr (is_partitioned_fixed_table<Map>)
-            return 0;
-        else
+        if constexpr (!is_partitioned_fixed_table<Map>)
         {
             if (reserved[slot])
-                return 0;
-            const size_t keys_per_bucket = std::max<size_t>(reserve_keys / Map::NUM_BUCKETS, min_keys_per_bucket);
+                return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                map.impls[bucket].reserve(keys_per_bucket);
+                map.impls[bucket].reserve(min_keys_per_bucket);
             reserved[slot] = 1;
-            return reserve_keys / slots.size() + (slot < reserve_keys % slots.size());
         }
     }
 
@@ -216,7 +206,6 @@ private:
 
     std::vector<Slot> slots;
 
-    size_t reserve_keys = 0;
     /// Per slot. A slot's flag is used only under its lock.
     std::vector<char> reserved;
 
