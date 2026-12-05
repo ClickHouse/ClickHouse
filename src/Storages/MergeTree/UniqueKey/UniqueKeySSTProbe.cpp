@@ -366,6 +366,11 @@ std::vector<rocksdb::Status> SSTFileReader::multiGet(
     return statuses;
 }
 
+void SSTFileReader::mayMatch(const std::vector<rocksdb::Slice> & keys, bool * results) const
+{
+    index_reader->MayMatch(rocksdb::ReadOptions(), keys.data(), keys.size(), results);
+}
+
 std::shared_ptr<const rocksdb::TableProperties> SSTFileReader::getProperties() const
 {
     return index_reader->GetTableProperties();
@@ -431,18 +436,31 @@ void SSTProbeTargetPart::findRowIndexBatch(
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE,
             "UNIQUE KEY SST probe target has no readable index (invalid reader)");
 
+    std::vector<rocksdb::Slice> keys;
+    keys.reserve(encoded_keys.size());
+    for (const auto & key : encoded_keys)
+        keys.emplace_back(key.data(), key.size());
+    /// Each `MultiGet` call pays a per-key setup before its filter check, so the resident bloom filter is checked
+    /// once for the whole batch and only keys that may match go to `multiGet`.
+    const auto may_match = std::make_unique<bool[]>(keys.size());
+    reader->mayMatch(keys, may_match.get());
+    std::vector<size_t> positions;
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (may_match[i])
+            positions.push_back(i);
+
     /// Chunk buffers are reused across chunks; all state is call-local.
     std::vector<rocksdb::Slice> chunk_keys;
     chunk_keys.reserve(PROBE_BATCH_SIZE);
     std::vector<String> chunk_values;
 
-    const size_t n = encoded_keys.size();
+    const size_t n = positions.size();
     for (size_t begin = 0; begin < n; begin += PROBE_BATCH_SIZE)
     {
         const size_t end = std::min(begin + PROBE_BATCH_SIZE, n);
         chunk_keys.clear();
         for (size_t i = begin; i < end; ++i)
-            chunk_keys.emplace_back(encoded_keys[i].data(), encoded_keys[i].size());
+            chunk_keys.push_back(keys[positions[i]]);
 
         chunk_values.clear();
         const auto statuses = reader->multiGet(chunk_keys, chunk_values);
@@ -460,7 +478,7 @@ void SSTProbeTargetPart::findRowIndexBatch(
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "UNIQUE KEY SST points at row {} but part '{}' has only {} rows",
                     row_number, part->name, part->rows_count);
-            out[begin + c] = row_number;
+            out[positions[begin + c]] = row_number;
         }
     }
 }
