@@ -321,6 +321,9 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// Float32 and BFloat16 refuse a finite number that overflows to infinity. Set by `Variant` while it tries an alternative,
+    /// so the value can go to a wider one.
+    bool reject_narrow_float_overflow = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
