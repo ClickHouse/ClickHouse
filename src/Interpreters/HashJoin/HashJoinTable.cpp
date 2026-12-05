@@ -179,6 +179,19 @@ size_t HashJoinTable::bufferSizeInCells() const
     return std::visit([&](const auto & maps_) { return maps_.getBufferSizeInCells(key_type); }, maps);
 }
 
+size_t HashJoinTable::bufferSizeInCellsLocked() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        {
+            return maps_.visit(
+                key_type,
+                [&]<typename Table>(const std::shared_ptr<Table> & table) -> size_t
+                { return table ? slots.bufferSizeInCells(*table) : 0; });
+        },
+        maps);
+}
+
 size_t HashJoinTable::roundBuckets() const
 {
     return std::visit(

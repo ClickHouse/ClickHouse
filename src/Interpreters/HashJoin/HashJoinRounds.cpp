@@ -328,8 +328,9 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
 {
     RoundPlan plan;
     const HashJoinTable & table = *data->tables.front();
-    const size_t current_cells = table.bufferSizeInCells();
-    const size_t current_bytes = table.bufferBytes();
+    /// A refresh runs while inserts on arrival and a concurrent round resize the buckets.
+    const size_t current_cells = table.bufferSizeInCellsLocked();
+    const size_t current_bytes = JoinSpillBudget::mul(current_cells, table.cellSize());
     const size_t buckets = table.roundBuckets();
     size_t cells = current_cells;
     if (buckets)

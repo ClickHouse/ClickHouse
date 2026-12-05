@@ -393,6 +393,8 @@ public:
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
+    /// `bufferSizeInCells` while other threads may insert, see `BuildSlots::bufferSizeInCells`.
+    size_t bufferSizeInCellsLocked() const;
     size_t cellSize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
