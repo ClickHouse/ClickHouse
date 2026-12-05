@@ -121,8 +121,6 @@ String FreezeMetaData::getFileName(const String & path)
 
 Unfreezer::Unfreezer(ContextPtr context) : local_context(context)
 {
-    if (local_context->hasZooKeeper())
-        zookeeper = local_context->getZooKeeper();
 }
 
 BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
@@ -188,13 +186,15 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
     return result;
 }
 
-bool Unfreezer::removeFrozenPart(DiskPtr disk, const String & path, const String & part_name, ContextPtr local_context, zkutil::ZooKeeperPtr zookeeper)
+bool Unfreezer::removeFrozenPart(DiskPtr disk, const String & path, const String & part_name, ContextPtr local_context)
 {
     if (disk->supportZeroCopyReplication())
     {
         FreezeMetaData meta;
         if (meta.load(disk, path))
         {
+            /// Before `clean`: if the ZooKeeper cannot be used, the snapshot must stay complete for a later UNFREEZE.
+            auto zookeeper = local_context->getDefaultOrAuxiliaryZooKeeper(meta.zookeeper_name);
             FreezeMetaData::clean(disk, path);
             return StorageReplicatedMergeTree::removeSharedDetachedPart(disk, path, part_name, meta.table_shared_id, meta.replica_name, "", local_context, zookeeper);
         }
@@ -229,7 +229,7 @@ PartitionCommandsResultInfo Unfreezer::unfreezePartitionsFromTableDirectory(Merg
 
             const auto & path = it->path();
 
-            bool keep_shared = removeFrozenPart(disk, path, partition_directory, local_context, zookeeper);
+            bool keep_shared = removeFrozenPart(disk, path, partition_directory, local_context);
 
             result.push_back(PartitionCommandResultInfo{
                 .command_type = "UNFREEZE PART",
