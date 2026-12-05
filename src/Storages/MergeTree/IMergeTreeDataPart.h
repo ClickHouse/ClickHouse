@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config.h"
+
 #include <array>
 #include <string_view>
 
@@ -115,6 +117,11 @@ struct StatisticsCacheCell;
 
 class DeleteBitmapCache;
 using DeleteBitmapCachePtr = std::shared_ptr<DeleteBitmapCache>;
+
+#if USE_ROCKSDB
+class SSTFileReader;
+using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
+#endif
 
 class VersionMetadata;
 class WriteBuffer;
@@ -751,6 +758,12 @@ public:
     /// non-UK table). Treat as an opaque "is there an on-disk dense index
     /// for this part?" probe; the backend code owns the format.
     std::optional<String> getDenseIndexBackingPath() const;
+
+#if USE_ROCKSDB
+    /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
+    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`.
+    SSTFileReaderPtr getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const;
+#endif
 
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
