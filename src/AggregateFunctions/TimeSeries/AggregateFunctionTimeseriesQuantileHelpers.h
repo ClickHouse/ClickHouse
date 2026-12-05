@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -55,21 +56,34 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
     return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
 }
 
+/// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their
+/// positions in the order of `less`, in O(n) instead of sorting.
+template <typename ValueType, typename Less>
+void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & values, Float64 phi, Less less)
+{
+    /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
+    const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
+    const auto lower = values.begin() + static_cast<size_t>(std::floor(rank));
+    ::nth_element(values.begin(), lower, values.end(), less);
+    if (std::ceil(rank) != std::floor(rank))
+        std::iter_swap(lower + 1, std::min_element(lower + 1, values.end(), less));
+}
+
+/// The order of `AggregateFunctionTimeseriesSortedValues::less` for every pair: `!(lhs >= rhs)` is true for `lhs < rhs`
+/// and for a NaN `lhs`, so only `rhs` needs a NaN check.
+struct TimeseriesQuantileLess
+{
+    template <typename ValueType>
+    bool operator()(ValueType lhs, ValueType rhs) const { return !isNaN(rhs) && !(lhs >= rhs); }
+};
+
 /// The quantile of unsorted values: only the values `calculateTimeseriesQuantileOfSorted` reads are put in their sorted
 /// positions, in O(n) instead of sorting. Reorders the values.
 template <typename ValueType>
 std::optional<Float64> calculateTimeseriesQuantile(VectorWithMemoryTracking<ValueType> & values, Float64 phi)
 {
     if (!values.empty() && phi >= 0.0 && phi <= 1.0)
-    {
-        /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
-        const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
-        const auto lower = values.begin() + static_cast<size_t>(std::floor(rank));
-        const auto less = AggregateFunctionTimeseriesSortedValues<ValueType>::less;
-        ::nth_element(values.begin(), lower, values.end(), less);
-        if (std::ceil(rank) != std::floor(rank))
-            std::iter_swap(lower + 1, std::min_element(lower + 1, values.end(), less));
-    }
+        selectTimeseriesQuantilePositions(values, phi, TimeseriesQuantileLess{});
     return calculateTimeseriesQuantileOfSorted(values, phi);
 }
 
@@ -154,7 +168,9 @@ Float64 calculateTimeseriesMad(VectorWithMemoryTracking<ValueType> values)
     if (std::any_of(values.begin(), values.end(), [](ValueType value) { return isNaN(value); }))
         return std::numeric_limits<Float64>::quiet_NaN();
 
-    const Float64 median = *calculateTimeseriesQuantile(values, 0.5);
+    /// No value is NaN, so `<` orders them like `AggregateFunctionTimeseriesSortedValues::less`.
+    selectTimeseriesQuantilePositions(values, 0.5, std::less<ValueType>{});
+    const Float64 median = *calculateTimeseriesQuantileOfSorted(values, 0.5);
     if (!std::isfinite(median))
         return std::numeric_limits<Float64>::quiet_NaN();
 
