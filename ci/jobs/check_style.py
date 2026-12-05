@@ -20,6 +20,7 @@ from ci.jobs.scripts.settings_history import (
     violations as settings_history_violations,
 )
 from ci.jobs.scripts.check_style.check_broken_links import check_pr as check_pr_links
+from ci.jobs.scripts.check_style.commented_code import check_commented_code
 from ci.jobs.scripts.check_style.clickhouse_spelling import (
     CLICKHOUSE_ANY_SPELLING,
     CLICKHOUSE_CORRECT_SPELLINGS,
@@ -646,7 +647,10 @@ FAILPOINT_STATEMENT_SEPARATORS = ";\"'`"
 # `SYSTEM DISABLE ALL FAILPOINTS` is server-wide in the other direction as well: it disarms the
 # fail points a concurrently running test armed, so it stands in for the per-name disables only in
 # a test that runs alone. `SYSTEM DROP` carries the same requirement, in `various_checks.sh`.
-NO_PARALLEL_TAG_RE = re.compile(r"(--|#)\s*[Tt]ags:.*\bno-parallel\b")
+# The trailing `(?!-)` matters: in Python regex `-` counts as a word boundary, so a plain
+# `\bno-parallel\b` also matches `no-parallel-replicas`, but clickhouse-test still runs such tests
+# in the parallel pass (only `no-parallel`/`sequential` from the parsed tag set run sequentially).
+NO_PARALLEL_TAG_RE = re.compile(r"(--|#)\s*[Tt]ags:.*\bno-parallel\b(?!-)")
 
 
 def failpoint_statements(text):
@@ -911,15 +915,6 @@ def check_embedded_doc_snippets():
     # (TerminalMarkdownRenderer.cpp and docs.html); fail if those copies drift from the source.
     res, out, err = Shell.get_res_stdout_stderr(
         "python3 ./ci/jobs/scripts/check_style/check_embedded_doc_snippets.py"
-    )
-    if err:
-        out += err
-    return out
-
-
-def check_mypy():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-mypy"
     )
     if err:
         out += err
@@ -1729,6 +1724,16 @@ if __name__ == "__main__":
     # Markdown is checked only in the documentation (elsewhere it does not load into a browser).
     web_files = [f for f in web_files if f.startswith("./docs/") or not f.endswith((".md", ".mdx"))]
 
+    # Third-party code keeps its upstream form.
+    commented_code_files = [f for f in cpp_files if not f.startswith("./base/poco/")] + [
+        f
+        for f in Utils.traverse_paths(
+            include_paths=["./src", "./base", "./programs", "./utils", "./ci", "./tests", "./docker", "./.claude"],
+            exclude_paths=["./base/poco", "./ci/docker/integration/hive_server"],
+            file_suffixes=[".py", ".sh", ".js", ".mjs"],
+        )
+        if "/vendor/" not in f
+    ]
     testname = "whitespace_check"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1848,6 +1853,15 @@ if __name__ == "__main__":
                 files=web_files,
             )
         )
+    testname = "commented_out_code"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            run_check_concurrent(
+                check_name=testname,
+                check_function=check_commented_code,
+                files=commented_code_files,
+            )
+        )
     testname = "compose_images_from_dockerhub"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1914,12 +1928,4 @@ if __name__ == "__main__":
             )
         )
 
-    # testname = "mypy"
-    # if testpattern.lower() in testname.lower():
-    #     results.append(
-    #         Result.from_commands_run(
-    #             name=testname,
-    #             command=check_mypy,
-    #         )
-    #     )
     Result.create_from(results=results).complete_job()

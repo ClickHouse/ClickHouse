@@ -43,7 +43,6 @@
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/ThreadStackSize.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/TLDListsHolder.h>
@@ -77,6 +76,7 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Storages/registerStorages.h>
 #include <Dictionaries/registerDictionaries.h>
@@ -101,7 +101,6 @@
 #include <Server/TCPServer.h>
 #include <Server/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/ThreadPool.h>
 
 #include <algorithm>
 #include <thread>
@@ -198,6 +197,9 @@ namespace ServerSetting
     extern const ServerSettingsString unique_key_bitmap_cache_policy;
     extern const ServerSettingsUInt64 unique_key_bitmap_cache_size_bytes;
     extern const ServerSettingsDouble unique_key_bitmap_cache_size_ratio;
+    extern const ServerSettingsString unique_key_sst_reader_cache_policy;
+    extern const ServerSettingsUInt64 unique_key_sst_reader_cache_size_bytes;
+    extern const ServerSettingsDouble unique_key_sst_reader_cache_size_ratio;
     extern const ServerSettingsString iceberg_metadata_files_cache_policy;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_size;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_max_entries;
@@ -237,7 +239,7 @@ namespace ServerSetting
     extern const ServerSettingsString statistics_cache_policy;
     extern const ServerSettingsUInt64 statistics_cache_size;
     extern const ServerSettingsDouble statistics_cache_size_ratio;
-    extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+    extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
     extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
     extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
@@ -266,8 +268,6 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsInt32 max_connections;
     extern const ServerSettingsUInt64 max_concurrent_queries;
-    extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
-    extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsUInt64 max_keep_alive_requests;
     extern const ServerSettingsBool asynchronous_metrics_enable_heavy_metrics;
@@ -901,16 +901,9 @@ void LocalServer::startServers(const ServerType & server_type)
     }
 
     /// Size the connection pool from the same server settings as `Server::main` so that a
-    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` (and the global
-    /// profiler periods) instead of a hard-coded limit.
+    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` instead of a hard-coded limit.
     if (!server_pool)
-        server_pool = std::make_unique<Poco::ThreadPool>(
-            /* minCapacity */ 3,
-            /* maxCapacity */ server_settings[ServerSetting::max_connections],
-            /* idleTime */ 60,
-            /* stackSize */ DEFAULT_THREAD_STACK_SIZE ? static_cast<int>(DEFAULT_THREAD_STACK_SIZE) : POCO_THREAD_STACK_SIZE,
-            server_settings[ServerSetting::global_profiler_real_time_period_ns],
-            server_settings[ServerSetting::global_profiler_cpu_time_period_ns]);
+        server_pool = std::make_unique<TCPServerThreadPool>(server_settings[ServerSetting::max_connections]);
 
     if (!async_metrics)
     {
@@ -1135,21 +1128,21 @@ void LocalServer::cleanup()
         if (current_connections)
         {
             /// There is no better way to force connections to close in Poco. If we tried
-            /// `server_pool->joinAll`, connection handlers would keep the threads busy and
+            /// `server_pool->wait`, connection handlers would keep the threads busy and
             /// shutdown would be unbounded. Mirror `Server::main`: log and force-exit.
             LOG_WARNING(&logger(), "Closed connections. But {} remain.", current_connections);
             LOG_WARNING(&logger(), "Will shutdown forcefully.");
             /// `cleanup` can run from `SCOPE_EXIT` in `main` while the stack is unwinding from a
             /// failed query. Force-exiting here bypasses the surrounding `catch`, so preserve a
             /// nonzero status in that case instead of always reporting success.
-            /// No leak check: handlers below `server_pool->joinAll()` still own memory it would
+            /// No leak check: handlers below `server_pool->wait()` still own memory it would
             /// report as leaked. Quiet, because here stderr is program output, not a log.
             safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
         }
 
         /// Join the server thread pool to avoid use-after-free of destroyed context in handlers.
         if (server_pool)
-            server_pool->joinAll();
+            server_pool->wait();
 
         {
             std::lock_guard lock(servers_lock);
@@ -1363,6 +1356,9 @@ void LocalServer::setupUsers()
         /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
         access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
     }
+
+    /// The users config was loaded before the storage above was added, so its entities were not checked against it.
+    access_control.checkNoDottedNameCollisionsOfUsersConfig();
 }
 
 void LocalServer::connect()
@@ -1439,6 +1435,7 @@ try
     /// Don't initialize DateLUT
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
     registerTableFunctions();
     registerDatabases();
     registerStorages();
@@ -1819,6 +1816,17 @@ void LocalServer::processConfig()
     }
     global_context->setDeleteBitmapCache(unique_key_bitmap_cache_policy_name, unique_key_bitmap_cache_size, unique_key_bitmap_cache_size_ratio);
 
+    /// UNIQUE KEY SST reader cache. Zero size disables.
+    String unique_key_sst_reader_cache_policy_name = server_settings[ServerSetting::unique_key_sst_reader_cache_policy];
+    size_t unique_key_sst_reader_cache_size = server_settings[ServerSetting::unique_key_sst_reader_cache_size_bytes];
+    double unique_key_sst_reader_cache_size_ratio = server_settings[ServerSetting::unique_key_sst_reader_cache_size_ratio];
+    if (unique_key_sst_reader_cache_size > max_cache_size)
+    {
+        unique_key_sst_reader_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_sst_reader_cache_size));
+    }
+    global_context->setUniqueKeySSTReaderCache(unique_key_sst_reader_cache_policy_name, unique_key_sst_reader_cache_size, unique_key_sst_reader_cache_size_ratio);
+
     String index_uncompressed_cache_policy = server_settings[ServerSetting::index_uncompressed_cache_policy];
     size_t index_uncompressed_cache_size = server_settings[ServerSetting::index_uncompressed_cache_size];
     double index_uncompressed_cache_size_ratio = server_settings[ServerSetting::index_uncompressed_cache_size_ratio];
@@ -2056,9 +2064,42 @@ void LocalServer::processConfig()
         {
             LOG_DEBUG(log, "Loading metadata from {}", path);
 
-            if (attach_system_tables && fs::exists(std::filesystem::path(path) / "metadata" / "system.sql"))
+            /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine
+            /// their metadata would be lost at exit, and on the next run the data directories left behind would not let
+            /// them be created again. So, when system logs are enabled, make the `system` database persistent, like in
+            /// the server.
+            const bool has_system_database_metadata = fs::exists(fs::path(path) / "metadata" / "system.sql");
+            bool persistent_system_database = attach_system_tables
+                && !getClientConfiguration().has("only-system-tables")
+                && hasAnySystemLogConfigured(config());
+
+            /// A directory used before with a `system` database of the `Memory` engine may hold the data of system log
+            /// tables as real directories in `data/system`. The `Atomic` engine refuses to load such a directory (it
+            /// expects symbolic links there), so keep the `Memory` engine for it rather than fail to start.
+            if (persistent_system_database && !has_system_database_metadata)
             {
-                LoadTaskPtrs load_system_metadata_tasks = loadMetadataSystem(global_context);
+                const fs::path system_data_path = fs::path(path) / "data" / DatabaseCatalog::SYSTEM_DATABASE;
+                if (fs::is_directory(system_data_path))
+                {
+                    for (const auto & entry : fs::directory_iterator(system_data_path))
+                    {
+                        if (!entry.is_symlink())
+                        {
+                            LOG_WARNING(log,
+                                "The system log tables are not kept between runs, because {} was left by an older version "
+                                "with a non-persistent `system` database. Move it away to keep the system log tables",
+                                entry.path().string());
+                            persistent_system_database = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (attach_system_tables && (persistent_system_database || has_system_database_metadata))
+            {
+                LoadTaskPtrs load_system_metadata_tasks
+                    = loadMetadataSystem(global_context, /* async_load_system_database */ false, persistent_system_database);
                 waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
 
                 deferSystemDatabaseTables(global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE));
@@ -2151,7 +2192,7 @@ void LocalServer::processConfig()
     if (getClientConfiguration().has("prompt"))
         prompt = getClientConfiguration().getString("prompt");
     else if (getClientConfiguration().has("prompt_by_server_display_name.default"))
-        prompt = getClientConfiguration().getRawString("prompt_by_server_display_name.default");
+        prompt = getClientConfiguration().getString("prompt_by_server_display_name.default");
     else
         prompt = "{display_name}";
 
