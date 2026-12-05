@@ -110,7 +110,12 @@ public:
     /// Sets settings for periodic updates.
     void enablePeriodicUpdates(bool enable);
 
+    /// Asks the running loadings to stop (see `checkLoadingCancelled`) and waits for their threads. Called on shutdown.
     void joinLoadingThreads();
+
+    /// Throws `ABORTED` if the object the current thread is loading is no longer needed: it was removed, a forced reload
+    /// replaced this loading, or the loader is shutting down. A long loading calls it to stop early.
+    static void checkLoadingCancelled();
 
     /// Returns the status of the object.
     /// If the object is not currently loaded in memory then the function returns Status::NOT_LOADED.

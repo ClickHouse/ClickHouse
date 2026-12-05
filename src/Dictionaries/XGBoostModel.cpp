@@ -5,7 +5,6 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
-#include <Interpreters/CancellationBudget.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
@@ -182,7 +181,7 @@ void XGBoostModel::addTrainingData(const Block & batch)
     ingested_rows += batch.rows();
 }
 
-void XGBoostModel::finalizeTraining(bool check_cancellation)
+void XGBoostModel::finalizeTraining(const std::function<void()> & check_cancellation)
 {
     if (ingested_rows == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No training data was provided");
@@ -212,10 +211,7 @@ void XGBoostModel::finalizeTraining(bool check_cancellation)
     // Train the model
     for (int i = 0; i < num_iterations; ++i)
     {
-        /// Resolved every round: the load follows the query that started it only while that query runs.
-        if (check_cancellation)
-            if (const auto check = makeCancellationCheck("XGBoost training"))
-                check();
+        check_cancellation();
         throwOnError(XGBoosterUpdateOneIter(booster, i, dmatrix), "XGBoosterUpdateOneIter");
     }
 

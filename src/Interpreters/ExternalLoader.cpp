@@ -18,6 +18,7 @@
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/StopToken.h>
 
 
 namespace DB
@@ -28,11 +29,15 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DEADLOCK_AVOIDED;
     extern const int DICTIONARIES_WAS_NOT_LOADED;
+    extern const int ABORTED;
 }
 
 
 namespace
 {
+    /// The stop token of the loading the current thread performs, empty outside of a loading.
+    thread_local StopToken current_loading_stop_token;
+
     template <typename ReturnType>
     ReturnType convertTo(ExternalLoader::LoadResult result)
     {
@@ -404,6 +409,7 @@ public:
     ~LoadingDispatcher()
     {
         std::unique_lock lock{mutex};
+        stopLoadings();
         infos.clear(); /// We clear this map to tell the threads that we don't want any load results anymore.
         joinLoadingThreads(lock);
     }
@@ -419,6 +425,8 @@ private:
     {
         while (!loading_threads.empty())
         {
+            /// A loading can start while we join, so every pass stops the running ones.
+            stopLoadings();
             auto it = loading_threads.begin();
             auto thread = std::move(it->second);
             loading_threads.erase(it);
@@ -427,6 +435,14 @@ private:
             thread.join();
             lock.lock();
         }
+    }
+
+    /// Unlike cancelLoading(), keeps the loadings, so their waiters get the result (`ABORTED` if a loading stops).
+    void stopLoadings()
+    {
+        for (auto & [name, info] : infos)
+            if (info.isLoading())
+                info.stop_source.request_stop();
     }
 
 public:
@@ -507,9 +523,10 @@ public:
         {
             if (auto it = infos.find(name); it != infos.end())
             {
-                const auto & info = it->second;
+                auto & info = it->second;
                 if (info.loaded() || info.isLoading())
                     LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
+                cancelLoading(info);
                 infos.erase(it);
             }
         }
@@ -848,6 +865,7 @@ private:
         size_t error_count = 0; /// Numbers of errors since last successful loading.
         std::exception_ptr exception; /// Last error occurred.
         TimePoint next_update_time = TimePoint::max(); /// Time of the next update, `TimePoint::max()` means "never".
+        StopSource stop_source; /// Asked to stop when the current loading is no longer needed.
     };
 
     void resetInfoToUnloaded(const String & name, Info & info)
@@ -1032,6 +1050,8 @@ private:
 
         putBackFinishedThreadsToPool();
 
+        info.stop_source = StopSource();
+
         /// All loadings have unique loading IDs.
         size_t loading_id = next_id_counter;
         ++next_id_counter;
@@ -1086,9 +1106,10 @@ private:
         if (!info.isLoading())
             return;
 
-        /// In fact we cannot actually CANCEL the loading (because it's possibly already being performed in another thread).
-        /// But we can reset the `loading_id` and doLoading() will understand it as a signal to stop loading.
+        /// The loading can be running in another thread: resetting `loading_id` makes doLoading() discard its result,
+        /// and the stop request lets it stop early (see checkLoadingCancelled).
         info.loading_id = info.state_id;
+        info.stop_source.request_stop();
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
@@ -1136,6 +1157,9 @@ private:
             auto & loading_set = objects_being_loaded_by_current_thread();
             loading_set.insert(name);
             SCOPE_EXIT({ loading_set.erase(name); });
+
+            auto previous_stop_token = std::exchange(current_loading_stop_token, info->stop_source.get_token());
+            SCOPE_EXIT({ current_loading_stop_token = std::move(previous_stop_token); });
 
             /// Loading.
             auto [new_object, new_exception] = loadSingleObject(name, *info->config, previous_version_as_base_for_loading);
@@ -1525,6 +1549,13 @@ void ExternalLoader::enablePeriodicUpdates(bool enable_)
 void ExternalLoader::joinLoadingThreads()
 {
     loading_dispatcher->joinLoadingThreads();
+}
+
+void ExternalLoader::checkLoadingCancelled()
+{
+    if (current_loading_stop_token.stop_requested())
+        throw Exception(ErrorCodes::ABORTED,
+            "The loading was stopped because it is no longer needed: the object was removed or reloaded again, or the server is shutting down");
 }
 
 bool ExternalLoader::hasLoadedObjects() const
