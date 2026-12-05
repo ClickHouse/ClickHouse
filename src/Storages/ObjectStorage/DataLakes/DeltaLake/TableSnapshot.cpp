@@ -166,13 +166,11 @@ public:
         }
 
         thread = ThreadFromGlobalPool(
-            [&, thread_group = DB::CurrentThread::getGroup()]
+            DB::attachedJob(DB::ThreadName::DATALAKE_TABLE_SNAPSHOT, [&]
             {
-                /// Attach to current query thread group, to be able to
-                /// have query id in logs and metrics from scanDataFunc.
-                DB::ThreadGroupSwitcher switcher(thread_group, DB::ThreadName::DATALAKE_TABLE_SNAPSHOT);
+                /// Attached to the query thread group, to have the query id in logs and metrics from scanDataFunc.
                 scanDataFunc();
-            });
+            }));
     }
 
     ~Iterator() override
@@ -965,17 +963,15 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     auto * engine_builder = helper_.createBuilder();
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
-    using KernelSnapshotBuilder = KernelPointerWrapper<::MutableFfiSnapshotBuilder, ::free_snapshot_builder>;
+    using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
     KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
         ::get_snapshot_builder(
             KernelUtils::toDeltaString(helper_.getTableLocation()),
             engine.get()),
         "get_snapshot_builder"));
+    /// `snapshot_builder_with_version` takes the builder and returns it.
     if (snapshot_version_.has_value())
-    {
-        auto * builder_handle = snapshot_builder.get();
-        ::snapshot_builder_set_version(&builder_handle, snapshot_version_.value());
-    }
+        snapshot_builder = ::snapshot_builder_with_version(snapshot_builder.release(), snapshot_version_.value());
     /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
     /// from double-freeing on success. The destructor still frees on early exception paths.
     snapshot = KernelUtils::unwrapResult(
