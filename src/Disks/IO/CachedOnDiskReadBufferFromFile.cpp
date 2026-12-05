@@ -1849,6 +1849,10 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
     size_t range_begin,
     const std::function<bool(size_t)> & progress_callback) const
 {
+    /// The cache does not accept empty ranges.
+    if (n == 0)
+        return 0;
+
     /// Use the mutex-protected getter, not the lazily initialized file_size member:
     /// readBigAt may run concurrently with the sequential read path.
     const size_t object_size = const_cast<CachedOnDiskReadBufferFromFile &>(*this).getFileSize();
