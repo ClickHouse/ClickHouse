@@ -70,6 +70,8 @@ SELECT '-- two tokens, matches at the chunk borders';
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta');
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'alpha beta');
+-- With four streams the 40000-row part is cut into three slices at the chunk borders.
+SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4;
 
 SELECT '-- reversed order';
 SELECT count() FROM tab WHERE hasPhrase(text, 'beta alpha');
@@ -90,6 +92,7 @@ SELECT '-- a repeated token';
 SELECT count() FROM tab WHERE hasPhrase(text, 'go go');
 SELECT count() FROM tab WHERE hasPhrase(text, 'go go') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'go go');
+SELECT count() FROM tab WHERE hasPhrase(text, 'go go') SETTINGS max_threads = 4;
 SELECT count() FROM tab WHERE hasPhrase(text, 'go go go');
 SELECT count() FROM tab WHERE hasPhrase(text, 'go go go') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'go go go');
@@ -156,7 +159,7 @@ SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go') SETTINGS query_plan_
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'go go');
 
 SELECT '-- one part of more rows than a slice of 1048576 rows, counted by several streams';
--- Row 1048575 ends the first slice with 'alpha beta', row 1048576 starts the second one with 'beta alpha'.
+-- The slices hold whole chunks and their number is a multiple of max_threads; every row holds one of the phrases.
 CREATE TABLE tab_large
 (
     id UInt32,
@@ -184,6 +187,9 @@ SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS query
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 4;
 SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 4;
 SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 3;
+SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 7;
+SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 7;
 
 SELECT '-- Nullable';
 CREATE TABLE tab_null
