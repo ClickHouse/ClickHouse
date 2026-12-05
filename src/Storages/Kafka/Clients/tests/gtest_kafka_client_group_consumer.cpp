@@ -1469,8 +1469,8 @@ TEST(KafkaClientGroupConsumer, CommitGoesOnLookingForTheCoordinatorWhileItHasTim
 TEST(KafkaClientGroupConsumer, TheLookupOfTheCoordinatorForAJoinHasTheTimeOfARequest)
 {
     auto client_config = clientConfig();
-    client_config.connect_timeout = 1s;
     client_config.request_timeout = 1h;
+    ASSERT_LT(client_config.connect_timeout, 30min);
     Rig rig(consumerConfig(), modernBrokers(), client_config);
 
     /// The broker takes the lookup and has not answered it yet. The read of the test fails at once and
@@ -1484,28 +1484,36 @@ TEST(KafkaClientGroupConsumer, TheLookupOfTheCoordinatorForAJoinHasTheTimeOfAReq
     EXPECT_GT(waits[0], 30min);
 }
 
-/// The setup of a connection to the coordinator has the time of a setup, whatever time the call has:
-/// a coordinator that drops the packets is not waited for as long as an answer to a request is.
-TEST(KafkaClientGroupConsumer, AConnectionToTheCoordinatorHasTheTimeOfASetup)
+/// The setup of a connection that a join needs has the time of a setup, from the moment when it starts.
+/// It is not the time of a request: a coordinator that drops the packets is not waited for as long as
+/// an answer is. And it is not what the lookup has left of the time of a request: a lookup that was
+/// answered late would leave the connection to the coordinator too little, and a request time that is set
+/// below the time of a setup would fail every setup.
+TEST(KafkaClientGroupConsumer, TheConnectionsOfAJoinHaveTheTimeOfASetup)
 {
-    /// No connection is kept: the commit needs a new one.
-    auto client_config = clientConfig();
-    client_config.max_connections_per_broker = 0;
-    client_config.connect_timeout = 1s;
-    client_config.request_timeout = 1h;
-    Rig rig(consumerConfig(), modernBrokers(), client_config);
-    rig.expectJoin(1, {{"t", {0}}});
-    EXPECT_TRUE(rig.poll().empty());
-    const size_t waits_before = rig.brokers.waits().size();
+    for (const std::chrono::milliseconds request_timeout : {std::chrono::milliseconds{1h}, std::chrono::milliseconds{short_request_timeout}})
+    {
+        SCOPED_TRACE(fmt::format("the time of a request is {} ms", request_timeout.count()));
+        auto client_config = clientConfig();
+        client_config.request_timeout = request_timeout;
+        Rig rig(consumerConfig(), modernBrokers(), client_config);
 
-    /// The coordinator takes a connection and says nothing until the commit has waited for it.
-    rig.brokers.silent_hosts = {"broker-1"};
-    rig.brokers.whileARequestWaits([&] { rig.brokers.silent_hosts.clear(); });
-    rig.consumer.commit({offsetOf("t", 0, 10)}, 1h);
-    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
-    const auto waits = rig.brokers.waits();
-    ASSERT_EQ(waits.size(), waits_before + 1);
-    EXPECT_LE(waits.back(), client_config.connect_timeout);
+        /// The lookup is answered: the coordinator is the broker 2, which takes a connection and says
+        /// nothing. The read of the test fails at once and tells how long it would have waited.
+        rig.brokers.coordinator = 2;
+        rig.brokers.silent_hosts = {"broker-2"};
+        EXPECT_TRUE(rig.poll().empty());
+        EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+        EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+        EXPECT_EQ(rig.brokers.connectedHosts().back(), "broker-2");
+        const auto waits = rig.brokers.waits();
+        ASSERT_FALSE(waits.empty());
+        for (const auto wait : waits)
+        {
+            EXPECT_LE(wait, client_config.connect_timeout);
+            EXPECT_GT(wait, client_config.connect_timeout / 2);
+        }
+    }
 }
 
 /// The coordinator does not answer the consumer that leaves the group. Whoever joins next looks

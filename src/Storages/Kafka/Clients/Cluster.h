@@ -129,11 +129,17 @@ public:
 
     /// Connection to the group coordinator, resolving and caching it via
     /// FindCoordinator on first use.
-    /// `deadline` is the one of a request (`ClientConfig::request_timeout`), because the lookup is a request:
-    /// with the time of a connection setup, a broker that answers the lookup later than that and in time
-    /// for a request would fail the call every time. The setup of a connection within the call has
-    /// `ClientConfig::connect_timeout` at most.
     Lease acquireCoordinator(const String & group, const Net::Deadline & deadline);
+    /// The same for a caller that has no deadline for it: a `poll` that joins the group, whose own time is
+    /// not for a step that cannot be left in the middle. Each step has the time that the configuration
+    /// gives it, from the moment when it starts: `ClientConfig::connect_timeout` for the connection to
+    /// a broker that is asked about the coordinator, `ClientConfig::request_timeout` for the lookup (it is
+    /// a request), `ClientConfig::connect_timeout` for the connection to the coordinator. With the time of
+    /// one setup for all of them, a broker that answers the lookup later than that and in time for a request
+    /// would fail the call every time. With the time of one request for all of them, the connection to
+    /// the coordinator would have what the lookup has left of it, and a setting of the request time below
+    /// the time that a setup takes would fail every setup.
+    Lease acquireCoordinatorWithConfiguredTimeouts(const String & group);
     /// Drop the cached coordinator: it has answered that it is not the one (NOT_COORDINATOR /
     /// COORDINATOR_NOT_AVAILABLE), or it has not answered at all.
     void invalidateCoordinator(const String & group);
@@ -170,6 +176,8 @@ private:
     std::unique_ptr<BrokerConnection> makeConnection() const;
     void releaseConnection(Int32 node_id, std::unique_ptr<BrokerConnection> connection, bool pooled);
     std::vector<std::pair<Int32, BrokerAddress>> controlCandidates();
+    /// Without a deadline, each step has the time of the configuration, see `acquireCoordinatorWithConfiguredTimeouts`.
+    Lease acquireCoordinatorImpl(const String & group, const Net::Deadline * deadline);
 
     ClientConfig config;
     /// `ClientConfig::excluded_topics`, compiled.

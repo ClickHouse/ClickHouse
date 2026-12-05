@@ -543,6 +543,27 @@ void Cluster::invalidateTopic(const String & topic)
 
 Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Deadline & deadline)
 {
+    return acquireCoordinatorImpl(group, &deadline);
+}
+
+Cluster::Lease Cluster::acquireCoordinatorWithConfiguredTimeouts(const String & group)
+{
+    return acquireCoordinatorImpl(group, nullptr);
+}
+
+Cluster::Lease Cluster::acquireCoordinatorImpl(const String & group, const Net::Deadline * deadline)
+{
+    /// Without a deadline of the caller, each step has the time that the configuration gives it, from
+    /// the moment when the step starts.
+    const auto setup_deadline = [&]() -> Net::Deadline
+    {
+        return deadline ? *deadline : Net::Deadline::after(config.connect_timeout);
+    };
+    const auto request_deadline = [&]() -> Net::Deadline
+    {
+        return deadline ? *deadline : Net::Deadline::after(config.request_timeout);
+    };
+
     std::optional<std::pair<Int32, BrokerAddress>> cached;
     {
         std::lock_guard lock(cache_mutex);
@@ -557,11 +578,6 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
                 cached->second = BrokerAddress{broker->second.host, static_cast<UInt16>(broker->second.port)};
         }
     }
-    /// The time of the call is the time of a request: the lookup is one. The setup of the connection to
-    /// the coordinator has the time of a setup within it and not more, like a candidate of `acquireControl`:
-    /// a coordinator that drops the packets is not waited for as long as an answer is.
-    const auto setup_deadline = [&] { return Net::Deadline::after(deadline.remainingClamped(config.connect_timeout)); };
-
     /// Not under the lock: it can open a connection, and the other threads need the cache meanwhile.
     if (cached)
         return acquire(cached->first, cached->second, setup_deadline());
@@ -571,8 +587,8 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
     request.coordinator_keys = {group};
     Protocol::FindCoordinatorResponse response;
     {
-        auto lease = acquireControl(deadline);
-        response = lease->call(request, deadline);
+        auto lease = acquireControl(setup_deadline());
+        response = lease->call(request, request_deadline());
     }
     const Protocol::Coordinator * coordinator = nullptr;
     for (const auto & c : response.coordinators)

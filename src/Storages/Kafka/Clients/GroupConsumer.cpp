@@ -321,12 +321,12 @@ void GroupConsumer::sendJoinGroup()
     if (config.group_id.empty())
         throw Exception(ErrorKind::Config, "Cannot subscribe to topics: the name of the consumer group is empty");
 
-    /// The coordinator is found with a request (`FindCoordinator`), so the step has the time of a request
-    /// and not the time of a connection setup: a broker that answers the lookup after the time of a setup
-    /// would fail every join, and the next one would ask it again with the same time. The setup of
-    /// a connection within the step has the time of a setup, see `Cluster::acquireCoordinator`.
+    /// The coordinator is found with a request (`FindCoordinator`), and the request has the time of
+    /// a request and not the time of a connection setup: a broker that answers the lookup after the time of
+    /// a setup would fail every join, and the next one would ask it again with the same time. The setup
+    /// of each connection of the step has the time of a setup, as it had.
     if (!join_connection)
-        join_connection.emplace(cluster.acquireCoordinator(config.group_id, requestDeadline()));
+        join_connection.emplace(cluster.acquireCoordinatorWithConfiguredTimeouts(config.group_id));
 
     Protocol::JoinGroupRequest request;
     request.group_id = config.group_id;
