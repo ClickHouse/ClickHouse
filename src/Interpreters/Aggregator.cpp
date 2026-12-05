@@ -332,6 +332,25 @@ size_t getMinBytesForPrefetch()
     return getL2CacheSize();
 }
 
+/// Fills `places` from `row` while the keys are in the table and returns the first row with a new key, or `end`.
+/// It calls nothing, so the table and the key columns stay in registers.
+template <typename Data, typename State>
+NO_INLINE size_t findRunOfKnownKeys(
+    Data & __restrict data, State & __restrict state, DB::AggregateDataPtr * __restrict places, size_t row, size_t end, DB::Arena & pool)
+{
+    /// See the comment in `Set::executeImplCase`.
+    __builtin_assume_dereferenceable(&data, sizeof(data));
+    __builtin_assume_dereferenceable(&state, sizeof(state));
+    for (; row < end; ++row)
+    {
+        auto find_result = state.findKnownKey(data, row, pool);
+        if (!find_result.isFound())
+            break;
+        places[row] = find_result.getMapped();
+    }
+    return row;
+}
+
 }
 
 namespace DB
@@ -2046,23 +2065,62 @@ void NO_INLINE Aggregator::executeImplBatch(
 
                     if (!has_arrays && !hasSparseArguments(aggregate_instructions))
                     {
+                        /// The hash table is a lookup table of the pointers to the states.
+                        AggregateDataPtr * map = reinterpret_cast<AggregateDataPtr *>(method.data.data());
+                        const UInt8 * key = state.getKeyData();
+
+                        auto create_states = [&](AggregateDataPtr & aggregate_data)
+                        {
+                            AggregateDataPtr place
+                                = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+                            createAggregateStates(place);
+                            aggregate_data = place;
+                        };
+
+                        /// A few functions with small states (`sum`, `count`, ...) add the rows to temporary tables of states,
+                        /// see `IAggregateFunctionDataHelperWithLookupTable8`. The other functions get the states of the rows,
+                        /// as with the other types of keys. These states are found once for all such functions.
+                        PODArray<AggregateDataPtr> places;
+                        bool places_are_found = false;
+
                         for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
                         {
-                            inst->batch_that->addBatchLookupTable8(
-                                row_begin,
-                                row_end,
-                                reinterpret_cast<AggregateDataPtr *>(method.data.data()),
-                                inst->state_offset,
-                                [&](AggregateDataPtr & aggregate_data)
+                            if (inst->batch_that->hasAddBatchLookupTable8())
+                            {
+                                inst->batch_that->addBatchLookupTable8(
+                                    row_begin, row_end, map, inst->state_offset, create_states, key, inst->batch_arguments, aggregates_pool);
+                                continue;
+                            }
+
+                            if (!places_are_found)
+                            {
+                                places.resize(row_end);
+
+                                /// If all rows of the block have the same key (the data is sorted by the key),
+                                /// there is one state for all of them, and nothing to look up.
+                                /// The comparison of the keys with themselves, shifted by one row, stops at the first other key.
+                                const size_t num_rows = row_end - row_begin;
+                                if (num_rows > 1 && 0 == memcmp(key + row_begin, key + row_begin + 1, num_rows - 1))
                                 {
-                                    AggregateDataPtr place
-                                        = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                                    createAggregateStates(place);
-                                    aggregate_data = place;
-                                },
-                                state.getKeyData(),
-                                inst->batch_arguments,
-                                aggregates_pool);
+                                    AggregateDataPtr & place = map[key[row_begin]];
+                                    if (!place)
+                                        create_states(place);
+                                    std::fill(places.begin() + row_begin, places.end(), place);
+                                }
+                                else
+                                {
+                                    for (size_t i = row_begin; i < row_end; ++i)
+                                    {
+                                        AggregateDataPtr & place = map[key[i]];
+                                        if (unlikely(!place))
+                                            create_states(place);
+                                        places[i] = place;
+                                    }
+                                }
+                                places_are_found = true;
+                            }
+
+                            addBatch(row_begin, row_end, inst, places.data(), aggregates_pool, /* all_places_are_non_null= */ true);
                         }
                         return;
                     }
@@ -2127,6 +2185,20 @@ void NO_INLINE Aggregator::executeImplBatch(
 
         static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
         ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
+        /// A found key starts a run of lookups in `findRunOfKnownKeys`: only for a single-level table that
+        /// fits in the cache (checked for each block below), without prefetching or top-K, and for a state
+        /// that uses `HashMethodBase::emplaceKey`, which `findKnownKey` repeats. The states with an
+        /// `emplaceKey` of their own are the `LowCardinality` one, which `low_cardinality_optimization`
+        /// excludes, and the serialized and hashed ones, which `has_cheap_key_holder` excludes.
+        static constexpr bool may_look_up_known_keys = !prefetch && !top_k && State::has_cheap_key_holder
+            && !Method::low_cardinality_optimization && !requires { Method::Data::NUM_BUCKETS; };
+        [[maybe_unused]] size_t known_keys_from = key_end;
+        [[maybe_unused]] size_t known_keys_gap = 0;
+        if constexpr (may_look_up_known_keys)
+        {
+            if (bytesForPrefetch(method.data) <= minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch))
+                known_keys_from = key_start;
+        }
 
         for (size_t i = key_start; i < key_end; ++i)
         {
@@ -2178,6 +2250,28 @@ void NO_INLINE Aggregator::executeImplBatch(
             else
             {
                 aggregate_data = emplace_result.getMapped();
+
+                if constexpr (may_look_up_known_keys)
+                {
+                    if (i >= known_keys_from)
+                    {
+                        places[i] = aggregate_data;
+                        const size_t run_end = findRunOfKnownKeys(method.data, state, places.get(), i + 1, key_end, *aggregates_pool);
+                        /// A short run does not pay for the failed lookup of the new key after it, which
+                        /// `emplaceKey` repeats, so after a run of at most 8 rows the next 1, 3, ..., 63 rows
+                        /// skip the run lookup: measurements showed that this keeps keys that repeat on two
+                        /// rows at the cost of the loop without runs.
+                        if (run_end - i <= 8)
+                        {
+                            known_keys_gap = std::min<size_t>(2 * known_keys_gap + 1, 63);
+                            known_keys_from = run_end + known_keys_gap;
+                        }
+                        else
+                            known_keys_gap = 0;
+                        i = run_end - 1;
+                        continue;
+                    }
+                }
             }
 
             if (top_k_rows.needsTrim())
@@ -2330,7 +2424,8 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
     size_t row_end,
     AggregateFunctionInstruction * aggregate_instructions,
     Arena * arena,
-    bool use_compiled_functions [[maybe_unused]]) const
+    bool use_compiled_functions [[maybe_unused]],
+    const std::atomic<bool> * is_cancelled) const
 {
     if (row_begin == row_end)
         return;
@@ -2380,7 +2475,11 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
         {
             const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
+            {
+                if (is_cancelled && is_cancelled->load(std::memory_order_seq_cst))
+                    return;
                 addBatchSinglePlace(0, std::min(inst->constant_argument_rows, rows - added), inst, res + inst->state_offset, arena);
+            }
         }
         else if (inst->has_low_cardinality_argument)
         {
@@ -2650,7 +2749,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
-    AdaptiveAggregationProducer * adaptive) const
+    AdaptiveAggregationProducer * adaptive,
+    const std::atomic<bool> * is_cancelled) const
 {
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
@@ -2789,7 +2889,8 @@ bool Aggregator::executeOnBlock(Columns columns,
             row_end,
             aggregate_functions_instructions.data(),
             result.aggregates_pool,
-            use_compiled_functions);
+            use_compiled_functions,
+            is_cancelled);
     }
     else if (adaptive && adaptive->isFrozen())
     {
@@ -4405,34 +4506,12 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
                 if constexpr (IterableCells<Table>)
                 {
-                    static constexpr size_t prefetch_batch_size = 16;
-                    using CellPtr = decltype(&*src.begin());
-                    std::array<std::pair<CellPtr, size_t>, prefetch_batch_size> batch;
-
-                    auto it = src.begin();
-                    const auto end = src.end();
-                    while (it != end)
+                    for (auto it = src.begin(); it != src.end(); ++it)
                     {
-                        size_t batch_size = 0;
-                        for (; it != end && batch_size < prefetch_batch_size; ++it)
-                        {
-                            const size_t hash_value = it.getHash();
-                            if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
-                                continue;
-                            batch[batch_size++] = {&*it, hash_value};
-                        }
-
-                        if (params.enable_prefetch)
-                        {
-                            for (size_t i = 0; i < batch_size; ++i)
-                                dst_method.data.prefetchByHash(batch[i].second);
-                        }
-
-                        for (size_t i = 0; i < batch_size; ++i)
-                            merge_cell(
-                                std::decay_t<decltype(*batch[i].first)>::getKey(batch[i].first->getValue()),
-                                batch[i].first->getMapped(),
-                                batch[i].second);
+                        const size_t hash_value = it.getHash();
+                        if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
+                            continue;
+                        merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
                     }
                 }
                 else if constexpr (requires { std::decay_t<decltype(src)>::forEachSubMapPair(src, src, [](auto &, auto &) {}); })
