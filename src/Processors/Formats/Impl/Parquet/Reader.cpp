@@ -9,11 +9,13 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
@@ -57,11 +59,14 @@
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
 #include <algorithm>
 #include <bit>
 #include <mutex>
 #include <numeric>
+#include <ranges>
 #include <fmt/ranges.h>
 #include <lz4.h>
 #include <zstd.h>
@@ -99,6 +104,9 @@ namespace ProfileEvents
     extern const Event ParquetTopKRowGroupsBoundedByDictionary;
     extern const Event ParquetMetadataCacheOffsetIndexHits;
     extern const Event ParquetMetadataCacheColumnIndexHits;
+    extern const Event ParquetPrewhereConditionsReordered;
+    extern const Event RuntimeFilterBlocksProcessed;
+    extern const Event RuntimeFilterBlocksSkipped;
 }
 
 namespace DB::Parquet
@@ -276,6 +284,32 @@ private:
     ZstdDCtxPtr ctx;
     ZstdDCtxPtr * outer;
 };
+
+/// The blocks this thread's runtime filter lookups have probed their filters with or skipped, their filters disabled.
+UInt64 countRuntimeFilterProbes()
+{
+    const auto & events = CurrentThread::getProfileEvents();
+    return events[ProfileEvents::RuntimeFilterBlocksProcessed] + events[ProfileEvents::RuntimeFilterBlocksSkipped];
+}
+
+/// The `__applyFilter` calls of `dag`.
+size_t countRuntimeFilterLookups(const ActionsDAG & dag)
+{
+    return static_cast<size_t>(std::ranges::count_if(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter";
+    }));
+}
+
+/// The PREWHERE step measurements count reads in granules, as MergeTree reads them: a step saves the later steps' reads only on the
+/// granules it empties. Here a row subgroup of `rows` counts as granules of 8192 rows (the default `index_granularity`), all passed or
+/// none: a step runs once per row subgroup, and the later steps decode nothing of one it empties. So `min_granules_to_compare` means a
+/// number of rows whatever the row subgroup size.
+size_t countGranules(size_t rows)
+{
+    constexpr size_t rows_per_granule = 8192;
+    return (rows + rows_per_granule - 1) / rows_per_granule;
+}
 
 }
 
@@ -2268,26 +2302,39 @@ void Reader::preparePrewhere()
         steps.push_back(std::move(step));
     };
 
-    auto add_step = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter)
+    auto add_step = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, bool order_conditions)
     {
         if (!actions_settings.has_value())
             actions_settings.emplace();
 
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
+        PrewhereInfoPtr prewhere_info_patched;
+        /// The conditions of the DAG of `prewhere_info_patched`, if they are ordered.
+        ActionsDAG::NodeRawConstPtrs conditions;
+        /// The conditions of each step of the split, by index in `conditions`.
+        AdaptivePrewhereStepOrder::StepConditions step_conditions;
 
         /// The per-condition split only registers kept prewhere outputs while filtering, so it is
         /// used only when needs_filter is true; otherwise fall through to the single step below.
         if (needs_filter)
         {
-            auto prewhere_info_patched = std::make_shared<PrewhereInfo>(dag.clone(), filter_column_name);
+            prewhere_info_patched = std::make_shared<PrewhereInfo>(dag.clone(), filter_column_name);
             prewhere_info_patched->need_filter = needs_filter;
 
             success = tryBuildPrewhereSteps(
                 prewhere_info_patched,
                 *actions_settings,
                 prewhere_expr_info,
-                /*force_short_circuit_execution*/ false);
+                /*force_short_circuit_execution*/ false,
+                /*read_ahead_columns*/ false,
+                /*index_read_tasks*/ nullptr,
+                &step_conditions);
+            if (success && order_conditions && prewhere_step_measurement_store)
+            {
+                flattenConjunction(&prewhere_info_patched->prewhere_actions.findInOutputs(filter_column_name), conditions);
+                orderPrewhereConditions(prewhere_info_patched, *actions_settings, conditions, prewhere_expr_info, step_conditions);
+            }
 
             /// A cross-step column is addressable only if it is an original prewhere input or an
             /// intermediate an earlier step wrote to a dedicated prewhere-output slot. Otherwise the
@@ -2332,7 +2379,14 @@ void Reader::preparePrewhere()
             {
                 auto filter = prewhere_expr_info.steps[i];
                 add_single_step(filter->actions->getActionsDAG(), filter->filter_column_name, true, i);
+                /// The split runs the planned steps, so any condition of a step gives the step's key.
+                if (adaptive_step_order)
+                    steps.back().measured = adaptive_step_order->getMeasuredStep(step_conditions.at(i).front(), chosen_step_order);
+                if (steps.back().measured)
+                    steps.back().runtime_filter_lookups = countRuntimeFilterLookups(filter->actions->getActionsDAG());
             }
+            if (chosen_step_order)
+                ProfileEvents::increment(ProfileEvents::ParquetPrewhereConditionsReordered);
         }
         else
         {
@@ -2364,9 +2418,9 @@ void Reader::preparePrewhere()
     }
 
     if (row_level_filter)
-        add_step(row_level_filter->actions, row_level_filter->column_name, true);
+        add_step(row_level_filter->actions, row_level_filter->column_name, true, /*order_conditions=*/ false);
     if (prewhere_info)
-        add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);
+        add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter, /*order_conditions=*/ true);
 
     /// Assert that we found all columns of the sample block, either in the file or in prewhere outputs.
     for (size_t i = 0; i < sample_block_to_output_columns_idx.size(); ++i)
@@ -5268,6 +5322,114 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     chassert(state.column);
     chassert(state.column->size() == row_subgroup.filter.rows_pass);
     return state.column;
+}
+
+void Reader::orderPrewhereConditions(
+    const PrewhereInfoPtr & prewhere_info,
+    const ExpressionActionsSettings & actions_settings,
+    const ActionsDAG::NodeRawConstPtrs & conditions,
+    PrewhereExprInfo & prewhere,
+    AdaptivePrewhereStepOrder::StepConditions & step_conditions)
+{
+    const auto log = getLogger("ParquetReader");
+    NameSet columns_read_as_stored;
+    for (const auto * input : prewhere_info->prewhere_actions.getInputs())
+    {
+        const auto idx = extended_sample_block.findPositionByName(input->result_name);
+        if (!idx)
+            continue;
+        const auto & output_idx = sample_block_to_output_columns_idx.at(*idx);
+        if (output_idx && outputColumnIsReadAsStored(*output_idx))
+            columns_read_as_stored.insert(input->result_name);
+    }
+    adaptive_step_order
+        = AdaptivePrewhereStepOrder::forConditions(conditions, step_conditions, columns_read_as_stored, prewhere_step_measurement_store);
+    if (!adaptive_step_order)
+        return;
+
+    auto chosen = adaptive_step_order->chooseOrder(conditions.size());
+    const auto & order = chosen.order;
+    if (order.empty())
+        return;
+    if (!adaptive_step_order->splitInOrder(prewhere_info, actions_settings, conditions, order, prewhere, step_conditions))
+    {
+        LOG_TRACE(log, "PREWHERE conditions run in the planned order, as the split of the order {} runs other steps", fmt::join(order, ", "));
+        return;
+    }
+    LOG_TRACE(log, "PREWHERE conditions run in the order {}", fmt::join(order, ", "));
+    chosen_step_order = std::move(chosen);
+}
+
+bool Reader::outputColumnIsReadAsStored(size_t output_column_idx) const
+{
+    const OutputColumnInfo & info = output_columns.at(output_column_idx);
+    if (info.is_missing_column || info.report_as_missing || info.nullable_group)
+        return false;
+    if (info.needs_cast && !canBeSafelyCast(info.input_type, info.output_type))
+        return false;
+    /// `decodeVariantColumn` throws on a value that the type the column is read as can't hold.
+    const TypeIndex kind = removeNullable(info.input_type)->getColumnType();
+    if (kind == TypeIndex::Dynamic || kind == TypeIndex::Object || kind == TypeIndex::Variant)
+        return false;
+    for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+    {
+        const auto & column = primitive_columns[i];
+        const auto & decoder = column.decoder;
+        if ((decoder.fixed_size_converter && decoder.fixed_size_converter->canThrow())
+            || (decoder.string_converter && !decoder.string_converter->isTrivial()))
+            return false;
+        /// `decodePrimitiveColumn` throws on a NULL read as a non-`Nullable` type.
+        if (!column.levels.back().is_array && !column.output_nullable && !column.group_nullable && !options.format.null_as_default)
+            return false;
+    }
+    return std::ranges::all_of(info.nested_columns, [&](size_t nested) { return outputColumnIsReadAsStored(nested); });
+}
+
+void Reader::applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx)
+{
+    /// An unmeasured step just runs.
+    const auto & step = steps.at(step_idx - 1);
+    const auto & measured = step.measured;
+    if (!measured)
+    {
+        applyPrewhere(row_subgroup, row_group, step_idx);
+        return;
+    }
+
+    /// Run the step, timed, counting the probes of its runtime filter lookups.
+    const size_t rows_in = row_subgroup.filter.rows_pass;
+    Stopwatch watch;
+    const UInt64 probes_before = countRuntimeFilterProbes();
+    applyPrewhere(row_subgroup, row_group, step_idx);
+    const UInt64 evaluate_ns = watch.elapsedNanoseconds();
+    const bool probed = countRuntimeFilterProbes() - probes_before == step.runtime_filter_lookups;
+    const UInt64 decode_ns = row_subgroup.step_decode_ns.exchange(0, std::memory_order_relaxed);
+
+    /// What isn't measured. The rows of a row group that is not processed any more are dropped, not rejected. A lookup whose filter
+    /// is not built yet passed every row: such a call measures neither the step nor the order its segment runs in, which would
+    /// otherwise keep that order long after the filter works. A lookup that skipped its block, its filter disabled, is measured: it
+    /// passes every row at almost no cost, which is what the filter does while disabled.
+    if (!row_group.need_to_process)
+        return;
+    const bool first = measured->first;
+    row_subgroup.segment_probed = (first || row_subgroup.segment_probed) && probed;
+    if (!probed)
+        return;
+
+    /// The step's call and its segment's, whose first step counts what enters the segment.
+    const size_t granules = countGranules(row_subgroup.filter.rows_total);
+    const size_t rows_out = row_subgroup.filter.rows_pass;
+    PrewhereStepMeasurement step_call;
+    step_call.addCall(
+        /*granules_in_=*/ granules, /*granules_out_=*/ rows_out != 0 ? granules : 0, rows_in, rows_out,
+        /*read_ns_=*/ decode_ns, evaluate_ns);
+    const PrewhereOrderMeasurement order_call{
+        .granules_in = first ? static_cast<Float64>(granules) : 0,
+        .rows_in = first ? static_cast<Float64>(rows_in) : 0,
+        .ns = static_cast<Float64>(decode_ns + evaluate_ns),
+    };
+    const auto segment_keys = row_subgroup.segment_probed ? measured->segment_keys : std::span<const UInt64>{};
+    prewhere_step_measurement_store->add(measured->measurement_key, step_call, segment_keys, order_call);
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.

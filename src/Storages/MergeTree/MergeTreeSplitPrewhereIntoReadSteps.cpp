@@ -7,6 +7,8 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 
+#include <numeric>
+
 
 namespace DB
 {
@@ -116,6 +118,8 @@ void fillRequiredColumns(
         node_info.may_throw = true;
 }
 
+}
+
 /// Appends the conditions combined with AND into `atoms`, descending into nested AND nodes.
 /// The order of the original conditions is preserved: `and(A, and(B, C))` yields `A, B, C`.
 /// ActionsDAG::extractConjunctionAtoms is not reused here because it walks with a stack and thus
@@ -133,10 +137,15 @@ void flattenConjunction(const ActionsDAG::Node * node, ActionsDAG::NodeRawConstP
     atoms.push_back(node);
 }
 
+namespace
+{
+
 struct ConditionGroup
 {
     ActionsDAG::NodeRawConstPtrs nodes;
     bool needs_filtered_input;
+    /// The condition of each node, by index in the flattened conjunction: an expanded alias gives its conjuncts its own.
+    VectorWithMemoryTracking<size_t> conditions;
 };
 
 using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
@@ -146,7 +155,9 @@ using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
 void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
-    const NodesInfo & info)
+    const VectorWithMemoryTracking<size_t> & conditions,
+    const NodesInfo & info,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
     for (size_t i = 0; i < nodes.size(); ++i)
     {
@@ -160,11 +171,13 @@ void appendGroups(
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
         const bool may_throw = current.may_throw && !prewhereConditionCannotThrow(node);
+        const bool starts_step = step_starts && step_starts->contains(node);
 
-        if (same_columns && !may_throw && !crosses_dynamic_filter_boundary)
+        if (same_columns && !may_throw && !crosses_dynamic_filter_boundary && !starts_step)
             groups.back().nodes.push_back(node);
         else
-            groups.push_back({{node}, may_throw});
+            groups.push_back({{node}, may_throw, {}});
+        groups.back().conditions.push_back(conditions[i]);
     }
 }
 
@@ -265,10 +278,14 @@ public:
             }
 
             ActionsDAG::NodeRawConstPtrs atoms;
-            for (const auto * node : group.nodes)
-                flatten(node, atoms, true);
+            VectorWithMemoryTracking<size_t> atom_conditions;
+            for (size_t j = 0; j < group.nodes.size(); ++j)
+            {
+                flatten(group.nodes[j], atoms, true);
+                atom_conditions.resize(atoms.size(), group.conditions[j]);
+            }
             const size_t first = refined.size();
-            appendGroups(refined, atoms, nodes_info);
+            appendGroups(refined, atoms, atom_conditions, nodes_info);
             refined[first].needs_filtered_input |= group.needs_filtered_input;
         }
         groups.swap(refined);
@@ -543,7 +560,9 @@ bool tryBuildPrewhereSteps(
     PrewhereExprInfo & prewhere,
     bool force_short_circuit_execution,
     bool read_ahead_columns,
-    const IndexReadTasks * index_read_tasks)
+    const IndexReadTasks * index_read_tasks,
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * step_conditions,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
 {
     if (!prewhere_info)
         return true;
@@ -599,8 +618,12 @@ bool tryBuildPrewhereSteps(
     /// `MergeTreeWhereOptimizer` groups conditions by the columns they read, which makes a guard and
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
+    ///
+    /// A condition in `step_starts` starts a step too, for a caller that moved conditions next to one another.
     std::vector<ConditionGroup> condition_groups;
-    appendGroups(condition_groups, condition_nodes, nodes_info);
+    VectorWithMemoryTracking<size_t> condition_indices(condition_nodes.size());
+    std::iota(condition_indices.begin(), condition_indices.end(), 0);
+    appendGroups(condition_groups, condition_nodes, condition_indices, nodes_info, step_starts);
     splitter.splitAliases(condition_groups, nodes_info);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
@@ -765,6 +788,11 @@ bool tryBuildPrewhereSteps(
             };
 
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
+            if (step_conditions)
+            {
+                auto & step_condition_indices = step_conditions->emplace_back(condition_groups[step_index].conditions);
+                step_condition_indices.erase(std::ranges::unique(step_condition_indices).begin(), step_condition_indices.end());
+            }
         }
 
         prewhere.steps.back()->remove_filter_column = prewhere_info->remove_prewhere_column;

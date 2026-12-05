@@ -26,6 +26,7 @@
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
 namespace ProfileEvents
 {
@@ -221,6 +222,8 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
 
                 ext->total_memory_low_watermark = format_settings.parquet.memory_low_watermark;
                 ext->total_memory_high_watermark = format_settings.parquet.memory_high_watermark;
+                if (const auto context = format_filter_info->context.lock())
+                    ext->prewhere_step_measurement_store = makePrewhereStepMeasurementStore(context->getSettingsRef());
                 parser_shared_resources->opaque = ext;
             });
 
