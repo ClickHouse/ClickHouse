@@ -8,7 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 user="u_05873_${CLICKHOUSE_DATABASE}"
 
-$CLICKHOUSE_CLIENT -q "
+# The setting `force_primary_key_reverse_order` takes effect when the table is created: the rows of `t` are read
+# in the order of its key, as the results show the order of the rows of q.
+$CLICKHOUSE_CLIENT --force_primary_key_reverse_order 0 -q "
     DROP USER IF EXISTS ${user};
     CREATE TABLE t (a Int64, b String) ENGINE = MergeTree ORDER BY a;
     INSERT INTO t VALUES (1, 'x'), (2, 'y');
@@ -20,7 +22,7 @@ $CLICKHOUSE_CLIENT -q "
 function q()
 {
     local result
-    result=$($CLICKHOUSE_CLIENT --user "${user}" --enable_q_dialect 1 --dialect q --force_primary_key_reverse_order 0 --enable_parallel_replicas 0 -q "$1" 2>&1)
+    result=$($CLICKHOUSE_CLIENT --user "${user}" --enable_q_dialect 1 --dialect q --enable_parallel_replicas 0 -q "$1" 2>&1)
     # Only the error code of an exception is printed.
     echo "${result}" | grep -o -m1 -E 'ACCESS_DENIED|UNKNOWN_IDENTIFIER' || echo "${result}"
 }
