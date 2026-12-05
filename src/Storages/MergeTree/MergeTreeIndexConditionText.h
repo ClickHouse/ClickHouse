@@ -171,8 +171,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
-    /// The marks of ranges selected by the unlimited generic exclusion search, computed from the posting list in one pass.
-    /// Returns nullopt unless the condition has exactly one text search, so that the caller runs the search.
+    /// The ranges that the unlimited generic exclusion search selects, or nullopt unless the condition has exactly one text search.
     [[nodiscard]] std::optional<MarkRanges> getMarksThatMayBeTrue(
         const MergeTreeIndexGranuleText & granule,
         const MergeTreeIndexGranularity & index_granularity,
@@ -242,7 +241,6 @@ private:
 
     static bool isTextSearchAtom(RPNElement::Function function);
 
-    /// Evaluates the RPN, taking whether each text search may be true from `atom_may_be_true(element)`.
     template <typename AtomMayBeTrue>
     bool evaluateRPN(AtomMayBeTrue && atom_may_be_true, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
 

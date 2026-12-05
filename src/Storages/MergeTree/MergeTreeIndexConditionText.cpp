@@ -560,9 +560,7 @@ struct MergeTreeIndexConditionText::QueryRows
 {
     enum class Kind : uint8_t
     {
-        /// No row.
         None,
-        /// Nothing can be pruned.
         All,
         /// The rows of `query_builder->rows_range`, none if it is unset.
         RowsRange,
@@ -830,7 +828,7 @@ std::optional<MarkRanges> MergeTreeIndexConditionText::getMarksThatMayBeTrue(
         return res;
     }
 
-    /// The marks that have a row in the posting list, found in one ascending pass over it.
+    /// The marks that have a row in the posting list.
     roaring::api::roaring_uint32_iterator_t it;
     roaring::api::roaring_iterator_init(&query_builder.postings->roaring, &it);
     auto move_to_row = [&](size_t row)
@@ -853,7 +851,6 @@ std::optional<MarkRanges> MergeTreeIndexConditionText::getMarksThatMayBeTrue(
             const size_t mark = index_granularity.getMarkRangeForRowOffset(it.current_value).begin;
             append_marks(mark, mark + 1);
 
-            /// Skip the other rows of this mark.
             const size_t next_row = index_granularity.getMarkStartingRow(mark + 1);
             has_value = roaring::api::roaring_uint32_iterator_advance(&it);
             if (has_value && it.current_value < next_row)
