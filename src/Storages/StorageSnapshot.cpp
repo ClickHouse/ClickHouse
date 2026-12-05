@@ -5,6 +5,8 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <base/StringViewHash.h>
@@ -183,10 +185,10 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
     const auto & columns = metadata->getColumns();
 
     /// In the table's order: a default that names a Nested prefix is resolved in it.
-    std::unordered_map<String, size_t> position_in_table;
+    UnorderedMapWithMemoryTracking<String, size_t> position_in_table;
     for (const auto & column : columns)
         position_in_table.emplace(column.name, position_in_table.size());
-    std::vector<std::pair<size_t, String>> positioned_names;
+    VectorWithMemoryTracking<std::pair<size_t, String>> positioned_names;
     positioned_names.reserve(column_names.size());
     for (const auto & name : column_names)
     {

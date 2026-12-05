@@ -48,3 +48,8 @@ SELECT n.a, n.b, c FROM t_default_nested_prefix;
 SELECT n.b, n.a, c FROM t_default_nested_prefix;
 SYSTEM START MERGES t_default_nested_prefix;
 DROP TABLE t_default_nested_prefix;
+
+-- A Parquet file that lacks the column, read with a PREWHERE on either member.
+INSERT INTO FUNCTION file(currentDatabase() || '_06038.parquet', Parquet, '`n.a` Array(UInt64), `n.b` Array(String)') SETTINGS engine_file_truncate_on_insert = 1 VALUES ([3, 4], ['x', 'y']);
+SELECT c, n.a, n.b FROM file(currentDatabase() || '_06038.parquet', Parquet, '`n.a` Array(UInt64), `n.b` Array(String), c String DEFAULT toString(n)') PREWHERE n.b[1] = 'x';
+SELECT c, n.a, n.b FROM file(currentDatabase() || '_06038.parquet', Parquet, '`n.a` Array(UInt64), `n.b` Array(String), c String DEFAULT toString(n)') PREWHERE n.a[1] = 3;
