@@ -11,6 +11,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ASTColumnsApplyTransformer;
 
 /** Visits ASTFunction nodes and if it is user-defined function replace it with function body.
   * Example:
@@ -47,6 +48,9 @@ private:
         /// The names of the functions that are not expanded in the expressions of an `APPLY` transformer in this place.
         const LambdaNames & apply_shadowed_names;
     };
+
+    /// Expands the SQL functions in the expressions of an `APPLY` transformer of the query, see the comment there.
+    static void visitApplyTransformer(ASTColumnsApplyTransformer & apply_transformer, ContextPtr context_, const LambdaNames & lambda_names);
 
     /// `inside_apply` tells whether `ast` is in the expression of an `APPLY` transformer.
     static void visitImpl(ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply);

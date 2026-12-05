@@ -129,6 +129,48 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
     visitImpl(ast, context_, lambda_names, /*inside_apply=*/false);
 }
 
+void UserDefinedSQLFunctionVisitor::visitApplyTransformer(
+    ASTColumnsApplyTransformer & apply_transformer, ContextPtr context_, const LambdaNames & lambda_names)
+{
+    /// The analyzer expands the SQL functions in the expressions of `APPLY` by itself and names the resulting columns
+    /// after the original expression (`quantile(f())(a)` for `APPLY(quantile(f()))`), while an expansion here makes it
+    /// name them after the expanded body (`quantile(0.5)(a)`), so `CREATE TABLE ... AS SELECT` would not find a column
+    /// that the query refers to by the original name. So the expressions of `APPLY` are expanded here only when it is
+    /// needed to materialize `uuid_type_version` into the bodies of the SQL functions (a bare `UUID` in the body of
+    /// a SQL function means `UUID2` with version 2).
+    if (context_->getSettingsRef()[Setting::uuid_type_version] != 2)
+        return;
+
+    for (auto & child : apply_transformer.children)
+    {
+        if (!child)
+            continue;
+
+        ASTPtr expanded = child->clone();
+        visitImpl(expanded, context_, lambda_names, /*inside_apply=*/true);
+
+        /// The lambdas declared in the rest of the query shadow the functions of the same name in the body.
+        if (!applyUUIDTypeVersionInPlace(*expanded->clone(), 2, lambda_names))
+            continue;
+
+        auto * old_ptr = child.get();
+        child = expanded;
+        apply_transformer.updatePointerToChild(old_ptr, child);
+    }
+
+    /// The function `f` of `APPLY f` is not a node of the tree: `APPLY f` is rewritten to `APPLY(x -> f(x))`.
+    if (needsRewriteOfApplyOfSQLFunction(apply_transformer, context_, lambda_names))
+    {
+        ASTPtr probe = makeASTFunction(apply_transformer.func_name, make_intrusive<ASTLiteral>(Field()));
+        visitImpl(probe, context_, lambda_names, /*inside_apply=*/true);
+
+        ASTPtr expanded_lambda = makeLambdaCallingFunction(apply_transformer.func_name, makeFreshLambdaArgument(*probe, lambda_names));
+        visitImpl(expanded_lambda, context_, lambda_names, /*inside_apply=*/true);
+
+        setExpandedLambdaOfApply(apply_transformer, expanded_lambda, lambda_names);
+    }
+}
+
 void UserDefinedSQLFunctionVisitor::visitImpl(ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply)
 {
     chassert(ast);
@@ -136,8 +178,11 @@ void UserDefinedSQLFunctionVisitor::visitImpl(ASTPtr & ast, ContextPtr context_,
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
 
-    auto * apply_transformer = ast->template as<ASTColumnsApplyTransformer>();
-    const bool children_inside_apply = inside_apply || apply_transformer;
+    if (auto * apply_transformer = ast->template as<ASTColumnsApplyTransformer>())
+    {
+        visitApplyTransformer(*apply_transformer, context_, lambda_names);
+        return;
+    }
 
     for (auto & child : ast->children)
     {
@@ -148,25 +193,13 @@ void UserDefinedSQLFunctionVisitor::visitImpl(ASTPtr & ast, ContextPtr context_,
             continue;
 
         auto * old_ptr = child.get();
-        visitImpl(child, context_, lambda_names, children_inside_apply);
+        visitImpl(child, context_, lambda_names, inside_apply);
         auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
         if (new_ptr != old_ptr)
             ast->updatePointerToChild(old_ptr, new_ptr);
-    }
-
-    /// The function `f` of `APPLY f` is not a node of the tree.
-    if (apply_transformer && needsRewriteOfApplyOfSQLFunction(*apply_transformer, context_, lambda_names))
-    {
-        ASTPtr probe = makeASTFunction(apply_transformer->func_name, make_intrusive<ASTLiteral>(Field()));
-        visitImpl(probe, context_, lambda_names, /*inside_apply=*/true);
-
-        ASTPtr expanded_lambda = makeLambdaCallingFunction(apply_transformer->func_name, makeFreshLambdaArgument(*probe, lambda_names));
-        visitImpl(expanded_lambda, context_, lambda_names, /*inside_apply=*/true);
-
-        setExpandedLambdaOfApply(*apply_transformer, expanded_lambda, lambda_names);
     }
 
     if (const auto * function = ast->template as<ASTFunction>())
