@@ -1270,7 +1270,7 @@ public:
         rewritten = true;
     }
 
-    bool hasRewritten() const { return rewritten; }
+    [[nodiscard]] bool hasRewritten() const { return rewritten; }
 
 private:
     const TableNode & source_table;
