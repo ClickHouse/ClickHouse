@@ -1072,7 +1072,7 @@ TEST(AIClientFactory, GoogleProvider)
 }
 
 /// The `bedrock` provider is Amazon Bedrock. It has no credential of its own in the configuration:
-/// the AWS SDK finds the credentials of AWS, and what the client knows is the Region.
+/// the credentials of AWS are found on the machine, and what the client knows is the Region.
 TEST(AIClientFactory, BedrockProvider)
 {
     ScopedEnvironment openai_env("OPENAI_API_KEY", std::nullopt);
@@ -1092,6 +1092,16 @@ TEST(AIClientFactory, BedrockProvider)
     ScopedEnvironment config_file_env("AWS_CONFIG_FILE", "/nonexistent/aws/config");
     ScopedEnvironment credentials_file_env("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/aws/credentials");
     ScopedEnvironment profile_env("AWS_PROFILE", std::nullopt);
+    ScopedEnvironment web_identity_env("AWS_WEB_IDENTITY_TOKEN_FILE", std::nullopt);
+    ScopedEnvironment role_env("AWS_ROLE_ARN", std::nullopt);
+    ScopedEnvironment container_env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", std::nullopt);
+    ScopedEnvironment container_full_env("AWS_CONTAINER_CREDENTIALS_FULL_URI", std::nullopt);
+    /// The provider is not set up without credentials to sign the requests with, so there are
+    /// some, and they are the first that are looked at. What is said without any is checked by
+    /// `06038_client_ai_bedrock_provider`, for the same reason as the Region below.
+    ScopedEnvironment access_key_env("AWS_ACCESS_KEY_ID", "test-access-key");
+    ScopedEnvironment secret_key_env("AWS_SECRET_ACCESS_KEY", "test-secret-key");
+    ScopedEnvironment session_token_env("AWS_SESSION_TOKEN", std::nullopt);
 
     AIConfiguration config;
     config.provider = "bedrock";
@@ -1182,8 +1192,6 @@ TEST(AIClientFactory, BedrockProvider)
     /// Nothing is configured. The credentials of AWS do not select the provider: they are there
     /// for every service of AWS.
     {
-        ScopedEnvironment access_key_env("AWS_ACCESS_KEY_ID", "test-access-key");
-        ScopedEnvironment secret_key_env("AWS_SECRET_ACCESS_KEY", "test-secret-key");
         ScopedEnvironment region("AWS_REGION", "us-east-1");
 
         auto result = AIClientFactory::createClient({});
@@ -1191,8 +1199,11 @@ TEST(AIClientFactory, BedrockProvider)
         EXPECT_TRUE(result.no_configuration_found);
     }
 
-    /// The API key of Amazon Bedrock does, together with a Region.
+    /// The API key of Amazon Bedrock does, together with a Region. The requests are not signed
+    /// then, and the credentials of AWS are not needed.
     {
+        ScopedEnvironment no_access_key_env("AWS_ACCESS_KEY_ID", std::nullopt);
+        ScopedEnvironment no_secret_key_env("AWS_SECRET_ACCESS_KEY", std::nullopt);
         ScopedEnvironment key_env("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key");
         ScopedEnvironment region("AWS_REGION", "us-east-1");
         auto result = AIClientFactory::createClient({});

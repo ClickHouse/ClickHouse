@@ -65,7 +65,7 @@ public:
 ///   Only a server on this machine is asked anything before it is chosen.
 /// - An API key of Anthropic, of OpenAI or of the Gemini API of Google, typed with a bullet echoed
 ///   for every character.
-/// - Amazon Bedrock, with the credentials of AWS that the AWS SDK finds on this machine. The
+/// - Amazon Bedrock, with the credentials of AWS that are found on this machine. The
 ///   client asks for the Region and for the model, and keeps these two, never a credential.
 ///
 /// The choices are menus in the terminal (see `chooseInTerminal`): the arrow keys move the

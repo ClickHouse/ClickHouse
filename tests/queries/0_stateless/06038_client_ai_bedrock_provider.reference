@@ -50,6 +50,12 @@ endpoint_of_configuration:
 shared_configuration_of_aws:
   answered by: mock.text-on-demand-v1:0
   request: POST /model/mock.text-on-demand-v1:0/converse, signed with shared-access-key for bedrock in mock-region-1
+without_credentials_of_aws:
+  error: Failed to initialize the AI agent: No credentials of AWS are found for Amazon Bedrock. They are looked for in the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, as a sign-in of IAM Identity Center (`aws sso login`), as a web identity token, as the role of the container or of the instance, and in the shared credentials file of AWS. An API key of Amazon Bedrock is taken from the `AWS_BEARER_TOKEN_BEDROCK` environment variable. (BAD_ARGUMENTS)
+  request: none
+model_by_its_arn:
+  answered by: arn:aws:bedrock:mock-region-1:123456789012:application-inference-profile/mock-profile
+  request: POST /model/arn:aws:bedrock:mock-region-1:123456789012:application-inference-profile/mock-profile/converse, signed with test-access-key for bedrock in mock-region-1
 tool_call:
   tool called: yes
   preamble shown: yes

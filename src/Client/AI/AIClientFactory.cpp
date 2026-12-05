@@ -1,7 +1,10 @@
 #include <Client/AI/AIClientFactory.h>
 
 #if defined(AI_SDK_HAS_BEDROCK)
+#    include <Common/HTTPConnectionPool.h>
+#    include <Common/RemoteHostFilter.h>
 #    include <IO/S3/Client.h>
+#    include <IO/S3/Credentials.h>
 #    include <aws/core/auth/AWSCredentialsProvider.h>
 #    include <aws/core/config/ConfigAndCredentialsCacheManager.h>
 #    include <aws/core/config/EndpointResolver.h>
@@ -19,6 +22,8 @@
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <memory>
+#include <mutex>
 
 #include <poll.h>
 #include <strings.h>
@@ -58,8 +63,8 @@ std::string getBaseURLFromEnvironment(const char * name)
     return value ? AIClientFactory::normalizeBaseURL(value) : "";
 }
 
-/// The API key of Amazon Bedrock. The AWS SDK reads the variable itself, and sends the key
-/// instead of signing the requests.
+/// The API key of Amazon Bedrock. The provider of the AI SDK reads the variable itself, and
+/// sends the key instead of signing the requests.
 constexpr auto BEDROCK_API_KEY_VARIABLE = "AWS_BEARER_TOKEN_BEDROCK";
 
 /// The environment variables that hold the credential of a provider, in the order in which a
@@ -130,6 +135,77 @@ ai::Client createOpenAIClient(const AIConfiguration & config, const std::string 
 /// The name the AWS SDK gives to the endpoints of Bedrock: the one of its runtime too.
 constexpr auto BEDROCK_SERVICE_NAME = "bedrock";
 
+/// Finds the credentials of AWS that sign the requests to Amazon Bedrock, the way ClickHouse finds
+/// them for the other services of AWS: with its own chain of providers, which ask what they ask
+/// over the HTTP client of ClickHouse.
+///
+/// The chain of the AWS SDK is not used. It exchanges a web identity token, and assumes the role
+/// of a profile, through the HTTP client of the AWS Common Runtime, which ClickHouse builds without
+/// TLS, so these would never work here, and that HTTP client would be linked for nothing.
+class AWSCredentialsOfMachine
+{
+public:
+    explicit AWSCredentialsOfMachine(std::string region_) : region(std::move(region_)) {}
+
+    /// Whether there is a key to sign a request with.
+    bool has()
+    {
+        const auto credentials = get();
+        return !credentials.GetAWSAccessKeyId().empty() && !credentials.GetAWSSecretKey().empty();
+    }
+
+    Aws::Auth::AWSCredentials get()
+    {
+        std::shared_ptr<Aws::Auth::AWSCredentialsProvider> current_chain;
+        {
+            /// The providers are made when the credentials are first asked for: with an API key
+            /// of Amazon Bedrock they never are.
+            std::lock_guard lock(mutex);
+            if (!chain)
+                chain = makeChain();
+            current_chain = chain;
+        }
+        /// The chain remembers the provider that has answered, and that one renews what expires.
+        return current_chain->GetAWSCredentials();
+    }
+
+private:
+    [[nodiscard]] std::shared_ptr<Aws::Auth::AWSCredentialsProvider> makeChain() const
+    {
+        /// The configuration of the HTTP client keeps a reference to the filter. The client asks
+        /// AWS on behalf of its user, on the machine of the user: no host is refused.
+        static const RemoteHostFilter remote_host_filter;
+
+        auto client_configuration = S3::ClientFactory::instance().createClientConfiguration(
+            region,
+            remote_host_filter,
+            /*s3_max_redirects=*/ 0,
+            /*retry_strategy=*/ {},
+            /*s3_slow_all_threads_after_network_error=*/ false,
+            /*s3_slow_all_threads_after_retryable_error=*/ false,
+            /*enable_s3_requests_logging=*/ false,
+            HTTPConnectionGroupType::HTTP,
+            /*opt_disk_name=*/ {},
+            /*request_throttler=*/ {});
+
+        S3::CredentialsConfiguration credentials_configuration;
+        credentials_configuration.use_environment_credentials = true;
+        /// The restriction is for a server, which does not lend its own identity to the queries
+        /// of its users. Here the identity is the one of the user who runs the client, and who
+        /// has chosen Amazon Bedrock.
+        credentials_configuration.forbid_implicit_credentials = false;
+        /// Where a web identity token is exchanged for credentials, unless the environment or
+        /// the profile names a Region for that.
+        credentials_configuration.s3_client_region = region;
+
+        return std::make_shared<S3::S3CredentialsProviderChain>(client_configuration, Aws::Auth::AWSCredentials{}, credentials_configuration);
+    }
+
+    const std::string region;
+    std::mutex mutex;
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> chain;
+};
+
 /// The client of Amazon Bedrock for `config`. Fills in where the requests go.
 ai::Client createBedrockClient(const AIConfiguration & config, AIClientResult & result)
 {
@@ -182,8 +258,30 @@ ai::Client createBedrockClient(const AIConfiguration & config, AIClientResult & 
             "and the endpoint {} is not an `https` one",
             BEDROCK_API_KEY_VARIABLE, result.base_url);
 
+    auto credentials_of_machine = std::make_shared<AWSCredentialsOfMachine>(region);
+
+    /// Without credentials every request would be refused by AWS with a message about a missing
+    /// token. It is said here instead, with where the credentials are looked for. With an API key
+    /// of Amazon Bedrock the requests are not signed, and nothing is looked for.
+    if (!getFromEnvironment(BEDROCK_API_KEY_VARIABLE) && !credentials_of_machine->has())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "No credentials of AWS are found for Amazon Bedrock. They are looked for in the `AWS_ACCESS_KEY_ID` and "
+            "`AWS_SECRET_ACCESS_KEY` environment variables, as a sign-in of IAM Identity Center (`aws sso login`), as a web identity "
+            "token, as the role of the container or of the instance, and in the shared credentials file of AWS. "
+            "An API key of Amazon Bedrock is taken from the `{}` environment variable",
+            BEDROCK_API_KEY_VARIABLE);
+
     result.aws_region = std::move(region);
-    return ai::bedrock::create_client(bedrock_config);
+    return ai::bedrock::create_client(
+        bedrock_config,
+        [credentials_of_machine]
+        {
+            const auto credentials = credentials_of_machine->get();
+            return ai::bedrock::AwsCredentials{
+                .access_key_id = std::string(credentials.GetAWSAccessKeyId()),
+                .secret_access_key = std::string(credentials.GetAWSSecretKey()),
+                .session_token = std::string(credentials.GetSessionToken())};
+        });
 }
 #endif
 
@@ -521,8 +619,8 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
     else if (config.provider == "bedrock")
     {
 #if defined(AI_SDK_HAS_BEDROCK)
-        /// The credential is whatever the AWS SDK finds, and the provider is the one that was
-        /// chosen: nothing is inferred.
+        /// The credential is whatever the machine has for AWS, and the provider is the one that
+        /// was chosen: nothing is inferred.
         result.provider = "bedrock";
         result.client = createBedrockClient(config, result);
         return result;
@@ -600,7 +698,7 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
 
     if (ai_config.provider == "bedrock")
     {
-        /// Bedrock is asked with the credentials of AWS, which the AWS SDK finds itself: a key
+        /// Bedrock is asked with the credentials of AWS, which are found on the machine: a key
         /// written here would be left unused without a word.
         if (!ai_config.api_key.empty() || !ai_config.api_key_command.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,

@@ -195,47 +195,21 @@ target_compile_definitions(_ai-sdk-cpp-google
 )
 
 # Create Amazon Bedrock provider library. It speaks to Bedrock through the AWS SDK, so it is built
-# only together with the AWS SDK. `contrib/aws-cmake` builds the core of the AWS SDK and the
-# clients of the services that the server uses; the clients of Bedrock are needed only here: the
-# runtime (the Converse API), the control plane (the list of the models) and STS (a role to assume).
+# only together with the AWS SDK. The requests are sent, signed and retried by the core of the
+# AWS SDK, which `contrib/aws-cmake` builds for the server anyway. The generated clients of Bedrock
+# are not built: of each of the two services (the runtime with the Converse API, and the control
+# plane with the list of the models) only the endpoint rules are, so that an endpoint is found
+# exactly as every other AWS SDK finds it.
 if (TARGET ch_contrib::aws_s3)
     set(AI_SDK_AWS_GENERATED_DIR "${ClickHouse_SOURCE_DIR}/contrib/aws/generated/src")
 
-    file(GLOB AI_SDK_AWS_BEDROCK_SOURCES
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/*.cpp"
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/model/*.cpp"
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/*.cpp"
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/model/*.cpp"
-    )
-
-    # The control plane of Bedrock only lists the models, with two operations out of more than a
-    # hundred. The operations of a client of the AWS SDK are virtual functions, so the linker would
-    # keep all of them, with their requests and responses: the client `BedrockClient.cpp` is not
-    # built, the provider has a client of its own with these two operations, and only what they
-    # take and return is built.
-    set(AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source")
-    list(APPEND AI_SDK_AWS_BEDROCK_SOURCES
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockClientConfiguration.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockEndpointProvider.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockEndpointRules.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockErrorMarshaller.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockErrors.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockRequest.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelLifecycle.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelLifecycleStatus.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelSummary.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileModel.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileStatus.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileSummary.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileType.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceType.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListFoundationModelsRequest.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListFoundationModelsResult.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListInferenceProfilesRequest.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListInferenceProfilesResult.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ModelCustomization.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ModelModality.cpp"
-        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/TooManyTagsException.cpp"
+    set(AI_SDK_AWS_BEDROCK_SOURCES
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/BedrockRuntimeClientConfiguration.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/BedrockRuntimeEndpointProvider.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/BedrockRuntimeEndpointRules.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/BedrockClientConfiguration.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/BedrockEndpointProvider.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/BedrockEndpointRules.cpp"
     )
 
     add_library(_ai-sdk-cpp-aws-bedrock ${AI_SDK_AWS_BEDROCK_SOURCES})
@@ -244,23 +218,17 @@ if (TARGET ch_contrib::aws_s3)
         PUBLIC
             "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/include"
             "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/include"
-            "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/include"
-            # The headers of these clients include the ones of `aws-c-event-stream` and of
-            # `aws-c-http`, which `contrib/aws-cmake` keeps private.
+            # The decoder of a stream of events of the AWS SDK includes the headers of
+            # `aws-c-event-stream`, which `contrib/aws-cmake` keeps private.
             "${ClickHouse_SOURCE_DIR}/contrib/aws-c-event-stream/include"
-            "${ClickHouse_SOURCE_DIR}/contrib/aws-c-http/include"
     )
 
     target_link_libraries(_ai-sdk-cpp-aws-bedrock PUBLIC ch_contrib::aws_s3)
 
     target_compile_options(_ai-sdk-cpp-aws-bedrock PRIVATE -w)
 
-    # The library is large - avoid bloat.
-    if (OMIT_HEAVY_DEBUG_SYMBOLS)
-        target_compile_options(_ai-sdk-cpp-aws-bedrock PRIVATE -g1)
-    endif()
-
     set(AI_SDK_BEDROCK_SOURCES
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/aws_api_client.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/aws_sdk_manager.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_client.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_credentials.cpp"
@@ -268,6 +236,7 @@ if (TARGET ch_contrib::aws_s3)
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_request_mapper.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_response_parser.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_stream.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_transport.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/credential_redactor.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/input_validator.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/model_discovery.cpp"

@@ -17,6 +17,10 @@
 #   invoked on demand by their own IDs. A model that Bedrock does not have leads to the choice
 #   of another one.
 # - A call of a tool goes back with its result.
+# - A model is also addressed by its ARN, as an inference profile of an application is: the ARN
+#   has a slash, and it is one segment of the path of the request.
+# - Every request that is signed has the signature that the receiver calculates from what it has
+#   received: the path that is sent is the path that is signed.
 # - `? login` offers Amazon Bedrock: it asks for the Region and for the model, and saves these
 #   two, never a credential. When the credentials are not allowed to list the models, the ID of
 #   the model is typed.
@@ -25,6 +29,8 @@
 # certificate is made for the run, and the clients are configured to accept it. The Region is one
 # that AWS does not have, so a request that is not sent to the mock has nowhere to go.
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import pty
@@ -41,7 +47,7 @@ import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from xml.sax.saxutils import escape
 
 TIMEOUT_SECONDS = 120
@@ -70,11 +76,24 @@ PREAMBLE = "MOCK-PREAMBLE."
 # A Region that AWS does not have.
 REGION = "mock-region-1"
 
-# The credentials of AWS: the mock does not check the signature.
+# The credentials of AWS.
 CREDENTIALS = {"AWS_ACCESS_KEY_ID": "test-access-key", "AWS_SECRET_ACCESS_KEY": "test-secret-key"}
 
 # The access key that is not allowed to list the models.
 ACCESS_KEY_WITHOUT_LIST = "test-access-key-without-list"
+
+# The credentials of the shared credentials file of AWS.
+SHARED_CREDENTIALS = {"aws_access_key_id": "shared-access-key", "aws_secret_access_key": "shared-secret-key"}
+
+# The mock checks the signature of every signed request, so it knows the secret of every access key.
+SECRET_KEYS = {
+    CREDENTIALS["AWS_ACCESS_KEY_ID"]: CREDENTIALS["AWS_SECRET_ACCESS_KEY"],
+    ACCESS_KEY_WITHOUT_LIST: CREDENTIALS["AWS_SECRET_ACCESS_KEY"],
+    SHARED_CREDENTIALS["aws_access_key_id"]: SHARED_CREDENTIALS["aws_secret_access_key"],
+}
+
+# What the mock says about a request whose signature is not the one it calculates.
+WRONG_SIGNATURE = "A WRONG SIGNATURE"
 
 # What the client prints before it uses a credential that it found in the environment.
 CONFIRMATION = "Do you want to continue? [Y/n]"
@@ -140,8 +159,11 @@ PROFILES = [
 PROFILES_ON_THE_FIRST_PAGE = 2
 SECOND_PAGE = "mock-page-2"
 
+# An inference profile of an application: it is not listed, and it is addressed by its ARN.
+MODEL_BY_ARN = f"arn:aws:bedrock:{REGION}:123456789012:application-inference-profile/mock-profile"
+
 # What the mock answers with.
-SERVED = ["us.mock.text-profiled-v1:0", "eu.mock.text-profiled-v1:0", "mock.text-on-demand-v1:0"]
+SERVED = ["us.mock.text-profiled-v1:0", "eu.mock.text-profiled-v1:0", "mock.text-on-demand-v1:0", MODEL_BY_ARN]
 
 requests = []
 
@@ -207,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
     """Amazon Bedrock: `POST /model/<model>/converse` of its runtime answers, and
     `GET /foundation-models` and `GET /inference-profiles` of its control plane list the models."""
 
-    def credential(self):
+    def credential(self, body=b""):
         """How the request is authorized: the API key of Bedrock, or the signature of the
         credentials of AWS, which says the access key, the Region and the service."""
         authorization = self.headers.get("Authorization", "")
@@ -215,8 +237,52 @@ class Handler(BaseHTTPRequestHandler):
             return "the API key " + authorization.removeprefix("Bearer ")
         signature = re.match(r"AWS4-HMAC-SHA256 Credential=([^/]+)/\d+/([^/]+)/([^/]+)/aws4_request", authorization)
         if signature:
+            if not self.signature_is_right(body):
+                return f"{WRONG_SIGNATURE} of {signature.group(1)}"
             return f"signed with {signature.group(1)} for {signature.group(3)} in {signature.group(2)}"
         return "no credential"
+
+    def signature_is_right(self, body):
+        """Whether the signature (Signature Version 4) is the one that the mock calculates from
+        the request it has received, the way a service of AWS other than S3 does: the path is
+        taken as it has arrived, and every segment of it is encoded once more. A client that
+        signs one path and sends another one is found out here."""
+        match = re.fullmatch(
+            r"AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/([^/]+)/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})",
+            self.headers.get("Authorization", ""),
+        )
+        if not match:
+            return False
+        access_key, date, region, service, signed_headers, signature = match.groups()
+        if access_key not in SECRET_KEYS:
+            return False
+
+        url = urlsplit(self.path)
+        parameters = sorted((pair.split("=", 1) + [""])[:2] for pair in url.query.split("&") if pair)
+        canonical_request = "\n".join(
+            [
+                self.command,
+                quote(url.path, safe="/-_.~"),
+                "&".join(f"{name}={value}" for name, value in parameters),
+                "".join(f"{name}:{' '.join((self.headers.get(name) or '').split())}\n" for name in signed_headers.split(";")),
+                signed_headers,
+                hashlib.sha256(body).hexdigest(),
+            ]
+        )
+        scope = f"{date}/{region}/{service}/aws4_request"
+        string_to_sign = "\n".join(
+            ["AWS4-HMAC-SHA256", self.headers.get("x-amz-date", ""), scope, hashlib.sha256(canonical_request.encode()).hexdigest()]
+        )
+        key = ("AWS4" + SECRET_KEYS[access_key]).encode()
+        for part in scope.split("/"):
+            key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+        return hmac.compare_digest(hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest(), signature)
+
+    def refuse_wrong_signature(self, credential):
+        if not credential.startswith(WRONG_SIGNATURE):
+            return False
+        self.fail(403, "InvalidSignatureException", "The mock has calculated another signature for this request")
+        return True
 
     def over_tls(self):
         return isinstance(self.connection, ssl.SSLSocket)
@@ -229,7 +295,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         parameters = dict(parse_qsl(url.query))
         described = url.path + ("?" + "&".join(f"{k}={v}" for k, v in sorted(parameters.items())) if parameters else "")
-        requests.append({"method": "GET", "path": described, "credential": self.credential(), "tls": self.over_tls()})
+        credential = self.credential()
+        requests.append({"method": "GET", "path": described, "credential": credential, "tls": self.over_tls()})
+        if self.refuse_wrong_signature(credential):
+            return
 
         if self.access_key() == ACCESS_KEY_WITHOUT_LIST:
             self.fail(403, "AccessDeniedException", "The mock does not let this access key list anything")
@@ -290,20 +359,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global default_model
         length = int(self.headers.get("Content-Length", 0))
-        request = json.loads(self.rfile.read(length))
+        body = self.rfile.read(length)
+        request = json.loads(body)
 
-        path = unquote(urlsplit(self.path).path)
-        match = re.fullmatch(r"/model/([^/]+)/converse", path)
-        model = match.group(1) if match else None
+        # The model is one segment of the path: the slash of an ARN is encoded in it.
+        raw_path = urlsplit(self.path).path
+        match = re.fullmatch(r"/model/([^/]+)/converse", raw_path)
+        model = unquote(match.group(1)) if match else None
+        path = unquote(raw_path)
         messages = request.get("messages", [])
 
         # The messages are shown when they are more than the questions and the answers.
         described = describe_messages(messages)
         if all(turn in ("user: text", "assistant: text") for turn in described):
             described = None
-        requests.append(
-            {"method": "POST", "path": path, "credential": self.credential(), "tls": self.over_tls(), "messages": described}
-        )
+        credential = self.credential(body)
+        requests.append({"method": "POST", "path": path, "credential": credential, "tls": self.over_tls(), "messages": described})
+        if self.refuse_wrong_signature(credential):
+            return
 
         if model is None:
             self.fail(404, "ResourceNotFoundException", "The mock has no such page")
@@ -601,7 +674,7 @@ def show_lines(label, marker, text):
 
 
 def show_answer(text):
-    answers = re.findall(re.escape(ANSWER) + r"[\w.:-]+", text)
+    answers = re.findall(re.escape(ANSWER) + r"[\w.:/-]+", text)
     show(f"  answered by: {answers[-1].removeprefix(ANSWER) if answers else 'nobody'}")
 
 
@@ -751,8 +824,42 @@ def shared_configuration_of_aws(base, url):
         configuration={"provider": "bedrock", "model": "mock.text-on-demand-v1:0"},
         aws_files={
             "config": f"[default]\nregion = {REGION}\nendpoint_url = {url}\n",
-            "credentials": "[default]\naws_access_key_id = shared-access-key\naws_secret_access_key = shared-secret-key\n",
+            "credentials": "[default]\n" + "".join(f"{name} = {value}\n" for name, value in SHARED_CREDENTIALS.items()),
         },
+    )
+    try:
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
+def without_credentials_of_aws(base, url):
+    """Amazon Bedrock is configured, and the machine has no credentials of AWS. It is said, with
+    where they are looked for, and nothing is sent: a request that is not signed is not."""
+    session = Session(
+        "without_credentials_of_aws",
+        base,
+        environment={"AWS_ENDPOINT_URL": url},
+        configuration={"provider": "bedrock", "aws_region": REGION, "model": "mock.text-on-demand-v1:0"},
+    )
+    try:
+        session.send("? say hello")
+        text = session.expect(NOT_INITIALIZED, CONFIRMATION, MENU_HINT, ANSWER_LINE)
+        show_lines("error", NOT_INITIALIZED, text)
+        session.show_requests()
+    finally:
+        session.close()
+
+
+def model_by_its_arn(base, url):
+    """A model that is addressed by its ARN. The ARN is one segment of the path, with its slash
+    encoded, in the request that is sent as well as in the one that is signed."""
+    session = Session(
+        "model_by_its_arn",
+        base,
+        environment={**CREDENTIALS, "AWS_ENDPOINT_URL": url},
+        configuration={"provider": "bedrock", "aws_region": REGION, "model": MODEL_BY_ARN},
     )
     try:
         show_answer(session.ask())
@@ -931,6 +1038,8 @@ def main():
         configured_provider(base, url)
         endpoint_of_configuration(base, url)
         shared_configuration_of_aws(base, url)
+        without_credentials_of_aws(base, url)
+        model_by_its_arn(base, url)
         tool_call(base, url)
         login(base, url)
         login_without_the_list_of_models(base, url)
