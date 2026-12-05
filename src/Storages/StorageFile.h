@@ -452,6 +452,8 @@ private:
     /// settle check in `generate`). The query condition cache skips data based on the
     /// token, so it must fail close and stay bypassed while this is false.
     bool current_file_version_settled = false;
+    /// The TopK entries of the query made the read of the current file skip row groups that the predicate alone would not.
+    bool current_file_skipped_by_top_k_entry = false;
     bool cached_statistics_filter_prepared = false;
     std::shared_ptr<const ParquetCachedStatisticsFilter> cached_statistics_filter;
     struct stat current_archive_stat{};
@@ -533,6 +535,8 @@ public:
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
     bool supportsTopKStatisticsOnlyFilter() const override { return true; }
+    const FormatTopKFilterInfo * getTopKFilter() const override { return top_k_filter.get(); }
+    bool canUseTopKQueryConditionCache() const override;
 
     bool supportsMinMaxFromStatistics() const override;
     void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }

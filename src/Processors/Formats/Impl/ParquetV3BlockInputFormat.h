@@ -101,6 +101,7 @@ public:
     void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_) override;
 
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
+    std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getTopKMatchedBuckets() const override;
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
     bool isTopKFilterApplied() const override;
     [[nodiscard]] bool isJoinRuntimeFilterApplied() const override;
@@ -123,6 +124,8 @@ private:
     Chunk read() override;
 
     void prefetch() override;
+
+    std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBucketsImpl(bool skipped_by_top_k_matches) const;
 
     void onCancel() noexcept override;
 

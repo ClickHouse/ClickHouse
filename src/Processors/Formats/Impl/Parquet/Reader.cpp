@@ -20,6 +20,8 @@
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <base/memcmpSmall.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnTuple.h>
@@ -54,6 +56,7 @@
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -1004,9 +1007,143 @@ static std::optional<size_t> findTopKBestRowOfNumbers(const IColumn & column, in
     return best_row;
 }
 
+template <typename IndexType>
+static std::optional<size_t> findTopKBestRowOfDictionaryStrings(
+    const PaddedPODArray<IndexType> & indexes, const ColumnString & dictionary, std::optional<UInt64> null_index, int direction,
+    const String * bound_value)
+{
+    if (null_index && std::find(indexes.begin(), indexes.end(), *null_index) != indexes.end())
+        return std::nullopt;
+
+    const auto & chars = dictionary.getChars();
+    const auto & offsets = dictionary.getOffsets();
+    auto value_at = [&](UInt64 index)
+    {
+        const size_t start = offsets[static_cast<ssize_t>(index) - 1];
+        return std::string_view(reinterpret_cast<const char *>(chars.data() + start), offsets[index] - start);
+    };
+    size_t best_row = 0;
+    UInt64 best_index = indexes[0];
+    std::string_view best_value = value_at(best_index);
+    if (bound_value && best_value == *bound_value)
+        return best_row;
+    for (size_t row = 1; row < indexes.size(); ++row)
+    {
+        const UInt64 index = indexes[row];
+        if (index == best_index)
+            continue;
+        const std::string_view value = value_at(index);
+        const int res = memcmpSmallAllowOverflow15(
+            reinterpret_cast<const UInt8 *>(value.data()), value.size(), reinterpret_cast<const UInt8 *>(best_value.data()), best_value.size());
+        if (direction > 0 ? res < 0 : res > 0)
+        {
+            best_row = row;
+            best_index = index;
+            best_value = value;
+            if (bound_value && best_value == *bound_value)
+                break;
+        }
+    }
+    return best_row;
+}
+
+/// The first 8 bytes of a string, zero-padded, as a big-endian number: a greater key sorts after bytewise, equal keys decide nothing.
+/// The chars of a `ColumnString` are padded, so 8 bytes can be read at the start of any of its strings.
+static UInt64 stringPrefixKey(const UInt8 * data, size_t size)
+{
+    UInt64 key = unalignedLoadBigEndian<UInt64>(data);
+    if (size < sizeof(key))
+        key = size ? key & (~UInt64(0) << ((sizeof(key) - size) * 8)) : 0;
+    return key;
+}
+
+/// The first row that sorts first in a `String`, `Nullable(String)` or `LowCardinality(String)` column, compared bytewise as
+/// `ColumnString::compareAt`; nullopt for other columns and for a block with a NULL row. The scan stops at a row equal to `bound`.
+static std::optional<size_t> findTopKBestRowOfStrings(const IColumn & column, int direction, const Field * bound)
+{
+    const String * bound_value = bound && bound->getType() == Field::Types::String ? &bound->safeGet<String>() : nullptr;
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        const IColumnUnique & dictionary = low_cardinality->getDictionary();
+        const auto * dictionary_strings = typeid_cast<const ColumnString *>(dictionary.getNestedNotNullableColumn().get());
+        if (!dictionary_strings || low_cardinality->empty())
+            return std::nullopt;
+        const std::optional<UInt64> null_index
+            = dictionary.nestedColumnIsNullable() ? std::optional<UInt64>(dictionary.getNullValueIndex()) : std::nullopt;
+        const IColumn & indexes = low_cardinality->getIndexes();
+        if (const auto * indexes8 = typeid_cast<const ColumnUInt8 *>(&indexes))
+            return findTopKBestRowOfDictionaryStrings(indexes8->getData(), *dictionary_strings, null_index, direction, bound_value);
+        if (const auto * indexes16 = typeid_cast<const ColumnUInt16 *>(&indexes))
+            return findTopKBestRowOfDictionaryStrings(indexes16->getData(), *dictionary_strings, null_index, direction, bound_value);
+        if (const auto * indexes32 = typeid_cast<const ColumnUInt32 *>(&indexes))
+            return findTopKBestRowOfDictionaryStrings(indexes32->getData(), *dictionary_strings, null_index, direction, bound_value);
+        if (const auto * indexes64 = typeid_cast<const ColumnUInt64 *>(&indexes))
+            return findTopKBestRowOfDictionaryStrings(indexes64->getData(), *dictionary_strings, null_index, direction, bound_value);
+        return std::nullopt;
+    }
+
+    const IColumn * values = &column;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        const auto & null_map_data = nullable->getNullMapData();
+        if (!memoryIsZero(null_map_data.data(), 0, null_map_data.size()))
+            return std::nullopt;
+        values = &nullable->getNestedColumn();
+    }
+    const auto * strings = typeid_cast<const ColumnString *>(values);
+    if (!strings || strings->empty())
+        return std::nullopt;
+    const auto & chars = strings->getChars();
+    const auto & offsets = strings->getOffsets();
+    const size_t size = offsets.size();
+    size_t best_row = 0;
+    const UInt8 * best_data = chars.data();
+    size_t best_size = offsets[0];
+    auto best_is_bound = [&]
+    {
+        return bound_value && std::string_view(reinterpret_cast<const char *>(best_data), best_size) == *bound_value;
+    };
+    if (best_is_bound())
+        return best_row;
+    auto scan = [&]<bool ascending>()
+    {
+        UInt64 best_key = stringPrefixKey(best_data, best_size);
+        for (size_t row = 1; row < size; ++row)
+        {
+            const UInt8 * data = chars.data() + offsets[row - 1];
+            const size_t row_size = offsets[row] - offsets[row - 1];
+            const UInt64 key = stringPrefixKey(data, row_size);
+            if (ascending ? key > best_key : key < best_key)
+                continue;
+            if (key == best_key)
+            {
+                const int res = memcmpSmallAllowOverflow15(data, row_size, best_data, best_size);
+                if (ascending ? res >= 0 : res <= 0)
+                    continue;
+            }
+            best_row = row;
+            best_data = data;
+            best_size = row_size;
+            best_key = key;
+            if (best_is_bound())
+                return;
+        }
+    };
+    if (direction > 0)
+        scan.template operator()<true>();
+    else
+        scan.template operator()<false>();
+    return best_row;
+}
+
 void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) const
 {
     if (column.empty() || row_group.top_k_best_value_is_final)
+        return;
+
+    /// With a statistics-only threshold, a row group whose statistics do not bound the sort column stays matched if it returns rows.
+    const std::optional<Range> & range = row_group.top_k_sort_column_range;
+    if (!format_filter_info->top_k_filter->filter_rows && !range)
         return;
 
     /// The same comparison the sorting transforms use, so "best" means "sorts first".
@@ -1023,9 +1160,13 @@ void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) c
 
     std::optional<size_t> best_row;
     if (!collator)
+    {
         best_row = findTopKBestRowOfNumbers<
             ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
             ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, direction);
+        if (!best_row)
+            best_row = findTopKBestRowOfStrings(column, direction, range ? (direction == 1 ? &range->left : &range->right) : nullptr);
+    }
     if (!best_row)
     {
         best_row = 0;
@@ -1036,15 +1177,14 @@ void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) c
 
     if (row_group.top_k_best_value && compare(column, *best_row, *row_group.top_k_best_value, 0) >= 0)
         return;
-    row_group.top_k_best_value = column.cut(*best_row, 1);
+    /// A copy of the value alone: `cut` of a `LowCardinality` column would keep the dictionary of the whole block alive.
+    auto best_value = column.cloneEmpty();
+    best_value->insertFrom(column, *best_row);
+    row_group.top_k_best_value = std::move(best_value);
 
     /// The statistics bound every row of the row group, so a best value equal to the bound cannot be improved.
-    if (row_group.top_k_sort_column_range)
-    {
-        const Range & range = *row_group.top_k_sort_column_range;
-        row_group.top_k_best_value_is_final
-            = (*row_group.top_k_best_value)[0] == (direction == 1 ? range.left : range.right);
-    }
+    if (range)
+        row_group.top_k_best_value_is_final = (*row_group.top_k_best_value)[0] == (direction == 1 ? range->left : range->right);
 }
 
 bool Reader::spatialBboxStatsHaveNoNulls(size_t row_group_idx, size_t spatial_key_condition_idx) const

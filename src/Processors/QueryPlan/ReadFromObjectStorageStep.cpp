@@ -485,23 +485,21 @@ void ReadFromObjectStorageStep::createIterator()
             }
 }
 
-std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageStep::makeTopKQueryConditionCacheKey() const
+bool ReadFromObjectStorageStep::canUseTopKQueryConditionCache() const
 {
     const auto & settings = getContext()->getSettingsRef();
+    const bool is_data_lake = configuration->isDataLakeConfiguration();
     if (!top_k_filter || !allow_top_k_query_condition_cache
         || !settings[Setting::use_query_condition_cache] || !settings[Setting::use_query_condition_cache_for_top_k])
-        return {};
-
-    if (!top_k_filter->filter_rows)
-        return {};
+        return false;
 
     /// Only a table with a UUID has cache entries. With distributed processing each worker reads a
     /// set of files that differs from run to run, and makes its own threshold from them.
     if (storage_id.uuid == UUIDHelpers::Nil || distributed_processing)
-        return {};
+        return false;
 #if CLICKHOUSE_CLOUD
     if (distributed_read_bucket_count)
-        return {};
+        return false;
 #endif
 
     /// The threshold of the TopN filter comes from the rows of every file of the query, so the key
@@ -512,34 +510,26 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// `ObjectIteratorListingAllForTopKQueryConditionCache`). An object can be overwritten after it is
     /// listed, so the read of every object must be pinned to the listed ETag: otherwise an entry of
     /// one file could be used while another file is read in a version the key does not describe.
-    const bool is_data_lake = configuration->isDataLakeConfiguration();
-    const auto & datalake_table_state = iterator_metadata->datalake_table_state;
-    if (is_data_lake ? !datalake_table_state : !isReadPinnedToListedGeneration())
-        return {};
-
-    /// Listing explicit keys (or a brace expansion) takes a `HEAD` request for each object, which the
-    /// sources issue concurrently otherwise, while listing all objects ahead of the read serializes them.
-    if (!is_data_lake && iterator_wrapper->estimatedKeysCount() > 1
-        && dynamic_cast<const StorageObjectStorageSource::KeysIterator *>(iterator_wrapper.get()))
-        return {};
+    if (!is_data_lake && !isReadPinnedToListedGeneration())
+        return false;
 
     /// Which column of a file is read and how its values are decoded depend on the format settings (e.g.
     /// `input_format_parquet_case_insensitive_column_matching`). A table captures them when it is loaded,
     /// so a `DETACH` / `ATTACH`, which keeps the UUID, may change them, and the hash of the filter does
     /// not cover them.
     if (!format_settings || !format_settings->source_settings_hash)
-        return {};
+        return false;
 
     /// An incremental `Paimon` read iterates only the delta since the watermark committed in Keeper
     /// (or of `paimon_target_snapshot_id`, bounded by `max_consume_snapshots`), so the same snapshot
     /// yields different sets of files from query to query.
     if (is_data_lake && (*configuration->getDataLakeSettings())[DataLakeStorageSetting::paimon_incremental_read])
-        return {};
+        return false;
 
     /// The members of an archive make no key (see `ObjectIteratorListingAllForTopKQueryConditionCache`),
     /// and listing them ahead would keep a reader of the archive open for each of them.
     if (configuration->isArchive())
-        return {};
+        return false;
 
     /// The tags and the modification time of an object can change without changing its `ETag` (a copy
     /// of an object onto itself with replaced metadata keeps the contents) or the snapshot of a data lake,
@@ -547,12 +537,12 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// from the name of the table, while the entries are keyed by its UUID, which a `RENAME TABLE` keeps.
     if (info.requested_virtual_columns.contains("_tags") || info.requested_virtual_columns.contains("_time")
         || info.requested_virtual_columns.contains("_table"))
-        return {};
+        return false;
 
     /// The change data feed of a Delta Lake table reads the data files of a range of versions, not of the
     /// pinned snapshot, so the snapshot does not identify them.
     if (settings[Setting::delta_lake_snapshot_start_version] != -1 || settings[Setting::delta_lake_snapshot_end_version] != -1)
-        return {};
+        return false;
 
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
     /// key covers, and so must the rows the filter drops after the format, which do not make the threshold.
@@ -564,6 +554,27 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// on settings) does not matter: it only removes files without rows passing the filter, which do not
     /// make the threshold either.
     if (query_info.row_level_filter)
+        return false;
+
+    return !std::ranges::any_of(
+        top_k_filter->columns_deciding_threshold, [&](const String & name) { return info.hasDefaultOfColumnOrParent(name); });
+}
+
+std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageStep::makeTopKQueryConditionCacheKey() const
+{
+    if (!canUseTopKQueryConditionCache())
+        return {};
+
+    const auto & settings = getContext()->getSettingsRef();
+    const bool is_data_lake = configuration->isDataLakeConfiguration();
+    const auto & datalake_table_state = iterator_metadata->datalake_table_state;
+    if (is_data_lake && !datalake_table_state)
+        return {};
+
+    /// Listing explicit keys (or a brace expansion) takes a `HEAD` request for each object, which the
+    /// sources issue concurrently otherwise, while listing all objects ahead of the read serializes them.
+    if (!is_data_lake && iterator_wrapper->estimatedKeysCount() > 1
+        && dynamic_cast<const StorageObjectStorageSource::KeysIterator *>(iterator_wrapper.get()))
         return {};
 
     /// A column with a `DEFAULT` / `MATERIALIZED` expression is computed above the format by
@@ -577,8 +588,7 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
         return std::ranges::any_of(dag.getInputs(), [&](const auto * input) { return has_default(input->result_name); });
     };
     if ((filter_actions_dag && filter_reads_column_with_default(*filter_actions_dag))
-        || (query_info.prewhere_info && filter_reads_column_with_default(query_info.prewhere_info->prewhere_actions))
-        || std::ranges::any_of(top_k_filter->columns_deciding_threshold, has_default))
+        || (query_info.prewhere_info && filter_reads_column_with_default(query_info.prewhere_info->prewhere_actions)))
         return {};
 
     /// The metadata of an object (its modification time, ETag, tags) can change without a new snapshot,
