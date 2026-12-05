@@ -385,6 +385,15 @@ def test_named_collection_metric_after_config_reload(started_cluster):
             "replicated_table",
             id="replicated-table",
         ),
+        pytest.param(
+            "max_replicated_table_num_to_throw",
+            5,
+            2,
+            "AttachedReplicatedTable",
+            "TOO_MANY_TABLES",
+            "simple_replicated_table",
+            id="simple-replicated-table",
+        ),
         pytest.param("max_view_num_to_throw", 10, 6, "AttachedView", "TOO_MANY_TABLES", "view", id="view"),
         pytest.param(
             "max_dictionary_num_to_throw",
@@ -459,6 +468,13 @@ def test_runtime_config_reload_of_to_throw_limits(
                 f"ENGINE = ReplicatedMergeTree('/clickhouse/test_table_db_num_limit/{name}', 'r1') "
                 "ORDER BY a"
             )
+        elif kind == "simple_replicated_table":
+            node.query(
+                f"CREATE TABLE {name} (a Int32) "
+                f"ENGINE = SimpleReplicatedMergeTree('/clickhouse/test_table_db_num_limit/{name}', 'r1') "
+                "ORDER BY a",
+                settings={"enable_simple_replicated_merge_tree": 1},
+            )
         elif kind == "view":
             node.query(f"CREATE VIEW {name} AS SELECT 1")
         elif kind == "dictionary":
@@ -483,6 +499,13 @@ def test_runtime_config_reload_of_to_throw_limits(
                 f"ENGINE = ReplicatedMergeTree('/clickhouse/test_table_db_num_limit/{name}', 'r1') "
                 "ORDER BY a"
             )
+        if kind == "simple_replicated_table":
+            return node.query_and_get_error(
+                f"CREATE TABLE {name} (a Int32) "
+                f"ENGINE = SimpleReplicatedMergeTree('/clickhouse/test_table_db_num_limit/{name}', 'r1') "
+                "ORDER BY a",
+                settings={"enable_simple_replicated_merge_tree": 1},
+            )
         if kind == "view":
             return node.query_and_get_error(f"CREATE VIEW {name} AS SELECT 1")
         if kind == "dictionary":
@@ -499,7 +522,7 @@ def test_runtime_config_reload_of_to_throw_limits(
     def _cleanup():
         for i in range(max_objects):
             name = _object_name(i)
-            if kind == "table" or kind == "replicated_table":
+            if kind in ("table", "replicated_table", "simple_replicated_table"):
                 node.query(f"DROP TABLE IF EXISTS {name} SYNC")
             elif kind == "view":
                 node.query(f"DROP VIEW IF EXISTS {name}")
@@ -522,6 +545,7 @@ def test_runtime_config_reload_of_to_throw_limits(
 
         i = 0
         while _get_count_for_limit() < target_limit:
+            assert i < max_objects, f"The created objects are not counted in {metric_name}"
             _create(i)
             i += 1
 

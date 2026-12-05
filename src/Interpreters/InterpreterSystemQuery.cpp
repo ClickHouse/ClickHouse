@@ -79,6 +79,7 @@
 #include <Storages/StorageQueryRunner.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageURL.h>
 #include <base/coverage.h>
@@ -1580,7 +1581,8 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 
     /// The resolved pointer must not outlive this check. `waitDetachedTableNotInUse` below waits
     /// for the last reference to the detached table to be released.
-    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load))
+    if (!castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load)
+        && !castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load))
     {
         if (throw_on_error)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), replica.getNameForLogs());
@@ -1768,7 +1770,8 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         for (auto it = elem.second->getTablesIterator(getContext()); it->isValid(); it->next())
         {
-            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip))
+            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip)
+                || castStorage<StorageSimpleReplicatedMergeTree>(it->table(), DeferredTable::Skip))
             {
                 if (!access_is_granted_globally && !access->isGranted(AccessType::SYSTEM_RESTART_REPLICA, elem.first, it->name()))
                 {
@@ -1888,6 +1891,12 @@ void InterpreterSystemQuery::dropReplica(ASTSystemQuery & query)
                     local_replica_name = storage_replicated->getReplicaName();
                     local_zookeeper_name = storage_replicated->getZooKeeperName();
                 }
+                else if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                {
+                    local_zookeeper_path = storage_simple_replicated->getZooKeeperPath();
+                    local_replica_name = storage_simple_replicated->getReplicaName();
+                    local_zookeeper_name = storage_simple_replicated->getZooKeeperName();
+                }
                 else
                 {
                     continue;
@@ -1923,16 +1932,37 @@ void InterpreterSystemQuery::dropReplica(ASTSystemQuery & query)
         if (zookeeper->exists(remote_replica_path + "/is_active"))
             throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED, "Can't remove replica: {}, because it's active", query.replica);
 
-        TableZnodeInfo info;
-        info.path = query.replica_zk_path;
-        info.replica_name = query.replica;
-        StorageReplicatedMergeTree::dropReplica(zookeeper, info, log);
+        /// A table with the `SimpleReplicatedMergeTree` engine has another structure in Keeper.
+        if (zookeeper->exists(query.replica_zk_path + "/block_number"))
+        {
+            StorageSimpleReplicatedMergeTree::dropReplica(zookeeper, query.replica_zk_path, query.replica, log);
+        }
+        else
+        {
+            TableZnodeInfo info;
+            info.path = query.replica_zk_path;
+            info.replica_name = query.replica;
+            StorageReplicatedMergeTree::dropReplica(zookeeper, info, log);
+        }
         LOG_INFO(log, "Dropped replica {}", remote_replica_path);
     }
 }
 
 bool InterpreterSystemQuery::dropStorageReplica(const String & query_replica, const StoragePtr & storage)
 {
+    if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(storage, DeferredTable::Load).get())
+    {
+        if (query_replica == storage_simple_replicated->getReplicaName())
+            throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED,
+                            "We can't drop local replica, please use `DROP TABLE` if you want "
+                            "to clean the data and drop this replica");
+
+        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(storage_simple_replicated->getZooKeeperName());
+        StorageSimpleReplicatedMergeTree::dropReplica(zookeeper, storage_simple_replicated->getZooKeeperPath(), query_replica, log);
+        LOG_TRACE(log, "Dropped replica {} of {}", query_replica, storage->getStorageID().getNameForLogs());
+        return true;
+    }
+
     /// Dropping a replica from Keeper is what the command asks for, so loading the table is warranted.
     auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Load).get();
     if (!storage_replicated)
@@ -2041,7 +2071,9 @@ DatabasePtr InterpreterSystemQuery::restoreDatabaseFromKeeperPath(
         }
 
         const String & engine_name = create_query_ast->storage->engine->name;
-        if (!engine_name.starts_with("Replicated") || !engine_name.ends_with("MergeTree"))
+        const bool has_replica_in_keeper = (engine_name.starts_with("Replicated") || engine_name.starts_with("SimpleReplicated"))
+            && engine_name.ends_with("MergeTree");
+        if (!has_replica_in_keeper)
         {
             LOG_TRACE(log, "Engine of the table '{}' is not ReplicatedMergeTree: '{}', skip restoring", table_name, engine_name);
             continue;
@@ -2359,6 +2391,22 @@ bool InterpreterSystemQuery::trySyncReplica(StoragePtr table, SyncReplicaMode sy
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         context_->onQueryExecutionStarted();
         if (!storage_replicated->waitForProcessingQueue(sync_timeout, sync_replica_mode, src_replicas))
+        {
+            LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
+            throw Exception(
+                ErrorCodes::TIMEOUT_EXCEEDED,
+                "SYNC REPLICA {}: command timed out. "
+                "See the 'receive_timeout' setting",
+                table_id_.getNameForLogs());
+        }
+        LOG_TRACE(log, "SYNC REPLICA {}: OK", table_id_.getNameForLogs());
+    }
+    else if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load).get())
+    {
+        LOG_TRACE(log, "Waiting for the replica to obtain all parts of the common set of parts");
+        auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
+        context_->onQueryExecutionStarted();
+        if (!storage_simple_replicated->waitForReplicaToSync(sync_replica_mode, src_replicas, sync_timeout, context_))
         {
             LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
             throw Exception(

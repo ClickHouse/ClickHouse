@@ -1,4 +1,5 @@
--- Tags: long, no-replicated-database, no-parallel
+-- Tags: long, no-replicated-database, no-parallel, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 -- Test automatic partition pruning for mutations.
 -- This optimization works for ReplicatedMergeTree (and SharedMergeTree)
 -- because they use partition-based block number allocation.

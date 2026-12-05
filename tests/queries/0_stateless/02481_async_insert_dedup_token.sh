@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: long, zookeeper, no-fasttest, no-shared-merge-tree, no-azure-blob-storage, no-s3-storage, no-msan
+# Tags: long, zookeeper, no-fasttest, no-shared-merge-tree, no-azure-blob-storage, no-s3-storage, no-msan, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the cache of the deduplication hashes of asynchronous inserts of `ReplicatedMergeTree` (`AsyncInsertCacheSize`)
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,3 +1,6 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
+
 -- Lightweight updates are not supported for a table with a column named like a virtual column that patch parts use.
 -- `UPDATE` is rejected; `DELETE` and `ALTER UPDATE` fall back to a mutation when the mode allows it.
 

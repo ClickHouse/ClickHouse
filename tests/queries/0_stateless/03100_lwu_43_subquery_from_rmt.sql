@@ -1,3 +1,6 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
+
 DROP TABLE IF EXISTS lightweight_test SYNC;
 DROP TABLE IF EXISTS keys SYNC;
 

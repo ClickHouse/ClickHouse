@@ -135,7 +135,7 @@ bool isProjectionNameSafe(const std::string & projection_name)
 }
 
 
-Service::Service(StorageReplicatedMergeTree & data_)
+Service::Service(MergeTreeData & data_)
     : data(data_)
     , log(getLogger(data.getStorageID().getNameForLogs() + " (Replicated PartsService)"))
 {}
@@ -427,7 +427,7 @@ MergeTreeData::DataPartPtr Service::findPart(const String & name)
     return part;
 }
 
-Fetcher::Fetcher(StorageReplicatedMergeTree & data_)
+Fetcher::Fetcher(MergeTreeData & data_)
     : data(data_)
     , log(getLogger(data.getStorageID().getNameForLogs() + " (Fetcher)"))
 {}

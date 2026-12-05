@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-replicated-database
+# Tags: replica, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test grants the table engine by its name, and the engine of the table is another one
 # I don't understand why this test fails in ReplicatedDatabase run
 # but too many magic included in it, so I just disabled it for ReplicatedDatabase run becase
 # here we explicitly create it and check it is alright.

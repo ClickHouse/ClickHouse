@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test waits for a fail point of `ReplicatedMergeTree`
 # Tag no-parallel: Fails due to failpoint intersection
 # no-replicated-database: Fails due to additional replicas or shards
 

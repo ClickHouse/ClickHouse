@@ -9,6 +9,7 @@
 #include <base/defines.h>
 #include <Common/AggregatedMetrics.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/IThrottler.h>
 #include <Common/SimpleIncrement.h>
 #include <Common/SharedMutex.h>
 #include <Common/MultiVersion.h>
@@ -1788,6 +1789,21 @@ public:
     virtual bool removeDetachedPart(DiskPtr disk, const String & path, const String & part_name);
 
     virtual String getTableSharedID() const { return ""; }
+
+    /// The hooks below are used by `DataPartsExchange`, which sends data parts to the other replicas
+    /// of a table and fetches data parts from them. They are overridden in the replicated storages.
+
+    /// Throttler for the parts sent to other replicas.
+    virtual ThrottlerPtr getSendsThrottler() const { return nullptr; }
+
+    /// Whether a part can be fetched by copying only its metadata on a shared remote disk.
+    virtual bool canUseZeroCopyReplication() const { return false; }
+
+    /// Called after a part was sent to another replica.
+    virtual void addLastSentPart(const MergeTreePartInfo & /*info*/) {}
+
+    /// Lock the shared data of a part that is being fetched with zero-copy replication.
+    virtual zkutil::EphemeralNodeHolderPtr lockSharedDataTemporary(const String & /*part_name*/, const String & /*part_id*/, const DiskPtr & /*disk*/) const { return nullptr; }
 
     /// Store metadata for replicated tables
     /// Do nothing for non-replicated tables

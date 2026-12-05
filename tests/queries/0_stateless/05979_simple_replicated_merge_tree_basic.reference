@@ -1,0 +1,53 @@
+r1	SimpleReplicatedMergeTree
+r2	SimpleReplicatedMergeTree
+Inserts into both replicas
+r1	1	a	0
+r1	2	b	0
+r1	3	c	0
+r1	4	d	1
+r1	5	e	2
+r2	1	a	0
+r2	2	b	0
+r2	3	c	0
+r2	4	d	1
+r2	5	e	2
+r1	0_0_0_0	1
+r1	0_1_1_0	1
+r1	0_2_2_0	1
+r1	1_3_3_0	1
+r1	2_4_4_0	1
+r2	0_0_0_0	1
+r2	0_1_1_0	1
+r2	0_2_2_0	1
+r2	1_3_3_0	1
+r2	2_4_4_0	1
+Deduplication of blocks
+r1	6	17
+r2	6	17
+The structure in Keeper
+block_number
+blocks
+columns
+incompatible_alter
+lost_part_count
+metadata
+mutations
+parts
+replicas
+block_number	5
+0
+1
+2
+0_0_0_0
+0_1_1_0
+0_2_2_0
+0_5_5_0
+r1
+r2
+host
+is_active
+last_commit
+metadata_version
+mutation_pointer
+insert	r2	['r1','r2']
+0

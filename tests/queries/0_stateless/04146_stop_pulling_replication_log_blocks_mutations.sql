@@ -1,4 +1,5 @@
--- Tags: no-shared-merge-tree
+-- Tags: no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `SYSTEM STOP PULLING REPLICATION LOG` does nothing: there is no replication log
 -- Tag no-shared-merge-tree: relies on per-replica `mutationsUpdatingTask` path
 
 -- Test: exercises `ReplicatedMergeTreeQueue::updateMutations` early-abort branch added at

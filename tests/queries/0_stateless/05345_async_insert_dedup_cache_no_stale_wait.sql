@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 
 -- An async insert checks its deduplication hashes against the table's deduplication cache. The check waits
 -- for a newer cache snapshot only after Keeper found a duplicate that the checked snapshot missed. A wait

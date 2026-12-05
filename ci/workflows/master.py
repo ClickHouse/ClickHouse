@@ -29,6 +29,7 @@ MASTER_FUNCTIONAL_TESTS_JOBS = (
     ]
     + JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
     + JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
+    + JobConfigs.functional_tests_simple_replicated_merge_tree_jobs
 )
 
 clickhouse_binaries_with_tags = with_long_retention_tags(

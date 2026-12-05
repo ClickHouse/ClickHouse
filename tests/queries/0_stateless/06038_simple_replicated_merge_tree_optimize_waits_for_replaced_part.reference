@@ -1,0 +1,5 @@
+r2	all_0_1_2
+the query waits	1
+rows on the first replica	2
+rows on the first replica when the query has returned	1
+r1	all_0_1_2

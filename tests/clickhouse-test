@@ -1784,6 +1784,7 @@ class FailureReason(enum.Enum):
     BUILD = "not running for current build"
     NO_PARALLEL_REPLICAS = "smth is not supported with parallel replicas"
     NO_ASYNC_INSERT = "test is not supported with async inserts enabled"
+    NO_SIMPLE_REPLICATED_MERGE_TREE = "test is not supported with ReplicatedMergeTree replaced with SimpleReplicatedMergeTree"
     NO_LLVM_COVERAGE = "test is not supported with llvm coverage enabled"
     SHARED_MERGE_TREE = "no-shared-merge-tree"
     REQUIRE_REPLICATED_TO_SHARED_MERGE_TREE_REPLACEMENT = "Test with shared_merge_tree in name require option --replace-replicated-with-shared for clickhouse-test"
@@ -3710,6 +3711,12 @@ class TestCase:
         if "no-async-insert" in tags and args.no_async_insert:
             return FailureReason.NO_ASYNC_INSERT
 
+        if (
+            "no-simple-replicated-merge-tree" in tags
+            and args.simple_replicated_merge_tree
+        ):
+            return FailureReason.NO_SIMPLE_REPLICATED_MERGE_TREE
+
         if "no-darwin" in tags and platform.system() == "Darwin":
             return FailureReason.NOT_SUPPORTED_ON_DARWIN
 
@@ -4728,6 +4735,11 @@ class TestCase:
                 r"\1(\4)",
             )
 
+        if args.simple_replicated_merge_tree:
+            # The server has created the tables of the `Replicated*MergeTree` family as `SimpleReplicated*MergeTree`.
+            # The reference files have the names of the table engines that the tests have asked for.
+            replace_in_file(self.stdout_file, "SimpleReplicated", "Replicated")
+
         # A test that merges a client's stderr into its own stdout (2>&1) does so
         # before the harness sees either stream, so the stderr-side filter above
         # cannot reach it and the noise is diffed against .reference. See #97020.
@@ -5262,6 +5274,15 @@ class TestSuite:
 
         all_tests = list(self.get_selected_tests(filter_func))
 
+        if args.simple_replicated_merge_tree:
+            # The server creates the tables of the `Replicated*MergeTree` family as `SimpleReplicated*MergeTree`.
+            # The tests that do not mention these engines do not depend on it: they are not run.
+            all_tests = [
+                test_name
+                for test_name in all_tests
+                if self.mentions_replicated_engines(test_name)
+            ]
+
         all_tags_and_random_settings_limits = (
             self.read_test_tags_and_random_settings_limits(self.suite_path, all_tests)
         )
@@ -5372,6 +5393,15 @@ class TestSuite:
         if "no-parallel" in tags or "sequential" in tags:
             return True
         return False
+
+    def mentions_replicated_engines(self, test_name: str) -> bool:
+        try:
+            with open(
+                os.path.join(self.suite_path, test_name), "r", encoding="utf-8"
+            ) as file:
+                return "Replicated" in file.read()
+        except UnicodeDecodeError:
+            return False
 
     def get_selected_tests(self, filter_func):
         """
@@ -6704,6 +6734,22 @@ def collect_changed_merge_tree_settings(args):
     return list(map(lambda s: s.decode(), changed_settings))
 
 
+def check_replicated_merge_tree_is_replaced(args):
+    """`--simple-replicated-merge-tree` means that the server creates the tables of the
+    `Replicated*MergeTree` family as `SimpleReplicated*MergeTree`. If the server does not do it,
+    the tests would pass while they test `ReplicatedMergeTree`, so the run is refused."""
+    setting = "replace_replicated_merge_tree_with_simple_replicated_merge_tree"
+    value = clickhouse_execute(
+        args, f"SELECT value FROM system.settings WHERE name = '{setting}'"
+    ).decode()
+    if value != "1":
+        raise TestException(
+            f"--simple-replicated-merge-tree is specified, but the setting {setting} "
+            f"is not enabled on the server (its value is '{value}'): "
+            "the tests would run with ReplicatedMergeTree"
+        )
+
+
 def check_table_column(args, database, table, column):
     return (
         int(
@@ -7577,6 +7623,9 @@ def main(args):
 
     args.build_flags = collect_build_flags(args)
     args.changed_merge_tree_settings = collect_changed_merge_tree_settings(args)
+
+    if args.simple_replicated_merge_tree:
+        check_replicated_merge_tree_is_replaced(args)
 
     if args.protocols:
         prepare_protocols(args)
@@ -8654,6 +8703,15 @@ def parse_args():
         action="store_true",
         default=False,
         help="Do not include tests that are not supported with async insert feature",
+    )
+    parser.add_argument(
+        "--simple-replicated-merge-tree",
+        action="store_true",
+        default=False,
+        help="The server creates ReplicatedMergeTree tables as SimpleReplicatedMergeTree "
+        "(the setting replace_replicated_merge_tree_with_simple_replicated_merge_tree): "
+        "run only the tests that mention the Replicated engines, skip the tests with the no-simple-replicated-merge-tree tag, "
+        "and replace the names of the engines in the output of the tests",
     )
     parser.add_argument(
         "--replace-replicated-with-shared",

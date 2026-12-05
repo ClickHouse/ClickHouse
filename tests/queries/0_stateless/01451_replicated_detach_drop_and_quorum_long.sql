@@ -1,4 +1,5 @@
--- Tags: long, replica, no-replicated-database, no-shared-merge-tree, no-async-insert
+-- Tags: long, replica, no-replicated-database, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test expects that the last part that was inserted with a quorum cannot be detached or dropped
 -- no-shared-merge-tree: depends on max_replicated_merges_in_queue
 -- Tag no-async-insert: async inserts with quorum inserts are only have sence with enabled quorum_parallel setting
 

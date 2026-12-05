@@ -34,6 +34,7 @@ FAST_TEST=0
 EXPORT_S3_STORAGE_POLICIES=1
 USE_AZURE_STORAGE_FOR_MERGE_TREE=${USE_AZURE_STORAGE_FOR_MERGE_TREE:0}
 USE_ASYNC_INSERT=${USE_ASYNC_INSERT:0}
+USE_SIMPLE_REPLICATED_MERGE_TREE=0
 BUGFIX_VALIDATE_CHECK=0
 PREVIOUS_RELEASE_CONFIG=0
 NO_AZURE=0
@@ -62,6 +63,7 @@ while [[ "$#" -gt 0 ]]; do
         --no-azure) NO_AZURE=1 ;;
 
         --async-insert) USE_ASYNC_INSERT=1 ;;
+        --simple-replicated-merge-tree) USE_SIMPLE_REPLICATED_MERGE_TREE=1 ;;
         --bugfix-validation) BUGFIX_VALIDATE_CHECK=1 ;;
         --previous-release) PREVIOUS_RELEASE_CONFIG=1 ;;
 
@@ -696,6 +698,12 @@ if [[ "$USE_ASYNC_INSERT" == "1" ]]; then
     ln -sf $SRC_PATH/users.d/enable_async_inserts.xml $DEST_SERVER_PATH/users.d/
 else
     ln -sf $SRC_PATH/users.d/disable_async_inserts.xml $DEST_SERVER_PATH/users.d/
+fi
+
+if [[ "$USE_SIMPLE_REPLICATED_MERGE_TREE" == "1" ]]; then
+    ln -sf $SRC_PATH/users.d/simple_replicated_merge_tree.xml $DEST_SERVER_PATH/users.d/
+else
+    rm -f $DEST_SERVER_PATH/users.d/simple_replicated_merge_tree.xml ||:
 fi
 
 if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then

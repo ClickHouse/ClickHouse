@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-flaky-check
+-- Tags: no-parallel, no-flaky-check, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO TABLE` is not supported
 
 create database if not exists shard_0;
 create database if not exists shard_1;

@@ -1,4 +1,5 @@
--- Tags: long, replica, no-shared-merge-tree
+-- Tags: long, replica, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the names of parts, and the block numbers of this engine are common for all partitions
 -- no-shared-merge-tree: different synchronization
 
 SET replication_alter_partitions_sync = 2;

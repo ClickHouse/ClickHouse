@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- A lightweight update must not prune a predicate that contains a deferred subquery: the
 -- independently evaluated subquery can change after partition block numbers are allocated.
 

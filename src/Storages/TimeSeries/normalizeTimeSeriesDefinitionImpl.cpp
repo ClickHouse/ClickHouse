@@ -82,6 +82,7 @@ namespace ErrorCodes
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int THERE_IS_NO_COLUMN;
 }
 
@@ -390,6 +391,15 @@ namespace
                 continue;
 
             const String & engine_name = inner_engine->engine->name;
+
+            /// The engines of the inner tables that are not declared are generated for one of the families below.
+            /// The `SimpleReplicated*MergeTree` engines are not among them: the generated inner tables would not be replicated.
+            if (engine_name.starts_with("SimpleReplicated") && engine_name.ends_with("MergeTree"))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "{}: the engine {} of the inner {} table is not supported: the SimpleReplicated*MergeTree table engines "
+                    "cannot be used for the inner tables of a TimeSeries table yet",
+                    table_id.getNameForLogs(), engine_name, magic_enum::enum_name(kind));
+
             DefaultTableEngine family = DefaultTableEngine::MergeTree;
             if (engine_name.starts_with("Replicated"))
                 family = DefaultTableEngine::ReplicatedMergeTree;

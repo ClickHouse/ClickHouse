@@ -1,0 +1,16 @@
+a new replica	1
+INSERT	0
+INSERT, the response is lost	1
+INSERT, the request is lost	2
+0_0_0_0	1
+1_1_1_0	1
+2_2_2_0	1
+mutation, the response is lost	3
+mutation, the request is lost	4
+mutations	2
+0	10
+1	101
+2	2
+DROP PARTITION, the response is lost	5
+DROP PARTITION, the request is lost	6
+1	101

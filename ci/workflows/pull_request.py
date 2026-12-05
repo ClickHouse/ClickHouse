@@ -197,6 +197,10 @@ workflow = Workflow.Config(
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            for job in JobConfigs.functional_tests_simple_replicated_merge_tree_jobs
+        ],
+        *[
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in JobConfigs.functional_test_llvm_coverage_jobs
         ],
         *[

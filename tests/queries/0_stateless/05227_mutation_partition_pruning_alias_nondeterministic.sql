@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 -- no-shared-merge-tree: `SYSTEM STOP REPLICATION QUEUES` does not keep the mutations of a `SharedMergeTree`
 -- pending, so an earlier mutation can run and change the parts a later `ALTER` is pruned against.
 -- https://github.com/ClickHouse/ClickHouse/issues/117115

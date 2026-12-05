@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test writes to the nodes of the deduplication hashes of `ReplicatedMergeTree` in Keeper
 -- Tag no-shared-merge-tree: depends on the ZooKeeper layout of ReplicatedMergeTree deduplication hashes
 
 -- DROP PARTITION removes the deduplication hashes of the partition in `Multi` batches.

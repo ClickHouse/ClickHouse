@@ -29,6 +29,24 @@ namespace DB
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
+    ONCE(simple_replicated_merge_tree_insert_fail_after_commit) \
+    ONCE(simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum) \
+    ONCE(simple_replicated_merge_tree_keeper_error_after_adding_fetched_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_fetched_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_registering_fetched_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_blocks) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_processing_removed_ranges) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_mutations_snapshot) \
+    REGULAR(simple_replicated_merge_tree_insert_lose_parts_after_commit) \
+    ONCE(simple_replicated_merge_tree_insert_fail_between_parts) \
+    ONCE(simple_replicated_merge_tree_connection_loss_before_commit) \
+    ONCE(simple_replicated_merge_tree_connection_loss_after_commit) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_checking_commit) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_old_blocks) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_lost_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_after_dropping_replica) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_table_nodes) \
+    REGULAR(simple_replicated_merge_tree_session_expired) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
     REGULAR(replicas_status_replica_turns_readonly) \

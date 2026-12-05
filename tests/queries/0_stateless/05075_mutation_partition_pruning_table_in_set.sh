@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 # no-replicated-database: the mutations must stay pending, but `SYSTEM STOP REPLICATION QUEUES` stops
 # only the local replica, and executing `DELETE WHERE is_hit` on another one hits the `Not-ready Set`
 # exception of https://github.com/ClickHouse/ClickHouse/issues/117276

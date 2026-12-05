@@ -410,7 +410,8 @@ StorageMaterializedView::StorageMaterializedView(
             }
             if (!inner_engine.empty())
             {
-                bool is_replicated_table = inner_engine.starts_with("Replicated") || inner_engine.starts_with("Shared");
+                bool is_replicated_table = inner_engine.starts_with("Replicated") || inner_engine.starts_with("Shared")
+                    || inner_engine.starts_with("SimpleReplicated");
                 if (is_replicated_table && !is_replicated_db)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "This combination doesn't work: refreshable materialized view, no APPEND, non-replicated database, replicated table. Each refresh would replace the replicated table locally, but other replicas wouldn't see it. Refusing to create");
                 if (!is_replicated_table && refresh_coordinated)

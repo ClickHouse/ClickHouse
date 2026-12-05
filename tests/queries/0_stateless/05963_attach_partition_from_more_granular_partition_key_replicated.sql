@@ -1,5 +1,6 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
 -- Tag no-shared-merge-tree: it is implemented for `MergeTree` and `ReplicatedMergeTree` only.
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 
 -- A partition of a table can be attached or moved to a `ReplicatedMergeTree` table with a different partition key
 -- if all rows of the partition belong to one partition of the destination table.

@@ -1,0 +1,13 @@
+t_aggregating	1	AggregatingMergeTree
+t_coalescing	1	CoalescingMergeTree
+t_collapsing	1	CollapsingMergeTree
+t_not_replaced	0	MergeTree
+t_not_replicated	0	MergeTree
+t_ordinary	1	MergeTree
+t_replacing	1	ReplacingMergeTree
+t_summing	1	SummingMergeTree
+t_versioned_collapsing	1	VersionedCollapsingMergeTree
+the inner table of mv	1	MergeTree
+t_ordinary	2	30
+mv	1	30
+t_not_replaced after it is attached	0

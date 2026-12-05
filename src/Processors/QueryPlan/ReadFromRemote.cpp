@@ -52,6 +52,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 
@@ -819,12 +820,14 @@ void ReadFromRemote::addLazyPipe(
         // has no local storage and reaches a lazy shard only via the failpoint, so it always reads remotely.
         if (!use_delayed_remote_source && !my_table_func_ptr)
         {
-            const auto replicated_storage = castStorage<StorageReplicatedMergeTree>(my_storage, DeferredTable::Load);
-            if (!replicated_storage)
-            {
+            UInt64 local_delay = 0;
+            if (const auto replicated_storage = castStorage<StorageReplicatedMergeTree>(my_storage, DeferredTable::Load))
+                local_delay = replicated_storage->getAbsoluteDelay();
+            else if (const auto simple_replicated_storage = castStorage<StorageSimpleReplicatedMergeTree>(my_storage, DeferredTable::Load))
+                local_delay = simple_replicated_storage->getAbsoluteDelay();
+            else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected lazy remote read from a non-replicated table: {}", my_storage->getName());
-            }
-            const UInt64 local_delay = replicated_storage->getAbsoluteDelay();
+
             const UInt64 max_allowed_delay = current_settings[Setting::max_replica_delay_for_distributed_queries];
 
             if (try_results.empty() && local_delay >= max_allowed_delay)

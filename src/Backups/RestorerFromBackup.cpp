@@ -99,6 +99,25 @@ namespace Stage = BackupCoordinationStage;
 
 namespace
 {
+    /// The engine that the `restore_replicated_merge_tree_to_shared_merge_tree` setting is about:
+    /// the engine of the table, or the engine of the inner table of a materialized view. Returns nullptr if there is none.
+    ASTFunction * getEngineOfTableOrInnerTable(const ASTCreateQuery & create)
+    {
+        const ASTStorage * storage = create.storage;
+        if ((storage == nullptr || storage->engine == nullptr) && create.is_materialized_view_with_inner_table())
+            storage = create.targets->getInnerEngine(ViewTarget::To);
+        return storage ? storage->engine : nullptr;
+    }
+
+    /// The `restore_replicated_merge_tree_to_shared_merge_tree` setting is about the engines of the `ReplicatedMergeTree` family.
+    /// It does not apply to the engines of the `SimpleReplicatedMergeTree` family: such a table is restored with its engine,
+    /// and it is checked as every table that the setting does not change. The names of these engines contain `Replicated` as well,
+    /// and the replacement would make a name of an engine that does not exist.
+    bool isSimpleReplicatedEngine(const ASTFunction * engine)
+    {
+        return engine && engine->name.starts_with("SimpleReplicated");
+    }
+
     /// Whether a specified name corresponds one of the tables backuping ACL.
     bool isSystemAccessTableName(const QualifiedTableName & table_name)
     {
@@ -1244,15 +1263,10 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         if (context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             LOG_INFO(log, "`restore_replicated_merge_tree_to_shared_merge_tree` enabled, will try to replace Replicated engine with Shared");
-            ASTStorage * storage = create_table_query->storage;
-            if (storage != nullptr && storage->engine != nullptr)
-                boost::replace_first(storage->engine->name, "Replicated", "Shared");
-            else if (create_table_query->is_materialized_view_with_inner_table())
-            {
-                storage = create_table_query->targets->getInnerEngine(ViewTarget::To);
-                if (storage != nullptr && storage->engine != nullptr)
-                    boost::replace_first(storage->engine->name, "Replicated", "Shared");
-            }
+
+            ASTFunction * engine = getEngineOfTableOrInnerTable(*create_table_query);
+            if (engine && !isSimpleReplicatedEngine(engine))
+                boost::replace_first(engine->name, "Replicated", "Shared");
         }
 
         LOG_TRACE(
@@ -1348,8 +1362,13 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             is_predefined_table = table_info.is_predefined_table;
         }
 
-        if (!restore_settings.allow_different_table_def && !is_predefined_table &&
-            !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
+        /// The `restore_replicated_merge_tree_to_shared_merge_tree` setting changes the engine of the restored table,
+        /// so the definitions are not compared. It does not change a table with an engine of the `SimpleReplicatedMergeTree` family:
+        /// such a table is checked as usual.
+        const bool is_definition_changed_by_setting = context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree]
+            && !isSimpleReplicatedEngine(getEngineOfTableOrInnerTable(table_def_from_backup->as<const ASTCreateQuery &>()));
+
+        if (!restore_settings.allow_different_table_def && !is_predefined_table && !is_definition_changed_by_setting)
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
             if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext()))

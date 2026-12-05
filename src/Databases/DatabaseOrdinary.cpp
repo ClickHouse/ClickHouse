@@ -326,6 +326,19 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     if (!checking_disk->existsFile(convert_to_replicated_flag_path))
         return;
 
+    /// A table of the `SimpleReplicatedMergeTree` family is replicated already, as `ATTACH TABLE ... AS REPLICATED` says about it,
+    /// see `InterpreterCreateQuery::convertMergeTreeTableIfPossible`. Its definition is not changed, and the flag is kept.
+    if (create_query.storage->engine->name.starts_with("SimpleReplicated"))
+    {
+        LOG_WARNING(
+            log,
+            "Found {} flag for table {}, but its engine {} is replicated already. The table is not changed.",
+            CONVERT_TO_REPLICATED_FLAG_NAME,
+            backQuote(qualified_name.getFullName()),
+            create_query.storage->engine->name);
+        return;
+    }
+
     LOG_INFO(log, "Found {} flag for table {}. Will try to change it's engine in metadata to replicated.", CONVERT_TO_REPLICATED_FLAG_NAME, backQuote(qualified_name.getFullName()));
 
     /** `table_readonly` is not supported for `ReplicatedMergeTree`, and a converted table keeps the

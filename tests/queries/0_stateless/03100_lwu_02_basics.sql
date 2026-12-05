@@ -1,4 +1,5 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- no-replicated-database: SYSTEM STOP MERGES works only on one replica.
 
 SET insert_keeper_fault_injection_probability = 0.0;

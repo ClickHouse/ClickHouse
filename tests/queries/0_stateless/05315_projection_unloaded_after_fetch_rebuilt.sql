@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- A replica fetches parts that have a projection its table metadata does not have yet. Merges and mutations
 -- on these parts must keep the projection correct after the replica applies the ALTER that adds it.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the fail points of `ReplicatedMergeTree`
 # Tag no-parallel: replicated_queue_fail_next_entry is a server-global ONCE failpoint, so a
 #                  concurrent copy of this test would consume it instead of our ALTER_METADATA
 # Tag no-shared-merge-tree: tests ReplicatedMergeTree queue behaviour with failpoints

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: zero-copy replication is not supported
 # Tag zookeeper: only ReplicatedMergeTree stores freeze metadata next to a frozen part
 # Tag no-fasttest: the s3_disk storage policy is installed only with EXPORT_S3_STORAGE_POLICIES=1, which --fast-test turns off
 # Tag no-replicated-database: an explicit ReplicatedMergeTree path and replica name are not accepted inside a Replicated database

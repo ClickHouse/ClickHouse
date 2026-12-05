@@ -1,3 +1,5 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- Regression test for issue #23727:
 -- `ALTER TABLE dst REPLACE PARTITION X FROM src` used to silently drop the destination
 -- partition's data when the source had no parts in partition X. The minimal-row case

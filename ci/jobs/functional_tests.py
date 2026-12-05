@@ -110,7 +110,7 @@ def parse_args():
     )
     parser.add_argument(
         "--options",
-        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|BugfixValidation|coverage",
+        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|SimpleReplicatedMergeTree|BugfixValidation|coverage",
         default="",
     )
     parser.add_argument(
@@ -251,6 +251,7 @@ OPTIONS_TO_INSTALL_ARGUMENTS = {
     "distributed plan": "--distributed-plan",
     "azure": "--azure",
     "AsyncInsert": " --async-insert",
+    "SimpleReplicatedMergeTree": " --simple-replicated-merge-tree",
     "BugfixValidation": " --bugfix-validation",
     "db disk": "--remote-database-disk",
 }
@@ -259,6 +260,7 @@ OPTIONS_TO_INSTALL_ARGUMENTS = {
 # selected. The diagnostics rerun must keep them to reproduce the failure.
 DIAGNOSTICS_MODE_RUNNER_ARGUMENTS = (
     "--replicated-database",
+    "--simple-replicated-merge-tree",
     "--s3-storage",
     "--azure-blob-storage",
     "--encrypted-storage",
@@ -269,6 +271,7 @@ OPTIONS_TO_TEST_RUNNER_ARGUMENTS = {
     "ParallelReplicas": "--no-zookeeper --no-shard --no-parallel-replicas",
     "plan-based": "--parallel-replicas-plan-based",
     "AsyncInsert": " --no-async-insert",
+    "SimpleReplicatedMergeTree": " --simple-replicated-merge-tree",
     "DBReplicated": " --no-stateful --replicated-database",
     "azure": " --azure-blob-storage --no-random-settings --no-random-merge-tree-settings",  # azurite is slow, with randomization it can be super slow
     "parallel": "--no-sequential",

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree, no-parallel, no-replicated-database, no-fasttest
+# Tags: no-shared-merge-tree, no-parallel, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test waits for a fail point of `ReplicatedMergeTree`
 # no-shared-merge-tree -- SMT doesn't assign mutations when merges are stopped.
 # no-parallel -- uses server-wide failpoints that affect all RMT tables.
 # no-replicated-database -- SYSTEM ENABLE FAILPOINT is process-local, but the test cluster gives

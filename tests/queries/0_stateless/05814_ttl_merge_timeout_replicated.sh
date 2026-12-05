@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
 # no-replicated-database: two replicas with explicit names; no-shared-merge-tree: every replica executes the merge.
+# Tag no-simple-replicated-merge-tree: a replica with stopped merges fetches the result of a merge from the replica that has executed it, and the test expects that every replica executes the merge
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

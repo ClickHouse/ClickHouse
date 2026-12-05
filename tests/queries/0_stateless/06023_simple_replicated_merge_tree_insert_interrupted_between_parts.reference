@@ -1,0 +1,9 @@
+FAULT_INJECTED
+rows	1
+part	0	1
+name	0_0_0_0
+rows after the table is attached again	1
+part	0	1
+rows after the data is inserted again	2
+part	0	1
+part	1	1

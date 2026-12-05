@@ -1,4 +1,5 @@
--- Tags: replica
+-- Tags: replica, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the retries of an `INSERT` on the errors of Keeper and the injection of these errors are not supported
 
 DROP TABLE IF EXISTS keeper_retries_r1 SYNC;
 DROP TABLE IF EXISTS keeper_retries_r2 SYNC;

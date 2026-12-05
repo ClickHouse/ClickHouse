@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `FORGET PARTITION` is not supported
 # no-replicated-database: the table has explicit `ReplicatedMergeTree` arguments.
 # no-shared-merge-tree: the test relies on `FORGET PARTITION` removing the block numbers of a `ReplicatedMergeTree` partition.
 # no-fasttest: waits for the cleanup thread.

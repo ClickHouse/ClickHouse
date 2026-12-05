@@ -1,0 +1,21 @@
+-- a replica is created on the storage that already has the parts
+20	190
+-- the replica on the read-only disk is shown as read-only, and it is not a leader, although it has a session with Keeper
+reader	1	0	0	1	0
+writer	0	1	1	0	0
+-- new parts
+30	435
+-- a merge
+30	435	2
+-- a mutation is done when the reader also has its result
+5	10
+-- an ALTER of the structure
+40	780	220
+-- the reader does not write
+TABLE_IS_READ_ONLY
+-- the reader is restarted
+50	1225	240
+-- a partition is removed
+25	600	120
+-- the data remains when the reader is dropped
+25	600	120

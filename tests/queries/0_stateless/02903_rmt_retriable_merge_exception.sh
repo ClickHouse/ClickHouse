@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-shared-merge-tree
+# Tags: no-ordinary-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the log messages of `ReplicatedMergeTree`
 # Tag no-ordinary-database: requires UUID
 # Tag no-shared-merge-tree -- unrelated test
 

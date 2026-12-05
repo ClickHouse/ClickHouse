@@ -1371,7 +1371,7 @@ Possible values:
 Cloud default value: `0`.
 
 <Note>
-`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables.
+`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree`, `SharedMergeTree` and `SimpleReplicatedMergeTree` tables.
 </Note>
 )", 0, replication_alter_partitions_sync) \
     DECLARE(Int64, replication_wait_for_inactive_replica_timeout, 120, R"(
@@ -5301,6 +5301,7 @@ The maximum read speed in bytes per second for particular backup on server. Zero
 )", 0) \
     DECLARE(Bool, restore_replicated_merge_tree_to_shared_merge_tree, false, R"(
 Replace table engine from Replicated*MergeTree -> Shared*MergeTree during RESTORE.
+The engines of the `SimpleReplicatedMergeTree` family are not replaced: such a table is restored with its engine.
 
 Cloud default value: `1`.
 )", 0, \
@@ -11662,6 +11663,21 @@ Enables the `SZ3` compression codec.
 Allows using the experimental `Wallaby` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `Wallaby` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, enable_simple_replicated_merge_tree, false, R"(
+Allows using the experimental `SimpleReplicatedMergeTree` family of table engines: replicated tables with a simplified coordination, where the set of data parts in ClickHouse Keeper is common for all replicas.
+
+The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
+The tables that already exist do not need the setting: they are loaded at the startup of the server, and they are attached by `ATTACH TABLE` without a definition.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
+    DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
+Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
+
+A table whose engine is replaced by the setting is created without the `enable_simple_replicated_merge_tree` setting. A query that names a `SimpleReplicated*MergeTree` table engine itself (`CREATE`, `RESTORE`, or `ATTACH` with a full definition of the table) still requires `enable_simple_replicated_merge_tree`.
+
+It is intended for testing the `SimpleReplicatedMergeTree` family of table engines with the tests of `ReplicatedMergeTree`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to create `ReplicatedMergeTree` tables with the experimental `SimpleReplicatedMergeTree` table engines, for testing."}) \
     DECLARE(Bool, enable_gdeflate_codec, false, R"(
 Enables the `GDeflate` compression codec.
 )", EXPERIMENTAL, \

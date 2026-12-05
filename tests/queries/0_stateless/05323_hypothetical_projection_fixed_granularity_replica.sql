@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the fixed index granularity of another replica is not taken into account
 -- no-shared-merge-tree: SharedMergeTree replaces the replicated engine and has no replica with fixed granularity
 -- a replica with fixed granularity makes the table write fixed marks, so the row widths do not change the projection layout
 -- the implicit minmax indices of add_minmax_index_for_numeric_columns would give the projection its own skip indexes,

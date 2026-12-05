@@ -171,6 +171,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_temporary_tables;
+    extern const SettingsBool replace_replicated_merge_tree_with_simple_replicated_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
@@ -230,6 +231,35 @@ namespace fs = std::filesystem;
 namespace
 {
 
+/// The table engines of the `Replicated*MergeTree` family are replaced with the corresponding `SimpleReplicated*MergeTree` table engines.
+/// They have the same arguments. Returns whether an engine was replaced.
+bool replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & create)
+{
+    bool is_replaced = false;
+    auto replace = [&](ASTStorage * storage)
+    {
+        if (!storage || !storage->engine)
+            return;
+
+        String & engine_name = storage->engine->name;
+        if (engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree"))
+        {
+            engine_name = "Simple" + engine_name;
+            is_replaced = true;
+        }
+    };
+
+    replace(create.storage);
+
+    /// The inner tables of materialized views. The inner tables of `TimeSeries` tables are not changed:
+    /// they do not support the `SimpleReplicated*MergeTree` engines yet, see `normalizeTimeSeriesDefinition`
+    /// and `createTimeSeriesInnerTable`.
+    if (create.targets && !create.is_time_series_table)
+        for (const auto & target : create.targets->targets)
+            replace(target.inner_engine ? target.inner_engine->as<ASTStorage>() : nullptr);
+
+    return is_replaced;
+}
 
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
@@ -1184,6 +1214,20 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
+
+    /// Only for the tables that are created by `CREATE`: the definitions of the existing tables are not changed,
+    /// and `RESTORE` has to create a table with the definition of the backup, because it compares the definitions afterwards.
+    /// A refresh of a materialized view creates the target table again from its stored definition (the query has a parent table),
+    /// so the engine of the target table is not replaced by it either.
+    if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !getContext()->getParentTable()
+        && getContext()->getSettingsRef()[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
+    {
+        /// The setting allows the experimental engines only for the tables whose engine it has replaced:
+        /// the rest of this query, including the queries that create the inner tables, runs with the experimental engines enabled.
+        /// A query that names such an engine itself needs `enable_simple_replicated_merge_tree`, see `registerStorageMergeTree`.
+        if (replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create))
+            getContext()->setSetting("enable_simple_replicated_merge_tree", true);
+    }
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
@@ -2312,7 +2356,7 @@ bool isReplicated(const ASTStorage & storage)
     if (!storage.engine)
         return false;
     const auto & storage_name = storage.engine->name;
-    return storage_name.starts_with("Replicated") || storage_name.starts_with("Shared");
+    return storage_name.starts_with("Replicated") || storage_name.starts_with("Shared") || storage_name.starts_with("SimpleReplicated");
 }
 
 /// Blocks dictionary creation in case `enable_xgboost` is disabled, or when ClickHouse wasn't built
@@ -3397,7 +3441,7 @@ void InterpreterCreateQuery::throwIfTooManyEntities(ASTCreateQuery & create) con
     };
 
     String engine_name = create.storage && create.storage->engine ? create.storage->engine->name : "";
-    bool is_replicated = engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree");
+    bool is_replicated = (engine_name.starts_with("Replicated") || engine_name.starts_with("SimpleReplicated")) && engine_name.ends_with("MergeTree");
 
     auto global_context = getContext()->getGlobalContext();
     if (create.is_dictionary)
@@ -4768,10 +4812,15 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "Table engine conversion is supported only for MergeTree family engines");
 
     String engine_name = create.storage->engine->name;
-    if (engine_name.starts_with("Replicated"))
+    const bool is_simple_replicated = engine_name.starts_with("SimpleReplicated");
+    if (engine_name.starts_with("Replicated") || is_simple_replicated)
     {
         if (to_replicated)
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Can not attach table as replicated, table is already replicated");
+
+        if (is_simple_replicated)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Table engine conversion is not supported for the engines of the SimpleReplicatedMergeTree family");
     }
     else if (!to_replicated)
        throw Exception(ErrorCodes::INCORRECT_QUERY, "Can not attach table as not replicated, table is already not replicated");

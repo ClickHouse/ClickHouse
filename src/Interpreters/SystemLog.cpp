@@ -311,7 +311,8 @@ std::shared_ptr<TSystemLog> createSystemLog(
         const auto * engine_storage = storage_with_comment.storage ? storage_with_comment.storage->as<ASTStorage>() : nullptr;
         const auto * engine_settings = engine_storage ? engine_storage->settings : nullptr;
         /// A setting omitted from the engine takes the effective `MergeTree` default, which may already be the required value.
-        const bool is_replicated = engine_storage && engine_storage->engine && engine_storage->engine->name.starts_with("Replicated");
+        const bool is_replicated = engine_storage && engine_storage->engine
+            && (engine_storage->engine->name.starts_with("Replicated") || engine_storage->engine->name.starts_with("SimpleReplicated"));
         const MergeTreeSettings & effective_defaults = is_replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
         for (const auto & required : default_settings_ast->as<ASTSetQuery &>().changes)
         {
