@@ -5,13 +5,13 @@
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Processors/SpillableAdapter.h>
-#include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Transforms/DistinctSetMemoryTracker.h>
 #include <Processors/Transforms/GroupLimitSpillLayout.h>
 #include <Processors/Transforms/SeenGroupExtractor.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/SizeLimits.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 #include <optional>
@@ -66,8 +66,8 @@ struct GroupLimitParams
 /// tail can stay in memory. Whole chunks are spilled in arrival order until the remaining suffix fits
 /// the estimate or no tail remains.
 /// `ExternalMergeSource` merges the run files and the in-memory tail, reading at most
-/// `max_external_merge_fan_in_` files at once. Above that limit, intermediate merges first combine the smallest
-/// files of one kind into a file of that kind: seen runs keep all their rows, and input runs keep the first
+/// `max_external_merge_fan_in_` files at once. Above that limit, intermediate merges first combine files of one kind
+/// into a file of that kind: seen runs keep all their rows, and input runs keep the first
 /// `group_limit_end` rows of each group, because a later row cannot fall into the window. The final merge,
 /// `GroupLimitSortedTransform`, orders the rows by key and then by the seen count descending, placing seen rows
 /// first in each group so that their counts start the rank of the group.
@@ -167,6 +167,16 @@ private:
         std::shared_ptr<BufferingToFileSink> sink;
     };
 
+    /// A run whose writer is connected: `output` carries the blocks of the run to the writer, which finishes
+    /// `completion` once it has finished the file.
+    struct WritingRun
+    {
+        RunWriteProgress progress;
+        OutputPort & output;
+        InputPort & completion;
+        std::shared_ptr<BufferingToFileSink> sink;
+    };
+
     struct ConnectingSeenRun
     {
         PreparedRun run;
@@ -175,11 +185,8 @@ private:
 
     struct WritingSeenRun
     {
-        RunWriteProgress progress;
-        OutputPort & output;
+        WritingRun run;
         std::unique_ptr<SeenGroupExtractor> extractor;
-        InputPort & completion;
-        std::shared_ptr<BufferingToFileSink> sink;
     };
 
     struct SortingUnit
@@ -204,10 +211,7 @@ private:
 
     struct WritingInputRun
     {
-        RunWriteProgress progress;
-        OutputPort & output;
-        InputPort & completion;
-        std::shared_ptr<BufferingToFileSink> sink;
+        WritingRun run;
     };
 
     struct PreparingTail
@@ -223,11 +227,8 @@ private:
 
     struct WritingTailRun
     {
-        RunWriteProgress progress;
-        OutputPort & output;
+        WritingRun run;
         CollectingInput remaining;
-        InputPort & completion;
-        std::shared_ptr<BufferingToFileSink> sink;
     };
 
     struct ConnectingMerge
@@ -267,7 +268,7 @@ private:
     CollectingInput * getCollectingInput();
     [[nodiscard]] const CollectingInput * getCollectingInput() const;
     Status prepareCollectingInput(CollectingInput & collecting);
-    Status prepareRunWrite(RunWriteProgress & progress, OutputPort & output, InputPort & completion);
+    Status prepareRunWrite(WritingRun & run);
     Status prepareMergedOutput(Merging & merging);
     Status prepareFinish();
     Status finish();
@@ -289,8 +290,8 @@ private:
     [[nodiscard]] size_t estimateNewFileReadMemory(size_t block_rows) const;
     [[nodiscard]] size_t maxRowsInIntermediateMergeBlock() const;
     /// Returns the temporary-file memory of merging `num_files` files whose reader estimates sum to
-    /// `files_read_memory`, the largest being `max_read_memory`: the readers open at a time under the fan-in
-    /// limit, plus the writer of intermediate merges when the limit requires them.
+    /// `files_read_memory`, the largest being `max_read_memory` (see `ExternalMergeSource::estimateFileMemory`). The
+    /// output blocks of an intermediate merge are no larger than those of the final merge, which the caller budgets.
     [[nodiscard]] size_t estimateMergeFileMemory(size_t num_files, size_t files_read_memory, size_t max_read_memory) const;
     [[nodiscard]] size_t selectTailSpillPrefix(const CollectingInput & collecting) const;
     void consumeMerged(Merging & merging);
@@ -301,11 +302,18 @@ private:
 
     PreparedRun prepareRun(
         SharedHeader header, Chunks chunks, size_t bytes, const SortDescription & description, MergeSorter::Mode mode);
-    /// Merges the run files and the in-memory `tail`, and restores the input order when it must be preserved.
+    /// Takes the run files and merges them with the in-memory `tail`, restoring the input order when it must be
+    /// preserved.
     Pipe createMergePipe(Chunks tail);
-    void connectRun(PreparedRun & prepared, Processors & processors);
+    /// Connects the writer of `prepared` through new ports of the transform and appends the writer to `processors`.
+    WritingRun connectRun(PreparedRun prepared, Processors & processors);
+    /// Takes the finished file of `run` into `runs`, removes the ports of the run, and hands its writer to
+    /// `update.to_remove`.
+    void finishRunWrite(WritingRun & run, VectorWithMemoryTracking<TemporaryBlockStreamHolder> & runs, PipelineUpdate & update);
     /// Drains an unconnected run on the calling thread and adds its finished file to `runs`.
-    void spillRun(PreparedRun run, ExternalMergeSource::Runs & runs);
+    void spillRun(PreparedRun run, VectorWithMemoryTracking<TemporaryBlockStreamHolder> & runs);
+    /// The number of finished run files.
+    [[nodiscard]] size_t numRunFiles() const { return seen_runs.size() + input_runs.size(); }
     /// Returns the minimum run size, also used by the sort that restores input order and as the spill floor.
     [[nodiscard]] size_t minBytesInRun() const;
     /// Whether a filter state of `state_bytes`, grown by `growth_bytes`, stays below this transform's share
@@ -341,9 +349,8 @@ private:
     std::optional<GroupLimitSpillLayout> spill_layout;
 
     /// The finished files of the seen runs and of the input runs, merged by `createMergePipe`.
-    ExternalMergeSource::Runs seen_runs;
-    ExternalMergeSource::Runs input_runs;
-    size_t temporary_files_num = 0;
+    VectorWithMemoryTracking<TemporaryBlockStreamHolder> seen_runs;
+    VectorWithMemoryTracking<TemporaryBlockStreamHolder> input_runs;
     /// Reader memory of the run files, estimated from each run's output blocks, summed over all files and
     /// at its largest. `estimateMergeFileMemory` derives the memory of merging the files from both.
     size_t estimated_file_read_memory = 0;

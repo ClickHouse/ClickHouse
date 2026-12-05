@@ -2,7 +2,6 @@
 
 #include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/SortingTransform.h>
-#include <Processors/Sources/ExternalMergeSource.h>
 #include <Common/Logger.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -25,7 +24,6 @@ class BufferingToFileSink;
 class MergeSortingTransform final : public SortingTransform
 {
 public:
-
     /// A nonzero `limit_` allows returning only that many rows from the beginning of the sorted result.
     /// `merge_mode_` is the mode of the merges that form each spilled run and the output. With
     /// `LimitGroupRows`, which keeps one row per key here, the sort description has no collators, every input
@@ -94,9 +92,17 @@ private:
     /// Prepare the same sorted run for pipeline-driven or synchronous spilling.
     std::shared_ptr<BufferingToFileSink> prepareSpill();
 
+    /// Merges the spilled runs and the chunks that remain in memory (see `ExternalMergeSource`).
+    ProcessorPtr createExternalMerge();
+
+    /// The number of files that a merge of the spilled runs reads at once; zero leaves it unbounded.
     const size_t max_external_merge_fan_in;
+    /// The row limit of the blocks that the merges of the spilled runs produce. The merge that forms the first run
+    /// derives it from the average row of its chunks, and every later merge keeps it.
     size_t external_merge_block_size = 0;
-    ExternalMergeSource::Runs runs;
+    /// The finished files of the spilled runs.
+    VectorWithMemoryTracking<TemporaryBlockStreamHolder> runs;
+    /// The writer of the run that the pipeline spills, until it has finished the file; null otherwise.
     std::shared_ptr<BufferingToFileSink> write_sink;
 
     TopKThresholdTrackerPtr threshold_tracker;

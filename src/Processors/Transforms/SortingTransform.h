@@ -117,7 +117,6 @@ private:
 class SortingTransform : public IProcessor
 {
 public:
-
     /// A nonzero `limit_` allows returning only that many rows from the beginning of the sorted result.
     SortingTransform(SharedHeader header,
         const SortDescription & description_,

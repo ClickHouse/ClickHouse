@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
@@ -59,6 +60,7 @@ void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
     {
         if (!processors.empty())
         {
+            /// Attach the writer of the run that `consume` prepared.
             update.to_add = std::move(processors);
             outputs.emplace_back(header_without_constants, this);
             connect(outputs.back(), write_sink->getPort());
@@ -67,16 +69,18 @@ void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
             return;
         }
 
+        /// The writer has finished the file: take the file and detach the writer, which completes the spill (see
+        /// `prepareSerialize`).
         runs.emplace_back(write_sink->releaseFile());
         disconnect(outputs.back(), write_sink->getPort());
         disconnect(write_sink->getCompletionPort(), inputs.back());
         outputs.pop_back();
         inputs.pop_back();
         update.to_remove.push_back(std::move(write_sink));
-        stage = Stage::Consume;
         return;
     }
 
+    /// Attach the external merge that `generate` created.
     update.to_add = std::move(processors);
     inputs.emplace_back(header_without_constants, this);
     connect(update.to_add.front()->getOutputs().front(), inputs.back());
@@ -84,9 +88,15 @@ void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
 
 IProcessor::Status MergeSortingTransform::prepareSerialize()
 {
+    /// `updatePipeline` detaches the writer once it has finished the file, which completes the spill.
+    if (!write_sink)
+        return Status::Finished;
+
     auto status = SortingTransform::prepareSerialize();
     if (status != Status::Finished)
         return status;
+
+    /// The run is written; wait until its writer has finished the file.
     auto & completion = inputs.back();
     if (!completion.isFinished())
     {
@@ -246,63 +256,7 @@ void MergeSortingTransform::generate()
         {
             ProfileEvents::increment(external_merge_event);
             LOG_INFO(log, "There are {} temporary sorted parts to merge", runs.size());
-
-            auto header = std::make_shared<const Block>(header_without_constants);
-            SourcePtr tail;
-            if (!chunks.empty())
-                tail = std::make_shared<MergeSorterSource>(
-                    header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
-            auto merge_sorted = [header, description = description, block_size = external_merge_block_size, limit = limit](
-                                    const SharedHeaders & headers)
-            {
-                return std::make_shared<MergingSortedTransform>(
-                    header,
-                    headers.size(),
-                    description,
-                    block_size,
-                    /*max_block_size_bytes=*/0,
-                    /*max_dynamic_subcolumns=*/std::nullopt,
-                    SortingQueueStrategy::Batch,
-                    limit,
-                    /*always_read_till_end_=*/false,
-                    /*out_row_sources_buf_=*/nullptr,
-                    /*use_average_block_sizes=*/false,
-                    /*apply_virtual_row_conversions=*/false);
-            };
-            ExternalMergeSource::MergeFactory merge = merge_sorted;
-            ExternalMergeSource::MergeFactory final_merge = merge_sorted;
-            if (merge_mode == MergeSorter::Mode::LimitGroupRows)
-            {
-                /// The merges in memory and the intermediate merges keep one row per key in each input, which
-                /// the window `[0, 1)` requires.
-                merge = [header, description = description, block_size = external_merge_block_size](
-                            const SharedHeaders & headers) -> ProcessorPtr
-                {
-                    return std::make_shared<GroupLimitSortedTransform>(
-                        "DistinctSortedTransform", headers, header, description, /*seen_rows_column=*/ std::nullopt,
-                        /*precedence_description=*/ SortDescription{}, /*group_offset=*/ 0, /*group_limit_end=*/ 1,
-                        block_size, /*max_block_size_bytes=*/ 0);
-                };
-                final_merge = merge;
-            }
-            else if (threshold_tracker && limit)
-            {
-                /// The final merge produces the sorted result of the stream, so it publishes the value at
-                /// the limit. Without temporary files, the read of `merge_sorter` below does it instead.
-                final_merge = [merge_sorted, tracker = threshold_tracker, sort_column = description.front().column_name,
-                               limit = limit](const SharedHeaders & headers) -> ProcessorPtr
-                {
-                    auto merging_sorted = merge_sorted(headers);
-                    merging_sorted->setTopKThresholdTracker(tracker, sort_column, limit);
-                    return merging_sorted;
-                };
-            }
-            ExternalMergeSource::Groups groups;
-            groups.emplace_back(std::move(runs), std::move(merge));
-            processors.emplace_back(
-                std::make_shared<ExternalMergeSource>(
-                    header, std::move(groups), std::move(tail), std::move(final_merge), max_external_merge_fan_in, tmp_data,
-                    min_free_disk_space, log));
+            processors.emplace_back(createExternalMerge());
         }
 
         generated_prefix = true;
@@ -344,6 +298,65 @@ void MergeSortingTransform::generate()
             enrichChunkWithConstants(generated_chunk);
         }
     }
+}
+
+ProcessorPtr MergeSortingTransform::createExternalMerge()
+{
+    auto header = std::make_shared<const Block>(header_without_constants);
+    SourcePtr tail;
+    if (!chunks.empty())
+        tail = std::make_shared<MergeSorterSource>(
+            header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
+    auto merge_sorted = [header, description = description, block_size = external_merge_block_size, limit = limit](
+                            const SharedHeaders & headers)
+    {
+        return std::make_shared<MergingSortedTransform>(
+            header,
+            headers.size(),
+            description,
+            block_size,
+            /*max_block_size_bytes=*/0,
+            /*max_dynamic_subcolumns=*/std::nullopt,
+            SortingQueueStrategy::Batch,
+            limit,
+            /*always_read_till_end_=*/false,
+            /*out_row_sources_buf_=*/nullptr,
+            /*use_average_block_sizes=*/false,
+            /*apply_virtual_row_conversions=*/false);
+    };
+    ExternalMergeSource::MergeFactory merge = merge_sorted;
+    ExternalMergeSource::MergeFactory final_merge = merge_sorted;
+    if (merge_mode == MergeSorter::Mode::LimitGroupRows)
+    {
+        /// The merges in memory and the intermediate merges keep one row per key in each input, which
+        /// the window `[0, 1)` requires.
+        merge = [header, description = description, block_size = external_merge_block_size](
+                    const SharedHeaders & headers) -> ProcessorPtr
+        {
+            return std::make_shared<GroupLimitSortedTransform>(
+                "DistinctSortedTransform", headers, header, description, /*seen_rows_column=*/ std::nullopt,
+                /*precedence_description=*/ SortDescription{}, /*group_offset=*/ 0, /*group_limit_end=*/ 1,
+                block_size, /*max_block_size_bytes=*/ 0);
+        };
+        final_merge = merge;
+    }
+    else if (threshold_tracker && limit)
+    {
+        /// The final merge produces the sorted result of the stream, so it publishes the value at the limit.
+        /// Without temporary files, `generate` publishes it from the merge in memory instead.
+        final_merge = [merge_sorted, tracker = threshold_tracker, sort_column = description.front().column_name,
+                       limit = limit](const SharedHeaders & headers) -> ProcessorPtr
+        {
+            auto merging_sorted = merge_sorted(headers);
+            merging_sorted->setTopKThresholdTracker(tracker, sort_column, limit);
+            return merging_sorted;
+        };
+    }
+    ExternalMergeSource::Groups groups;
+    groups.emplace_back(std::move(runs), std::move(merge));
+    return std::make_shared<ExternalMergeSource>(
+        header, std::move(groups), std::move(tail), std::move(final_merge), max_external_merge_fan_in, tmp_data,
+        min_free_disk_space, log);
 }
 
 void MergeSortingTransform::remerge()
