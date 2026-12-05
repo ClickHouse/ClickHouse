@@ -30,8 +30,13 @@ $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
 
 BLOCKS=$($CLICKHOUSE_CLIENT -q "SELECT name, value FROM system.zookeeper WHERE path = '$BLOCKS_PATH' FORMAT TSV")
 
+# The cleanup removes the blocks of the removed parts before it removes the marker of the removed range,
+# when all replicas have processed the removal, see `clearProcessedDropMarkers`. Then the block that is written below
+# would be removed in the background. While the table r2 is detached, its replica does not process the removal,
+# so the marker and the block stay.
 $CLICKHOUSE_CLIENT -q "
-    ALTER TABLE r1 DETACH PARTITION tuple() SETTINGS alter_sync = 2;
+    DETACH TABLE r2;
+    ALTER TABLE r1 DETACH PARTITION tuple() SETTINGS alter_sync = 1;
     SELECT 'blocks after the partition is detached', count() FROM system.zookeeper WHERE path = '$BLOCKS_PATH';
 "
 
@@ -49,6 +54,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'detached parts of r1', count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 'r1';
     SELECT 'blocks', count() FROM system.zookeeper WHERE path = '$BLOCKS_PATH';
 
+    ATTACH TABLE r2;
     SYSTEM SYNC REPLICA r2;
     SELECT 'r2', count() FROM r2;
 
