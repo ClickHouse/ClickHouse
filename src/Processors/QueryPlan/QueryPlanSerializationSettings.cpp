@@ -30,6 +30,9 @@ namespace DB
     DECLARE(UInt64, max_bytes_before_external_distinct, 0, "Tracked query memory threshold that triggers external `DISTINCT`. See the corresponding query setting in `Settings`.", 0) \
     DECLARE(Double, max_bytes_ratio_before_external_distinct, 0., "Fraction of available memory used to derive the external `DISTINCT` trigger. See the corresponding query setting in `Settings`.", 0) \
     \
+    DECLARE(UInt64, max_bytes_before_external_limit_by, 0, "Tracked query memory threshold that triggers external `LIMIT BY`. See the corresponding query setting in `Settings`.", 0) \
+    DECLARE(Double, max_bytes_ratio_before_external_limit_by, 0., "Fraction of available memory used to derive the external `LIMIT BY` trigger. See the corresponding query setting in `Settings`.", 0) \
+    \
     DECLARE(UInt64, max_rows_to_sort, 0, "If more than the specified amount of records have to be processed for ORDER BY operation, the behavior will be determined by the 'sort_overflow_mode' which by default is - throw an exception", 0) \
     DECLARE(UInt64, max_bytes_to_sort, 0, "If more than the specified amount of (uncompressed) bytes have to be processed for ORDER BY operation, the behavior will be determined by the 'sort_overflow_mode' which by default is - throw an exception", 0) \
     DECLARE(OverflowMode, sort_overflow_mode, OverflowMode::THROW, "What to do when the limit is exceeded.", 0) \
@@ -139,6 +142,7 @@ namespace DB
     DECLARE(Bool, enable_join_fixed_hash_table_conversion, true, R"(Enable converting the hash table to a flat array for joins when the key is a single integer with a small value range)", 0) \
     DECLARE(Bool, enable_join_key_only_hash_tables, true, R"(Use hash tables that store the join keys alone, without a reference to a right row, for joins whose result can never contain a value taken from a right row: `LEFT ANTI`, and `LEFT SEMI` when no right column is selected. Such a table has a smaller cell and lets the right blocks be dropped instead of stored.)", 0) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(Allow the hash tables of a hash join that splits its hash table into parts to switch to the Robin Hood mode when they become large.)", 0) \
+    DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, false, R"(Let the hash tables of a hash join that splits its hash table into parts switch to the Robin Hood mode, or be halved in that mode, when the join would otherwise spill or exceed the memory limit. Off by default, so a plan without the name never switches or halves them under memory pressure.)", 0) \
     DECLARE(Bool, join_runtime_filter_from_fixed_hash_table, true, R"(When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.)", 0) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, false, "Store the single `String` key of a hash join in 16 bytes: inline up to 15 bytes, as a 127-bit `SipHash` for longer keys. Off by default, so a plan without the name compares the keys exactly.", 0) \
     DECLARE(UInt64, min_rows_for_packed_string_keys_in_hash_join, 0, "The minimum estimated number of rows in the right side of a join that would hash every left key, for `enable_packed_string_keys_in_hash_join` to apply. 0 packs the keys of every join.", 0) \

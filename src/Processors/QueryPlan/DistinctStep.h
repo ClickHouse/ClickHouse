@@ -121,9 +121,6 @@ public:
     /// This affects only performance, so it is not serialized.
     void coalesceOutput() { coalesce_output = true; }
 
-    /// Never spill to disk: deduplicate in memory only.
-    void disableExternalDistinct() { external_distinct_disabled = true; }
-
     /// The input rows are already distinct, so the step only enforces the limit on rows, with the rows it passes as the
     /// set.
     void skipDeduplication() { skip_deduplication = true; }
@@ -149,13 +146,15 @@ private:
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
     bool preserve_input_order = false;
+    /// The step was read at step version 0, which predates `preserve_input_order`, so its unset flag does
+    /// not show that the order has no meaning. See `transformPipeline`.
+    bool input_order_unknown = false;
     bool coalesce_output = false;
 
     UInt64 set_limit_for_enabling_bloom_filter;
     UInt64 bloom_filter_bytes;
     Float64 pass_ratio_threshold_for_disabling_bloom_filter;
     Float64 max_ratio_of_set_bits_in_bloom_filter;
-    bool external_distinct_disabled = false;
     bool skip_deduplication = false;
     bool deduplicates_except_join = false;
 };

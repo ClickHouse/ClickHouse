@@ -14,8 +14,6 @@
 #include <QueryPipeline/scatterByPartition.h>
 #include <IO/Operators.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/JSONBuilder.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -231,10 +229,14 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         settings.max_bytes_before_external_distinct,
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");
-    const auto & query_status = build_settings.process_list_element;
-    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk && query_status->getMemoryReservation();
-    /// Constant keys produce at most one row and need no external storage.
-    const bool external = !pre_distinct && !external_distinct_disabled && (external_threshold || scheduler_spilling)
+    /// Constant keys produce at most one row and need no external storage. A step from a release that
+    /// predates the input-order flag may need its input order, which that release keeps by in-memory
+    /// execution. Such a step stays in memory, since a spill could lose the order. A spilled `DISTINCT`
+    /// returns its remaining rows only at the end of its input, so it stays in memory over an input that may
+    /// never end (see `QueryPipelineBuilder::isUnbounded`), where an outer `LIMIT` or a streaming consumer
+    /// needs the rows as they come.
+    const bool external = !pre_distinct && !input_order_unknown && !pipeline.isUnbounded()
+        && (external_threshold || build_settings.isSchedulerSpillingEnabled())
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
 
     if (!pre_distinct && !skip_stream_merging)
@@ -256,6 +258,10 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// The planner selects sorted final deduplication only for globally ordered, single-stream input.
     chassert(!global_limits || distinct_sort_desc.empty());
     const SizeLimits local_limits = global_limits ? SizeLimits{} : settings.set_size_limits;
+    /// After a spill, the row limit is held against estimated distinct keys; a 'throw' limit >= the `LIMIT` is never exceeded.
+    const auto & limits = settings.set_size_limits;
+    const bool estimate_rows = external && limits.max_rows
+        && (limits.overflow_mode == OverflowMode::BREAK ? !global_limits : (!limit_hint || limit_hint > limits.max_rows));
 
     /// When the stream is sorted by a prefix of the distinct columns, deduplicate by ranges of equal prefix
     /// values, hashing only the remaining columns within a range (and with no remaining columns, keeping
@@ -290,6 +296,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
             settings.temporary_files_buffer_size,
             settings.temporary_files_codec);
 
+        const auto estimated_keys = estimate_rows ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
@@ -298,16 +305,20 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
 
                 return std::make_shared<ExternalDistinctTransform>(
                     header,
-                    local_limits,
-                    limit_hint,
-                    columns,
+                    GroupLimitParams{
+                        .key_columns = columns,
+                        .limit_hint = limit_hint,
+                        .size_limits = local_limits,
+                        .num_streams = pipeline.getNumStreams()},
                     external_threshold,
                     tmp_data_on_disk,
                     settings.min_free_disk_space,
                     settings.max_block_size,
                     settings.prefer_external_sort_block_bytes,
                     preserve_input_order,
-                    shared_set_bytes);
+                    shared_set_bytes,
+                    settings.set_size_limits,
+                    estimated_keys);
             });
     }
     else
@@ -483,6 +494,7 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
         bloom_filter_bytes,
         pass_ratio_threshold_for_disabling,
         max_ratio_of_set_bits_in_bloom_filter);
+    step->input_order_unknown = ctx.step_version < 1;
     if (preserve_input_order)
         step->preserveInputOrder();
     if (skip_deduplication)
