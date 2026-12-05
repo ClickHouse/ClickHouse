@@ -11,6 +11,7 @@ import shlex
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, replace_text_in_metadata
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance("node")
@@ -58,15 +59,15 @@ def create_with_stored_index_name(tbl, create_query, placeholder, name):
     # placeholder index name, its stored definition is rewritten the way an older version would have
     # stored it, and a short ATTACH loads that definition.
     node.query(create_query)
-    # `metadata_path` is relative to the server's data path.
-    metadata = node.query(
-        f"SELECT (SELECT path FROM system.disks WHERE name = 'default') || metadata_path FROM system.tables WHERE database = 'default' AND table = '{tbl}'"
+    # The definition lives on the database disk, a remote object storage in the `db disk` flavour.
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.tables WHERE database = 'default' AND table = '{tbl}'"
     ).strip()
     node.query(f"DETACH TABLE {tbl}")
-    container_bash(
-        f"sed 's/INDEX {placeholder} /INDEX `{name}` /' {metadata} > {metadata}.tmp"
-        f" && cat {metadata}.tmp > {metadata} && rm {metadata}.tmp"
-    )
+    replace_text_in_metadata(node, metadata_path, f"INDEX {placeholder} ", f"INDEX `{name}` ")
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
     node.query(f"ATTACH TABLE {tbl}")
     assert (
         node.query(
