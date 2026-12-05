@@ -1466,8 +1466,9 @@ static bool decideAtBoundary(
             const size_t min_marks_per_task = std::max<size_t>(
                 source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
             const size_t tasks = analysis->selected_marks / min_marks_per_task;
-            const bool enough_tasks
-                = optimization_settings.automatic_parallel_replicas_ignore_thresholds || tasks >= num_replicas * max_threads;
+            const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                || !optimization_settings.automatic_parallel_replicas_require_read_task_per_thread
+                || tasks >= num_replicas * max_threads;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1482,15 +1483,9 @@ static bool decideAtBoundary(
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
             const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            /// Testing only, see `automatic_parallel_replicas_cap_threads_by_bytes`.
-            const size_t effective_max_reading_threads = optimization_settings.min_bytes_per_task_for_reading
-                ? stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1
-                : SIZE_MAX;
-            const size_t local_plan_threads = std::min<size_t>(max_threads, effective_max_reading_threads);
-            const size_t replicas_plan_threads = std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads);
-            const auto local_plan_cost_estimation = stats->input_bytes / local_plan_threads;
+            const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation
-                = stats->input_bytes / replicas_plan_threads + stats->output_bytes / output_replicas_divisor;
+                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1537,9 +1532,9 @@ static bool decideAtBoundary(
                 getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
                 stats->input_bytes,
-                local_plan_threads,
+                max_threads,
                 stats->input_bytes,
-                replicas_plan_threads,
+                max_threads * num_replicas,
                 stats->output_bytes,
                 output_replicas_divisor,
                 local_plan_cost_estimation,

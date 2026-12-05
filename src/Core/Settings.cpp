@@ -10399,15 +10399,15 @@ The automatic threshold of bytes to read per replica (`automatic_parallel_replic
 )", 0, \
         {"26.12", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
-For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`automatic_parallel_replicas_require_read_task_per_thread`: `max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
 It does not change read task sizing, or suppress the recollection of statistics that have drifted - a decision made on stale statistics is not a decision made by the cost model.
 )", 0, \
         {"26.11", false, false, "New setting: for testing, ignore the reading-thread cap of the automatic parallel replicas cost model so that small reads are decided by the comparison rather than short-circuited by the cap."}) \
-    DECLARE(Bool, automatic_parallel_replicas_cap_threads_by_bytes, false, R"(
-For testing of the automatic parallel replicas cost model - take it that a read occupies no more threads than its estimated bytes divided by `merge_tree_min_bytes_per_task_for_remote_reading`, plus one, on one replica as well as on all of them. A read too small to occupy `max_threads` then costs the same either way and is not distributed. This is what the cost model did before it required a read task for every thread of every replica instead. `automatic_parallel_replicas_ignore_thresholds` does not affect it.
+    DECLARE(Bool, automatic_parallel_replicas_require_read_task_per_thread, true, R"(
+If enabled, automatic parallel replicas distribute a read only if it has at least one read task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). A read with fewer tasks cannot keep all of them busy, however many bytes it has. `automatic_parallel_replicas_ignore_thresholds` disables this requirement as well.
 )", 0, \
-        {"26.12", false, false, "New setting"}) \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
 The maximum number of replicas for each shard when executing a query.
 

@@ -1,6 +1,7 @@
 -- Automatic parallel replicas must not distribute a read of few marks, however many bytes it has: the read is handed
 -- out in tasks of at least `merge_tree_min_read_task_size` marks, and it takes a task for every thread of every
 -- replica to keep them all busy. Both tables hold the same wide rows and differ only in the number of marks.
+-- `automatic_parallel_replicas_require_read_task_per_thread` = 0 lifts the requirement.
 
 DROP TABLE IF EXISTS t_few_marks;
 DROP TABLE IF EXISTS t_many_marks;
@@ -30,6 +31,8 @@ SELECT sum(cityHash64(value)) FROM t_few_marks FORMAT Null SETTINGS log_comment 
 SELECT sum(cityHash64(value)) FROM t_few_marks FORMAT Null SETTINGS log_comment = '06035_read_few_marks_1';
 SELECT sum(cityHash64(value)) FROM t_many_marks FORMAT Null SETTINGS log_comment = '06035_read_many_marks_0';
 SELECT sum(cityHash64(value)) FROM t_many_marks FORMAT Null SETTINGS log_comment = '06035_read_many_marks_1';
+SELECT max(cityHash64(value)) FROM t_few_marks FORMAT Null SETTINGS automatic_parallel_replicas_require_read_task_per_thread = 0, log_comment = '06035_read_few_marks_not_required_0';
+SELECT max(cityHash64(value)) FROM t_few_marks FORMAT Null SETTINGS automatic_parallel_replicas_require_read_task_per_thread = 0, log_comment = '06035_read_few_marks_not_required_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
