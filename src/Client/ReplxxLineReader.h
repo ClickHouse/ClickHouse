@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <span>
+#include <unordered_set>
 
 #include <Client/LineReader.h>
 #include <base/strong_typedef.h>
@@ -68,6 +69,8 @@ public:
     [[nodiscard]] bool inAIMode() const override { return ai_mode; }
 
     void addQueryToHistory(const String & query) override;
+
+    void addTypedInput(const String & bytes) override;
 
 private:
     InputStatus readOneLine(const String & prompt) override;
@@ -181,6 +184,10 @@ private:
 
     std::string editor;
     bool overwrite_mode = false;
+
+    /// The keys whose actions read the terminal themselves (verbatim insert, the history picker, the editor):
+    /// `addTypedInput` cannot replay them, because the keys typed after them were meant for those actions.
+    std::unordered_set<char32_t> keys_reading_terminal{replxx::Replxx::KEY::control('V')};
 
     /// AI-chat mode state. Entered by typing a leading `?` on an empty line (which switches the
     /// prompt to `:?` instead of inserting the character) and left by pressing Backspace on the
