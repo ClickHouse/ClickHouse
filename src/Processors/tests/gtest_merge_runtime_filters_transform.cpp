@@ -2,6 +2,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/ISink.h>
@@ -45,14 +46,18 @@ RuntimeFilterGeometry testGeometry()
     };
 }
 
-AdaptiveSetRuntimeFilter
-makePartial(UInt64 from, UInt64 to, bool track_key_range = false, const RuntimeFilterGeometry & geometry = testGeometry())
+AdaptiveSetRuntimeFilter makePartial(
+    UInt64 from,
+    UInt64 to,
+    bool track_key_range = false,
+    const RuntimeFilterGeometry & geometry = testGeometry(),
+    ApproximateSetRuntimeFilter::Layout layout = ApproximateSetRuntimeFilter::Layout::Classic)
 {
     AdaptiveSetRuntimeFilter filter(
         std::make_shared<DataTypeUInt64>(), geometry,
         /*distinct_keys_hint_=*/std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/false);
-    filter.boundExactSetByKeyBytes();
+    filter.boundExactSetByKeyBytes(layout);
     if (track_key_range)
         filter.enableKeyRangeTracking();
     auto column = ColumnUInt64::create();
@@ -62,9 +67,14 @@ makePartial(UInt64 from, UInt64 to, bool track_key_range = false, const RuntimeF
     return filter;
 }
 
-String makePartialBlob(UInt64 from, UInt64 to, bool track_key_range = false, const RuntimeFilterGeometry & geometry = testGeometry())
+String makePartialBlob(
+    UInt64 from,
+    UInt64 to,
+    bool track_key_range = false,
+    const RuntimeFilterGeometry & geometry = testGeometry(),
+    ApproximateSetRuntimeFilter::Layout layout = ApproximateSetRuntimeFilter::Layout::Classic)
 {
-    auto filter = makePartial(from, to, track_key_range, geometry);
+    auto filter = makePartial(from, to, track_key_range, geometry, layout);
 
     WriteBufferFromOwnString out;
     filter.serialize(out);
@@ -281,7 +291,10 @@ private:
 };
 
 /// Runs [sources -> forward-mode transform -> collecting sink] and returns the emitted states.
-std::vector<String> runForward(Processors sources, UInt64 max_received_state_bytes = MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES)
+std::vector<String> runForward(
+    Processors sources,
+    UInt64 max_received_state_bytes = MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES,
+    const RuntimeFilterGeometry & geometry = testGeometry())
 {
     auto processors = std::make_shared<Processors>();
     auto transform = std::make_shared<MergeRuntimeFiltersTransform>(
@@ -291,7 +304,7 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
         "test_filter",
         /*filter_key_=*/"",
         std::make_shared<DataTypeUInt64>(),
-        testGeometry(),
+        geometry,
         /*filter_lookup_=*/nullptr,
         /*num_forward_destinations_=*/1,
         max_received_state_bytes);
@@ -464,4 +477,32 @@ TEST(MergeRuntimeFiltersTransform, PayloadRetentionIndependentOfInputCount)
     /// 30 extra inputs of 2 MiB each would add ~60 MiB if retained; allow a few payloads of noise.
     EXPECT_LE(peak_32, peak_2 + static_cast<Int64>(3 * payload));
 #endif
+}
+
+TEST(MergeRuntimeFiltersTransform, SplitBlockStatesAreMergedAndRegistered)
+{
+    /// 4040 bytes: 4032 in split blocks, so the registered size tells the layout.
+    auto geometry = testGeometry();
+    geometry.bloom_filter_bytes = 4040;
+    geometry.exact_bytes_limit = 4040;
+    const auto split_block = ApproximateSetRuntimeFilter::Layout::SplitBlock;
+    const String exact = makePartialBlob(0, 40, /*track_key_range=*/false, geometry, split_block);
+    const String bloom = makePartialBlob(100, 300, /*track_key_range=*/false, geometry, split_block);
+
+    auto blobs = runForward({blobSource(exact), blobSource(bloom)}, MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES, geometry);
+    ASSERT_EQ(blobs.size(), 1u);
+    ReadBufferFromString in(blobs.front());
+    UInt64 version = 0;
+    readVarUInt(version, in);
+    EXPECT_EQ(version, 2u);
+
+    TestPipeline pipeline;
+    pipeline.geometry = geometry;
+    pipeline.build({blobSource(exact), blobSource(bloom)});
+    pipeline.execute();
+    auto filter = pipeline.lookup->find("test_key");
+    ASSERT_NE(filter, nullptr);
+    EXPECT_EQ(probe(*filter, 0, 40), std::vector<bool>(40, true));
+    EXPECT_EQ(probe(*filter, 100, 300), std::vector<bool>(200, true));
+    EXPECT_EQ(filter->describe().bytes, 4032u);
 }

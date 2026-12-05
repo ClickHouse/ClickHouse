@@ -41,13 +41,16 @@ public:
         /// Ordered buckets of the build stage; a task's parent is `own index / fan_in`.
         Strings source_buckets;
         size_t fan_in = 0;
+        /// Whether a partial that switches to a bloom filter uses the split block layout; false in a plan from an older initiator.
+        bool split_block_bloom_filter = true;
     };
 
     /// Sends the partial through a merge tree: each build task sends it once, to its parent merge task
     /// (see `TreeExchange::source_buckets`).
-    void setTreeExchange(String exchange_id_, Strings source_buckets_, size_t fan_in_);
+    void setTreeExchange(String exchange_id_, Strings source_buckets_, size_t fan_in_, bool split_block_bloom_filter_ = true);
 
     [[nodiscard]] bool hasFilterExchanges() const { return tree_exchange.has_value(); }
+    [[nodiscard]] bool sendsSplitBlockBloomFilter() const { return tree_exchange && tree_exchange->split_block_bloom_filter; }
 
     void setEstimatedBuildRows(std::optional<UInt64> estimated_build_rows_) { estimated_build_rows = estimated_build_rows_; }
     [[nodiscard]] std::optional<UInt64> getEstimatedBuildRows() const { return estimated_build_rows; }

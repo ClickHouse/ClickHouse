@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <optional>
 
 namespace DB
@@ -397,12 +398,11 @@ TEST(RuntimeFilterSerialization, OnlyATransportedPartialBoundsTheKeyBytes)
         if (transported)
             filter.boundExactSetByKeyBytes();
         filter.insert(makeColumn(0, 2000));
-        return filter;
+        return serializeToString(filter);
     };
-    /// A local filter keeps the buffer bound, so it changes to a bloom filter. It is never serialized.
-    EXPECT_EQ(make(/*transported=*/false).describe().kind, RuntimeFilterKind::BloomFilter);
-    auto transported_filter = make(/*transported=*/true);
-    EXPECT_FALSE(isBloomState(serializeToString(transported_filter)));
+    /// A local filter keeps the buffer bound, so it changes to a bloom filter.
+    EXPECT_TRUE(isBloomState(make(/*transported=*/false)));
+    EXPECT_FALSE(isBloomState(make(/*transported=*/true)));
 }
 
 TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
@@ -704,4 +704,193 @@ TEST(RuntimeFilterSerialization, BuildStepCacheKeyOmitsRendezvousKey)
     EXPECT_EQ(
         serializeBuildStep(first, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true),
         serializeBuildStep(second, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true));
+}
+
+namespace
+{
+
+std::unique_ptr<AdaptiveSetRuntimeFilter> makeSplitBlockFilter(UInt64 bloom_bytes)
+{
+    auto filter = std::make_unique<AdaptiveSetRuntimeFilter>(
+        std::make_shared<DataTypeUInt64>(),
+        makeGeometry(bloom_bytes),
+        /*distinct_keys_hint_=*/std::nullopt,
+        /*distinct_keys_hint_matches_filter_key_=*/false);
+    filter->boundExactSetByKeyBytes(ApproximateSetRuntimeFilter::Layout::SplitBlock);
+    return filter;
+}
+
+UInt64 stateVersion(const String & state)
+{
+    ReadBufferFromString in(state);
+    UInt64 version = 0;
+    readVarUInt(version, in);
+    return version;
+}
+
+void expectIncorrectData(const String & state, UInt64 bloom_bytes)
+{
+    try
+    {
+        deserializeFromString(state, bloom_bytes);
+        FAIL() << "expected an exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA) << e.message();
+    }
+}
+
+String toHex(const String & data)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    String hex;
+    for (const unsigned char c : data)
+    {
+        hex += digits[c >> 4];
+        hex += digits[c & 15];
+    }
+    return hex;
+}
+
+bool carriesSplitBlockSetting(const BuildRuntimeFilterStep & step, UInt64 version)
+{
+    QueryPlanSerializationSettings settings;
+    step.serializeSettings(settings, version);
+    WriteBufferFromOwnString out;
+    settings.write(out);
+    return out.str().contains("join_runtime_bloom_filter_split_block");
+}
+
+}
+
+TEST(RuntimeFilterSerialization, SplitBlockStateRoundTrip)
+{
+    /// 4040 bytes are not whole 32-byte blocks: the split block layout takes 4032 of them, the classic one 4040.
+    auto filter = makeSplitBlockFilter(4040);
+    filter->insert(makeColumn(0, 1000));
+    const String state = serializeToString(*filter);
+    EXPECT_EQ(stateVersion(state), 2u);
+    EXPECT_TRUE(isBloomState(state));
+
+    auto received = deserializeFromString(state, 4040);
+    EXPECT_EQ(received->describe().kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(received->describe().bytes, 4032u);
+    finishInsert(*received, makeGeometry(4040));
+    EXPECT_EQ(probe(*received, 0, 1000), std::vector<bool>(1000, true));
+}
+
+TEST(RuntimeFilterSerialization, SplitBlockStateIsValidated)
+{
+    auto filter = makeSplitBlockFilter(4040);
+    filter->insert(makeColumn(0, 1000));
+    const String state = serializeToString(*filter);
+    EXPECT_NO_THROW(deserializeFromString(state, 4040));
+
+    /// Every receiver of one exchange allocates the blocks of the plan's geometry.
+    expectIncorrectData(state, 8000);
+    EXPECT_THROW(deserializeFromString(state.substr(0, state.size() - 1), 4040), Exception);
+    EXPECT_THROW(deserializeFromString(state + "x", 4040), Exception);
+
+    /// Version, no key range, the bloom phase and the size in bytes, then the seed.
+    WriteBufferFromOwnString prefix;
+    writeVarUInt(2, prefix);
+    writeBinary(UInt8(0), prefix);
+    writeBinary(UInt8(1), prefix);
+    writeVarUInt(4032, prefix);
+    ASSERT_TRUE(state.starts_with(prefix.str()));
+    ASSERT_EQ(state[prefix.str().size()], 42);
+    String other_seed = state;
+    other_seed[prefix.str().size()] = 43;
+    expectIncorrectData(other_seed, 4040);
+}
+
+TEST(RuntimeFilterSerialization, ExactStatesOfTheSplitBlockLayoutSwitchToIt)
+{
+    /// A merge task's union of exact states can overflow: it switches to the layout the states name.
+    auto part1 = makeSplitBlockFilter(4040);
+    part1->insert(makeColumn(0, 40));
+    auto part2 = makeSplitBlockFilter(4040);
+    part2->insert(makeColumn(40, 80));
+    const String state1 = serializeToString(*part1);
+    const String state2 = serializeToString(*part2);
+    EXPECT_EQ(stateVersion(state1), 2u);
+    EXPECT_FALSE(isBloomState(state1));
+
+    auto merged = deserializeFromString(state1, 4040);
+    merged->mergeFrom(*deserializeFromString(state2, 4040));
+    EXPECT_EQ(merged->describe().kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(merged->describe().bytes, 4032u);
+    const String merged_state = serializeToString(*merged);
+    EXPECT_EQ(stateVersion(merged_state), 2u);
+    EXPECT_TRUE(isBloomState(merged_state));
+
+    auto bloom = makeSplitBlockFilter(4040);
+    bloom->insert(makeColumn(100, 300));
+    auto exact_and_bloom = deserializeFromString(state1, 4040);
+    exact_and_bloom->mergeFrom(*deserializeFromString(serializeToString(*bloom), 4040));
+    finishInsert(*exact_and_bloom, makeGeometry(4040));
+    EXPECT_EQ(probe(*exact_and_bloom, 0, 40), std::vector<bool>(40, true));
+    EXPECT_EQ(probe(*exact_and_bloom, 100, 300), std::vector<bool>(200, true));
+}
+
+TEST(RuntimeFilterSerialization, StateBytesArePinned)
+{
+    /// Servers of one version, x86 and aarch64 alike, must set the same bits: the receivers merge and probe them.
+    if constexpr (std::endian::native != std::endian::little)
+        GTEST_SKIP() << "The words of the state are pinned in little-endian order";
+
+    const auto state_of = [](const DataTypePtr & type, std::optional<ApproximateSetRuntimeFilter::Layout> layout, ColumnPtr keys)
+    {
+        AdaptiveSetRuntimeFilter filter(
+            type, makeGeometry(64),
+            /*distinct_keys_hint_=*/std::nullopt,
+            /*distinct_keys_hint_matches_filter_key_=*/false);
+        if (layout)
+            filter.boundExactSetByKeyBytes(*layout);
+        else
+            filter.boundExactSetByKeyBytes();
+        filter.insert(std::move(keys));
+        return toHex(serializeToString(filter));
+    };
+
+    const auto split_block = ApproximateSetRuntimeFilter::Layout::SplitBlock;
+    EXPECT_EQ(state_of(std::make_shared<DataTypeUInt64>(), split_block, makeColumn(0, 100)), "020001402acbeff5fddf3d7b7dbffefefff7fcfdfdfbff3adfefffa7fdf757ff5ddff6d7bebfff7fbedf6fffdfaff7fcff7fddfe7befffef7de55f7bf2ffdffdfffbf2bdf7");
+    EXPECT_EQ(state_of(stringType(), split_block, makeShortStringColumn(0, 100)), "020001402abff7fedefabff77fb5f7fdffffff3df5fbdf9e7ffff76b6bbf6cbffbfddef6df7fb9ef6abebfef6d8fdec77f7ef3d3d7dbad7b7dfdfd1efbfee7e3efbfd65f5e");
+    /// The bytes of the classic state are those of master.
+    EXPECT_EQ(
+        state_of(std::make_shared<DataTypeUInt64>(), std::nullopt, makeColumn(0, 100)),
+        "01000140032a0c37a03d67c07bc0817daef5bcfc6242c230d6313c12df69e09a2c1b21e0c863114846a6aa705b8f25a0ce0c4d328b304a332a60bcf8cca22d42fa90814bbdd4");
+}
+
+TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersion22)
+{
+    const auto sends_split_block = [](const BuildRuntimeFilterStep & step, UInt64 version)
+    {
+        auto restored = roundTripBuildStep(step, version);
+        const auto * restored_step = typeid_cast<const BuildRuntimeFilterStep *>(restored.get());
+        if (!restored_step)
+        {
+            ADD_FAILURE() << "expected a BuildRuntimeFilterStep";
+            return false;
+        }
+        EXPECT_EQ(restored_step->hasFilterExchanges(), step.hasFilterExchanges());
+        return restored_step->sendsSplitBlockBloomFilter();
+    };
+
+    const auto with_topology = makeBuildStep(/*with_topology=*/true);
+    EXPECT_TRUE(carriesSplitBlockSetting(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+    EXPECT_TRUE(sends_split_block(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+
+    /// Below the version no task of the plan reads the name, so every partial of the exchange is classic.
+    constexpr UInt64 pre_split_block_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPLIT_BLOCK_RUNTIME_FILTER_EXCHANGES - 1;
+    EXPECT_FALSE(carriesSplitBlockSetting(with_topology, pre_split_block_version));
+    EXPECT_FALSE(sends_split_block(with_topology, pre_split_block_version));
+
+    EXPECT_FALSE(carriesSplitBlockSetting(makeBuildStep(/*with_topology=*/false), DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+
+    auto classic = makeBuildStep(/*with_topology=*/false);
+    classic.setTreeExchange("exchange_7", {"0", "1", "2", "3"}, /*fan_in_=*/2, /*split_block_bloom_filter_=*/false);
+    EXPECT_FALSE(carriesSplitBlockSetting(classic, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+    EXPECT_FALSE(sends_split_block(classic, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
 }
