@@ -929,6 +929,15 @@ Example:
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+With a constant array as the first argument and the indexed column as the second argument, `has` checks whether the column value equals one of the array elements, and the index is used as for [`IN`](#functions-example-in).
+The index is not used if the array contains `NULL`.
+
+Example:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` and `hasAll` {#functions-example-hasany-hasall}
 
 Array functions [hasAny](/reference/functions/regular-functions/array-functions#hasAny) and [hasAll](/reference/functions/regular-functions/array-functions#hasAll) test whether the indexed array column contains any or all of a constant set of needle strings.
@@ -1435,8 +1444,8 @@ Direct read is controlled by two settings:
 **Supported functions**
 
 The direct read optimization supports functions `hasToken`, `hasAllTokens`, and `hasAnyTokens`.
-If the text index is defined with an `array` tokenizer, direct read is also supported for functions `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, and `mapContainsValue`; for `IN`, the left-hand side must be the indexed column itself (not a tuple, not `Nullable`) and the set must be a list of constant values.
-If the text index is defined with a `keyValuePairs` tokenizer, direct read is supported for `equals` and `IN` on a map element (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) and for `mapContainsKeyValue`; for `IN`, the set must be a list of constant values.
+If the text index is defined with an `array` tokenizer, direct read is also supported for functions `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, and `mapContainsValue`; for `IN`, the left-hand side must be the indexed column itself (not a tuple, not `Nullable`) and the set must be a list of constant values; for `has(['value1', 'value2'], column)`, the second argument must be the indexed column itself (not `FixedString`).
+If the text index is defined with a `keyValuePairs` tokenizer, direct read is supported for `equals`, `IN` and `has` with a constant array on a map element (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`) and for `mapContainsKeyValue`; for `IN`, the set must be a list of constant values.
 These functions can also be combined by `AND`, `OR`, and `NOT` operators.
 The `WHERE` or `PREWHERE` clauses can also contain additional non-text-search-functions filters (for text columns or other columns) - in that case, the direct read optimization will still be used but less effective (it only applies to the supported text search functions).
 
