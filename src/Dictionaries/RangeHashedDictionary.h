@@ -1056,8 +1056,11 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
     }, key_attribute.container);
 
     /// The two bounds have the same type (see `DictionaryStructure`), which is the type of `key_attribute.container`.
+    /// The stored values are as large as the columns, so they are freed as soon as they are in a column.
     impl::fillColumnFromRangeStorageValues(*range_min_column, range_min_values, dict_struct.range_min->type, *this, "range min");
+    range_min_values = {};
     impl::fillColumnFromRangeStorageValues(*range_max_column, range_max_values, dict_struct.range_min->type, *this, "range max");
+    range_max_values = {};
 
     auto range_min_column_with_type = ColumnWithTypeAndName{std::move(range_min_column), dict_struct.range_min->type, dict_struct.range_min->name};
     auto range_max_column_with_type = ColumnWithTypeAndName{std::move(range_max_column), dict_struct.range_max->type, dict_struct.range_max->name};
