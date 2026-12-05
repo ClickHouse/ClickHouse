@@ -899,7 +899,10 @@ ASTPtr unionAll(const ASTs & selects)
     return result;
 }
 
-/// `t1,t2`: the rows of both tables.
+QValue upsertKeyedTables(Call & call, const QTable & left, const QTable & right, bool fill);
+
+/// `t1,t2`: the rows of both tables. Of two keyed tables, the records of the right one update the ones of the left one
+/// with the same keys, and the others are added.
 QValue appendTables(Call & call, const QTable & left, const QTable & right)
 {
     QSelectBuilder first = selectColumns(left);
@@ -913,12 +916,19 @@ QValue appendTables(Call & call, const QTable & left, const QTable & right)
     }
     if (left.columns.size() != right.columns.size())
         call.fail(ErrorCodes::TYPE_MISMATCH, "the tables have different columns");
+    if (!left.keys.empty() && !right.keys.empty())
+        return upsertKeyedTables(call, left, right, false);
     return tableValue(call.compiler, unionAll({first.build(), second.build()}), left.keys);
 }
 
-/// `t1 uj t2`: the rows of both tables, with the union of the columns.
-QValue unionJoin(Call & call, const QTable & left, const QTable & right)
+/// `t1 uj t2`: the rows of both tables, with the union of the columns. Of two keyed tables, the records of the right one
+/// update the ones of the left one with the same keys, and the others are added. `ujf` (`fill`) does not update a value
+/// with a null.
+QValue unionJoin(Call & call, const QTable & left, const QTable & right, bool fill)
 {
+    if (!left.keys.empty() && !right.keys.empty())
+        return upsertKeyedTables(call, left, right, fill);
+
     Names names;
     for (const auto & column : left.columns)
         names.push_back(column.name);
@@ -952,7 +962,11 @@ enum class QJoinKind : uint8_t
 
 /// Joins two tables on the key columns. The columns of the right table that are also in the left one replace them where the rows match.
 /// `asof_key_from_right`: the last key of an as-of join is taken from the matched row of the right table as well (`aj0`).
-QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable & right, const Names & keys, bool asof_key_from_right = false)
+/// `fill`: a null of the right table does not replace the value of the left table (`ljf`, `ijf`).
+/// The select has the columns `names` and the number of the row of the left table, `__qrow`: the order of the rows of a
+/// join is not that of the left table, depending on the algorithm of the join, and the rows of q keep it.
+QSelectBuilder buildJoin(Call & call, QJoinKind kind, const QTable & left, const QTable & right, const Names & keys,
+    bool asof_key_from_right, bool fill, Names & names)
 {
     if (keys.empty())
         call.fail(ErrorCodes::BAD_ARGUMENTS, "the right table must be a keyed table");
@@ -969,8 +983,11 @@ QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable
     QSelectBuilder right_marked = selectColumns(right);
     right_marked.select.push_back(withAlias(lit(Field(static_cast<UInt64>(1))), match));
 
+    QSelectBuilder left_numbered = selectColumns(left);
+    left_numbered.select.push_back(withAlias(fn("rowNumberInAllBlocks", ASTs{}), "__qrow"));
+
     QSelectBuilder builder;
-    builder.from = makeSubqueryTableExpression(selectColumns(left).build(), left_alias);
+    builder.from = makeSubqueryTableExpression(left_numbered.build(), left_alias);
 
     auto table_join = make_intrusive<ASTTableJoin>();
     switch (kind)
@@ -1019,7 +1036,12 @@ QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable
         /// and `aj0` takes the one of the matched row.
         bool from_left = key_set.contains(column.name) && !(asof_key_from_right && column.name == keys.back());
         if (!from_left && hasColumn(right, column.name))
-            builder.select.push_back(withAlias(fn("if", matched, qualified(right_alias, column.name), qualified(left_alias, column.name)), column.name));
+        {
+            ASTPtr replace = cloneForQuery(matched);
+            if (fill)
+                replace = fn("and", replace, fn("isNotNull", qualified(right_alias, column.name)));
+            builder.select.push_back(withAlias(fn("if", replace, qualified(right_alias, column.name), qualified(left_alias, column.name)), column.name));
+        }
         else
             builder.select.push_back(withAlias(qualified(left_alias, column.name), column.name));
     }
@@ -1032,7 +1054,91 @@ QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable
         else
             builder.select.push_back(withAlias(qualified(right_alias, column.name), column.name));
     }
-    return tableValue(call.compiler, builder.build(), left.keys);
+    names.clear();
+    for (const auto & column : builder.select)
+        names.push_back(column->tryGetAlias());
+    builder.select.push_back(withAlias(qualified(left_alias, "__qrow"), "__qrow"));
+    return builder;
+}
+
+/// Joins two tables on the key columns, see `buildJoin`. The rows are in the order of the left table.
+QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable & right, const Names & keys,
+    bool asof_key_from_right = false, bool fill = false)
+{
+    Names names;
+    QSelectBuilder joined = buildJoin(call, kind, left, right, keys, asof_key_from_right, fill, names);
+    QSelectBuilder outer;
+    outer.from = makeSubqueryTableExpression(joined.build());
+    for (const auto & name : names)
+        outer.select.push_back(ident(name));
+    outer.order_by.emplace_back(ident("__qrow"), false);
+    return tableValue(call.compiler, outer.build(), left.keys);
+}
+
+/// The rows of the right table whose keys are not in the left table, with the columns `names` (nulls for the ones that
+/// the right table does not have), and the number of the row of the right table, `__qrow`.
+QSelectBuilder rowsWithNewKeys(const QTable & left, const QTable & right, const Names & keys, const Names & names)
+{
+    const String left_alias = "__ql";
+    const String right_alias = "__qr";
+    const String match = "__qmatch";
+
+    QSelectBuilder left_keys;
+    left_keys.from = left.table_expression;
+    for (const auto & key : keys)
+        left_keys.select.push_back(ident(key));
+    left_keys.select.push_back(withAlias(lit(Field(static_cast<UInt64>(1))), match));
+
+    QSelectBuilder right_numbered = selectColumns(right);
+    right_numbered.select.push_back(withAlias(fn("rowNumberInAllBlocks", ASTs{}), "__qrow"));
+
+    QSelectBuilder builder;
+    builder.from = makeSubqueryTableExpression(right_numbered.build(), right_alias);
+
+    auto table_join = make_intrusive<ASTTableJoin>();
+    table_join->kind = JoinKind::Left;
+    table_join->strictness = JoinStrictness::Any;
+    ASTs conditions;
+    for (const auto & key : keys)
+        conditions.push_back(fn("isNotDistinctFrom", qualified(right_alias, key), qualified(left_alias, key)));
+    ASTPtr condition = conditions.size() == 1 ? conditions[0] : fn("and", conditions);
+    table_join->on_expression = condition;
+    table_join->children.push_back(condition);
+    builder.joins.emplace_back(makeSubqueryTableExpression(left_keys.build(), left_alias), table_join);
+
+    /// The flag of a row without a match is the default or a null, depending on `join_use_nulls`.
+    builder.where = fn("notEquals", fn("ifNull", qualified(left_alias, match), lit(Field(static_cast<UInt64>(0)))), one());
+    for (const auto & name : names)
+        builder.select.push_back(withAlias(hasColumn(right, name) ? qualified(right_alias, name) : lit(Field()), name));
+    builder.select.push_back(withAlias(qualified(right_alias, "__qrow"), "__qrow"));
+    return builder;
+}
+
+/// Two keyed tables in `uj` or `,`: the upsert of q. The records of the right table update the records of the left
+/// table with the same keys (the columns that only the left table has keep their values), and the records with the
+/// other keys are added after them. `fill`: a null of the right table does not replace the value (`ujf`).
+QValue upsertKeyedTables(Call & call, const QTable & left, const QTable & right, bool fill)
+{
+    if (left.keys != right.keys)
+        call.fail(ErrorCodes::TYPE_MISMATCH, "the keyed tables have different keys");
+    Names names;
+    QSelectBuilder updated = buildJoin(call, QJoinKind::Left, left, right, left.keys, false, fill, names);
+
+    /// `UNION ALL` does not keep the order of its parts, so the rows are ordered by the part and the row in it.
+    std::vector<QSelectBuilder> parts{std::move(updated), rowsWithNewKeys(left, right, left.keys, names)};
+    ASTs selects;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        parts[i].select.push_back(withAlias(lit(Field(static_cast<UInt64>(i))), "__qpart"));
+        selects.push_back(parts[i].build());
+    }
+    QSelectBuilder outer;
+    outer.from = makeSubqueryTableExpression(unionAll(selects));
+    for (const auto & name : names)
+        outer.select.push_back(ident(name));
+    outer.order_by.emplace_back(ident("__qpart"), false);
+    outer.order_by.emplace_back(ident("__qrow"), false);
+    return tableValue(call.compiler, outer.build(), left.keys);
 }
 
 /// The values of a table literal for `meta`.
@@ -1100,9 +1206,21 @@ QValue firstOrLast(Call & call, bool first)
     }
     if (value.kind == QValueKind::Column && call.scope)
         call.scope->uses_row_number = true;
+    /// The first item of nothing is the null of the type of the items in q. A string or a list has no null in q
+    /// other than the empty one, and that is what the default value is.
+    bool null_if_empty = !value.is_string && (value.kind == QValueKind::Column ? value.depth == 0 : value.depth == 1);
     QValue result = aggregate(call,
-        [&](ASTPtr column) { return QCompiler::pickFromColumn(first ? "argMin" : "argMax", std::move(column), ident("__qrow")); },
-        [&](ASTPtr list) { return fn("arrayElement", std::move(list), lit(Field(static_cast<Int64>(first ? 1 : -1)))); });
+        [&](ASTPtr column)
+        {
+            ASTPtr picked = QCompiler::pickFromColumn(first ? "argMin" : "argMax", std::move(column), ident("__qrow"));
+            if (!null_if_empty)
+                return picked;
+            return fn("if", fn("equals", fn("count", ASTs{}), lit(Field(static_cast<UInt64>(0)))), lit(Field()), picked);
+        },
+        [&](ASTPtr list)
+        {
+            return fn(null_if_empty ? "arrayElementOrNull" : "arrayElement", std::move(list), lit(Field(static_cast<Int64>(first ? 1 : -1))));
+        });
     result.is_string = value.is_string;
     return result;
 }
@@ -2153,7 +2271,13 @@ const std::unordered_map<String, Handler> & handlers()
                     return result;
                 }
                 return aggregate(c,
-                    [&](ASTPtr column) { return fn("toBool", fn(all ? "min" : "max", truth(std::move(column)))); },
+                    [&](ASTPtr column)
+                    {
+                        /// `max` of no rows is zero: `any` of nothing is false, and `all` of nothing is true, as in q.
+                        if (all)
+                            return fn("toBool", fn("not", fn("max", fn("not", truth(std::move(column))))));
+                        return fn("toBool", fn("max", truth(std::move(column))));
+                    },
                     [&](ASTPtr list)
                     {
                         String item = c.compiler.newLambdaParameter();
@@ -2665,13 +2789,21 @@ const std::unordered_map<String, Handler> & handlers()
             c.expectArgs(2);
             return joinTables(c, QJoinKind::Left, c.tableArg(0), c.tableArg(1), c.tableArg(1).keys);
         };
-        h["ljf"] = h["lj"];
+        h["ljf"] = [](Call & c)
+        {
+            c.expectArgs(2);
+            return joinTables(c, QJoinKind::Left, c.tableArg(0), c.tableArg(1), c.tableArg(1).keys, false, true);
+        };
         h["ij"] = [](Call & c)
         {
             c.expectArgs(2);
             return joinTables(c, QJoinKind::Inner, c.tableArg(0), c.tableArg(1), c.tableArg(1).keys);
         };
-        h["ijf"] = h["ij"];
+        h["ijf"] = [](Call & c)
+        {
+            c.expectArgs(2);
+            return joinTables(c, QJoinKind::Inner, c.tableArg(0), c.tableArg(1), c.tableArg(1).keys, false, true);
+        };
         h["ej"] = [](Call & c)
         {
             c.expectArgs(3);
@@ -2685,9 +2817,13 @@ const std::unordered_map<String, Handler> & handlers()
         h["uj"] = [](Call & c)
         {
             c.expectArgs(2);
-            return unionJoin(c, c.tableArg(0), c.tableArg(1));
+            return unionJoin(c, c.tableArg(0), c.tableArg(1), false);
         };
-        h["ujf"] = h["uj"];
+        h["ujf"] = [](Call & c)
+        {
+            c.expectArgs(2);
+            return unionJoin(c, c.tableArg(0), c.tableArg(1), true);
+        };
         h["cross"] = [](Call & c)
         {
             c.expectArgs(2);
