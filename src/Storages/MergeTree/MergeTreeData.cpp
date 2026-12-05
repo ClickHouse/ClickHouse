@@ -182,6 +182,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -14623,7 +14624,8 @@ namespace
 /// Resolved base stream name -> owner index name -> the data files that owner already claimed there.
 /// One entry per base claimed by more than one index. The data file is part of the key because two
 /// indices resolving to the SAME data file both write it, which is what a merge collides on.
-using PreExistingIndexStreamOwners = std::unordered_map<String, std::unordered_map<String, NameSet>>;
+using PreExistingIndexStreamOwners
+    = UnorderedMapWithMemoryTracking<String, UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>>>;
 
 /// A projection's settings are an overlay on the table's.
 MergeTreeSettingsPtr getProjectionEffectiveSettings(
@@ -14820,7 +14822,7 @@ private:
     const MergeTreeSettings & settings;
     LoggerPtr log;
     bool throw_on_error;
-    std::unordered_map<String, StreamOwner> stream_name_to_owner;
+    UnorderedMapWithMemoryTracking<String, StreamOwner> stream_name_to_owner;
 };
 
 }
