@@ -227,8 +227,7 @@ public:
             std::string_view cluster_secret_,
             UInt32 shard_index_ = 0,
             UInt32 replica_index_ = 0,
-            bool treat_local_port_as_remote = false,
-            bool expand_config_values = true);
+            bool treat_local_port_as_remote = false);
 
         Address(
             const DatabaseReplicaInfo & info,

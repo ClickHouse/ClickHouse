@@ -473,7 +473,7 @@ public:
         : BaseMetadataStorage(context_, path_)
     {
         const auto & config = BaseMetadataStorage::getContext()->getConfigRef();
-        auto key_hex = config.getRawString("cluster_metadata.key_hex", "");
+        auto key_hex = config.getString("cluster_metadata.key_hex", "");
         try
         {
             key = boost::algorithm::unhex(key_hex);
