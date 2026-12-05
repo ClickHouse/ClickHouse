@@ -62,6 +62,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_QUERY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
+    extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_NOT_EMPTY;
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int ASYNC_LOAD_CANCELED;
@@ -554,6 +555,14 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         if (e.code() != ErrorCodes::ASYNC_LOAD_CANCELED)
             tryLogCurrentException("InterpreterDropQuery", "Async loading failed", LogsLevel::warning);
     }
+
+    /// The tables of a `MaterializedMySQL` database have what the tables of MySQL have. `TRUNCATE ALL TABLES` and
+    /// `TRUNCATE DATABASE` work with the tables themselves, past the storage which refuses to change them, and the tables
+    /// would differ from MySQL with nothing to tell about it.
+    if (truncate && database->getEngineName() == "MaterializedMySQL")
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The tables of the database {} are replicas of the tables of MySQL: they cannot be truncated, they change when the tables of MySQL do",
+            backQuoteIfNeed(database_name));
 
     /// Check before `stopReplication` and `flushAndPrepareForShutdown`, so a rejected drop leaves the tables running.
     if (database->shouldBeEmptyOnDetach() && (drop || (truncate && !query.has_tables)))

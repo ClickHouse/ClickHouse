@@ -11824,6 +11824,11 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
+    DECLARE_WITH_ALIAS(Bool, enable_database_materialized_mysql, false, R"(
+Allow to create databases with `Engine = MaterializedMySQL(...)`.
+)", EXPERIMENTAL, allow_experimental_database_materialized_mysql, \
+        {"26.12", false, false, "The `MaterializedMySQL` database engine is implemented again; the setting which allowed the previous implementation, `allow_experimental_database_materialized_mysql`, is an alias."}) \
+    \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
 
@@ -12568,7 +12573,6 @@ Enable table function `eval`.
     MAKE_OBSOLETE(M, Bool, iceberg_engine_ignore_schema_evolution, false, \
         {"24.1", false, false, "Allow to ignore schema evolution in Iceberg table engine"}) \
     MAKE_OBSOLETE(M, Float, parallel_replicas_single_task_marks_count_multiplier, 2) \
-    MAKE_OBSOLETE(M, Bool, allow_experimental_database_materialized_mysql, false) \
     MAKE_OBSOLETE(M, Bool, allow_experimental_shared_set_join, true, \
         {"25.4", 0, 1, "A setting for ClickHouse Cloud to enable SharedSet and SharedJoin"}, \
         {"24.10", 0, 0, "A setting for ClickHouse Cloud"}) \

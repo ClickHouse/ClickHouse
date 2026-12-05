@@ -857,6 +857,16 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
                     "table, e.g.: RESTORE TABLE <src_database>.<table> AS <database>.<new_table> FROM <backup> "
                     "SETTINGS allow_different_table_def = 1.",
                     backQuoteIfNeed(database_name));
+
+            /// The same for a database which is a replica of a database of MySQL: it is filled by the replication.
+            if (database_engine_name == "MaterializedMySQL" || database_engine_name == "MaterializeMySQL")
+                throw Exception(
+                    ErrorCodes::CANNOT_RESTORE_DATABASE,
+                    "Restoring a MaterializedMySQL database ({}) is not supported: the database is a replica of a database "
+                    "of MySQL and is filled by the replication. Restore the tables into a database with another engine: "
+                    "the tables are ReplacingMergeTree tables in the backup, e.g.: "
+                    "RESTORE TABLE <src_database>.<table> AS <database>.<new_table> FROM <backup>",
+                    backQuoteIfNeed(database_name));
         }
 
         /// In `must-exist` mode RESTORE does not create the database; it must already exist. We still had to run

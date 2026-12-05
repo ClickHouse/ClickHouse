@@ -122,6 +122,7 @@ namespace DB
     M(MSG_BROKER_SCHEDULE_POOL, "BgMBSchPool") \
     M(MYSQL_DATABASE_CLEANUP, "MySQLDBCleaner") \
     M(MYSQL_HANDLER, "MySQLHandler") \
+    M(MYSQL_REPLICATION, "MySQLReplica") \
     M(OBJECT_STORAGE_SHUTDOWN, "ObjStorShutdwn") \
     M(ORC_FILE, "ORCFile") \
     M(PARALLEL_COMPRESSORS_POOL, "ParallelCompres") \
