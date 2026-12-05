@@ -611,9 +611,9 @@ struct BitPermutation
     }
 };
 
-/// The header of the mask variants. The non-negative and the negative values of a block form two groups, because the bits
-/// of a small negative number are the opposite of the bits of a small non-negative one, so the two together have no bits in
-/// common. Unsigned types have only the first group.
+/// The header of the mask variants. If a block has both non-negative and negative values, they form two groups, because
+/// the bits of a small negative number are the opposite of the bits of a small non-negative one, so the two together have
+/// no bits in common. Otherwise all values are in the first group, and the second one is empty.
 template <typename T>
 struct T64Masks
 {
@@ -624,7 +624,7 @@ struct T64Masks
     T common = 0;
     T negative_common = 0;
 
-    /// The sign bit is set in all negative values, so `negative_common` is not zero if there are any.
+    /// Whether there is the second group. The sign bit is set in all its values, so `negative_common` is not zero.
     [[nodiscard]] bool hasNegativeGroup() const { return negative_mask || negative_common; }
 };
 
@@ -666,6 +666,20 @@ T64Masks<T> findMasks(const char * src, UInt32 src_size)
     masks.common = static_cast<T>(static_cast<U>(all & any));
     masks.negative_mask = static_cast<T>(static_cast<U>(~negative_all & negative_any));
     masks.negative_common = static_cast<T>(static_cast<U>(negative_all & negative_any));
+
+    if constexpr (is_signed_v<T>)
+    {
+        /// The sign bit is set in all values: there are only negative values. They are the first group then, so there is
+        /// one group, and no bit per value is spent to tell the groups apart.
+        if (static_cast<T>(all) < 0)
+        {
+            masks.mask = masks.negative_mask;
+            masks.common = masks.negative_common;
+            masks.negative_mask = 0;
+            masks.negative_common = 0;
+        }
+    }
+
     return masks;
 }
 
