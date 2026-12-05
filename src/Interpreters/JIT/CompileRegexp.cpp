@@ -141,6 +141,100 @@ bool isZeroWidthOp(const Op & op)
     }
 }
 
+/// True if `ops` can match an empty string (zero-width assertions are treated as matching empty).
+bool isNullable(const std::vector<Op> & ops)
+{
+    for (const Op & op : ops)
+    {
+        switch (op.kind)
+        {
+            case OpKind::Literal:
+                if (!op.literal.empty())
+                    return false;
+                break;
+            case OpKind::CharQuant:
+                if (op.min > 0)
+                    return false;
+                break;
+            case OpKind::Alternate:
+            {
+                bool any_nullable = false;
+                for (const auto & branch : op.branches)
+                    any_nullable |= isNullable(branch);
+                if (!any_nullable)
+                    return false;
+                break;
+            }
+            case OpKind::PrefixAnchor:
+            case OpKind::SuffixAnchor:
+            case OpKind::CaptureStart:
+            case OpKind::CaptureEnd:
+            case OpKind::Optional:
+                break;
+        }
+    }
+    return true;
+}
+
+/// The set of bytes a non-empty match of `ops` can begin with. Only meaningful if `ops` is not nullable.
+CharSet firstBytes(const std::vector<Op> & ops, bool case_insensitive)
+{
+    CharSet first;
+    for (const Op & op : ops)
+    {
+        switch (op.kind)
+        {
+            case OpKind::Literal:
+                if (!op.literal.empty())
+                {
+                    first.add(op.literal[0]);
+                    if (case_insensitive)
+                        first.foldAsciiCase();
+                    return first;
+                }
+                break;
+            case OpKind::CharQuant:
+                first.unite(op.set);
+                if (op.min > 0)
+                    return first;
+                break;
+            case OpKind::Optional:
+                first.unite(firstBytes(op.body, case_insensitive));
+                break;
+            case OpKind::Alternate:
+                for (const auto & branch : op.branches)
+                    first.unite(firstBytes(branch, case_insensitive));
+                if (!isNullable({op}))
+                    return first;
+                break;
+            case OpKind::PrefixAnchor:
+            case OpKind::SuffixAnchor:
+            case OpKind::CaptureStart:
+            case OpKind::CaptureEnd:
+                break;
+        }
+    }
+    return first;
+}
+
+/// Whether `RegexpEmitter::emitConsumeRun` tests 16 bytes at once for `set` (the set or its complement is small).
+bool isScannedWithSimd(const CharSet & set)
+{
+    const size_t count = set.count();
+    return count <= SIMD_MEMBERS_MAX || 256 - count <= SIMD_MEMBERS_MAX;
+}
+
+/// Whether to skip the bytes of `skip` before each attempt, if the first operation that moves the cursor is `first_op`.
+/// If it is a quantifier with `min > 0`, an attempt at such a byte fails after testing just that byte, so a skip that
+/// tests a byte at a time only repeats the test (`\d\d+x`). Before an unbounded quantifier, whose run scan tests 16 bytes
+/// at once like the skip, the scan waits for the skip, while failed attempts at successive bytes overlap (`\s+` on ARM).
+bool isFirstByteSkipFaster(const Op * first_op, const CharSet & skip)
+{
+    if (!first_op || first_op->kind != OpKind::CharQuant || first_op->min == 0)
+        return true;
+    return first_op->max != UNBOUNDED && isScannedWithSimd(skip);
+}
+
 /// Emits LLVM IR for the per-string matcher described by a `RegexpProgram`.
 ///
 /// The matcher is a depth-first, greedy, backtracking search over the program's operations,
@@ -215,27 +309,46 @@ public:
             /// every offset and are quadratic. This shortcut is sound only for `max == UNBOUNDED`: a finite
             /// `max` can still match by aligning its bounded window later in the run. Every other quantifier
             /// avoids rescanning with `emitKnownRunEnd`, which keeps the whole search linear.
+            const Op * first_op = nullptr;
             for (const Op & op : top_ops)
             {
                 if (isZeroWidthOp(op))
                     continue; /// does not move the cursor, so it does not affect the run the quantifier consumes
-                if (op.kind == OpKind::CharQuant && op.max == UNBOUNDED)
-                    leading_quant_op = &op;
+                first_op = &op;
                 break; /// the first cursor-advancing operation decides
             }
+            if (first_op && first_op->kind == OpKind::CharQuant && first_op->max == UNBOUNDED)
+                leading_quant_op = first_op;
 
             auto * loop = newBB("start_loop");
             b.CreateBr(loop);
             b.SetInsertPoint(loop);
 
-            auto * start = b.CreatePHI(i8_ptr, 2);
-            start->addIncoming(search_from_arg, match_entry);
+            auto * start_phi = b.CreatePHI(i8_ptr, 2);
+            start_phi->addIncoming(search_from_arg, match_entry);
+            llvm::Value * start = start_phi;
 
             auto * past_end = b.CreateICmpUGT(start, end_arg);
             auto * body = newBB("start_body");
             b.CreateCondBr(past_end, ret0, body);
 
             b.SetInsertPoint(body);
+
+            /// A match that cannot be empty starts with one of its first bytes: skip the positions holding
+            /// other bytes. If there are none till the end, there is no match, as it cannot start at `end`.
+            if (!isNullable(top_ops))
+            {
+                CharSet skip = firstBytes(top_ops, program.case_insensitive);
+                skip.invert();
+                if (skip.count() != 0 && isFirstByteSkipFaster(first_op, skip))
+                {
+                    start = emitConsumeRun(start, skip, end_arg);
+                    auto * found = newBB("start_found");
+                    b.CreateCondBr(b.CreateICmpEQ(start, end_arg), ret0, found);
+                    b.SetInsertPoint(found);
+                }
+            }
+
             match_start = start;
             initCaptures();
             leading_run_end = nullptr;
@@ -253,7 +366,7 @@ public:
                 start_next = b.CreateSelect(past, leading_run_end, start_plus_one);
             }
             b.CreateBr(loop);
-            start->addIncoming(start_next, attempt_fail);
+            start_phi->addIncoming(start_next, attempt_fail);
         }
 
         b.SetInsertPoint(ret0);
@@ -330,6 +443,22 @@ private:
                 out.push_back(op.capture_index);
             else if (op.kind == OpKind::Optional)
                 collectCaptureIndices(op.body, out);
+            else if (op.kind == OpKind::Alternate)
+                for (const auto & branch : op.branches)
+                    collectCaptureIndices(branch, out);
+        }
+    }
+
+    /// Failed attempts leave their captures set, so the matching path unsets the groups it leaves out (a skipped
+    /// optional, the other branches of an alternation) at the point where it leaves them out. That is final:
+    /// groups are not repeated, so nothing tried after that point reaches them.
+    void clearCaptures(const std::vector<int> & indices)
+    {
+        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
+        for (int index : indices)
+        {
+            storeCapture(capture_starts_arg, index, null_ptr);
+            storeCapture(capture_ends_arg, index, null_ptr);
         }
     }
 
@@ -389,20 +518,16 @@ private:
         /// Pick the cheaper set to test with SIMD: the members themselves, or the stop set (complement).
         bool stop_when_member = false;
         std::vector<uint8_t> members;
-        bool use_simd = true;
+        const bool use_simd = isScannedWithSimd(set);
         if (in_count <= SIMD_MEMBERS_MAX)
         {
             members = listMembers(set, /* complement */ false);
             stop_when_member = false; /// stop at the first byte that is NOT one of the members.
         }
-        else if (256 - in_count <= SIMD_MEMBERS_MAX)
+        else if (use_simd)
         {
             members = listMembers(set, /* complement */ true);
             stop_when_member = true; /// stop at the first byte that IS a stop member.
-        }
-        else
-        {
-            use_simd = false;
         }
 
         auto * set_table = bakeSetTable(set);
@@ -686,13 +811,33 @@ private:
         /// The optional group did not participate, so its captures are unset.
         std::vector<int> indices;
         collectCaptureIndices(op.body, indices);
-        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
-        for (int index : indices)
-        {
-            storeCapture(capture_starts_arg, index, null_ptr);
-            storeCapture(capture_ends_arg, index, null_ptr);
-        }
+        clearCaptures(indices);
         matchAt(rest, cursor, fail);
+    }
+
+    void emitAlternate(const Op & op, llvm::Value * cursor, const Cont * rest, llvm::BasicBlock * fail)
+    {
+        std::vector<std::vector<int>> branch_indices(op.branches.size());
+        for (size_t i = 0; i < op.branches.size(); ++i)
+            collectCaptureIndices(op.branches[i], branch_indices[i]);
+
+        for (size_t i = 0; i < op.branches.size(); ++i)
+        {
+            /// Only this branch participates if it matches. Others may hold captures from failed attempts: an
+            /// earlier branch, or a later one reached through an earlier choice point, e.g. `(b)` is set when
+            /// `(?:a|ab)(?:c|(b))d` tries `a` on `abcd`. Nothing that runs after this point can set them again.
+            for (size_t j = 0; j < op.branches.size(); ++j)
+                if (j != i)
+                    clearCaptures(branch_indices[j]);
+
+            const bool is_last = i + 1 == op.branches.size();
+            auto * next = is_last ? fail : newBB("alt_next");
+            Cont branch_cont{&op.branches[i], 0, rest};
+            matchAt(&branch_cont, cursor, next);
+
+            if (!is_last)
+                b.SetInsertPoint(next);
+        }
     }
 
     void emitSuccess(llvm::Value * cursor)
@@ -754,6 +899,9 @@ private:
                 break;
             case OpKind::Optional:
                 emitOptional(op, cursor, &rest, fail);
+                break;
+            case OpKind::Alternate:
+                emitAlternate(op, cursor, &rest, fail);
                 break;
         }
     }
