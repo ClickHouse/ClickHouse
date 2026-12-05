@@ -15,8 +15,18 @@
 #    define MINLZ_PIVCO_NEON 0
 #endif
 
+/// The kernel for x86-64 needs AVX2, which the usual build for x86-64 has (its baseline is x86-64-v3).
+/// A build for older CPUs gets the portable kernel: the kernel is chosen when the code is compiled.
+#if defined(__AVX2__) && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_PIVCO_AVX2 1
+#else
+#    define MINLZ_PIVCO_AVX2 0
+#endif
+
 /** The decoder of pivco blocks, a port of the decoder of the `minlz` crate ("the reference"):
-  * `pivco/decode.rs`, `pivco/kernel/generic_exec.rs` and the decoder of `pivco/kernel/neon.rs`.
+  * `pivco/decode.rs`, `pivco/kernel/generic_exec.rs` and the decoders of `pivco/kernel/neon.rs`
+  * and `pivco/kernel/avx2.rs`.
   *
   * A block is decoded in two passes. The planner walks the coding tree and the regions of the block together,
   * checks everything that does not need the values (the sizes of the regions, the counts, the padding bits),
@@ -35,8 +45,8 @@ namespace DB::MinLZ::Pivco
 namespace
 {
 
-/// The kernels load up to this many bytes past the values of a child in the arena (the NEON merges load 15 more,
-/// the kernels with wider vectors that may come will load up to 63 more).
+/// The kernels load up to this many bytes past the values of a child in the arena (the merges of the NEON and AVX2
+/// kernels load 15 more, a kernel with vectors of 64 bytes would load up to 63 more).
 constexpr size_t ARENA_SLACK = 128;
 
 /// The most steps of a block: one for every record, of which there are at most 255, and two more for each
@@ -99,7 +109,8 @@ struct Step
   * - `left` and `right` point into the arena and are readable for `count + ARENA_SLACK` bytes,
   *   whatever the bitmap is, although a child has fewer values;
   * - a place in the arena that a step writes never overlaps the values that the step has yet to read,
-  *   as long as it reads the 16 (or fewer) values of its children before it writes the outputs made of them.
+  *   as long as it reads the values of its children before it writes the outputs made of them
+  *   (the kernels with vectors do it for 16 or 32 outputs at a time).
   */
 struct Program
 {
@@ -300,22 +311,17 @@ void unpackNaturalGeneric(UInt8 * out, const UInt8 * codes, size_t count, size_t
 }
 
 
-#if MINLZ_PIVCO_NEON
+#if MINLZ_PIVCO_NEON || MINLZ_PIVCO_AVX2
 
-/// The NEON kernel. Its writes are exact, its reads of the block stay inside the block (only the natural codes
-/// are read past their region), and its merges load up to 15 bytes past the values of a child.
-
-/// A multiplication that keeps the lower 64 bits on purpose: sums of the bytes of a word.
-ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b) { return a * b; }
-
-ALWAYS_INLINE uint8x16_t loadVector(const UInt8 * p) { return vld1q_u8(reinterpret_cast<const uint8_t *>(p)); }
-ALWAYS_INLINE void storeVector(UInt8 * p, uint8x16_t v) { vst1q_u8(reinterpret_cast<uint8_t *>(p), v); }
+/// What the kernels with vectors share: the tables of their lookups, and the ends of the buffers,
+/// which are read and written exactly.
 
 /// The index vectors of a merge of 16 values. For the bitmap `low | high << 8`, `low[low] - high[high]` has,
 /// in the lanes that take a value of the right child, the number of the right values before the lane (0 to 15),
 /// and in the lanes that take a left value, 240 minus the number of the left values before the lane.
-/// So one table lookup with the index takes the right values and keeps the other lanes (their indexes are out
-/// of range), and one lookup with 240 minus the index takes the left values and gives zero in the other lanes.
+/// So one table lookup with the index takes the right values, and one lookup with 240 minus the index takes
+/// the left values: in the other lanes such an index is 225 or more, which is out of range for the lookups of NEON
+/// and has the top bit for the lookup of x86-64, and both give zero there (or keep what the lane had).
 struct MergeIndexes
 {
     alignas(64) UInt8 low[256][16];
@@ -352,11 +358,6 @@ constexpr MergeIndexes MERGE_INDEXES = []
     return result;
 }();
 
-ALWAYS_INLINE uint8x16_t mergeIndex(UInt64 bits)
-{
-    return vsubq_u8(loadVector(MERGE_INDEXES.low[bits & 0xFF]), loadVector(MERGE_INDEXES.high[(bits >> 8) & 0xFF]));
-}
-
 /// The bits of a bitmap below `count` (1 to 15), reading exactly (count + 7) / 8 bytes.
 ALWAYS_INLINE UInt64 tailBits(const UInt8 * bitmap, size_t count)
 {
@@ -365,16 +366,22 @@ ALWAYS_INLINE UInt64 tailBits(const UInt8 * bitmap, size_t count)
     return (low | (high << 8)) & ((1ULL << count) - 1);
 }
 
-/// Stores the lower `count` (0 to 15) bytes of a vector.
-ALWAYS_INLINE void storeTail(UInt8 * out, size_t count, uint8x16_t vector)
+/// The 16 bytes of a vector as two numbers: the ends of the buffers are read and written through them.
+struct Halves
 {
-    const uint64x2_t words = vreinterpretq_u64_u8(vector);
-    UInt64 word = vgetq_lane_u64(words, 0);
+    UInt64 low = 0;
+    UInt64 high = 0;
+};
+
+/// Stores the lower `count` (0 to 15) bytes of 16.
+ALWAYS_INLINE void storeTail(UInt8 * out, size_t count, Halves halves)
+{
+    UInt64 word = halves.low;
     if (count & 8)
     {
         unalignedStore<UInt64>(out, word);
         out += 8;
-        word = vgetq_lane_u64(words, 1);
+        word = halves.high;
     }
     if (count & 4)
     {
@@ -390,6 +397,107 @@ ALWAYS_INLINE void storeTail(UInt8 * out, size_t count, uint8x16_t vector)
     }
     if (count & 1)
         *out = static_cast<UInt8>(word);
+}
+
+/// The `count` (1 to 14) bytes at `p` as the lower bytes of 16, with zeros in the other bytes.
+ALWAYS_INLINE Halves loadExactly(const UInt8 * p, size_t count)
+{
+    UInt64 low = 0;
+    if (count & 8)
+    {
+        low = load64(p);
+        p += 8;
+    }
+    /// The bytes after the first 8.
+    UInt64 high = 0;
+    UInt32 shift = 0;
+    if (count & 4)
+    {
+        high = unalignedLoad<UInt32>(p);
+        p += 4;
+        shift = 32;
+    }
+    if (count & 2)
+    {
+        high |= static_cast<UInt64>(unalignedLoad<UInt16>(p)) << shift;
+        p += 2;
+        shift += 16;
+    }
+    if (count & 1)
+        high |= static_cast<UInt64>(*p) << shift;
+    if (!(count & 8))
+    {
+        low = high;
+        high = 0;
+    }
+    return Halves{.low = low, .high = high};
+}
+
+/// For 16 codes of `depth` bits one after another: the two bytes that hold each of the codes 0 to 7
+/// and 8 to 15 (as indexes for a table lookup that gathers them into lanes of 16 bits), and what brings a code
+/// down to the start of its lane. For NEON it is a shift to the right (as the negative count of a shift
+/// to the left). x86-64 has no shift with a count for every lane: there the lane is multiplied, which moves the code
+/// to its top and drops the bits above the code, and then all the lanes are shifted by 16 minus `depth`.
+struct NaturalIndexes
+{
+    alignas(16) UInt8 bytes[2][16];
+    alignas(16) UInt8 shifts[16];
+    /// Numbers of 16 bits.
+    alignas(16) UInt8 multipliers[16];
+};
+
+constexpr auto NATURAL_INDEXES = []
+{
+    struct
+    {
+        NaturalIndexes of_depth[8];
+    } result{};
+    for (size_t depth = 2; depth <= 7; ++depth)
+    {
+        for (size_t code = 0; code < 16; ++code)
+        {
+            const size_t byte = code * depth / 8;
+            const size_t shift = code * depth % 8;
+            result.of_depth[depth].bytes[code / 8][code % 8 * 2] = static_cast<UInt8>(byte);
+            result.of_depth[depth].bytes[code / 8][code % 8 * 2 + 1] = static_cast<UInt8>(byte + 1);
+            /// The same for the codes i and i + 8: 8 codes are a whole number of bytes.
+            result.of_depth[depth].shifts[code % 8 * 2] = static_cast<UInt8>((256 - shift) & 0xFF);
+            const size_t multiplier = size_t(1) << (16 - depth - shift);
+            result.of_depth[depth].multipliers[code % 8 * 2] = static_cast<UInt8>(multiplier & 0xFF);
+            result.of_depth[depth].multipliers[code % 8 * 2 + 1] = static_cast<UInt8>(multiplier >> 8);
+        }
+    }
+    return result;
+}();
+
+#endif
+
+
+#if MINLZ_PIVCO_NEON
+
+/// The NEON kernel. Its writes are exact, its reads of the block stay inside the block (only the natural codes
+/// are read past their region), and its merges load up to 15 bytes past the values of a child.
+
+ALWAYS_INLINE uint8x16_t loadVector(const UInt8 * p) { return vld1q_u8(reinterpret_cast<const uint8_t *>(p)); }
+ALWAYS_INLINE void storeVector(UInt8 * p, uint8x16_t v) { vst1q_u8(reinterpret_cast<uint8_t *>(p), v); }
+
+/// A multiplication that keeps the lower 64 bits on purpose: sums of the bytes of a word.
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b) { return a * b; }
+
+ALWAYS_INLINE Halves halvesOf(uint8x16_t vector)
+{
+    const uint64x2_t words = vreinterpretq_u64_u8(vector);
+    return Halves{.low = vgetq_lane_u64(words, 0), .high = vgetq_lane_u64(words, 1)};
+}
+
+ALWAYS_INLINE uint8x16_t vectorOf(Halves halves)
+{
+    return vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(halves.low), vcreate_u64(halves.high)));
+}
+
+ALWAYS_INLINE uint8x16_t mergeIndex(UInt64 bits)
+{
+    return vsubq_u8(loadVector(MERGE_INDEXES.low[bits & 0xFF]), loadVector(MERGE_INDEXES.high[(bits >> 8) & 0xFF]));
 }
 
 /// The merge of two children (`TWO_CHILDREN`), or of the right child and the value of the left leaf.
@@ -452,7 +560,7 @@ ALWAYS_INLINE bool mergeNEON(
     }
     if (from_right != right_count)
         return false;
-    storeTail(out + position, count - position, tail);
+    storeTail(out + position, count - position, halvesOf(tail));
     return true;
 }
 
@@ -476,7 +584,8 @@ ALWAYS_INLINE void selectNEON(UInt8 * out, size_t count, const UInt8 * bitmap, U
     for (; count - position >= 16; position += 16)
         storeVector(out + position, spread(unalignedLoad<UInt16>(bitmap + position / 8)));
     if (position < count)
-        storeTail(out + position, count - position, spread(static_cast<UInt16>(tailBits(bitmap + position / 8, count - position))));
+        storeTail(
+            out + position, count - position, halvesOf(spread(static_cast<UInt16>(tailBits(bitmap + position / 8, count - position)))));
 }
 
 /// The table from codes to values in registers: 64 bytes, and 64 more for the codes of 7 bits.
@@ -619,70 +728,6 @@ ALWAYS_INLINE void unpackVerticalNEON(UInt8 * out, const UInt8 * input, size_t c
     }
 }
 
-/// For 16 codes of `depth` bits one after another: the two bytes that hold each of the codes 0 to 7
-/// and 8 to 15 (as indexes for a table lookup that gathers them into lanes of 16 bits),
-/// and the shifts to the right that bring the codes down (as the negative counts of a shift to the left).
-struct NaturalIndexes
-{
-    alignas(16) UInt8 bytes[2][16];
-    alignas(16) UInt8 shifts[16];
-};
-
-constexpr auto NATURAL_INDEXES = []
-{
-    struct
-    {
-        NaturalIndexes of_depth[8];
-    } result{};
-    for (size_t depth = 2; depth <= 7; ++depth)
-    {
-        for (size_t code = 0; code < 16; ++code)
-        {
-            const size_t byte = code * depth / 8;
-            const size_t shift = code * depth % 8;
-            result.of_depth[depth].bytes[code / 8][code % 8 * 2] = static_cast<UInt8>(byte);
-            result.of_depth[depth].bytes[code / 8][code % 8 * 2 + 1] = static_cast<UInt8>(byte + 1);
-            /// The same for the codes i and i + 8: 8 codes are a whole number of bytes.
-            result.of_depth[depth].shifts[code % 8 * 2] = static_cast<UInt8>((256 - shift) & 0xFF);
-        }
-    }
-    return result;
-}();
-
-/// The `count` (1 to 14) bytes at `p` in the lower lanes of a vector, zeros in the other lanes.
-ALWAYS_INLINE uint8x16_t loadExactly(const UInt8 * p, size_t count)
-{
-    UInt64 low = 0;
-    if (count & 8)
-    {
-        low = load64(p);
-        p += 8;
-    }
-    /// The bytes after the first 8.
-    UInt64 high = 0;
-    UInt32 shift = 0;
-    if (count & 4)
-    {
-        high = unalignedLoad<UInt32>(p);
-        p += 4;
-        shift = 32;
-    }
-    if (count & 2)
-    {
-        high |= static_cast<UInt64>(unalignedLoad<UInt16>(p)) << shift;
-        p += 2;
-        shift += 16;
-    }
-    if (count & 1)
-        high |= static_cast<UInt64>(*p) << shift;
-    if (!(count & 8))
-    {
-        low = high;
-        high = 0;
-    }
-    return vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(low), vcreate_u64(high)));
-}
-
 /// The codes of DEPTH bits one after another, 16 at a time: they take 2 * DEPTH bytes, which are loaded as
 /// a window of 16 bytes (8 when the codes are at most 4 bits) while the window is inside the block,
 /// which has `available` bytes from `input`, and as exactly the bytes of the codes otherwise.
@@ -718,11 +763,12 @@ ALWAYS_INLINE void unpackNaturalNEON(UInt8 * out, const UInt8 * input, size_t av
     /// The last codes, and the groups whose window would pass the end of the block.
     while (count != 0)
     {
-        const uint8x16_t window = available >= 16 ? loadVector(input) : loadExactly(input, (std::min<size_t>(count, 16) * DEPTH + 7) >> 3);
+        const uint8x16_t window
+            = available >= 16 ? loadVector(input) : vectorOf(loadExactly(input, (std::min<size_t>(count, 16) * DEPTH + 7) >> 3));
         const uint8x16_t result = decode16(window);
         if (count < 16)
         {
-            storeTail(out, count, result);
+            storeTail(out, count, halvesOf(result));
             return;
         }
         storeVector(out, result);
@@ -798,11 +844,442 @@ bool executeNEON(const Program & program)
 #endif
 
 
-/// The kernel of this CPU. The kernels for x86-64 with AVX2 and AVX-512 will be chosen here, at run time.
+#if MINLZ_PIVCO_AVX2
+
+/// The kernel for x86-64 with AVX2. It does what the NEON kernel does, with the same tables, on vectors of 32 bytes
+/// used as `pivco/kernel/avx2.rs` uses them: the table lookup of x86-64 (`pshufb`) looks inside each half of 16 bytes,
+/// so the two halves of a vector do the work of two vectors of NEON side by side. A merge puts two groups of 16 values
+/// into the halves, a subtree of codes has its table of values in both halves.
+/// Its accesses are those of the NEON kernel: the writes are exact, the reads of the block stay inside the block,
+/// and the merges load up to 15 bytes past the values of a child.
+/// The instructions `pdep` and `pext` are not used: they are slow on AMD Zen 1 and Zen 2.
+
+ALWAYS_INLINE __m128i load128(const UInt8 * p) { return _mm_loadu_si128(reinterpret_cast<const __m128i_u *>(p)); }
+ALWAYS_INLINE __m256i load256(const UInt8 * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(p)); }
+ALWAYS_INLINE void store128(UInt8 * p, __m128i v) { _mm_storeu_si128(reinterpret_cast<__m128i_u *>(p), v); }
+ALWAYS_INLINE void store256(UInt8 * p, __m256i v) { _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(p), v); }
+
+/// The 16 bytes at `low` in the lower half of a vector and the 16 bytes at `high` in its upper half.
+ALWAYS_INLINE __m256i loadHalves(const UInt8 * low, const UInt8 * high)
+{
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(load128(low)), load128(high), 1);
+}
+
+/// The 16 bytes at `p` in both halves of a vector.
+ALWAYS_INLINE __m256i loadIntoBothHalves(const UInt8 * p) { return _mm256_broadcastsi128_si256(load128(p)); }
+
+ALWAYS_INLINE __m128i lowerHalf(__m256i v) { return _mm256_castsi256_si128(v); }
+
+ALWAYS_INLINE __m256i repeatByte(UInt8 value) { return _mm256_set1_epi8(static_cast<char>(value)); }
+
+ALWAYS_INLINE Halves halvesOf(__m128i vector)
+{
+    return Halves{.low = static_cast<UInt64>(_mm_cvtsi128_si64(vector)), .high = static_cast<UInt64>(_mm_extract_epi64(vector, 1))};
+}
+
+ALWAYS_INLINE __m128i vectorOf(Halves halves)
+{
+    return _mm_set_epi64x(static_cast<Int64>(halves.high), static_cast<Int64>(halves.low));
+}
+
+ALWAYS_INLINE size_t countBits(UInt64 x) { return static_cast<size_t>(std::popcount(x)); }
+
+ALWAYS_INLINE __m128i mergeIndex(UInt64 bits)
+{
+    return _mm_sub_epi8(load128(MERGE_INDEXES.low[bits & 0xFF]), load128(MERGE_INDEXES.high[(bits >> 8) & 0xFF]));
+}
+
+/// The merge of two children (`TWO_CHILDREN`), or of the right child and the value of the left leaf.
+/// Returns false if the bitmap does not have `right_count` set bits. In that case the last `count % 16` values
+/// are not written.
+///
+/// The values of the children that a store is made of (32 or 16 outputs) are loaded before the store, which keeps
+/// a child that lies in the tail of the output safe. The cursors are at most the output position, and the cursor
+/// of the upper half of a vector is at most 16 further, so a load ends at most 15 bytes past `count` bytes of the child.
+template <bool TWO_CHILDREN>
+ALWAYS_INLINE bool mergeAVX2(
+    UInt8 * out, size_t count, const UInt8 * bitmap, const UInt8 * left, const UInt8 * right, UInt8 left_value, size_t right_count)
+{
+    const __m256i left_values = repeatByte(left_value);
+    const __m256i base = repeatByte(240);
+
+    /// 16 values for the lower 16 bits of `bits`, from the cursors of the children.
+    auto merge16 = [&](UInt64 bits, size_t from_left, size_t from_right) ALWAYS_INLINE
+    {
+        const __m128i index = mergeIndex(bits);
+        const __m128i from_the_right = _mm_shuffle_epi8(load128(right + from_right), index);
+        if (TWO_CHILDREN)
+        {
+            const __m128i from_the_left = _mm_shuffle_epi8(load128(left + from_left), _mm_sub_epi8(lowerHalf(base), index));
+            return _mm_or_si128(from_the_right, from_the_left);
+        }
+        /// The index of a lane that takes the left value has the top bit.
+        return _mm_blendv_epi8(from_the_right, lowerHalf(left_values), index);
+    };
+
+    /// 32 values for the lower 32 bits of `bits`, as two groups of 16 in the halves of a vector. The second group
+    /// continues each child where the first group leaves it, which is known from the number of the set bits
+    /// of the first group, `right_in_first`.
+    auto merge32 = [&](UInt64 bits, size_t from_left, size_t from_right, size_t right_in_first) ALWAYS_INLINE
+    {
+        const __m256i index = _mm256_inserti128_si256(_mm256_castsi128_si256(mergeIndex(bits)), mergeIndex(bits >> 16), 1);
+        const __m256i from_the_right
+            = _mm256_shuffle_epi8(loadHalves(right + from_right, right + from_right + right_in_first), index);
+        if (TWO_CHILDREN)
+        {
+            const __m256i values = loadHalves(left + from_left, left + from_left + 16 - right_in_first);
+            return _mm256_or_si256(from_the_right, _mm256_shuffle_epi8(values, _mm256_sub_epi8(base, index)));
+        }
+        return _mm256_blendv_epi8(from_the_right, left_values, index);
+    };
+
+    size_t position = 0;
+    size_t from_right = 0;
+    while (count - position >= 64)
+    {
+        const UInt64 bits = load64(bitmap);
+        /// The numbers of the set bits of the first group of 16 values, of the first two groups, and of the third one.
+        const size_t first = countBits(bits & 0xFFFF);
+        const size_t half = countBits(bits & 0xFFFFFFFF);
+        const size_t third = countBits((bits >> 32) & 0xFFFF);
+        store256(out + position, merge32(bits, position - from_right, from_right, first));
+        store256(out + position + 32, merge32(bits >> 32, position + 32 - from_right - half, from_right + half, third));
+        position += 64;
+        from_right += countBits(bits);
+        bitmap += 8;
+    }
+    if (count - position >= 32)
+    {
+        const UInt64 bits = unalignedLoad<UInt32>(bitmap);
+        store256(out + position, merge32(bits, position - from_right, from_right, countBits(bits & 0xFFFF)));
+        position += 32;
+        from_right += countBits(bits);
+        bitmap += 4;
+    }
+    if (count - position >= 16)
+    {
+        const UInt64 bits = unalignedLoad<UInt16>(bitmap);
+        store128(out + position, merge16(bits, position - from_right, from_right));
+        position += 16;
+        from_right += countBits(bits);
+        bitmap += 2;
+    }
+    __m128i tail = _mm_setzero_si128();
+    if (position < count)
+    {
+        const UInt64 bits = tailBits(bitmap, count - position);
+        tail = merge16(bits, position - from_right, from_right);
+        from_right += countBits(bits);
+    }
+    if (from_right != right_count)
+        return false;
+    storeTail(out + position, count - position, halvesOf(tail));
+    return true;
+}
+
+/// out[j] = bit j ? right_value : left_value: every bit of the bitmap is spread to its byte.
+ALWAYS_INLINE void selectAVX2(UInt8 * out, size_t count, const UInt8 * bitmap, UInt8 left_value, UInt8 right_value)
+{
+    const __m256i left_values = repeatByte(left_value);
+    const __m256i right_values = repeatByte(right_value);
+    /// The weights 1, 2, ..., 128 of the bits in every 8 lanes.
+    const __m256i weights = _mm256_set1_epi64x(static_cast<Int64>(0x8040201008040201ULL));
+    /// The byte k of the bitmap to the 8 lanes from the lane 8 * k: every half of the vector holds
+    /// all four bytes, and takes its two.
+    const __m256i bytes_of_lanes = _mm256_setr_epi64x(
+        0, static_cast<Int64>(ONES), static_cast<Int64>(2 * ONES), static_cast<Int64>(3 * ONES));
+
+    auto spread = [&](UInt32 bits) ALWAYS_INLINE
+    {
+        const __m256i bytes = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<Int32>(bits)), bytes_of_lanes);
+        const __m256i is_set = _mm256_cmpeq_epi8(_mm256_and_si256(bytes, weights), weights);
+        return _mm256_blendv_epi8(left_values, right_values, is_set);
+    };
+
+    size_t position = 0;
+    for (; count - position >= 32; position += 32)
+        store256(out + position, spread(unalignedLoad<UInt32>(bitmap + position / 8)));
+    if (count - position >= 16)
+    {
+        store128(out + position, lowerHalf(spread(unalignedLoad<UInt16>(bitmap + position / 8))));
+        position += 16;
+    }
+    if (position < count)
+    {
+        const UInt32 bits = static_cast<UInt32>(tailBits(bitmap + position / 8, count - position));
+        storeTail(out + position, count - position, halvesOf(lowerHalf(spread(bits))));
+    }
+}
+
+/// The table from codes to values in registers, in parts of 16 values, each part in both halves of a vector:
+/// one part for the codes of up to 4 bits, and 2, 4 and 8 parts for the codes of 5, 6 and 7 bits.
+template <size_t DEPTH>
+struct ValuesOfCodes
+{
+    static constexpr size_t NUM_PARTS = DEPTH <= 4 ? 1 : (size_t(1) << (DEPTH - 4));
+
+    __m256i parts[8] = {};
+
+    ALWAYS_INLINE explicit ValuesOfCodes(const UInt8 * values)
+    {
+        for (size_t i = 0; i < NUM_PARTS; ++i)
+            parts[i] = loadIntoBothHalves(values + 16 * i);
+    }
+
+    /// A lookup takes a value of one part by the lower 4 bits of the code. For more bits, the values of two parts
+    /// are looked up and one of them is taken by the next bit of the code, and so on up the tree of the parts.
+    /// The blend takes by the top bit of a byte, so the bits 4, 5 and 6 of the codes are moved there
+    /// (the shifts are of lanes of 16 bits, x86-64 has none of bytes: what a byte gets from its neighbour
+    /// is below its top bit).
+    [[nodiscard]] ALWAYS_INLINE __m256i map(__m256i codes) const
+    {
+        if constexpr (DEPTH <= 4)
+        {
+            return _mm256_shuffle_epi8(parts[0], codes);
+        }
+        else
+        {
+            const __m256i bit_4 = _mm256_slli_epi16(codes, 3);
+            auto pair = [&](size_t i) ALWAYS_INLINE
+            {
+                return _mm256_blendv_epi8(_mm256_shuffle_epi8(parts[i], codes), _mm256_shuffle_epi8(parts[i + 1], codes), bit_4);
+            };
+            if constexpr (DEPTH == 5)
+            {
+                return pair(0);
+            }
+            else
+            {
+                const __m256i bit_5 = _mm256_slli_epi16(codes, 2);
+                if constexpr (DEPTH == 6)
+                {
+                    return _mm256_blendv_epi8(pair(0), pair(2), bit_5);
+                }
+                else
+                {
+                    const __m256i bit_6 = _mm256_slli_epi16(codes, 1);
+                    const __m256i lower = _mm256_blendv_epi8(pair(0), pair(2), bit_5);
+                    const __m256i upper = _mm256_blendv_epi8(pair(4), pair(6), bit_5);
+                    return _mm256_blendv_epi8(lower, upper, bit_6);
+                }
+            }
+        }
+    }
+};
+
+/// The code INDEX (0 to 7) of every lane of the vertical layout: its DEPTH bits start at the bit INDEX * DEPTH
+/// of the number of the lane, whose bytes are the columns, and it continues in the next column when it crosses
+/// the end of a byte. `column` gives a column by its number. The shifts are of lanes of 16 bits,
+/// and the masks drop what a byte gets from its neighbour.
+template <size_t DEPTH, size_t INDEX, typename Column>
+ALWAYS_INLINE __m256i cutCode(Column && column)
+{
+    constexpr size_t FIRST = INDEX * DEPTH / 8;
+    constexpr int SHIFT = INDEX * DEPTH % 8;
+    constexpr UInt8 MASK = (1 << DEPTH) - 1;
+    if constexpr (SHIFT == 0)
+    {
+        return _mm256_and_si256(column(FIRST), repeatByte(MASK));
+    }
+    else if constexpr (SHIFT + DEPTH <= 8)
+    {
+        return _mm256_and_si256(_mm256_srli_epi16(column(FIRST), SHIFT), repeatByte(MASK));
+    }
+    else
+    {
+        const __m256i lower_bits = _mm256_and_si256(_mm256_srli_epi16(column(FIRST), SHIFT), repeatByte(0xFF >> SHIFT));
+        const __m256i upper_bits
+            = _mm256_and_si256(_mm256_slli_epi16(column(FIRST + 1), 8 - SHIFT), repeatByte((0xFF << (8 - SHIFT)) & MASK));
+        return _mm256_or_si256(lower_bits, upper_bits);
+    }
+}
+
+/// The codes of DEPTH bits in blocks of LANES lanes (64 or 16): 64 lanes are two whole vectors, 16 lanes are
+/// the lower half of one (its upper half is not loaded and not stored). The column j of a group of lanes
+/// is at the distance j * LANES from its first column, and so are its 8 outputs from each other.
+/// A block reads its DEPTH * LANES bytes and writes its 8 * LANES values; `count` is a multiple of 8 * LANES.
+template <size_t DEPTH, size_t LANES>
+ALWAYS_INLINE void unpackVerticalAVX2(UInt8 * out, const UInt8 * input, size_t count, const UInt8 * values)
+{
+    constexpr size_t WIDTH = LANES == 64 ? 32 : 16;
+    /// With 6 or 7 columns, and as many parts of the table, the registers are too few: the columns
+    /// are loaded where they are used.
+    constexpr bool COLUMNS_IN_REGISTERS = DEPTH < 6;
+    const ValuesOfCodes<DEPTH> values_of_codes(values);
+    for (; count != 0; count -= 8 * LANES)
+    {
+        for (size_t group = 0; group < LANES; group += WIDTH)
+        {
+            auto loadColumn = [&](size_t j) ALWAYS_INLINE
+            {
+                const UInt8 * const from = input + group + j * LANES;
+                return WIDTH == 32 ? load256(from) : _mm256_castsi128_si256(load128(from));
+            };
+            __m256i columns[8] = {};
+            if (COLUMNS_IN_REGISTERS)
+                for (size_t j = 0; j < DEPTH; ++j)
+                    columns[j] = loadColumn(j);
+            auto column = [&](size_t j) ALWAYS_INLINE { return COLUMNS_IN_REGISTERS ? columns[j] : loadColumn(j); };
+            auto store = [&](size_t i, __m256i codes) ALWAYS_INLINE
+            {
+                UInt8 * const to = out + group + i * LANES;
+                const __m256i result = values_of_codes.map(codes);
+                if (WIDTH == 32)
+                    store256(to, result);
+                else
+                    store128(to, lowerHalf(result));
+            };
+            store(0, cutCode<DEPTH, 0>(column));
+            store(1, cutCode<DEPTH, 1>(column));
+            store(2, cutCode<DEPTH, 2>(column));
+            store(3, cutCode<DEPTH, 3>(column));
+            store(4, cutCode<DEPTH, 4>(column));
+            store(5, cutCode<DEPTH, 5>(column));
+            store(6, cutCode<DEPTH, 6>(column));
+            store(7, cutCode<DEPTH, 7>(column));
+        }
+        out += 8 * LANES;
+        input += DEPTH * LANES;
+    }
+}
+
+/// The codes of DEPTH bits one after another. 16 codes take 2 * DEPTH bytes, which are loaded as a window
+/// of 16 bytes (8 when the codes are at most 4 bits) while the window is inside the block, which has `available`
+/// bytes from `input`, and as exactly the bytes of the codes otherwise. Two windows in the halves of a vector
+/// give 32 codes at a time.
+/// `multipliers` are the multipliers of `NATURAL_INDEXES` for this depth in both halves of a vector. They come
+/// as an argument that the caller loads from the table by the depth of the step: with their numbers in sight
+/// the compiler replaces the multiplication and the shift by a longer sequence.
+template <size_t DEPTH>
+ALWAYS_INLINE void unpackNaturalAVX2(
+    UInt8 * out, const UInt8 * input, size_t available, size_t count, const UInt8 * values, __m256i multipliers)
+{
+    const NaturalIndexes & indexes = NATURAL_INDEXES.of_depth[DEPTH];
+    const __m256i first_bytes = loadIntoBothHalves(indexes.bytes[0]);
+    const __m256i second_bytes = loadIntoBothHalves(indexes.bytes[1]);
+    const ValuesOfCodes<DEPTH> values_of_codes(values);
+
+    /// The 16 codes of the window in each half of the vector.
+    auto decode = [&](__m256i windows) ALWAYS_INLINE
+    {
+        const __m256i first
+            = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_shuffle_epi8(windows, first_bytes), multipliers), 16 - DEPTH);
+        const __m256i second
+            = _mm256_srli_epi16(_mm256_mullo_epi16(_mm256_shuffle_epi8(windows, second_bytes), multipliers), 16 - DEPTH);
+        /// The lower bytes of the lanes of 16 bits; the upper bytes are zero.
+        return values_of_codes.map(_mm256_packus_epi16(first, second));
+    };
+
+    constexpr size_t WINDOW_SIZE = DEPTH <= 4 ? 8 : 16;
+    auto loadWindow = [&](const UInt8 * from) ALWAYS_INLINE
+    {
+        return DEPTH <= 4 ? _mm_loadl_epi64(reinterpret_cast<const __m128i_u *>(from)) : load128(from);
+    };
+
+    while (count >= 32 && available >= 2 * DEPTH + WINDOW_SIZE)
+    {
+        const __m256i windows
+            = _mm256_inserti128_si256(_mm256_castsi128_si256(loadWindow(input)), loadWindow(input + 2 * DEPTH), 1);
+        store256(out, decode(windows));
+        out += 32;
+        input += 4 * DEPTH;
+        available -= 4 * DEPTH;
+        count -= 32;
+    }
+    /// The last codes, and the groups whose window would pass the end of the block.
+    while (count != 0)
+    {
+        const __m128i window = available >= WINDOW_SIZE
+            ? loadWindow(input)
+            : vectorOf(loadExactly(input, (std::min<size_t>(count, 16) * DEPTH + 7) >> 3));
+        const __m128i result = lowerHalf(decode(_mm256_castsi128_si256(window)));
+        if (count < 16)
+        {
+            storeTail(out, count, halvesOf(result));
+            return;
+        }
+        store128(out, result);
+        out += 16;
+        input += 2 * DEPTH;
+        available -= 2 * DEPTH;
+        count -= 16;
+    }
+}
+
+template <size_t LANES>
+ALWAYS_INLINE void unpackVerticalAVX2(const Step & step)
+{
+    switch (step.depth)
+    {
+        case 2: unpackVerticalAVX2<2, LANES>(step.out, step.input, step.count, step.values); break;
+        case 3: unpackVerticalAVX2<3, LANES>(step.out, step.input, step.count, step.values); break;
+        case 4: unpackVerticalAVX2<4, LANES>(step.out, step.input, step.count, step.values); break;
+        case 5: unpackVerticalAVX2<5, LANES>(step.out, step.input, step.count, step.values); break;
+        case 6: unpackVerticalAVX2<6, LANES>(step.out, step.input, step.count, step.values); break;
+        default: unpackVerticalAVX2<7, LANES>(step.out, step.input, step.count, step.values); break;
+    }
+}
+
+ALWAYS_INLINE void unpackNaturalAVX2(const Step & step, const UInt8 * input_end)
+{
+    const size_t available = static_cast<size_t>(input_end - step.input);
+    const __m256i multipliers = loadIntoBothHalves(NATURAL_INDEXES.of_depth[step.depth].multipliers);
+    switch (step.depth)
+    {
+        case 2: unpackNaturalAVX2<2>(step.out, step.input, available, step.count, step.values, multipliers); break;
+        case 3: unpackNaturalAVX2<3>(step.out, step.input, available, step.count, step.values, multipliers); break;
+        case 4: unpackNaturalAVX2<4>(step.out, step.input, available, step.count, step.values, multipliers); break;
+        case 5: unpackNaturalAVX2<5>(step.out, step.input, available, step.count, step.values, multipliers); break;
+        case 6: unpackNaturalAVX2<6>(step.out, step.input, available, step.count, step.values, multipliers); break;
+        default: unpackNaturalAVX2<7>(step.out, step.input, available, step.count, step.values, multipliers); break;
+    }
+}
+
+bool executeAVX2(const Program & program)
+{
+    for (size_t i = 0; i < program.num_steps; ++i)
+    {
+        const Step & step = program.steps[i];
+        switch (step.kind)
+        {
+            case StepKind::MERGE:
+                if (!mergeAVX2<true>(step.out, step.count, step.input, step.left, step.right, 0, step.right_count))
+                    return false;
+                break;
+            case StepKind::MERGE_WITH_VALUE:
+                if (!mergeAVX2<false>(step.out, step.count, step.input, step.right, step.right, step.left_value, step.right_count))
+                    return false;
+                break;
+            case StepKind::SELECT:
+                selectAVX2(step.out, step.count, step.input, step.left_value, step.right_value);
+                break;
+            case StepKind::VERTICAL_512:
+                unpackVerticalAVX2<64>(step);
+                break;
+            case StepKind::VERTICAL_128:
+                unpackVerticalAVX2<16>(step);
+                break;
+            case StepKind::NATURAL:
+                unpackNaturalAVX2(step, program.input_end);
+                break;
+            case StepKind::COPY:
+                memcpy(step.out, step.input, step.count);
+                break;
+        }
+    }
+    return true;
+}
+
+#endif
+
+
+/// The kernel of the CPU that the code is compiled for.
 ALWAYS_INLINE bool execute(const Program & program)
 {
 #if MINLZ_PIVCO_NEON
     return executeNEON(program);
+#elif MINLZ_PIVCO_AVX2
+    return executeAVX2(program);
 #else
     return executeGeneric(program);
 #endif

@@ -21,9 +21,18 @@
 #    define MINLZ_SIMD_NEON 0
 #endif
 
+/// The kernels for x86-64 need AVX2, which the usual build for x86-64 has (its baseline is x86-64-v3).
+/// A build for older CPUs gets the portable kernels: the kernels are chosen when the code is compiled.
+#if defined(__AVX2__) && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_SIMD_AVX2 1
+#else
+#    define MINLZ_SIMD_AVX2 0
+#endif
+
 /** The decoder of SIMD blocks, a port of the decoder of the `minlz` crate ("the reference"):
   * `block/simd/decode.rs` (the sections, the records, the tables, the checks),
-  * `block/simd/exec.rs` (the loops that run the operations) and `block/simd/exec_neon.rs`.
+  * `block/simd/exec.rs` (the loops that run the operations), `block/simd/exec_neon.rs` and `block/simd/exec_avx2.rs`.
   *
   * The layout of a block, from its flags byte (SPEC_SIMD.md):
   *
@@ -59,6 +68,8 @@
   * - The NEON loop tests the rare cases of an operation in another order, and it takes the bytes of a match
   *   that continues a run with a short period from registers and not from the destination: see `executeNEON`.
   *   The reference also has loops that take one operation at a time; only the loops that take 8 are ported.
+  *   The loop for x86-64 with AVX2 is the NEON loop with other vectors, see `executeAVX2`: the AVX2 loop
+  *   of the reference takes one operation at a time.
   * - The checksum of the data that the reference can compute while it decodes is not ported.
   */
 namespace DB::MinLZ::SIMDBlock
@@ -137,7 +148,7 @@ struct Cursors
 /** The streams of a chunk, decoded and counted.
   *
   * What the loops may read, whatever the values are:
-  * - `tokens`: 7 bytes past the last token (the batches of the NEON loop load 8 tokens);
+  * - `tokens`: 7 bytes past the last token (the batches of the NEON and AVX2 loops load 8 tokens);
   * - `literal_lengths` and `offset_symbols`: 8 bytes past the last value;
   * - `escapes`: only the values;
   * - `raw`: 8 bytes from the byte of every bit position up to `num_raw_bits`.
@@ -291,6 +302,103 @@ size_t offsetStatisticsOfVectors(const UInt8 * symbols, size_t count, OffsetStat
     });
     result.raw_bits = sums[0] - size;
     result.valid = maximum <= 174;
+    return size;
+}
+
+#elif MINLZ_SIMD_AVX2
+
+/// The same statistics with AVX2, 32 bytes at a time.
+
+ALWAYS_INLINE __m256i load256(const UInt8 * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(p)); }
+ALWAYS_INLINE void store256(UInt8 * p, __m256i v) { _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(p), v); }
+ALWAYS_INLINE __m256i repeatByte(UInt8 value) { return _mm256_set1_epi8(static_cast<char>(value)); }
+
+/// For every 32 bytes of the data, `function` gives N vectors whose bytes are summed, and one vector whose bytes
+/// must be at most `limit`: the result says whether all of them are. `size` is a multiple of 32.
+/// The sums of every 8 bytes are added in lanes of 64 bits.
+template <size_t N, typename Function>
+ALWAYS_INLINE bool sumVectors(const UInt8 * data, size_t size, UInt8 limit, size_t * sums, Function && function)
+{
+    const __m256i zero = _mm256_setzero_si256();
+    __m256i maximum = zero;
+    __m256i totals[N];
+    for (size_t n = 0; n < N; ++n)
+        totals[n] = zero;
+
+    for (size_t i = 0; i < size; i += 32)
+    {
+        __m256i summands[N];
+        maximum = _mm256_max_epu8(maximum, function(load256(data + i), summands));
+        for (size_t n = 0; n < N; ++n)
+            totals[n] = _mm256_add_epi64(totals[n], _mm256_sad_epu8(summands[n], zero));
+    }
+
+    for (size_t n = 0; n < N; ++n)
+    {
+        const __m128i halves = _mm_add_epi64(_mm256_castsi256_si128(totals[n]), _mm256_extracti128_si256(totals[n], 1));
+        sums[n] = static_cast<size_t>(_mm_cvtsi128_si64(halves)) + static_cast<size_t>(_mm_extract_epi64(halves, 1));
+    }
+    /// What the maximum has above the limit, without wraparound: all zeros if no byte is above it.
+    const __m256i above = _mm256_subs_epu8(maximum, repeatByte(limit));
+    return _mm256_testz_si256(above, above) != 0;
+}
+
+/// The shifts are of lanes of 16 bits (x86-64 has none of bytes): the masks drop what a byte gets from its neighbour.
+size_t tokenStatisticsOfVectors(const UInt8 * tokens, size_t count, TokenStatistics & result)
+{
+    const size_t size = count & ~static_cast<size_t>(31);
+    const __m256i one = repeatByte(1);
+    const __m256i two = repeatByte(2);
+    const __m256i four = repeatByte(4);
+    const __m256i code = repeatByte(0x3F);
+    size_t sums[4];
+    result.valid = sumVectors<4>(tokens, size, 135, sums, [&](__m256i v, __m256i * summands) ALWAYS_INLINE
+    {
+        summands[0] = _mm256_and_si256(_mm256_srli_epi16(v, 2), code);
+        summands[1] = _mm256_and_si256(v, two);
+        summands[2] = _mm256_and_si256(v, one);
+        /// The match length code 33 has the bits 7 and 2 of the token.
+        summands[3] = _mm256_and_si256(_mm256_and_si256(v, _mm256_srli_epi16(v, 5)), four);
+        return v;
+    });
+    result.match_codes = sums[0];
+    result.with_literals = sums[1] >> 1;
+    result.repeats = sums[2];
+    result.escapes = sums[3] >> 2;
+    return size;
+}
+
+size_t lengthStatisticsOfVectors(const UInt8 * lengths, size_t count, LengthStatistics & result)
+{
+    const size_t size = count & ~static_cast<size_t>(31);
+    const __m256i one = repeatByte(1);
+    const __m256i escape = repeatByte(33);
+    size_t sums[2];
+    result.valid = sumVectors<2>(lengths, size, 32, sums, [&](__m256i v, __m256i * summands) ALWAYS_INLINE
+    {
+        summands[0] = v;
+        summands[1] = _mm256_and_si256(_mm256_cmpeq_epi8(v, escape), one);
+        /// 0 wraps around to 255, so the lengths from 1 to 33 are at most 32.
+        return _mm256_sub_epi8(v, one);
+    });
+    result.sum = sums[0];
+    result.escapes = sums[1];
+    return size;
+}
+
+size_t offsetStatisticsOfVectors(const UInt8 * symbols, size_t count, OffsetStatistics & result)
+{
+    const size_t size = count & ~static_cast<size_t>(31);
+    const __m256i one = repeatByte(1);
+    const __m256i five_bits = repeatByte(0x1F);
+    size_t sums[1];
+    result.valid = sumVectors<1>(symbols, size, 174, sums, [&](__m256i v, __m256i * summands) ALWAYS_INLINE
+    {
+        /// The raw bits of a symbol are max(symbol >> 3, 1) - 1.
+        summands[0] = _mm256_max_epu8(_mm256_and_si256(_mm256_srli_epi16(v, 3), five_bits), one);
+        return _mm256_sub_epi8(v, one);
+    });
+    result.raw_bits = sums[0] - size;
     return size;
 }
 
@@ -598,14 +706,11 @@ ALWAYS_INLINE void executeGeneric(
     state.invalid = state.invalid || invalid;
 }
 
-#if MINLZ_SIMD_NEON
+#if MINLZ_SIMD_NEON || MINLZ_SIMD_AVX2
 
-/// The NEON fast loop, a port of the batched loops of `exec_neon.rs`. Literals and matches are copied 32 bytes
-/// at a time as a pair of vectors. It takes the operations 8 at a time: the literal lengths and the offset symbols
-/// of a batch are expanded to one byte per operation (zero for an operation without the value) with one table
-/// lookup each, while the previous batch runs, so that an operation does not wait for the cursors of the previous one.
+/// The tables of the fast loops with vectors.
 
-/// `OFFSET_TABLE` for this loop: the number of the raw bits in the lowest byte, the mask of the raw bits in the bits
+/// `OFFSET_TABLE` for these loops: the number of the raw bits in the lowest byte, the mask of the raw bits in the bits
 /// 8 to 31, the base of the offset in the upper 24 bits. The symbol 0, which an operation that repeats the offset
 /// gets, is the offset 0 without raw bits, and the offset 0 means "keep the previous offset".
 constexpr std::array<UInt64, 256> OFFSET_ENTRIES = []
@@ -655,6 +760,16 @@ constexpr LongPatternIndexes LONG_PATTERN_INDEXES = []
             result.rows[row][i] = static_cast<UInt8>(i % std::max<size_t>(row, 1));
     return result;
 }();
+
+#endif
+
+
+#if MINLZ_SIMD_NEON
+
+/// The NEON fast loop, a port of the batched loops of `exec_neon.rs`. Literals and matches are copied 32 bytes
+/// at a time as a pair of vectors. It takes the operations 8 at a time: the literal lengths and the offset symbols
+/// of a batch are expanded to one byte per operation (zero for an operation without the value) with one table
+/// lookup each, while the previous batch runs, so that an operation does not wait for the cursors of the previous one.
 
 ALWAYS_INLINE uint8x16x2_t loadPair(const UInt8 * p)
 {
@@ -927,16 +1042,308 @@ ALWAYS_INLINE void executeNEON(
 
 #endif
 
-/// The fast loop of this CPU: runs the operations `from` to `to` of a chunk from the positions `cursors`.
-/// The requirements are those of `executeGeneric`. This function and the statistics of the streams above
-/// (`tokenStatisticsOfVectors`, `lengthStatisticsOfVectors`, `offsetStatisticsOfVectors`) are all that depends
-/// on the CPU in this file: kernels for x86-64 with AVX2 and AVX-512 will be other bodies of these four.
+
+#if MINLZ_SIMD_AVX2
+
+/// The fast loop for x86-64 with AVX2. It is the NEON loop above, operation for operation, with one vector
+/// of 32 bytes in place of a pair of vectors: the same batches of 8 operations, the same test of the usual operation,
+/// the same bytes of the buffers read and written. Why the loop is so is told there; here only what x86-64
+/// does otherwise is told. (The AVX2 loop of the reference, `exec_avx2.rs`, takes one operation at a time.)
+/// The instructions `pdep` and `pext` are not used: they are slow on AMD Zen 1 and Zen 2.
+
+/// The 16 bytes at `p` in both halves of a vector.
+ALWAYS_INLINE __m256i loadIntoBothHalves(const UInt8 * p)
+{
+    return _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i_u *>(p)));
+}
+
+/// A lookup in a table of 32 bytes with indexes below 32, which AVX2 does not have: its lookup (`pshufb`) takes
+/// a byte of the same half of the vector by the lower 4 bits of the index, and gives zero if the index has the top bit.
+/// So this is two lookups: one in `table`, and one in `other_halves`, which has the upper half of the table
+/// in its lower half and the lower half of the table in its upper half. What is added to the indexes of each
+/// lookup gives the top bit to those that point into the half that this lookup does not have.
+ALWAYS_INLINE __m256i lookup32(__m256i table, __m256i other_halves, __m256i indexes)
+{
+    const Int64 below_16 = 0x7070707070707070LL;
+    const Int64 from_16 = static_cast<Int64>(0xF0F0F0F0F0F0F0F0ULL);
+    const __m256i in_table = _mm256_add_epi8(indexes, _mm256_setr_epi64x(below_16, below_16, from_16, from_16));
+    const __m256i in_other_halves = _mm256_add_epi8(indexes, _mm256_setr_epi64x(from_16, from_16, below_16, below_16));
+    return _mm256_or_si256(_mm256_shuffle_epi8(table, in_table), _mm256_shuffle_epi8(other_halves, in_other_halves));
+}
+
+/// The 32 bytes at `from` with their first `period` bytes repeated; `period` is below 64.
+/// Reads the 32 bytes. The lower half of the result takes only bytes of its own half, so the lower half
+/// of the bytes, loaded once more into both halves, is all that the second lookup needs.
+ALWAYS_INLINE __m256i repeatFirstBytes(const UInt8 * from, size_t period)
+{
+    return lookup32(load256(from), loadIntoBothHalves(from), load256(PATTERN_INDEXES.rows[period]));
+}
+
+/// The 32 bytes that follow the first `shift` (at most 32) bytes of `pattern`, which has the period `period`
+/// (below 32). With a period of at most 16 each half of the pattern holds whole periods and continues itself,
+/// with the same indexes: this is one lookup, and the usual case (runs of equal values of 1, 2, 4 or 8 bytes).
+ALWAYS_INLINE __m256i continuePattern(__m256i pattern, size_t period, size_t shift)
+{
+    const UInt8 * const indexes = LONG_PATTERN_INDEXES.rows[period] + shift;
+    if (likely(period <= 16))
+        return _mm256_shuffle_epi8(pattern, loadIntoBothHalves(indexes));
+    return lookup32(pattern, _mm256_permute4x64_epi64(pattern, 0x4E), load256(indexes));
+}
+
+/// `flags` has 1 in the bytes of the operations of a batch that have a value in the stream at `values`.
+/// Returns the values as one byte per operation, 0 for the operations without one, and moves `values` past them.
+/// Reads 8 bytes at `values`.
+ALWAYS_INLINE UInt64 expandValues(UInt64 flags, const UInt8 *& values)
+{
+    /// Byte i: the number of the values of the operations 0 to i.
+    const UInt64 counts = multiplyWithWraparound(flags, ONES);
+    /// The index of the value of every operation that has one, and an index with the top bit (which gives 0)
+    /// for the others.
+    const UInt64 indexes = (counts - flags) | ((flags ^ ONES) << 7);
+    const __m128i table = _mm_loadl_epi64(reinterpret_cast<const __m128i_u *>(values));
+    values += counts >> 56;
+    return static_cast<UInt64>(_mm_cvtsi128_si64(_mm_shuffle_epi8(table, _mm_cvtsi64_si128(static_cast<Int64>(indexes)))));
+}
+
+/// Runs `count` operations whose tokens, literal lengths, offset symbols and escapes start at the pointers,
+/// with the raw bits from `bit_position`. The requirements are those of `executeGeneric`.
+template <bool DELTA, bool NO_OVERLAP>
+ALWAYS_INLINE void executeAVX2(
+    UInt8 * const dst,
+    const UInt8 * const literals,
+    const UInt8 * tokens,
+    const UInt8 * literal_lengths,
+    const UInt8 * offset_symbols,
+    const UInt8 * escapes,
+    const UInt8 * const raw,
+    size_t bit_position,
+    size_t count,
+    State & state)
+{
+    if (count == 0)
+        return;
+
+    UInt8 * out = dst + state.output_position;
+    const UInt8 * literal = literals + state.literal_position;
+    size_t last = state.repeat_offset;
+    bool invalid = false;
+
+    /// The 32 bytes that the last match with an offset shorter than its length has stored, see `executeNEON`.
+    __m256i pattern = _mm256_setzero_si256();
+    const UInt8 * pattern_end = nullptr;
+    size_t pattern_period = 0;
+    size_t pattern_shift = 0;
+
+    /// The address of a byte as a signed number: the address of the source of a match is compared with the address
+    /// of `dst` so, because an offset can be larger than the address itself.
+    auto addressOf = [](const UInt8 * p) ALWAYS_INLINE { return static_cast<Int64>(reinterpret_cast<uintptr_t>(p)); };
+    const Int64 dst_address = addressOf(dst);
+
+    /// An operation with the match length code, the literal length (0 without literals)
+    /// and the offset symbol (0 for a repeat).
+    auto run = [&](size_t match_code, size_t literal_length, size_t symbol) ALWAYS_INLINE
+    {
+        /// The first 32 literals. With DELTA they are added to their references: the 32 bytes at the previous offset
+        /// before the operation, repeated when the offset is shorter. With NO_OVERLAP the offset is raised to 32,
+        /// and it is at most the position, which is at least 32, so the references never repeat.
+        __m256i values = load256(literal);
+        if (DELTA)
+        {
+            const size_t position = static_cast<size_t>(out - dst);
+            if (NO_OVERLAP)
+            {
+                values = _mm256_add_epi8(values, load256(out - std::min(std::max<size_t>(last, 32), position)));
+            }
+            else
+            {
+                const size_t distance = std::min(last, position);
+                const UInt8 * const references = out - distance;
+                values = _mm256_add_epi8(
+                    values, likely(distance >= 32) ? load256(references) : repeatFirstBytes(references, distance));
+            }
+        }
+        store256(out, values);
+
+        /// The offset. Only the symbol 0 gives the offset 0.
+        const UInt64 entry = OFFSET_ENTRIES[symbol];
+        const UInt64 bits = load64(raw + (bit_position >> 3)) >> (bit_position & 7);
+        const size_t offset = (static_cast<UInt32>(bits) & (static_cast<UInt32>(entry) >> 8)) + (entry >> 40);
+        bit_position += entry & 0xFF;
+        last = offset ? offset : last;
+
+        /// The usual operation: at most 32 literals and a match of at most 32 bytes whose offset is not larger
+        /// than the position. Its literals are stored already, and its match is one store of 32 bytes.
+        /// `match` is in the destination whatever the literal length is: an escape adds to the 33.
+        UInt8 * const match = out + literal_length;
+        if (likely(
+                (literal_length <= MAX_LENGTH)
+                & (addressOf(match) - static_cast<Int64>(last) >= dst_address)
+                & (match_code <= MAX_LENGTH)
+                & (!NO_OVERLAP | (last >= match_code))))
+        {
+            if (NO_OVERLAP || likely(last >= match_code))
+            {
+                store256(match, load256(match - last));
+            }
+            else
+            {
+                /// The offset is below the length, which is at most 32: the match repeats the bytes before it.
+                if ((match == pattern_end) & (last == pattern_period))
+                {
+                    /// The match continues the sequence of the previous one: its bytes are the bytes of `pattern`
+                    /// from `pattern_shift`. The period is below 32 and the shift is at most 32.
+                    pattern = continuePattern(pattern, last, pattern_shift);
+                }
+                else
+                {
+                    pattern = repeatFirstBytes(match - last, last);
+                    pattern_period = last;
+                }
+                store256(match, pattern);
+                pattern_end = match + match_code;
+                pattern_shift = match_code;
+            }
+            out = match + match_code;
+            literal += literal_length;
+            return;
+        }
+
+        if (literal_length > MAX_LENGTH)
+        {
+            /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
+            const size_t escape = *escapes++;
+            literal_length = MAX_LENGTH + 1 + escape;
+            const UInt8 * from = literal + 32;
+            UInt8 * to = out + 32;
+            for (size_t pieces = (escape + 32) >> 5; pieces != 0; --pieces)
+            {
+                store256(to, load256(from));
+                from += 32;
+                to += 32;
+            }
+        }
+        out += literal_length;
+        literal += literal_length;
+
+        /// The first 32 bytes of the match, from the offset clamped to the position.
+        const size_t position = static_cast<size_t>(out - dst);
+        const UInt8 * from = nullptr;
+        if (NO_OVERLAP)
+        {
+            if (last < match_code)
+                from = out - std::min(std::max(last, std::min<size_t>(match_code, 32)), position);
+            else if (last > position)
+                from = dst;
+            else
+                from = out - last;
+            store256(out, load256(from));
+        }
+        else if (last > position)
+        {
+            from = dst;
+            store256(out, position < match_code ? repeatFirstBytes(from, position) : load256(from));
+        }
+        else
+        {
+            from = out - last;
+            store256(out, last < match_code ? repeatFirstBytes(from, last) : load256(from));
+        }
+        size_t match_length = match_code;
+        if (match_code > MAX_LENGTH)
+        {
+            /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
+            if (!NO_OVERLAP && static_cast<size_t>(out - from) < 32)
+                invalid = true;
+            const size_t escape = *escapes++;
+            match_length = MAX_LENGTH + 1 + escape;
+            const UInt8 * source = from + 32;
+            UInt8 * to = out + 32;
+            for (size_t pieces = (escape + 32) >> 5; pieces != 0; --pieces)
+            {
+                store256(to, load256(source));
+                source += 32;
+                to += 32;
+            }
+        }
+        out += match_length;
+    };
+
+    /// The literal lengths and the offset symbols of the 8 operations at `tokens`, one byte per operation.
+    auto expand = [&](UInt64 & lengths, UInt64 & symbols) ALWAYS_INLINE
+    {
+        const UInt64 token_word = load64(tokens);
+        lengths = expandValues((token_word >> 1) & ONES, literal_lengths);
+        symbols = expandValues(~token_word & ONES, offset_symbols);
+    };
+
+    UInt64 next_lengths = 0;
+    UInt64 next_symbols = 0;
+    expand(next_lengths, next_symbols);
+    while (count >= 8)
+    {
+        const UInt64 token_word = load64(tokens);
+        tokens += 8;
+        const UInt64 length_word = next_lengths;
+        const UInt64 symbol_word = next_symbols;
+        count -= 8;
+        /// The values of a batch that is not whole are expanded with the tokens after the last one:
+        /// what they give is not used.
+        if (count != 0)
+            expand(next_lengths, next_symbols);
+        run((token_word >> 2) & 0x3F, length_word & 0xFF, symbol_word & 0xFF);
+        run((token_word >> 10) & 0x3F, (length_word >> 8) & 0xFF, (symbol_word >> 8) & 0xFF);
+        run((token_word >> 18) & 0x3F, (length_word >> 16) & 0xFF, (symbol_word >> 16) & 0xFF);
+        run((token_word >> 26) & 0x3F, (length_word >> 24) & 0xFF, (symbol_word >> 24) & 0xFF);
+        run((token_word >> 34) & 0x3F, (length_word >> 32) & 0xFF, (symbol_word >> 32) & 0xFF);
+        run((token_word >> 42) & 0x3F, (length_word >> 40) & 0xFF, (symbol_word >> 40) & 0xFF);
+        run((token_word >> 50) & 0x3F, (length_word >> 48) & 0xFF, (symbol_word >> 48) & 0xFF);
+        run(token_word >> 58, length_word >> 56, symbol_word >> 56);
+    }
+    if (count != 0)
+    {
+        UInt64 token_word = load64(tokens);
+        UInt64 length_word = next_lengths;
+        UInt64 symbol_word = next_symbols;
+        do
+        {
+            run((token_word >> 2) & 0x3F, length_word & 0xFF, symbol_word & 0xFF);
+            token_word >>= 8;
+            length_word >>= 8;
+            symbol_word >>= 8;
+        } while (--count != 0);
+    }
+
+    state.output_position = static_cast<size_t>(out - dst);
+    state.literal_position = static_cast<size_t>(literal - literals);
+    state.repeat_offset = last;
+    state.invalid = state.invalid || invalid;
+}
+
+#endif
+
+
+/// The fast loop of the CPU that the code is compiled for: runs the operations `from` to `to` of a chunk
+/// from the positions `cursors`. The requirements are those of `executeGeneric`. This function and the statistics
+/// of the streams above (`tokenStatisticsOfVectors`, `lengthStatisticsOfVectors`, `offsetStatisticsOfVectors`)
+/// are all that depends on the CPU in this file.
 template <bool DELTA, bool NO_OVERLAP>
 NO_INLINE void executeFast(
     UInt8 * dst, const UInt8 * literals, const Chunk & chunk, size_t from, size_t to, const Cursors & cursors, State & state)
 {
 #if MINLZ_SIMD_NEON
     executeNEON<DELTA, NO_OVERLAP>(
+        dst,
+        literals,
+        chunk.tokens + from,
+        chunk.literal_lengths + cursors.literal_lengths,
+        chunk.offset_symbols + cursors.offset_symbols,
+        chunk.escapes + cursors.escapes,
+        chunk.raw,
+        cursors.raw_bits,
+        to - from,
+        state);
+#elif MINLZ_SIMD_AVX2
+    executeAVX2<DELTA, NO_OVERLAP>(
         dst,
         literals,
         chunk.tokens + from,
