@@ -88,6 +88,9 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Lets the dynamic predicate prune whole parts using column statistics.
+    void setStatisticsPruning() { prune_statistics = true; }
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -102,6 +105,7 @@ private:
 
     DynamicPredicateBuilder dynamic_predicate_builder;
     bool prune_primary_key = false;
+    bool prune_statistics = false;
     /// Builds the predicate on `_part_starting_offset + _part_offset`, the global row index of the read: a granule is
     /// dropped if the range of global row indexes of its rows does not satisfy it. Unset if not pruned this way.
     DynamicPredicateBuilder global_row_index_predicate_builder;
