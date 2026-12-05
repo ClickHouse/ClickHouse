@@ -332,7 +332,11 @@ bool maskPresignedURLParameters(String & url)
     return true;
 }
 
-bool maskURICredentials(String & url)
+namespace
+{
+
+/// `maskURICredentials` of `url` alone, without the URLs inside it.
+bool maskOneURICredentials(String & url)
 {
     bool masked = maskURIUserinfo(url);
     if (url.starts_with("mongodb://") || url.starts_with("mongodb+srv://"))
@@ -345,9 +349,6 @@ bool maskURICredentials(String & url)
     }
     return masked;
 }
-
-namespace
-{
 
 bool isEndOfURLInText(char c)
 {
@@ -375,7 +376,7 @@ size_t findSchemeBegin(std::string_view text, size_t separator, size_t limit)
 /// Every URL in `token` masked, or nothing when none changed. `token` starts with a URL and has no terminators.
 /// Each URL runs to the end of the token, so a URL inside another one, like a failover option after `|` or a URL in a
 /// parameter, is masked on its own too.
-std::optional<String> maskURLsInToken(std::string_view token)
+std::optional<String> maskURLsInToken(std::string_view token, size_t from = 0)
 {
     /// Each URL rescans the rest of the token: past this many, the token is hidden rather than scanned again.
     static constexpr size_t MAX_URLS_IN_TOKEN = 16;
@@ -387,7 +388,7 @@ std::optional<String> maskURLsInToken(std::string_view token)
         return String(token.substr(0, token.find(URL_SEPARATOR) + URL_SEPARATOR.size())) + String(HIDDEN_SECRET);
 
     std::optional<String> result;
-    size_t limit = 0;
+    size_t limit = from;
     while (true)
     {
         const std::string_view current = result ? std::string_view(*result) : token;
@@ -401,7 +402,7 @@ std::optional<String> maskURLsInToken(std::string_view token)
             continue;
 
         String url(current.substr(begin));
-        if (maskURICredentials(url))
+        if (maskOneURICredentials(url))
         {
             if (!result)
                 result.emplace(token);
@@ -410,6 +411,26 @@ std::optional<String> maskURLsInToken(std::string_view token)
     }
     return result;
 }
+
+}
+
+bool maskURICredentials(String & url)
+{
+    bool masked = maskOneURICredentials(url);
+
+    /// A URL inside this one, like in a parameter `?next=https://u:p@host/`, is masked on its own too. The outer URL,
+    /// if it starts with a scheme, is already masked above.
+    const size_t authority = findURIAuthority(url);
+    if (auto nested = maskURLsInToken(url, authority == String::npos ? 0 : authority))
+    {
+        url = std::move(*nested);
+        masked = true;
+    }
+    return masked;
+}
+
+namespace
+{
 
 /// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
 std::optional<String> maskURLsInText(std::string_view text)
@@ -652,7 +673,21 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
             j += HIDDEN_SECRET.size();
             const size_t next_marker = std::min(masked.find(HIDDEN_SECRET, j), masked.size());
             const std::string_view anchor = masked.substr(j, std::min(next_marker - j, MAX_ANCHOR_SIZE));
-            const size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            /// A quote escaped with an odd number of backslashes is inside the hidden literal, like the `')` of
+            /// `'abc\')def'`, not after it.
+            if (anchor.starts_with('\''))
+            {
+                auto is_escaped = [&](size_t position)
+                {
+                    size_t backslashes = 0;
+                    while (position > i + backslashes && unmasked[position - backslashes - 1] == '\\')
+                        ++backslashes;
+                    return backslashes % 2 == 1;
+                };
+                while (value_end != std::string_view::npos && is_escaped(value_end))
+                    value_end = unmasked.find(anchor, value_end + 1);
+            }
             if (value_end == std::string_view::npos)
                 break;
             const std::string_view value = unmasked.substr(i, value_end - i);

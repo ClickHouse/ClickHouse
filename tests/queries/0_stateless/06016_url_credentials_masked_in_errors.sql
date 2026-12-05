@@ -51,6 +51,8 @@ LIFETIME(0) LAYOUT(FLAT());
 -- `url` and `URL` take failover options separated by `|`; each one is masked.
 CREATE TABLE url_port (x UInt8) ENGINE = URL('http://localhost:11111?access_token=abc@SECRET_06016_G', 'CSV');
 CREATE TABLE url_failover (x UInt8) ENGINE = URL('http://u1@localhost:11111/x|http://u2:SECRET_06016_H@localhost:11112/x', 'CSV');
+-- A URL inside a parameter of another URL is masked on its own too.
+CREATE TABLE url_nested (x UInt8) ENGINE = URL('https://proxy.invalid/?next=https://u:SECRET_06016_I@host/private', 'CSV');
 
 SYSTEM RELOAD DICTIONARY dict_token; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
 
@@ -64,3 +66,4 @@ DROP DICTIONARY dict_token;
 DROP DICTIONARY dict_userinfo;
 DROP TABLE url_port;
 DROP TABLE url_failover;
+DROP TABLE url_nested;
