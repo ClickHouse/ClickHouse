@@ -21,6 +21,9 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
+    /// of `ActionsDAG::updateHash`.
+    bool for_autopr_plan_matching = false;
 };
 
 class ColumnSet;
