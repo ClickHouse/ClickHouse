@@ -8,6 +8,10 @@
 
 #include <fmt/format.h>
 
+#include <utility>
+#include <variant>
+#include <vector>
+
 namespace DB
 {
 
@@ -134,7 +138,15 @@ size_t messageBytes(const ai::Message & message)
         bytes += call.tool_name.size() + call.arguments.dump().size();
     for (const auto & result : message.get_tool_results())
         bytes += result.result.dump().size();
+    for (const auto & part : message.content)
+        if (const auto * provider_part = std::get_if<ai::ProviderContentPart>(&part))
+            bytes += provider_part->data.dump().size();
     return bytes;
+}
+
+bool isProviderPart(const ai::ContentPart & part)
+{
+    return std::holds_alternative<ai::ProviderContentPart>(part);
 }
 
 }
@@ -225,6 +237,19 @@ void AIAgent::chat(const String & user_text)
     pushUserMessage(full_text);
     trimHistory();
 
+    runTurn();
+}
+
+void AIAgent::retry()
+{
+    refreshToolSet();
+    runTurn();
+}
+
+void AIAgent::runTurn()
+{
+    last_error.clear();
+
     for (size_t step_index = 0; step_index < config.max_steps; ++step_index)
     {
         /// A tool of the previous step can have made the client connect again, e.g. after a query
@@ -248,6 +273,7 @@ void AIAgent::chat(const String & user_text)
         if (!step.ok())
         {
             display.showError(step.error);
+            last_error = step.error;
             return;
         }
 
@@ -262,23 +288,13 @@ void AIAgent::chat(const String & user_text)
             else
             {
                 display.showAssistantText(step.text, /*final=*/ true);
-                messages.push_back(ai::Message::assistant(truncateOversizedAssistantText(step.text)));
+                messages.push_back(makeAssistantMessage(step));
             }
             return;
         }
 
         display.showAssistantText(step.text, /*final=*/ false);
-
-        /// What the model wrote is displayed and executed in full; what is *stored* for the next
-        /// model call is capped, the way a tool result is. One step must not be able to displace
-        /// the rest of the conversation from the byte budget - and it can: the text before a tool
-        /// call is free-form, and the `query` argument of `run_query` may carry a statement with
-        /// inline data in it.
-        std::vector<ai::ToolCallContentPart> call_parts;
-        call_parts.reserve(step.tool_calls.size());
-        for (const auto & call : step.tool_calls)
-            call_parts.emplace_back(call.id, call.tool_name, truncateOversizedToolCallArguments(call.arguments));
-        messages.push_back(ai::Message::assistant_with_tools(truncateOversizedAssistantText(step.text), call_parts));
+        messages.push_back(makeAssistantMessage(step));
 
         std::vector<ai::ToolResultContentPart> result_parts;
         result_parts.reserve(step.tool_calls.size());
@@ -407,16 +423,67 @@ String AIAgent::truncateOversizedToolError(String message)
     return message;
 }
 
-String AIAgent::truncateOversizedAssistantText(String text)
+ai::Message AIAgent::makeAssistantMessage(const AIAgentStep & step)
+{
+    /// What the model wrote is displayed and executed in full; what is *stored* for the next
+    /// model call is capped, the way a tool result is. One step must not be able to displace
+    /// the rest of the conversation from the byte budget - and it can: the text before a tool
+    /// call is free-form, and the `query` argument of `run_query` may carry a statement with
+    /// inline data in it.
+    if (step.provider_turn.empty())
+    {
+        std::vector<ai::ToolCallContentPart> call_parts;
+        call_parts.reserve(step.tool_calls.size());
+        for (const auto & call : step.tool_calls)
+            call_parts.emplace_back(call.id, call.tool_name, truncateOversizedToolCallArguments(call.arguments));
+        return ai::Message::assistant_with_tools(truncateOversizedAssistantText(step.text), call_parts);
+    }
+
+    /// The turn has parts that only the provider understands, and they refer to the parts next
+    /// to them: with the OpenAI Responses API a `reasoning` item comes before the call it led to,
+    /// and the phase of a message (a preamble before the calls, or the answer) comes before its
+    /// text. So the parts stay in the order of the provider, every text where it is - the texts
+    /// of a step are not put together, or the text of one message would get the phase of another.
+    /// They share the cap of a step.
+    ai::MessageContent content;
+    content.reserve(step.provider_turn.size());
+    size_t text_bytes_left = max_assistant_step_bytes;
+    for (const auto & part : step.provider_turn)
+    {
+        if (const auto * text = std::get_if<ai::TextContentPart>(&part))
+        {
+            content.emplace_back(ai::TextContentPart(truncateOversizedAssistantText(text->text, text_bytes_left)));
+            text_bytes_left -= std::min(text_bytes_left, text->text.size());
+        }
+        else if (const auto * call = std::get_if<ai::ToolCallContentPart>(&part))
+            content.emplace_back(ai::ToolCallContentPart(call->id, call->tool_name, truncateOversizedToolCallArguments(call->arguments)));
+        else if (isProviderPart(part))
+            content.push_back(part);
+    }
+    return ai::Message(ai::kMessageRoleAssistant, std::move(content));
+}
+
+void AIAgent::setModel(const String & model)
+{
+    transport->setModel(model);
+
+    /// What only the provider understands in the conversation so far was made by the previous
+    /// model and for it. The conversation is whole without these parts - they add nothing to the
+    /// text, the tool calls and their results - so another model is not asked to read them.
+    for (auto & message : messages)
+        std::erase_if(message.content, isProviderPart);
+}
+
+String AIAgent::truncateOversizedAssistantText(String text, size_t max_bytes)
 {
     static constexpr std::string_view TEXT_CUT_NOTICE
         = "\n\n[This text was cut here: {} of its {} bytes did not fit the conversation.]";
 
-    if (text.size() <= max_assistant_step_bytes)
+    if (text.size() <= max_bytes)
         return text;
 
     const size_t original_size = text.size();
-    truncateToUTF8Boundary(text, max_assistant_step_bytes);
+    truncateToUTF8Boundary(text, max_bytes);
     text += fmt::format(TEXT_CUT_NOTICE, original_size - text.size(), original_size);
     return text;
 }
@@ -590,7 +657,13 @@ size_t AIAgent::elideOldestAssistantSteps(size_t total_bytes)
                 total_bytes -= arguments_bytes - arguments_elided_bytes;
                 call->arguments = arguments_elided;
             }
+            else if (const auto * provider_part = std::get_if<ai::ProviderContentPart>(&part))
+                total_bytes -= provider_part->data.dump().size();
         }
+
+        /// What only the provider understands goes as a whole: its parts refer to each other and
+        /// to the calls (see `makeAssistantMessage`), and the calls are complete without them.
+        std::erase_if(message.content, isProviderPart);
     };
 
     /// The newest step of the model is what the newest tool results answer, so it is the last one
