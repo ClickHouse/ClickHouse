@@ -585,6 +585,13 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
+    /** Whether this is a combinator that passes every row with all its arguments, at the same positions,
+      * to the nested function (`-Distinct`, `-OrDefault`, `-OrNull`). For example, `-Sparkbar`
+      * looks through such combinators for a nested `-If`, so that the rows rejected by its condition
+      * do not mark their buckets as occupied.
+      */
+    virtual bool forwardsArgumentsToNestedFunction() const { return false; }
+
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an
       * expression that runs it (`arrayReduce('groupArraySample(2)', ...)`) must not be presented to the

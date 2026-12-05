@@ -80,7 +80,7 @@ private:
     bool key_is_nullable;
 
     /// The position of the condition among the arguments of this function if the nested function is `-If`
-    /// (`groupBitAndIfSparkbar`), -1 otherwise. A row whose condition is false does not reach the nested state,
+    /// (`groupBitAndIfSparkbar`), possibly under `-Distinct`, `-OrDefault` or `-OrNull`, -1 otherwise. A row whose condition is false does not reach the nested state,
     /// so it must not mark its bucket as occupied: an untouched nested state does not necessarily produce zero
     /// (`groupBitAnd` returns all ones), and an occupied bucket with it would be rendered and change the scale.
     ssize_t nested_if_argument_pos;
@@ -215,7 +215,24 @@ private:
         return {&nullable->getNestedColumn(), nullable->getNullMapData().data()};
     }
 
-    /// The condition of the nested `-If` or nullptr if the nested function is not `-If`.
+    /// The position of the condition of a nested `-If`, looking through the combinators that forward
+    /// the arguments as is (`groupBitAndIfDistinctSparkbar`, `groupBitAndIfOrDefaultSparkbar`), -1 if there is none.
+    /// The condition is the last argument of `-If`, and so the last argument of this function.
+    static ssize_t findNestedIfArgumentPos(const IAggregateFunction & nested, size_t num_arguments)
+    {
+        for (const IAggregateFunction * function = &nested; function;)
+        {
+            if (typeid_cast<const AggregateFunctionIf *>(function))
+                return static_cast<ssize_t>(num_arguments) - 1;
+            if (!function->forwardsArgumentsToNestedFunction())
+                return -1;
+            /// The nested function is owned by `function`, so the pointer stays valid.
+            function = function->getNestedFunction().get();
+        }
+        return -1;
+    }
+
+    /// The condition of the nested `-If` or nullptr if there is no nested `-If`.
     const UInt8 * nestedConditionFlags(const IColumn ** columns) const
     {
         if (nested_if_argument_pos < 0)
@@ -348,8 +365,7 @@ public:
         , end_x{end_x_}
         , key_multiplier{key_multiplier_}
         , key_is_nullable{arguments[0]->isNullable()}
-        , nested_if_argument_pos{typeid_cast<const AggregateFunctionIf *>(nested_function.get())
-              ? static_cast<ssize_t>(arguments.size()) - 1 : -1}
+        , nested_if_argument_pos{findNestedIfArgumentPos(*nested_function, arguments.size())}
         , align_of_data{nested_function->alignOfData()}
         , size_of_data{(nested_function->sizeOfData() + align_of_data - 1) / align_of_data * align_of_data}
     {
