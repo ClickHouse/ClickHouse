@@ -83,6 +83,10 @@ public:
     UInt64 getSamplingKeyByGroup(Group group) const;
     void getSamplingKeyByGroup(const VectorWithMemoryTracking<Group> & groups_, PaddedPODArray<UInt64> & res) const;
 
+    /// Returns the sampling key for a sorted set of tags.
+    /// It's the same key which `getSamplingKeyByGroup` returns for the group assigned to this set of tags.
+    static UInt64 getSamplingKeyForTags(const TagNamesAndValues & tags);
+
     /// Extracts the value of a specified tag, or an empty string if there is no such tag in the group.
     String extractTag(Group group, const String & tag_to_extract) const;
     VectorWithMemoryTracking<String> extractTag(const VectorWithMemoryTracking<Group> & groups_, const String & tag_to_extract) const;

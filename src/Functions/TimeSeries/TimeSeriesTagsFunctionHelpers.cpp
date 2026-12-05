@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <base/insertAtEnd.h>
@@ -36,8 +37,8 @@ namespace DB::TimeSeriesTagsFunctionHelpers
 
 namespace
 {
-    /// Checks that the column's type is Array(Tuple(String, String)).
-    void checkTypeOfTagsArrayArgument(std::string_view function_name, const DataTypePtr & type, size_t argument_index)
+    /// Checks if a type is Array(Tuple(String, String)) or Map(String, String).
+    bool isTypeOfTagsArray(const DataTypePtr & type)
     {
         auto nested_type = removeNullableOrLowCardinalityNullable(type);
 
@@ -53,15 +54,21 @@ namespace
                     auto first_type = removeNullableOrLowCardinalityNullable(tuple_type->getElements()[0]);
                     auto second_type = removeNullableOrLowCardinalityNullable(tuple_type->getElements()[1]);
                     if (isStringOrFixedString(first_type) && isStringOrFixedString(second_type))
-                        return;
+                        return true;
                 }
             }
 
             if (isNothing(array_type->getNestedType()))
-                return;
+                return true;
         }
 
-        if (isNothing(nested_type))
+        return isNothing(nested_type);
+    }
+
+    /// Checks that the column's type is Array(Tuple(String, String)).
+    void checkTypeOfTagsArrayArgument(std::string_view function_name, const DataTypePtr & type, size_t argument_index)
+    {
+        if (isTypeOfTagsArray(type))
             return;
 
         throw Exception(
@@ -408,6 +415,57 @@ VectorWithMemoryTracking<Group> extractGroupFromArgument(std::string_view functi
 }
 
 
+TagsArgumentKind getTagsArgumentKind(const ColumnsWithTypeAndName & arguments, size_t argument_index)
+{
+    if (argument_index >= arguments.size())
+        return TagsArgumentKind::Group;
+
+    auto nested_type = removeLowCardinalityAndNullable(arguments[argument_index].type);
+    return isUInt64(nested_type) ? TagsArgumentKind::Group : TagsArgumentKind::Tags;
+}
+
+
+void checkArgumentTypeForGroupOrTags(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
+{
+    if (argument_index >= arguments.size())
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} can't be called with {} arguments", function_name, arguments.size());
+
+    auto type = arguments[argument_index].type;
+
+    if (isUInt64(removeLowCardinality(type)) || isTypeOfTagsArray(type))
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument #{} of function {} has wrong type {}, it must be {}",
+                    argument_index + 1, function_name, type, "UInt64, Map(String, String) or Array(Tuple(String, String))");
+}
+
+
+void checkArgumentTypesForSameTagsArgumentKind(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t first_argument_index, size_t second_argument_index)
+{
+    if (getTagsArgumentKind(arguments, first_argument_index) == getTagsArgumentKind(arguments, second_argument_index))
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Arguments #{} and #{} of function {} have types {} and {}, they must be either both groups or both sets of tags",
+                    first_argument_index + 1, second_argument_index + 1, function_name,
+                    arguments[first_argument_index].type, arguments[second_argument_index].type);
+}
+
+
+VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
+{
+    chassert(argument_index < arguments.size());
+    const auto & column_tags_array = *arguments[argument_index].column;
+
+    VectorWithMemoryTracking<TagNamesAndValues> tags_vector;
+    tags_vector.resize(column_tags_array.size());
+    extractTagsArrayFromColumn(function_name, argument_index, column_tags_array, tags_vector, /* num_extra_tags = */ 0);
+
+    sortTagsAndRemoveDuplicates(function_name, tags_vector);
+    return makeTagsPtrVector(std::move(tags_vector));
+}
+
+
 void checkArgumentTypeForConstString(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
 {
     if (argument_index >= arguments.size())
@@ -540,6 +598,12 @@ ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups)
     for (auto group : groups)
         res->insertValue(group);
     return res;
+}
+
+
+DataTypePtr getDataTypeForTagNamesAndValues()
+{
+    return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
 }
 
 
