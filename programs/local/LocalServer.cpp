@@ -2175,7 +2175,7 @@ void LocalServer::processConfig()
     if (getClientConfiguration().has("prompt"))
         prompt = getClientConfiguration().getString("prompt");
     else if (getClientConfiguration().has("prompt_by_server_display_name.default"))
-        prompt = getClientConfiguration().getRawString("prompt_by_server_display_name.default");
+        prompt = getClientConfiguration().getString("prompt_by_server_display_name.default");
     else
         prompt = "{display_name}";
 

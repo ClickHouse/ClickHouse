@@ -1644,9 +1644,10 @@ def _write_wide_parquet(instance, started_cluster, shape):
 # Limits sit above what the reader needs on a healthy build and below the peaks
 # these shapes used to reach. Measured on 26.2.19.43 from system.query_log:
 # reads 1.25 GiB from one row group and 257-337 MiB from many, inserts 1.25 GiB
-# and 871 MiB.
+# and 871 MiB. On master the inserts vary from run to run, up to 946 MiB and
+# 727 MiB, with how many of the writer's 16 MiB buffers are alive at once.
 READ_MEMORY_LIMIT = {"one_row_group": "1Gi", "many_row_groups": "512Mi"}
-INSERT_MEMORY_LIMIT = {"one_row_group": "1Gi", "many_row_groups": "720Mi"}
+INSERT_MEMORY_LIMIT = {"one_row_group": "1152Mi", "many_row_groups": "800Mi"}
 
 # Empty in tree: master has one Parquet reader, and
 # `input_format_parquet_use_native_reader_v3` no longer selects between two.
