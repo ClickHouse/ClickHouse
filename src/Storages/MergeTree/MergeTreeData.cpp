@@ -6099,9 +6099,11 @@ void MergeTreeData::clearCachesOfTable() const
         if (auto cache = context->getColumnsCache())
             cache->removeTable(getStorageID().uuid);
 
+    /// An empty path (`table_disk` on a disk without a root) stays empty and matches every entry,
+    /// because such a table caches its files under paths relative to the disk.
     Strings paths = getDataPaths();
     for (auto & path : paths)
-        if (!path.ends_with('/'))
+        if (!path.empty() && !path.ends_with('/'))
             path += '/';
     if (auto cache = context->getUncompressedCache())
         cache->removeEntriesUnderPaths(paths);
