@@ -6,11 +6,16 @@
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_scalar.hpp>
+#include <rmm/exec_policy.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
 
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
 
+#include <thrust/tabulate.h>
+#include <thrust/universal_vector.h>
+
+#include <cuda/atomic>
 #include <cuda/std/bit>
 #include <cuda/std/inplace_vector>
 #include <cuda/stream>
@@ -247,11 +252,12 @@ __device__ Key keyOf(const Batch & batch, size_t row)
     return key;
 }
 
-__global__ void initKernel(unsigned long long * words, size_t num_words, InitialWords initial)
+/// Word `i` of the words of the slots before any key, for `thrust::tabulate`.
+struct InitialWordAt
 {
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < num_words; i += size_t(gridDim.x) * blockDim.x)
-        words[i] = initial[i % initial.size()];
-}
+    InitialWords initial;
+    __device__ unsigned long long operator()(size_t i) const { return initial[i % initial.size()]; }
+};
 
 /// The slot of a key: `capacity` for the key of the bits of an empty slot, or -1 where the table is full.
 template <typename Ref>
@@ -262,14 +268,15 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     if (const auto found = set.find(key); found != set.end())
         return &*found - slots;
     /// The place is given back where there is none, or where another warp inserted the key meanwhile.
-    if (atomicAdd(size, 1ULL) >= limit)
+    cuda::atomic_ref<unsigned long long, cuda::thread_scope_device> keys_in_slots(*size);
+    if (keys_in_slots.fetch_add(1, cuda::std::memory_order_relaxed) >= limit)
     {
-        atomicAdd(size, ~0ULL);
+        keys_in_slots.fetch_sub(1, cuda::std::memory_order_relaxed);
         return -1;
     }
     const auto [slot, inserted] = set.insert_and_find(key);
     if (!inserted)
-        atomicAdd(size, ~0ULL);
+        keys_in_slots.fetch_sub(1, cuda::std::memory_order_relaxed);
     return &*slot - slots;
 }
 
@@ -408,18 +415,6 @@ __global__ void gatherKernel(
     }
 }
 
-struct FreeHost
-{
-    void operator()(unsigned long long * memory) const { cudaFreeHost(memory); }
-};
-
-std::unique_ptr<unsigned long long[], FreeHost> allocateHostCounts(size_t count)
-{
-    void * memory = nullptr;
-    checkCuda(cudaMallocHost(&memory, count * sizeof(unsigned long long)), "Cannot allocate pinned memory for the counts of a `GROUP BY`");
-    return std::unique_ptr<unsigned long long[], FreeHost>(static_cast<unsigned long long *>(memory));
-}
-
 }
 
 /** The table, and then the groups, under one mutex. The groups are gathered at the first bucket, and come out in slices, one
@@ -440,7 +435,7 @@ struct CucoGroupBy::Impl
         , aggregates(aggregates_.begin(), aggregates_.end())
         , num_buckets(num_buckets_)
         , stream(stream_)
-        , host_counts(allocateHostCounts(num_lanes + 2))
+        , host_counts(num_lanes + 2)
         , size(stream)
         , grown(stream)
         , last_passes(num_lanes)
@@ -583,8 +578,7 @@ private:
             , all_words((capacity + 1) * initial_words.size() * sizeof(unsigned long long), stream)
         {
             const size_t num_words = (capacity + 1) * initial_words.size();
-            initKernel<<<blocksFor(num_words), block_size, 0, stream.get()>>>(words(), num_words, initial_words);
-            checkLaunch("Cannot launch the kernel that clears the hash table of a `GROUP BY`");
+            thrust::tabulate(rmm::exec_policy_nosync(stream), words(), words() + num_words, InitialWordAt{.initial = initial_words});
         }
 
         unsigned long long * words() { return static_cast<unsigned long long *>(all_words.data()); }
@@ -720,7 +714,7 @@ private:
     const cuda::stream_ref stream;
 
     /// Pinned, for the counts that the host waits for: that of the rows each lane kept aside, then those of `finalize`.
-    std::unique_ptr<unsigned long long[], FreeHost> host_counts;
+    thrust::universal_host_pinned_vector<unsigned long long> host_counts;
 
     std::mutex mutex;
     /// Of keys in the slots of the table, exact once its batches are in.
