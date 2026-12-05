@@ -39,6 +39,8 @@ SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM d_0603
 SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM t_06037;
 SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> arrayMap(y -> x + y, [1]), [1]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> arrayMap(y -> x + y, [1]), [1]) FROM t_06037;
+SELECT formatRowNoNewline('TSKV', n AS k) FROM d_06037 WHERE n IN (SELECT k FROM u_06037) SETTINGS prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', n AS k) FROM t_06037 WHERE n IN (SELECT k FROM u_06037);
 
 SELECT '-- names without an alias';
 SELECT n + 1 AS y, formatRowNoNewline('TSKV', y) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
@@ -94,9 +96,9 @@ SELECT formatRowNoNewline('TSKV', k, b.n) FROM u_06037 AS a JOIN u_06037 AS b US
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1;
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM t_06037;
-SELECT formatRowNoNewline('TSKV', toString(k) AS n) FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), t_06037)
+SELECT length(formatRowNoNewline('TSKV', toString(k) AS n)) > 0 FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), t_06037)
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'custom_key_sampling',
-    parallel_replicas_custom_key = 'n', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0 FORMAT Null;
+    parallel_replicas_custom_key = 'n', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0;
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f
     FROM remote('127.0.0.{1,2}', currentDatabase(), t_06037) AS d GROUP BY x) WHERE x = 2;
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f

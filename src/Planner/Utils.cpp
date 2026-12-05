@@ -281,10 +281,12 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
 
 /// An identifier named after a parameter of an enclosing lambda binds to it before any alias outside that lambda, and an
 /// argument name alias inside the lambda with such a name could hide it, so it is removed.
+/// `column_names`, if set, gets the column name of each qualified identifier outside nested `SELECT`s.
 void collectIdentifierNames(
     const ASTPtr & ast,
     const UnorderedSetWithMemoryTracking<const IAST *> & injected,
     UnorderedSetWithMemoryTracking<String> & names,
+    UnorderedSetWithMemoryTracking<String> * column_names,
     const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
 {
     if (const auto * function = ast->as<ASTFunction>();
@@ -300,7 +302,7 @@ void collectIdentifierNames(
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
                     parameters.insert(parameter_identifier->name());
 
-            collectIdentifierNames(function->arguments->children[1], injected, names, &parameters);
+            collectIdentifierNames(function->arguments->children[1], injected, names, column_names, &parameters);
             return;
         }
     }
@@ -319,17 +321,16 @@ void collectIdentifierNames(
         if (identifier->compound())
         {
             names.insert(identifier->name_parts.front());
-            String suffix;
-            for (size_t i = identifier->name_parts.size() - 1; i > 0; --i)
-            {
-                suffix = suffix.empty() ? identifier->name_parts[i] : identifier->name_parts[i] + "." + suffix;
-                names.insert(suffix);
-            }
+            if (column_names)
+                column_names->insert(identifier->name_parts.back());
         }
     }
 
     for (const auto & child : ast->children)
-        collectIdentifierNames(child, injected, names, lambda_parameters);
+    {
+        const bool nested_select = child->as<ASTSelectWithUnionQuery>() || child->as<ASTSelectQuery>();
+        collectIdentifierNames(child, injected, names, nested_select ? nullptr : column_names, lambda_parameters);
+    }
 }
 
 /// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
@@ -347,7 +348,8 @@ void collectAliasedNodes(
 }
 
 /// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something else: an
-/// identifier of the query or its column name (pushed filters drop the table), or another expression of the same `SELECT` with that alias.
+/// identifier of the query, a column name read by the top-level `SELECT` (filters pushed into it later drop the table), or another
+/// expression of the same `SELECT` with that alias.
 void removeConflictingArgumentNameAliases(
     ASTSelectQuery & select_query,
     const UnorderedSetWithMemoryTracking<const IAST *> & injected,
@@ -416,12 +418,17 @@ ASTPtr queryNodeToDistributedSelectQuery(
             injected.insert(node.get());
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
-        collectIdentifierNames(ast, injected, identifier_names, /*lambda_parameters=*/nullptr);
-        /// Added to `WHERE` after this check; the filter of every replica has the same identifiers.
+        UnorderedSetWithMemoryTracking<String> top_level_names;
+        collectIdentifierNames(ast, injected, identifier_names, &top_level_names, /*lambda_parameters=*/nullptr);
+        /// Added to the top-level `WHERE` after this check; the filter of every replica has the same identifiers.
         if (shard_filter_generator)
             if (auto shard_filter = shard_filter_generator(1))
-                collectIdentifierNames(shard_filter, injected, identifier_names, /*lambda_parameters=*/nullptr);
-        removeConflictingArgumentNameAliasesRecursive(ast, injected, identifier_names);
+                collectIdentifierNames(shard_filter, injected, top_level_names, &top_level_names, /*lambda_parameters=*/nullptr);
+
+        for (const auto & child : ast->children)
+            removeConflictingArgumentNameAliasesRecursive(child, injected, identifier_names);
+        top_level_names.insert(identifier_names.begin(), identifier_names.end());
+        removeConflictingArgumentNameAliases(ast->as<ASTSelectQuery &>(), injected, top_level_names);
     }
 
     return ast;
