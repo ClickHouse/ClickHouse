@@ -1715,6 +1715,9 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
         {
             ReadBufferFromFilePRead & in = cgroupcpu_stat ? *cgroupcpu_stat : *cgroupcpuacct_stat;
             ProcStatValuesCPU current_values{};
+            CgroupCPUThrottlingValues current_throttling_values{};
+            bool has_nr_throttled = false;
+            bool has_throttled_usec = false;
 
             /// We re-read the file from the beginning each time
             in.rewind();
@@ -1737,9 +1740,27 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                     readText(current_values.system, in);
                     skipToNextLineOrEOF(in);
                 }
+                /// CFS bandwidth control, cgroup v2 only. `cpuacct.stat` of cgroup v1 does not have these fields.
+                else if (cgroupcpu_stat && name == "nr_throttled")
+                {
+                    readText(current_throttling_values.nr_throttled, in);
+                    has_nr_throttled = true;
+                    skipToNextLineOrEOF(in);
+                }
+                else if (cgroupcpu_stat && name == "throttled_usec")
+                {
+                    readText(current_throttling_values.throttled_usec, in);
+                    has_throttled_usec = true;
+                    skipToNextLineOrEOF(in);
+                }
                 else
                     skipToNextLineOrEOF(in);
             }
+
+            /// The fields disappear when the `cpu` controller is disabled for the cgroup; do not compute a delta across that.
+            std::optional<CgroupCPUThrottlingValues> current_throttling;
+            if (has_nr_throttled && has_throttled_usec)
+                current_throttling = current_throttling_values;
 
             if (!first_run)
             {
@@ -1757,13 +1778,33 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                 applyCgroupCPUMetricsUpdate(new_values, delta_values, multiplier);
                 if (max_cpu_cgroups > 0)
                     applyCgroupNormalizedCPUMetricsUpdate(new_values, max_cpu_cgroups, delta_values, multiplier);
+
+                /// Only cgroup v2 provides these, so `multiplier` converts microseconds to a ratio of wall-clock time.
+                if (current_throttling && cgroup_cpu_throttling_values)
+                {
+                    new_values["CGroupCPUThrottledPeriods"] = { static_cast<double>(safeDiff(cgroup_cpu_throttling_values->nr_throttled, current_throttling->nr_throttled)),
+                        "The number of CFS bandwidth control periods in which the server's cgroup was throttled because it had used up its CPU quota,"
+                        " since the previous update of asynchronous metrics (`nr_throttled` in the cgroup v2 `cpu.stat`)."
+                        " Zero means the server was not throttled by its CPU quota in the interval, which is always the case without a quota"
+                        " (`cpu.max` is `max`), for example with exclusive CPUs from the static CPU manager of Kubernetes."
+                        " Only the quota of the cgroup the server runs in is covered, not the quotas of its parent cgroups."
+                        " Not reported on cgroup v1 or when the `cpu` controller is not enabled for the cgroup."};
+                    new_values["CGroupCPUThrottledTime"] = { static_cast<double>(safeDiff(cgroup_cpu_throttling_values->throttled_usec, current_throttling->throttled_usec)) * multiplier,
+                        "The ratio of time the server's cgroup was throttled by CFS bandwidth control because it had used up its CPU quota,"
+                        " since the previous update of asynchronous metrics (`throttled_usec` in the cgroup v2 `cpu.stat`)."
+                        " The kernel sums the throttled time across CPU cores, so the value can be greater than 1."
+                        " Not reported on cgroup v1 or when the `cpu` controller is not enabled for the cgroup."};
+                }
             }
 
             cgroup_values_all_cpus = current_values;
+            cgroup_cpu_throttling_values = current_throttling;
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
+            /// The file may be reopened in another cgroup, whose counters are unrelated to the previous ones.
+            cgroup_cpu_throttling_values.reset();
             openCgroupv2MetricFile("cpu.stat", cgroupcpu_stat);
             if (!cgroupcpu_stat)
                 openFileIfExists("/sys/fs/cgroup/cpuacct/cpuacct.stat", cgroupcpuacct_stat);

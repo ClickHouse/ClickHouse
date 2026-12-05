@@ -272,7 +272,16 @@ private:
         ProcStatValuesOther operator-(const ProcStatValuesOther & other) const;
     };
 
+    /// CFS bandwidth control statistics from the cgroup v2 `cpu.stat`.
+    /// The kernel reports them only while the `cpu` controller is enabled for the cgroup.
+    struct CgroupCPUThrottlingValues
+    {
+        uint64_t nr_throttled = 0;
+        uint64_t throttled_usec = 0;
+    };
+
     ProcStatValuesCPU cgroup_values_all_cpus TSA_GUARDED_BY(data_mutex){};
+    std::optional<CgroupCPUThrottlingValues> cgroup_cpu_throttling_values TSA_GUARDED_BY(data_mutex);
     ProcStatValuesCPU proc_stat_values_all_cpus TSA_GUARDED_BY(data_mutex) {};
     ProcStatValuesOther proc_stat_values_other TSA_GUARDED_BY(data_mutex) {};
     std::vector<ProcStatValuesCPU> proc_stat_values_per_cpu TSA_GUARDED_BY(data_mutex);
