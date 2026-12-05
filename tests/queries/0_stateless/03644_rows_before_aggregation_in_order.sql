@@ -20,4 +20,42 @@ settings
     optimize_aggregation_in_order=1
 format JSONCompact;
 
+-- The same with a key longer than the sorting key.
+drop table if exists 03644_data_prefix;
+
+create table 03644_data_prefix (i UInt32, j UInt32) engine = MergeTree order by i
+as
+select intDiv(number, 2), number % 2 from numbers(10000);
+
+select count(), sum(c)
+from (select i, j, count() as c from 03644_data_prefix group by i, j)
+settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 10000;
+
+select countIf(explain like '%AggregatingInOrderTransform%') > 0
+from (explain pipeline
+      select count(), sum(c)
+      from (select i, j, count() as c from 03644_data_prefix group by i, j)
+      settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 10000);
+
+drop table 03644_data_prefix;
+
+-- LowCardinality and constant arguments are prepared once per chunk and reused when a block ends inside it.
+drop table if exists 03644_data_lc;
+
+create table 03644_data_lc (i UInt32, s LowCardinality(String)) engine = MergeTree order by i settings index_granularity = 1000
+as
+select number, toString(number) from numbers(10000);
+
+select count(), countIf(toUInt32(v) = i), countIf(c = 'x')
+from (select i, any(s) as v, any('x') as c from 03644_data_lc group by i)
+settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 1000;
+
+select countIf(explain like '%AggregatingInOrderTransform%') > 0
+from (explain pipeline
+      select count(), countIf(toUInt32(v) = i), countIf(c = 'x')
+      from (select i, any(s) as v, any('x') as c from 03644_data_lc group by i)
+      settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 1000);
+
+drop table 03644_data_lc;
+
 drop table 03644_data;

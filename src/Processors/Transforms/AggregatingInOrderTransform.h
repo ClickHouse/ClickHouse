@@ -57,15 +57,16 @@ public:
 
     void work() override;
 
-    void consume(Chunk chunk);
+    void consume(Chunk chunk, size_t first_row);
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
 private:
     void generate();
     void finalizeCurrentChunk(Chunk chunk, size_t key_end);
+    void clearChunkPreparation();
     /// Whether the key at `row` of `key_columns` differs from the current key in the first
     /// `limit_prefix_columns` columns, i.e. whether a boundary of the `ORDER BY` prefix is reached.
-    bool isLimitPrefixBoundary(const Columns & key_columns, size_t row) const;
+    bool isLimitPrefixBoundary(size_t row) const;
 
     size_t max_block_size;
     size_t max_block_bytes;
@@ -86,6 +87,12 @@ private:
     ColumnRawPtrs key_columns_raw;
 
     Aggregator::AggregateColumns aggregate_columns;
+
+    /// Prepared from the input chunk when its first row is consumed, reused when a block ends inside it.
+    Columns materialized_columns;
+    Columns key_columns;
+    Aggregator::NestedColumnsHolder nested_columns_holder;
+    Aggregator::AggregateFunctionInstructions aggregate_function_instructions;
 
     ManyAggregatedDataPtr many_data;
     AggregatedDataVariants & variants;
@@ -110,6 +117,8 @@ private:
 
     Block res_header;
     Chunk current_chunk;
+    /// Rows of `current_chunk` before it are already aggregated.
+    size_t current_chunk_first_row = 0;
     Chunk to_push_chunk;
 
     RowsBeforeStepCounterPtr rows_before_aggregation;
