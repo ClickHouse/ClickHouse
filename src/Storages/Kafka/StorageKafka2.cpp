@@ -729,6 +729,7 @@ KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t con
         /// a partition (`fetch.message.max.bytes`) and the size of a fetch (`fetch.max.bytes`).
         .fetch_max_bytes = std::min(configuration.group.max_partition_fetch_bytes, configuration.group.fetch_max_bytes),
         .fetch_min_bytes = configuration.group.fetch_min_bytes,
+        .fetch_max_wait = configuration.group.fetch_max_wait,
         .offset_reset_policy = configuration.group.auto_offset_reset,
     };
 }

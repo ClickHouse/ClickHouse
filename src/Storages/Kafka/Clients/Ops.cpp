@@ -94,10 +94,12 @@ FetchResult fetchFrom(
     const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
 
     Protocol::FetchRequest request;
-    /// The broker holds the request for up to max_wait_ms; keep a margin
-    /// inside the caller deadline so the response still arrives in time.
-    const auto max_wait_budget = deadline.remainingClamped(std::chrono::milliseconds{spec.max_wait_ms});
-    request.max_wait_ms = static_cast<Int32>(std::max<Int64>(0, max_wait_budget.count() - 50));
+    /// The broker holds the request for up to `max_wait_ms`. It is the time that the caller asks for, unless
+    /// the deadline of the call comes sooner: then it is shorter, with a margin for the response to arrive
+    /// in time.
+    constexpr std::chrono::milliseconds margin{50};
+    const auto max_wait_budget = deadline.remainingClamped(std::chrono::milliseconds{spec.max_wait_ms} + margin) - margin;
+    request.max_wait_ms = static_cast<Int32>(std::max<Int64>(0, max_wait_budget.count()));
     request.min_bytes = spec.min_bytes;
     request.max_bytes = std::max(spec.max_bytes, 1);
     request.isolation_level = read_committed ? 1 : 0;

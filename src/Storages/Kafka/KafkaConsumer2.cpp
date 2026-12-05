@@ -84,6 +84,7 @@ void KafkaConsumer2::createConsumer(Configuration configuration)
     group = std::move(configuration.group_id);
     fetch_max_bytes = configuration.fetch_max_bytes;
     fetch_min_bytes = configuration.fetch_min_bytes;
+    fetch_max_wait = configuration.fetch_max_wait;
     offset_reset_policy = configuration.offset_reset_policy;
     client = std::make_unique<Kafka::Client>(std::move(configuration.client));
 }
@@ -95,6 +96,7 @@ Kafka::PartitionReader & KafkaConsumer2::createReader(const TopicPartition & top
         .first->second;
     reader.setFetchMaxBytes(fetch_max_bytes);
     reader.setFetchMinBytes(fetch_min_bytes);
+    reader.setFetchMaxWait(fetch_max_wait);
     return reader;
 }
 

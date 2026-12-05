@@ -21,10 +21,12 @@ public:
     /// Resolves earliest/latest/by-timestamp into the start position first.
     PartitionReader(Client & client_, TopicPartition tp_, OffsetSpec start, std::chrono::milliseconds timeout);
 
-    /// Records from the current position, at most max_records. Returns
-    /// buffered records immediately; otherwise long-polls the broker for up to
-    /// max_wait (plus a round-trip margin). An empty result means "nothing new
-    /// within max_wait".
+    /// Records from the current position, at most `max_records`. Returns
+    /// buffered records immediately; otherwise fetches from the broker until
+    /// records arrive or `max_wait` is over (plus a round-trip margin): a fetch
+    /// that the broker answers with nothing, after it has held it for the
+    /// fetch max wait, is sent again. An empty result means "nothing new
+    /// within `max_wait`". With a fetch max wait of zero it is one fetch.
     std::vector<Record> poll(std::chrono::milliseconds max_wait, size_t max_records = SIZE_MAX);
 
     /// Next offset the caller has not seen yet.
@@ -36,8 +38,11 @@ public:
     [[nodiscard]] Int64 highWatermark() const { return high_watermark; }
     /// Per-fetch partition byte budget (default 1 MiB).
     void setFetchMaxBytes(Int32 max_bytes) { fetch_max_bytes = max_bytes; }
-    /// The broker holds a fetch, up to the `max_wait` of the poll, while it has less than that (default 1 byte).
+    /// The broker holds a fetch, up to the fetch max wait, while it has less than that (default 1 byte).
     void setFetchMinBytes(Int32 min_bytes) { fetch_min_bytes = min_bytes; }
+    /// How long the broker holds one fetch at most (default 500 ms): after that it answers with what it has,
+    /// which is less than the fetch min bytes, or nothing. It is not the time of a poll, which is `max_wait`.
+    void setFetchMaxWait(std::chrono::milliseconds max_wait) { fetch_max_wait = max_wait; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -50,6 +55,9 @@ private:
     };
 
     void serve(std::vector<Record> & out, size_t max_records);
+    /// One fetch, which the broker holds for `wait` at most, into the buffer. Returns false when the poll
+    /// has to end without it: the replica that the fetch was sent to cannot serve it.
+    bool fetchIntoBuffer(std::chrono::milliseconds wait);
 
     Client & client;
     TopicPartition tp;
@@ -57,6 +65,7 @@ private:
     Int64 high_watermark = -1;
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
+    std::chrono::milliseconds fetch_max_wait{500};
     /// Fetched-but-not-yet-served records plus where the last fetch ended
     /// (which can be past the last record: trailing control batches).
     std::vector<Record> buffer;

@@ -105,8 +105,11 @@ public:
         String group_id;
         /// `fetch.message.max.bytes`: how many bytes of a partition one fetch asks for.
         Int32 fetch_max_bytes = 1 << 20;
-        /// `fetch.min.bytes`: the broker holds a fetch, up to the poll timeout, while it has less than that.
+        /// `fetch.min.bytes`: the broker holds a fetch, up to `fetch.wait.max.ms`, while it has less than that.
         Int32 fetch_min_bytes = 1;
+        /// `fetch.wait.max.ms`: how long the broker holds one fetch at most. A poll sends fetches until records
+        /// arrive or its timeout is over.
+        std::chrono::milliseconds fetch_max_wait{500};
         /// `auto.offset.reset`: where to read a partition from when there is no offset for it,
         /// or when its offset is out of range (the records were deleted, the topic was created again).
         Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
@@ -191,6 +194,7 @@ private:
     std::unique_ptr<Kafka::Client> client;
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
+    std::chrono::milliseconds fetch_max_wait{500};
     Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
     LoggerPtr log;
     const size_t batch_size = 1;

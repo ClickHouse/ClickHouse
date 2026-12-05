@@ -878,6 +878,105 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     EXPECT_EQ(to_leader[1].topics[0].partitions[0].fetch_offset, 2);
 }
 
+TEST(KafkaClientCluster, FetchAsksTheBrokerToWaitForAsLongAsTheSpecSays)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        {apiVersionsFrame(), fetchFrame(2, 0, 0, {"a"}), fetchFrame(3, 0, 1, {"b"})},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    spec.max_wait_ms = 100;
+    Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{60}));
+
+    /// The deadline of the call comes sooner than the wait that is asked for: the broker has to answer before it.
+    /// The times are long, so that the lower bound holds on a machine of any speed.
+    spec.offset = 1;
+    spec.max_wait_ms = 7'200'000;
+    Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::hours{1}));
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 2);
+    EXPECT_EQ(requests[0].max_wait_ms, 100);
+    EXPECT_LE(requests[1].max_wait_ms, 3'600'000 - 50);
+    EXPECT_GT(requests[1].max_wait_ms, 3'000'000);
+}
+
+TEST(KafkaClientCluster, PartitionReaderFetchesWithItsFetchMaxWaitUntilRecordsArrive)
+{
+    ClientRig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// The leader has nothing for two fetches, which it answers when their wait is over.
+            {apiVersionsFrame(), fetchFrame(2, 0, 0, {}), fetchFrame(3, 0, 0, {}), fetchFrame(4, 0, 0, {"a"})},
+        },
+        Rig::makeConfig());
+
+    PartitionReader reader(rig.client, {"t", 0}, 0);
+    reader.setFetchMaxWait(std::chrono::milliseconds{100});
+
+    /// The poll is much longer than the wait of a fetch: it is not what the broker is asked to wait for.
+    const auto records = reader.poll(std::chrono::seconds{60});
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records[0].value, Bytes{"a"});
+    EXPECT_EQ(reader.position(), 1);
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 3);
+    for (const auto & request : requests)
+        EXPECT_EQ(request.max_wait_ms, 100);
+}
+
+TEST(KafkaClientCluster, PartitionReaderDoesNotFetchAfterTheTimeOfThePoll)
+{
+    ClientRig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            {apiVersionsFrame(), fetchFrame(2, 0, 0, {})},
+        },
+        Rig::makeConfig());
+
+    PartitionReader reader(rig.client, {"t", 0}, 0);
+
+    /// The poll has no time to wait: one fetch, which the broker answers at once, and no more of them.
+    EXPECT_TRUE(reader.poll(std::chrono::milliseconds{0}).empty());
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 1);
+    EXPECT_EQ(requests[0].max_wait_ms, 0);
+}
+
+TEST(KafkaClientCluster, PartitionReaderWithoutAFetchMaxWaitFetchesOncePerPoll)
+{
+    ClientRig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// The leader is not asked to wait, so it answers at once, also when it has nothing.
+            {apiVersionsFrame(), fetchFrame(2, 0, 0, {}), fetchFrame(3, 0, 0, {"a"})},
+        },
+        Rig::makeConfig());
+
+    PartitionReader reader(rig.client, {"t", 0}, 0);
+    reader.setFetchMaxWait(std::chrono::milliseconds{0});
+
+    /// The poll has a lot of time, and it is one fetch: with the fetches one right after another for
+    /// the whole time of the poll, a partition without new records would be a busy loop.
+    EXPECT_TRUE(reader.poll(std::chrono::seconds{60}).empty());
+    EXPECT_EQ(fetchRequests(*rig.transports[1]).size(), 1);
+
+    const auto records = reader.poll(std::chrono::seconds{60});
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records[0].value, Bytes{"a"});
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 2);
+    for (const auto & request : requests)
+        EXPECT_EQ(request.max_wait_ms, 0);
+}
+
 TEST(KafkaClientCluster, AnExcludedTopicIsUnknownAndIsNotAskedFromTheBrokers)
 {
     auto config = Rig::makeConfig();

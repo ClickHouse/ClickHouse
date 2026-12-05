@@ -61,11 +61,29 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
     if (!out.empty())
         return out; // never block while data is already buffered
 
+    /// The broker holds one fetch for `fetch_max_wait` at most and not for the time of the poll: it answers
+    /// a fetch when it has `fetch_min_bytes` for it, and a partition that gets less than that during a long
+    /// poll would be read only at the end of the poll. A fetch that brings nothing is sent again while
+    /// the time of the poll lasts.
+    /// With a `fetch_max_wait` of zero the broker does not hold a fetch at all, and the fetches would go
+    /// one right after another for the whole time of the poll, every time: such a poll is one fetch.
+    const auto deadline = Net::Deadline::after(max_wait);
+    do
+    {
+        if (!fetchIntoBuffer(deadline.remainingClamped(fetch_max_wait)))
+            break;
+        serve(out, max_records);
+    } while (out.empty() && fetch_max_wait > std::chrono::milliseconds::zero() && !deadline.expired());
+    return out;
+}
+
+bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
+{
     FetchSpec spec;
     spec.topic = tp.topic;
     spec.partition = tp.partition;
     spec.offset = pos;
-    spec.max_wait_ms = static_cast<Int32>(max_wait.count());
+    spec.max_wait_ms = static_cast<Int32>(wait.count());
     spec.max_bytes = fetch_max_bytes;
     spec.min_bytes = fetch_min_bytes;
 
@@ -79,7 +97,7 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
         spec.read_replica = source && Clock::now() < source->expires_at ? source->node_id : -1;
 
         /// Margin on top of the broker-side long poll for the round trip itself.
-        auto result = client.fetch(spec, max_wait + std::chrono::milliseconds{5'000});
+        auto result = client.fetch(spec, wait + std::chrono::milliseconds{5'000});
 
         if (result.read_replica_error != BrokerError::NONE)
         {
@@ -90,7 +108,7 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
                 tp.partition,
                 spec.read_replica,
                 brokerErrorName(result.read_replica_error));
-            return out;
+            return false;
         }
 
         if (result.preferred_read_replica >= 0)
@@ -115,8 +133,7 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
         buffer_pos = 0;
         break;
     }
-    serve(out, max_records);
-    return out;
+    return true;
 }
 
 }
