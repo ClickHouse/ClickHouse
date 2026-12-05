@@ -41,6 +41,9 @@ public:
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
 
+    /// With `skip_stream_merging`: every stream holds at most one group, so `LIMIT BY` per stream needs no keys.
+    void oneGroupPerStream() { one_group_per_stream = true; }
+
 private:
     void updateOutputHeader() override
     {
@@ -57,6 +60,7 @@ private:
     SortDescription sorted_columns_descr;
 
     bool skip_stream_merging = false;
+    bool one_group_per_stream = false;
 };
 
 }

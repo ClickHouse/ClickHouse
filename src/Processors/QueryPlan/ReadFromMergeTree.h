@@ -434,6 +434,10 @@ public:
     /// Returns true if the optimization is applicable (and applies it then).
     bool requestOutputEachPartitionThroughSeparatePortForAggregation();
     bool requestOutputEachPartitionThroughSeparatePortForLimitBy();
+    /// After per-partition reading was requested: give each partition its own port.
+    void requestOnePartitionPerPort();
+    /// Whether `requestOnePartitionPerPort` would apply, without applying it.
+    bool canOutputOnePartitionPerPort() const;
     void requestOutputEachPartitionThroughSeparatePortForDistinct();
     void requestOutputEachPartitionThroughSeparatePortForWindow();
     /// Whether `requestOutputEachPartitionThroughSeparatePortForWindow` would apply, without applying it.
@@ -876,6 +880,7 @@ private:
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
+    bool one_partition_per_port = false;
 
     /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
     bool prefer_multiple_streams = false;

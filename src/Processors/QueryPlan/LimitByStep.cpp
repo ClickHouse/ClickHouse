@@ -58,6 +58,20 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// Importantly, if there is an upstream ORDER BY, then `pipeline.getNumStreams() == 1` for sure. Otherwise,
     /// we can output keys in any order.
 
+    /// Each stream is one group, so LIMIT BY needs no keys there and stops reading the stream after its rows.
+    if (skip_stream_merging && one_group_per_stream)
+    {
+        pipeline.addSimpleTransform(
+            [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+            {
+                if (stream_type != QueryPipelineBuilder::StreamType::Main)
+                    return nullptr;
+
+                return std::make_shared<LimitByTransform>(header, group_length, group_offset, Names{}, always_read_till_end);
+            });
+        return;
+    }
+
     /// Per-partition reading: each partition is a disjoint, already-sorted stream. No merge needed and we can
     /// run the optimized `LimitBySortedStreamTransform` per stream. Again, in this case, it does not matter if `pipeline.getNumStreams()` is 1 or more.
     /// If it's 1, then we have one single global order in the output. If it's more than 1, that means there is no upstream ORDER BY and as a result, we can
@@ -171,6 +185,8 @@ void LimitByStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Reads all data\n";
     if (skip_stream_merging)
         settings.out << prefix << "Skip stream merging: 1\n";
+    if (one_group_per_stream)
+        settings.out << prefix << "One group per stream: 1\n";
 }
 
 void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -185,6 +201,8 @@ void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Reads All Data", always_read_till_end);
     if (skip_stream_merging)
         map.add("Skip stream merging", true);
+    if (one_group_per_stream)
+        map.add("One group per stream", true);
 }
 
 void LimitByStep::serialize(Serialization & ctx) const
