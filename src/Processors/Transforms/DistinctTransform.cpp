@@ -434,13 +434,14 @@ void DistinctTransform::transformWithOwnSet(Chunk & chunk)
     if (unlikely(key_columns_pos.empty()))
     {
         removeSpecialColumnRepresentations(chunk);
-        convertToFullIfConst(chunk);
 
         auto columns = chunk.detachColumns();
         for (auto & column : columns)
             column = column->cut(0, 1);
 
         chunk.setColumns(std::move(columns), 1);
+        /// After the cut, so that a constant is not copied to every row of the chunk.
+        convertToFullIfConst(chunk);
         stopReading();
         return;
     }
