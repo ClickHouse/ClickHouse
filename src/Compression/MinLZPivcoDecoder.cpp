@@ -1,5 +1,7 @@
 #include <Compression/MinLZPivco.h>
 
+#include <Common/TargetSpecific.h>
+#include <base/MemorySanitizer.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
 
@@ -24,9 +26,18 @@
 #    define MINLZ_PIVCO_AVX2 0
 #endif
 
+/// The kernel with AVX-512 is compiled for the CPUs that have it, whatever the baseline of the build is,
+/// and it is chosen when the code runs: see `execute`.
+#if USE_X86_64_MULTITARGET_CODE && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_PIVCO_AVX512 1
+#else
+#    define MINLZ_PIVCO_AVX512 0
+#endif
+
 /** The decoder of pivco blocks, a port of the decoder of the `minlz` crate ("the reference"):
-  * `pivco/decode.rs`, `pivco/kernel/generic_exec.rs` and the decoders of `pivco/kernel/neon.rs`
-  * and `pivco/kernel/avx2.rs`.
+  * `pivco/decode.rs`, `pivco/kernel/generic_exec.rs` and the decoders of `pivco/kernel/neon.rs`,
+  * `pivco/kernel/avx2.rs` and `pivco/kernel/avx512.rs`.
   *
   * A block is decoded in two passes. The planner walks the coding tree and the regions of the block together,
   * checks everything that does not need the values (the sizes of the regions, the counts, the padding bits),
@@ -46,7 +57,7 @@ namespace
 {
 
 /// The kernels load up to this many bytes past the values of a child in the arena (the merges of the NEON and AVX2
-/// kernels load 15 more, a kernel with vectors of 64 bytes would load up to 63 more).
+/// kernels load 15 more, the merges of the kernel with AVX-512 load 63 more).
 constexpr size_t ARENA_SLACK = 128;
 
 /// The most steps of a block: one for every record, of which there are at most 255, and two more for each
@@ -110,7 +121,7 @@ struct Step
   *   whatever the bitmap is, although a child has fewer values;
   * - a place in the arena that a step writes never overlaps the values that the step has yet to read,
   *   as long as it reads the values of its children before it writes the outputs made of them
-  *   (the kernels with vectors do it for 16 or 32 outputs at a time).
+  *   (the kernels with vectors do it for 16, 32 or 64 outputs at a time).
   */
 struct Program
 {
@@ -1276,9 +1287,389 @@ bool executeAVX2(const Program & program)
 #endif
 
 
-/// The kernel of the CPU that the code is compiled for.
+#if MINLZ_PIVCO_AVX512
+
+/// The kernel for x86-64 with AVX-512, a port of the decoder of `pivco/kernel/avx512.rs`. It needs the VBMI
+/// and VBMI2 extensions (and BMI2), which the level `x86_64_icelake` has.
+/// A merge is one instruction for the 64 values of a child: `vpexpandb` puts the next values of the child into the lanes
+/// of its bits of the bitmap. The codes are mapped to values 64 at a time by `vpermb`, a lookup in a table of up to
+/// 64 bytes (or of 128 bytes in its form with two tables), and the codes that follow one another are cut out
+/// by `vpmultishiftqb`.
+/// Its writes are exact, and its reads of the block stay inside the region of the step: the ends are loaded and
+/// stored under a mask, which does not touch the other bytes. Its merges load 64 bytes at the cursor of a child,
+/// which is up to 63 bytes past the values of the child.
+
+/// The tables of the kernel for the codes that follow one another, for every depth from 2 to 7.
+struct IndexesAVX512
+{
+    /// For 64 codes: the 8 bytes from the byte depth * k of the codes go to the word k,
+    /// which then has the codes from 8 * k to 8 * k + 7, the first one from its lowest bit.
+    alignas(64) UInt8 natural_bytes[8][64];
+    /// The bits of a word where its 8 codes start, a byte for a code: the control of `vpmultishiftqb`.
+    UInt64 natural_shifts[8];
+};
+
+constexpr IndexesAVX512 INDEXES_AVX512 = []
+{
+    IndexesAVX512 result{};
+    for (size_t depth = 2; depth <= 7; ++depth)
+    {
+        for (size_t i = 0; i < 64; ++i)
+            result.natural_bytes[depth][i] = static_cast<UInt8>(depth * (i / 8) + i % 8);
+        for (size_t code = 0; code < 8; ++code)
+            result.natural_shifts[depth] |= static_cast<UInt64>(depth * code) << (8 * code);
+    }
+    return result;
+}();
+
+BEGIN_X86_64_ICELAKE_SPECIFIC_CODE
+
+ALWAYS_INLINE __m512i load512(const UInt8 * p) { return _mm512_loadu_si512(p); }
+ALWAYS_INLINE void store512(UInt8 * p, __m512i v) { _mm512_storeu_si512(p, v); }
+
+/// The lower `count` (0 to 64) bits of a word: the mask of the lower `count` lanes of a vector.
+ALWAYS_INLINE UInt64 lowerBits(size_t count) { return _bzhi_u64(~0ULL, count); }
+
+/// Keeps a vector in a register, by an empty piece of assembly that the compiler does not see through.
+/// The operands of `vpexpandb` go through it. Without it the compiler merges the load of the values of a child
+/// into the instruction, and replaces the expansion into a zeroed register by the form of the instruction that
+/// zeroes the other lanes itself. Both forms are slow on AMD Zen 4 and Zen 5, as the reference measured:
+/// the form with a memory operand is slower by itself (a merge took 1.44 times longer),
+/// and the zeroing form waits for the previous value of its destination.
+ALWAYS_INLINE __m512i keepInRegister(__m512i vector)
+{
+    __asm__("" : "+v"(vector));
+    return vector;
+}
+
+/// The bits of a bitmap below `count` (1 to 63), reading exactly its (count + 7) / 8 bytes.
+ALWAYS_INLINE UInt64 tailBitsAVX512(const UInt8 * bitmap, size_t count)
+{
+    const __m128i bytes = _mm_maskz_loadu_epi8(static_cast<__mmask16>(lowerBits((count + 7) >> 3)), bitmap);
+    return static_cast<UInt64>(_mm_cvtsi128_si64(bytes)) & lowerBits(count);
+}
+
+/// The 64 bytes at the cursor of a child of a merge, which are the values that the child has left and what is
+/// in the arena after them: see `mergeAVX512` for the bound.
+/// The bytes after the values may never have been written. An expansion does not use them, but MemorySanitizer
+/// does not know that: it wants every byte of a vector that goes through `keepInRegister` or into `vpexpandb`
+/// to be initialized, whatever the mask is. So under it the 64 bytes are declared initialized before they are loaded.
+/// (Loading under a mask only the values that an expansion takes needs no such declaration for a valid block,
+/// but a merge was up to 1.4 times slower with it on an Intel Xeon 8488C.)
+ALWAYS_INLINE __m512i loadValuesOfChild(const UInt8 * cursor)
+{
+    __msan_unpoison(cursor, 64);
+    return keepInRegister(load512(cursor));
+}
+
+/// 64 values of a merge: the next values of the right child in the lanes of `right_lanes`, and in the lanes
+/// of `left_lanes` the next values of the left child (`TWO_CHILDREN`) or what `left_values` has there.
+/// It loads 64 bytes at `right`, and at `left` if `TWO_CHILDREN`.
+template <bool TWO_CHILDREN>
+ALWAYS_INLINE __m512i expandAVX512(UInt64 right_lanes, UInt64 left_lanes, const UInt8 * left, const UInt8 * right, __m512i left_values)
+{
+    __m512i result = left_values;
+    if (TWO_CHILDREN)
+        result = _mm512_mask_expand_epi8(keepInRegister(_mm512_setzero_si512()), left_lanes, loadValuesOfChild(left));
+    return _mm512_mask_expand_epi8(result, right_lanes, loadValuesOfChild(right));
+}
+
+/// The merge of two children (`TWO_CHILDREN`), or of the right child and the value of the left leaf.
+/// Returns false if the bitmap does not have `right_count` set bits.
+///
+/// The 64 values of each child at its cursor are loaded before the 64 outputs (or the last `count % 64` ones) are
+/// stored, which keeps a child that lies in the tail of the output safe. The cursors are at most the output position,
+/// which is below `count` at every load, so a load ends at most 63 bytes past `count` bytes of the child:
+/// inside `ARENA_SLACK`. An expansion uses as many of the loaded bytes as its mask has bits, so for a bitmap
+/// with the right number of set bits the bytes past the values of the child are not used; for another bitmap
+/// they can get into the output, and the merge returns false.
+template <bool TWO_CHILDREN>
+ALWAYS_INLINE bool mergeAVX512(
+    UInt8 * out, size_t count, const UInt8 * bitmap, const UInt8 * left, const UInt8 * right, UInt8 left_value, size_t right_count)
+{
+    static_assert(ARENA_SLACK >= 63);
+    const __m512i left_values = _mm512_set1_epi8(static_cast<char>(left_value));
+    const UInt8 * const right_begin = right;
+
+    /// 64 values for the 8 bytes of the bitmap.
+    auto merge64 = [&]() ALWAYS_INLINE
+    {
+        const UInt64 bits = load64(bitmap);
+        store512(out, expandAVX512<TWO_CHILDREN>(bits, ~bits, left, right, left_values));
+        const size_t from_right = static_cast<size_t>(std::popcount(bits));
+        left += 64 - from_right;
+        right += from_right;
+        out += 64;
+        bitmap += 8;
+    };
+
+    for (size_t pairs = count >> 7; pairs != 0; --pairs)
+    {
+        merge64();
+        merge64();
+    }
+    if (count & 64)
+        merge64();
+    if (const size_t remaining = count & 63)
+    {
+        const UInt64 lanes = lowerBits(remaining);
+        const UInt64 bits = tailBitsAVX512(bitmap, remaining);
+        _mm512_mask_storeu_epi8(out, lanes, expandAVX512<TWO_CHILDREN>(bits, ~bits & lanes, left, right, left_values));
+        right += std::popcount(bits);
+    }
+    return static_cast<size_t>(right - right_begin) == right_count;
+}
+
+/// out[j] = bit j ? right_value : left_value: the bitmap is the mask of a blend.
+ALWAYS_INLINE void selectAVX512(UInt8 * out, size_t count, const UInt8 * bitmap, UInt8 left_value, UInt8 right_value)
+{
+    const __m512i left_values = _mm512_set1_epi8(static_cast<char>(left_value));
+    const __m512i right_values = _mm512_set1_epi8(static_cast<char>(right_value));
+    for (; count >= 64; count -= 64)
+    {
+        store512(out, _mm512_mask_blend_epi8(load64(bitmap), left_values, right_values));
+        out += 64;
+        bitmap += 8;
+    }
+    if (count != 0)
+        _mm512_mask_storeu_epi8(
+            out, lowerBits(count), _mm512_mask_blend_epi8(tailBitsAVX512(bitmap, count), left_values, right_values));
+}
+
+/// The table from codes to values in registers. For the codes of up to 5 bits it is the 2^DEPTH values repeated
+/// over a vector, for 6 bits it is 64 values, and for 7 bits it is 128 values in two vectors.
+/// A lookup takes as many of the lower bits of a byte as the number of the values in its table has,
+/// so the codes may have other bits above them. Exactly 2^DEPTH bytes of `values` are read.
+template <size_t DEPTH>
+struct ValuesOfCodesAVX512
+{
+    __m512i low;
+    __m512i high;
+
+    ALWAYS_INLINE explicit ValuesOfCodesAVX512(const UInt8 * values)
+    {
+        /// The 4, 8, 16 or 32 values are repeated by the load itself. (The reference loads them under a mask
+        /// and repeats them by a lookup: the same vector with more instructions.)
+        if constexpr (DEPTH == 2)
+            low = _mm512_set1_epi32(static_cast<int>(unalignedLoadLittleEndian<UInt32>(values)));
+        else if constexpr (DEPTH == 3)
+            low = _mm512_set1_epi64(static_cast<Int64>(unalignedLoadLittleEndian<UInt64>(values)));
+        else if constexpr (DEPTH == 4)
+            low = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i_u *>(values)));
+        else if constexpr (DEPTH == 5)
+            low = _mm512_broadcast_i64x4(_mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(values)));
+        else
+            low = load512(values);
+        high = DEPTH == 7 ? load512(values + 64) : low;
+    }
+
+    [[nodiscard]] ALWAYS_INLINE __m512i map(__m512i codes) const
+    {
+        if constexpr (DEPTH == 7)
+            return _mm512_permutex2var_epi8(low, codes, high);
+        else
+            return _mm512_permutexvar_epi8(codes, low);
+    }
+
+    /// 16 codes: the lookup is as wide as the table needs, 16 bytes for the codes of up to 4 bits and 32 bytes
+    /// for 5 bits (the table repeats, so its first bytes are a table too).
+    [[nodiscard]] ALWAYS_INLINE __m128i map(__m128i codes) const
+    {
+        if constexpr (DEPTH >= 6)
+            return _mm512_castsi512_si128(map(_mm512_castsi128_si512(codes)));
+        else if constexpr (DEPTH == 5)
+            return _mm256_castsi256_si128(_mm256_permutexvar_epi8(_mm256_castsi128_si256(codes), _mm512_castsi512_si256(low)));
+        else
+            return _mm_permutexvar_epi8(codes, _mm512_castsi512_si128(low));
+    }
+};
+
+/// A row of a block of the vertical layout is a vector: of 64 bytes for the blocks of 64 lanes,
+/// of 16 bytes for the blocks of 16 lanes.
+template <typename Row>
+ALWAYS_INLINE Row loadRow(const UInt8 * p)
+{
+    if constexpr (sizeof(Row) == 64)
+        return _mm512_loadu_si512(p);
+    else
+        return _mm_loadu_si128(reinterpret_cast<const __m128i_u *>(p));
+}
+
+ALWAYS_INLINE void storeRow(UInt8 * p, __m512i row) { _mm512_storeu_si512(p, row); }
+
+ALWAYS_INLINE void storeRow(UInt8 * p, __m128i row)
+{
+    _mm_storeu_si128(reinterpret_cast<__m128i_u *>(p), row);
+    /// Keeps the stores of 16 bytes apart, by an empty piece of assembly that may touch the memory as far as
+    /// the compiler knows. Without it the compiler joins the rows of the codes of 5 to 7 bits, which are the lower
+    /// parts of wider lookups, into stores of 64 bytes, and the instructions that put the rows together compete
+    /// with the lookups for the same port of the CPU: three blocks of such codes took 1.1 to 1.2 times longer.
+    __asm__("" : : : "memory");
+}
+
+/// The shifts are of lanes of 16 bits, x86-64 has none of bytes: a byte gets bits of its neighbour.
+ALWAYS_INLINE __m512i shiftRight16(__m512i row, unsigned shift) { return _mm512_srli_epi16(row, shift); }
+ALWAYS_INLINE __m128i shiftRight16(__m128i row, unsigned shift) { return _mm_srli_epi16(row, static_cast<int>(shift)); }
+ALWAYS_INLINE __m512i shiftLeft16(__m512i row, unsigned shift) { return _mm512_slli_epi16(row, shift); }
+ALWAYS_INLINE __m128i shiftLeft16(__m128i row, unsigned shift) { return _mm_slli_epi16(row, static_cast<int>(shift)); }
+
+/// The bits of `a` where the bits of `mask` (the same in every byte) are set, and the bits of `b` elsewhere.
+ALWAYS_INLINE __m512i selectBits(__m512i a, __m512i b, UInt8 mask)
+{
+    return _mm512_ternarylogic_epi32(a, b, _mm512_set1_epi8(static_cast<char>(mask)), 0xE4);
+}
+
+ALWAYS_INLINE __m128i selectBits(__m128i a, __m128i b, UInt8 mask)
+{
+    return _mm_ternarylogic_epi32(a, b, _mm_set1_epi8(static_cast<char>(mask)), 0xE4);
+}
+
+/// The code INDEX (0 to 7) of every lane of the vertical layout, with other bits above it: its DEPTH bits start
+/// at the bit INDEX * DEPTH of the number of the lane, whose bytes are the columns, and it continues in the next column
+/// when it crosses the end of a byte. Then its lower bits come from the top of one column and its upper bits
+/// from the bottom of the next one: the shifts leave bits of the neighbours of the bytes in the other places.
+template <size_t DEPTH, size_t INDEX, typename Row>
+ALWAYS_INLINE Row cutCodeAVX512(const Row * columns)
+{
+    constexpr size_t FIRST = INDEX * DEPTH / 8;
+    constexpr unsigned SHIFT = INDEX * DEPTH % 8;
+    if constexpr (SHIFT == 0)
+        return columns[FIRST];
+    else if constexpr (SHIFT + DEPTH <= 8)
+        return shiftRight16(columns[FIRST], SHIFT);
+    else
+        return selectBits(shiftRight16(columns[FIRST], SHIFT), shiftLeft16(columns[FIRST + 1], 8 - SHIFT), 0xFF >> SHIFT);
+}
+
+/// The codes of DEPTH bits in blocks whose rows are of the type `Row`, of 64 or 16 lanes. The column j of a block
+/// is at the distance j * LANES from its first column, and so are its 8 rows of outputs from each other.
+/// A block reads its DEPTH * LANES bytes and writes its 8 * LANES values; `count` is a multiple of 8 * LANES.
+template <size_t DEPTH, typename Row>
+ALWAYS_INLINE void unpackVerticalAVX512(UInt8 * out, const UInt8 * input, size_t count, const UInt8 * values)
+{
+    constexpr size_t LANES = sizeof(Row);
+    const ValuesOfCodesAVX512<DEPTH> values_of_codes(values);
+    for (; count != 0; count -= 8 * LANES)
+    {
+        Row columns[DEPTH];
+        for (size_t j = 0; j < DEPTH; ++j)
+            columns[j] = loadRow<Row>(input + j * LANES);
+        storeRow(out, values_of_codes.map(cutCodeAVX512<DEPTH, 0>(columns)));
+        storeRow(out + LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 1>(columns)));
+        storeRow(out + 2 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 2>(columns)));
+        storeRow(out + 3 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 3>(columns)));
+        storeRow(out + 4 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 4>(columns)));
+        storeRow(out + 5 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 5>(columns)));
+        storeRow(out + 6 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 6>(columns)));
+        storeRow(out + 7 * LANES, values_of_codes.map(cutCodeAVX512<DEPTH, 7>(columns)));
+        out += 8 * LANES;
+        input += DEPTH * LANES;
+    }
+}
+
+/// The codes of DEPTH bits one after another, 64 at a time: they are 8 * DEPTH bytes, which are loaded under a mask,
+/// as are the (count * DEPTH + 7) / 8 bytes of the last `count` codes, and these values are stored under a mask.
+/// So exactly the bytes of the codes are read.
+template <size_t DEPTH>
+ALWAYS_INLINE void unpackNaturalAVX512(UInt8 * out, const UInt8 * input, size_t count, const UInt8 * values)
+{
+    const ValuesOfCodesAVX512<DEPTH> values_of_codes(values);
+    const __m512i bytes_of_words = load512(INDEXES_AVX512.natural_bytes[DEPTH]);
+    const __m512i shifts = _mm512_set1_epi64(static_cast<Int64>(INDEXES_AVX512.natural_shifts[DEPTH]));
+
+    /// The 64 values of the codes in the first 8 * DEPTH bytes of the vector.
+    auto decode = [&](__m512i codes) ALWAYS_INLINE
+    {
+        return values_of_codes.map(_mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(bytes_of_words, codes)));
+    };
+
+    const UInt64 bytes_of_64_codes = lowerBits(8 * DEPTH);
+    for (; count >= 64; count -= 64)
+    {
+        store512(out, decode(_mm512_maskz_loadu_epi8(bytes_of_64_codes, input)));
+        out += 64;
+        input += 8 * DEPTH;
+    }
+    if (count != 0)
+        _mm512_mask_storeu_epi8(
+            out, lowerBits(count), decode(_mm512_maskz_loadu_epi8(lowerBits((count * DEPTH + 7) >> 3), input)));
+}
+
+template <typename Row>
+ALWAYS_INLINE void unpackVerticalAVX512(const Step & step)
+{
+    switch (step.depth)
+    {
+        case 2: unpackVerticalAVX512<2, Row>(step.out, step.input, step.count, step.values); break;
+        case 3: unpackVerticalAVX512<3, Row>(step.out, step.input, step.count, step.values); break;
+        case 4: unpackVerticalAVX512<4, Row>(step.out, step.input, step.count, step.values); break;
+        case 5: unpackVerticalAVX512<5, Row>(step.out, step.input, step.count, step.values); break;
+        case 6: unpackVerticalAVX512<6, Row>(step.out, step.input, step.count, step.values); break;
+        default: unpackVerticalAVX512<7, Row>(step.out, step.input, step.count, step.values); break;
+    }
+}
+
+ALWAYS_INLINE void unpackNaturalAVX512(const Step & step)
+{
+    switch (step.depth)
+    {
+        case 2: unpackNaturalAVX512<2>(step.out, step.input, step.count, step.values); break;
+        case 3: unpackNaturalAVX512<3>(step.out, step.input, step.count, step.values); break;
+        case 4: unpackNaturalAVX512<4>(step.out, step.input, step.count, step.values); break;
+        case 5: unpackNaturalAVX512<5>(step.out, step.input, step.count, step.values); break;
+        case 6: unpackNaturalAVX512<6>(step.out, step.input, step.count, step.values); break;
+        default: unpackNaturalAVX512<7>(step.out, step.input, step.count, step.values); break;
+    }
+}
+
+bool executeAVX512(const Program & program)
+{
+    for (size_t i = 0; i < program.num_steps; ++i)
+    {
+        const Step & step = program.steps[i];
+        switch (step.kind)
+        {
+            case StepKind::MERGE:
+                if (!mergeAVX512<true>(step.out, step.count, step.input, step.left, step.right, 0, step.right_count))
+                    return false;
+                break;
+            case StepKind::MERGE_WITH_VALUE:
+                if (!mergeAVX512<false>(step.out, step.count, step.input, step.right, step.right, step.left_value, step.right_count))
+                    return false;
+                break;
+            case StepKind::SELECT:
+                selectAVX512(step.out, step.count, step.input, step.left_value, step.right_value);
+                break;
+            case StepKind::VERTICAL_512:
+                unpackVerticalAVX512<__m512i>(step);
+                break;
+            case StepKind::VERTICAL_128:
+                unpackVerticalAVX512<__m128i>(step);
+                break;
+            case StepKind::NATURAL:
+                unpackNaturalAVX512(step);
+                break;
+            case StepKind::COPY:
+                memcpy(step.out, step.input, step.count);
+                break;
+        }
+    }
+    return true;
+}
+
+END_TARGET_SPECIFIC_CODE
+
+#endif
+
+
+/// The kernel with AVX-512 if the CPU that the code runs on has it, which is one check for a block,
+/// and otherwise the kernel of the CPU that the code is compiled for.
 ALWAYS_INLINE bool execute(const Program & program)
 {
+#if MINLZ_PIVCO_AVX512
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return executeAVX512(program);
+#endif
 #if MINLZ_PIVCO_NEON
     return executeNEON(program);
 #elif MINLZ_PIVCO_AVX2

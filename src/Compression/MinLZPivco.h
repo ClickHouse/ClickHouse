@@ -102,12 +102,14 @@ public:
     /// The size of the scratch memory for blocks of up to `max_count` values: about 12.4 bytes per value.
     static size_t scratchSize(size_t max_count);
 
-    /// `scratch_` is memory of `scratchSize(max_count_)` bytes for the time of every `encode`: the function
-    /// that encodes a block of data allocates it once for all the streams, together with its other buffers.
+    /// `scratch_` is memory of `scratchSize(max_count_)` bytes for the time of every `encode` and `histogram`:
+    /// the function that encodes a block of data allocates it once for all the streams, together with its other
+    /// buffers. Nothing is kept there between the calls, and two threads must not use one encoder.
     /// `max_count_` is the largest number of values that `encode` will be given.
     Encoder(UInt8 * scratch_, size_t max_count_);
 
     /// Adds the number of the bytes of every value in [src, src + size) to the 256 counts.
+    /// `size` is not limited by `max_count_`. It may write to the scratch memory.
     void histogram(UInt64 * counts, const UInt8 * src, size_t size) const;
 
     /// Writes the block that codes the `count` values at `src` (from 1 to `max_count_`) with `table` to `dst`.

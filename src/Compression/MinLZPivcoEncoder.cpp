@@ -1,5 +1,6 @@
 #include <Compression/MinLZPivco.h>
 
+#include <Common/TargetSpecific.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
 
@@ -20,6 +21,13 @@
 #    define MINLZ_PIVCO_AVX2 1
 #endif
 
+/// The kernels with AVX-512 need more than any baseline of a build has, so they are chosen when the program runs,
+/// with `isArchSupported`, in place of the ones that the build has chosen.
+#if USE_X86_64_MULTITARGET_CODE && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_PIVCO_AVX512 1
+#endif
+
 /** The encoder of pivco blocks: the code lengths from a histogram, and the block from the values and a table.
   *
   * The encoder walks the coding tree from the root. At every node it splits the ranks of its values into the ones
@@ -27,8 +35,8 @@
   * leaves at one depth gets the codes of its values instead. The work is in five kernels (`Kernel` below):
   * the translation of the values to ranks, three kinds of partition and the packing of the codes.
   * They are ports of the ones of the reference implementation (the `minlz` crate: `pivco/huffman.rs`,
-  * `pivco/encode.rs`, `pivco/kernel/generic.rs`, `generic_pack.rs` and the encoder parts of `neon.rs`
-  * and `avx2.rs`).
+  * `pivco/encode.rs`, `pivco/kernel/generic.rs`, `generic_pack.rs` and the encoder parts of `neon.rs`,
+  * `avx2.rs` and `avx512.rs`). The sixth kernel counts the values for the code lengths.
   */
 namespace DB::MinLZ::Pivco
 {
@@ -233,7 +241,8 @@ void limitLengths(UInt8 * lengths, const UInt8 * used, size_t num_used)
 
 /// The partitions of `count` ranks may store up to this many bytes after the first `count` bytes of the ranks
 /// that go right and after the bitmap: it is the contract of the kernels of the reference. Of the kernels
-/// of this file, only the ones with AVX2 do: up to 15 bytes and one byte.
+/// of this file, the ones with AVX2 store up to 15 bytes and one byte there, and the ones with AVX-512
+/// up to 63 bytes and 7 bytes.
 constexpr size_t RANK_SLACK = 64;
 
 /// The scratch is aligned so that the vector accesses of the kernels do not cross cache lines more than needed.
@@ -1454,14 +1463,768 @@ NO_INLINE void packAVX2(UInt8 * dst, const UInt8 * ranks, size_t count, size_t d
 #endif
 
 
+#if defined(MINLZ_PIVCO_AVX512)
+
+/// --- The kernels with AVX-512 ---
+///
+/// They are ports of the ones of the AVX-512 tier of the reference (`pivco/kernel/avx512.rs`), for the CPUs
+/// of `TargetArch::x86_64_icelake`: they need VBMI (`vpermb`, `vpermi2b`, `vpmultishiftqb`) and VBMI2
+/// (`vpcompressb`), and the histogram also GFNI and BITALG (`vpopcntb`). Every function between
+/// `BEGIN_X86_64_ICELAKE_SPECIFIC_CODE` and `END_TARGET_SPECIFIC_CODE` is compiled for these CPUs,
+/// and is reached only after `isArchSupported`.
+///
+/// A kernel takes 64 values in a step, and the rest that is shorter in a vector under a mask: a load reads
+/// and a store writes only the lanes of its mask. So the loads of the values and of the ranks, and the stores
+/// of the ranks (`gatherAVX512`), of the ranks that stay left and of the codes are inside the ranges that
+/// the callers give. A partition stores whole vectors of the ranks that go right, which end up to 63 bytes after
+/// their `count` bytes, and 8 bytes of the bitmap in every step, which end up to 7 bytes after the bitmap.
+static_assert(RANK_SLACK >= 63);
+
+/// The indexes of the byte permutations of the natural packing of 64 codes.
+struct alignas(64) PackPermutations
+{
+    /// `quarters[k]` puts the codes k, k + 4, ..., k + 60 into the first 16 lanes: the four fields of the bytes
+    /// of the depth 2.
+    UInt8 quarters[4][64] = {};
+    /// `halves[k]` puts the codes k, k + 2, ..., k + 62 into the first 32 lanes: the two fields of the depth 4.
+    UInt8 halves[2][64] = {};
+    /// `compact[depth]` (3, 5, 6 and 7) puts the first `depth` bytes of each 64 bits into the first `8 * depth` lanes.
+    UInt8 compact[8][64] = {};
+
+    constexpr PackPermutations()
+    {
+        for (size_t k = 0; k < 4; ++k)
+            for (size_t lane = 0; lane < 16; ++lane)
+                quarters[k][lane] = static_cast<UInt8>(k + 4 * lane);
+        for (size_t k = 0; k < 2; ++k)
+            for (size_t lane = 0; lane < 32; ++lane)
+                halves[k][lane] = static_cast<UInt8>(k + 2 * lane);
+        for (size_t depth : {3, 5, 6, 7})
+            for (size_t lane = 0; lane < 8 * depth; ++lane)
+                compact[depth][lane] = static_cast<UInt8>(lane / depth * 8 + lane % depth);
+    }
+};
+
+constexpr PackPermutations pack_permutations;
+
+/// The histogram with AVX-512 sorts the bytes into four bins of this size at most (see `histogramAVX512`).
+/// The reference has bins of 16 KiB. The four bins of 4 KiB stay in the L1 cache together with the data that
+/// is read: on Sapphire Rapids the histogram of 64 KiB was 1.04 times faster with them, and bins from 2 KiB
+/// to 8 KiB were the same.
+constexpr size_t HISTOGRAM_BIN_SIZE = 4 << 10;
+
+/// With smaller bins than this, which are emptied all the time, the portable histogram is used.
+constexpr size_t HISTOGRAM_MIN_BIN_SIZE = 1 << 10;
+
+/// The rows of 64 bytes that are counted in counters of 16 bits before they are added to the counts: 65472 bytes.
+constexpr size_t HISTOGRAM_ROUND_ROWS = 1023;
+
+/// The permutation that puts the byte `j` of the `i`-th 64 bits of a vector to the byte `i` of the `j`-th 64 bits.
+struct alignas(64) HistogramTranspose
+{
+    UInt8 index[64] = {};
+
+    constexpr HistogramTranspose()
+    {
+        for (size_t i = 0; i < 64; ++i)
+            index[i] = static_cast<UInt8>(i % 8 * 8 + i / 8);
+    }
+};
+
+constexpr HistogramTranspose histogram_transpose;
+
+BEGIN_X86_64_ICELAKE_SPECIFIC_CODE
+
+ALWAYS_INLINE __m512i load512(const UInt8 * p) { return _mm512_loadu_si512(p); }
+ALWAYS_INLINE void store512(UInt8 * p, __m512i v) { _mm512_storeu_si512(p, v); }
+
+/// The mask of the first `count` lanes of the 64, and of all of them if `count` is from 64 to 255.
+ALWAYS_INLINE __mmask64 firstLanes(size_t count) { return _bzhi_u64(~UInt64(0), static_cast<UInt32>(count)); }
+
+/// The vector as it is, for the compiler a new value in a register. The compiler puts a load with a single use
+/// into the instruction that uses it, and in the reference the comparison of the partitions with its operand
+/// in memory was 1.25 times slower on Zen 5; this hides the load from it. The statement has no instructions.
+ALWAYS_INLINE __m512i keepInRegister(__m512i vector)
+{
+    __asm__("" : "+v"(vector));
+    return vector;
+}
+
+/// The 64 values through the table of 256 ranks in four registers: `vpermi2b` looks the lower seven bits of a value
+/// up in two registers, and the highest bit of the value chooses between the two lookups.
+ALWAYS_INLINE __m512i lookupRanks(__m512i values, const __m512i * table)
+{
+    const __mmask64 in_upper_half = _mm512_movepi8_mask(values);
+    const __m512i lower = _mm512_permutex2var_epi8(table[0], values, table[1]);
+    const __m512i upper = _mm512_permutex2var_epi8(table[2], values, table[3]);
+    return _mm512_mask_blend_epi8(in_upper_half, lower, upper);
+}
+
+/// The kernels are not inlined, as the ones with AVX2 (see there).
+
+/// The loads and the stores are inside the `count` values and ranks: the rest that is shorter than a vector
+/// is loaded and stored under the mask of its lanes. The table is read as its 256 bytes.
+NO_INLINE UInt8 gatherAVX512(UInt8 * __restrict ranks, const UInt8 * __restrict src, size_t count, const UInt8 * __restrict value_to_rank)
+{
+    const __m512i table[4]
+        = {load512(value_to_rank), load512(value_to_rank + 64), load512(value_to_rank + 128), load512(value_to_rank + 192)};
+    __m512i largest = _mm512_setzero_si512();
+    size_t i = 0;
+    /// Two vectors in a step: the maximum of a step waits for the one of the previous step, and with one vector
+    /// in a step that chain is what limits the loop.
+    for (; count - i >= 128; i += 128)
+    {
+        const __m512i first = lookupRanks(load512(src + i), table);
+        const __m512i second = lookupRanks(load512(src + i + 64), table);
+        store512(ranks + i, first);
+        store512(ranks + i + 64, second);
+        largest = _mm512_max_epu8(_mm512_max_epu8(first, second), largest);
+    }
+    if (count - i >= 64)
+    {
+        const __m512i result = lookupRanks(load512(src + i), table);
+        largest = _mm512_max_epu8(result, largest);
+        store512(ranks + i, result);
+        i += 64;
+    }
+    if (i < count)
+    {
+        /// The lanes after the values are zeros, and their ranks are not stored and not counted in the maximum.
+        const __mmask64 rest = firstLanes(count - i);
+        const __m512i result = lookupRanks(_mm512_maskz_loadu_epi8(rest, src + i), table);
+        largest = _mm512_mask_max_epu8(largest, rest, result, largest);
+        _mm512_mask_storeu_epi8(ranks + i, rest, result);
+    }
+    const __m256i largest_of_32 = _mm256_max_epu8(_mm512_extracti64x4_epi64(largest, 1), _mm512_castsi512_si256(largest));
+    __m128i largest_of_16 = _mm_max_epu8(_mm256_extracti128_si256(largest_of_32, 1), _mm256_castsi256_si128(largest_of_32));
+    largest_of_16 = _mm_max_epu8(largest_of_16, _mm_srli_si128(largest_of_16, 8));
+    largest_of_16 = _mm_max_epu8(largest_of_16, _mm_srli_si128(largest_of_16, 4));
+    largest_of_16 = _mm_max_epu8(largest_of_16, _mm_srli_si128(largest_of_16, 2));
+    largest_of_16 = _mm_max_epu8(largest_of_16, _mm_srli_si128(largest_of_16, 1));
+    return static_cast<UInt8>(_mm_cvtsi128_si32(largest_of_16));
+}
+
+/// The positions of a partition.
+struct PartitionState
+{
+    __m512i threshold;
+    UInt8 * right;
+    UInt8 * left;
+    UInt8 * bitmap;
+    size_t num_right = 0;
+    size_t num_left = 0;
+};
+
+/// A step of a partition, of the `num_valid` ranks in the lanes of `valid`: see `partitionAVX512`.
+/// `vpcompressb` merges into a copy of the ranks and not into zeros: Zen 4 and Zen 5 make the form with zeros wait
+/// for the previous value of its destination (in the reference it took a half of the speed of the partitions).
+template <bool RIGHT, bool LEFT>
+ALWAYS_INLINE void partitionStepAVX512(PartitionState & state, __m512i values, __mmask64 valid, size_t num_valid)
+{
+    const __mmask64 goes_right = _mm512_mask_cmpgt_epu8_mask(valid, values, state.threshold);
+    unalignedStoreLittleEndian<UInt64>(state.bitmap, goes_right);
+    state.bitmap += 8;
+    const size_t step_right = static_cast<size_t>(std::popcount(goes_right));
+    if constexpr (RIGHT)
+        store512(state.right + state.num_right, _mm512_mask_compress_epi8(values, goes_right, values));
+    if constexpr (LEFT)
+    {
+        const __m512i stay = _mm512_mask_compress_epi8(values, ~goes_right & valid, values);
+        _mm512_mask_storeu_epi8(state.left + state.num_left, valid, stay);
+        state.num_left += num_valid - step_right;
+    }
+    state.num_right += step_right;
+}
+
+/// The three partitions: 64 ranks in a step, then the rest under the mask of its lanes. With RIGHT the ranks
+/// above the threshold are compacted to `right`, with LEFT the other ones in place to `left`, which is `ranks`.
+///
+/// A step loads its ranks before it stores. Its store to the left is of the lanes of the step and starts
+/// at `num_left`, which is not more than the number of the ranks before the step: it ends not after the end
+/// of the ranks of the step, so it is inside the `count` ranks and does not reach the ranks that are not loaded yet.
+/// Its store to the right is a whole vector at `num_right`, which is also not more than the number of the ranks
+/// before the step: it ends not after the end of a full step, and up to 63 bytes after the `count` bytes
+/// in the step of the rest. The bytes of both stores after the compacted ranks are not specified.
+/// The bitmap gets 8 bytes in every step: the step of the rest writes up to 7 bytes after the bitmap,
+/// and the bits after the last rank are zeros.
+template <bool RIGHT, bool LEFT>
+ALWAYS_INLINE size_t partitionAVX512(const UInt8 * ranks, UInt8 * left, UInt8 * right, UInt8 * bitmap, size_t count, UInt8 threshold)
+{
+    PartitionState state{.threshold = _mm512_set1_epi8(static_cast<char>(threshold)), .right = right, .left = left, .bitmap = bitmap};
+
+    /// The loop counts down, as in the reference: the form that compares the position with the end was
+    /// 1.24 times slower there on Zen 5.
+    for (size_t steps = count >> 6; steps; --steps)
+    {
+        partitionStepAVX512<RIGHT, LEFT>(state, keepInRegister(load512(ranks)), ~UInt64(0), 64);
+        ranks += 64;
+    }
+    const size_t rest = count & 63;
+    if (rest)
+    {
+        const __mmask64 valid = firstLanes(rest);
+        partitionStepAVX512<RIGHT, LEFT>(state, _mm512_maskz_loadu_epi8(valid, ranks), valid, rest);
+    }
+    return state.num_right;
+}
+
+NO_INLINE size_t partitionFullAVX512(UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX512<true, true>(ranks, ranks, right, bitmap, count, threshold);
+}
+
+NO_INLINE size_t partitionRightAVX512(const UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX512<true, false>(ranks, nullptr, right, bitmap, count, threshold);
+}
+
+NO_INLINE size_t partitionNoneAVX512(const UInt8 * ranks, size_t count, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX512<false, false>(ranks, nullptr, nullptr, bitmap, count, threshold);
+}
+
+/// A row of a vertical block: 64 lanes in a vector of 512 bits for the blocks of 512 codes.
+struct Row512
+{
+    using Vector = __m512i;
+    static constexpr size_t LANES = 64;
+
+    static ALWAYS_INLINE Vector load(const UInt8 * p) { return _mm512_loadu_si512(p); }
+    static ALWAYS_INLINE void store(UInt8 * p, Vector v) { _mm512_storeu_si512(p, v); }
+    static ALWAYS_INLINE Vector broadcast(UInt8 byte) { return _mm512_set1_epi8(static_cast<char>(byte)); }
+    static ALWAYS_INLINE Vector addBytes(Vector a, Vector b) { return _mm512_add_epi8(a, b); }
+    static ALWAYS_INLINE Vector bitAnd(Vector a, Vector b) { return _mm512_and_si512(a, b); }
+    static ALWAYS_INLINE Vector shiftLeft16(Vector a, UInt32 bits) { return _mm512_slli_epi16(a, bits); }
+    static ALWAYS_INLINE Vector shiftRight16(Vector a, UInt32 bits) { return _mm512_srli_epi16(a, bits); }
+    /// a | (b & c)
+    static ALWAYS_INLINE Vector orOfAnd(Vector a, Vector b, Vector c) { return _mm512_ternarylogic_epi32(a, b, c, 0xF8); }
+};
+
+/// The same of 16 lanes in a vector of 128 bits, for the blocks of 128 codes.
+struct Row128
+{
+    using Vector = __m128i;
+    static constexpr size_t LANES = 16;
+
+    static ALWAYS_INLINE Vector load(const UInt8 * p) { return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p)); }
+    static ALWAYS_INLINE void store(UInt8 * p, Vector v) { _mm_storeu_si128(reinterpret_cast<__m128i *>(p), v); }
+    static ALWAYS_INLINE Vector broadcast(UInt8 byte) { return _mm_set1_epi8(static_cast<char>(byte)); }
+    static ALWAYS_INLINE Vector addBytes(Vector a, Vector b) { return _mm_add_epi8(a, b); }
+    static ALWAYS_INLINE Vector bitAnd(Vector a, Vector b) { return _mm_and_si128(a, b); }
+    static ALWAYS_INLINE Vector shiftLeft16(Vector a, UInt32 bits) { return _mm_slli_epi16(a, static_cast<int>(bits)); }
+    static ALWAYS_INLINE Vector shiftRight16(Vector a, UInt32 bits) { return _mm_srli_epi16(a, static_cast<int>(bits)); }
+    static ALWAYS_INLINE Vector orOfAnd(Vector a, Vector b, Vector c) { return _mm_ternarylogic_epi32(a, b, c, 0xF8); }
+};
+
+/// Adds the codes of the step STEP (of the 8) of a block to the columns, which are the bytes of the lanes: a code
+/// takes DEPTH bits of its lane from the bit `STEP * DEPTH`. The first code of a column is assigned, the next ones
+/// are joined to it. There are no shifts of bytes: a shift of 16 bits also moves bits from one byte of a pair
+/// to the other one, and the mask removes them.
+template <typename Row, size_t DEPTH, size_t STEP>
+ALWAYS_INLINE void verticalInsertAVX512(typename Row::Vector * columns, typename Row::Vector codes)
+{
+    constexpr size_t COLUMN = (STEP * DEPTH) >> 3;
+    constexpr UInt32 SHIFT = (STEP * DEPTH) & 7;
+    if constexpr (SHIFT == 0)
+    {
+        columns[COLUMN] = codes;
+    }
+    else
+    {
+        columns[COLUMN]
+            = Row::orOfAnd(columns[COLUMN], Row::shiftLeft16(codes, SHIFT), Row::broadcast(static_cast<UInt8>(0xFF << SHIFT)));
+        /// The bits of the code that do not fit start the next column.
+        if constexpr (SHIFT + DEPTH > 8)
+            columns[COLUMN + 1]
+                = Row::bitAnd(Row::shiftRight16(codes, 8 - SHIFT), Row::broadcast(static_cast<UInt8>(0xFF >> (8 - SHIFT))));
+    }
+}
+
+/// Packs `blocks` vertical blocks of `Row::LANES` lanes: the ranks of a step and the bytes of a column are
+/// at a stride of the lanes. A block loads its `8 * Row::LANES` ranks and stores its `DEPTH * Row::LANES` bytes.
+/// `minus_base` makes a code from a rank by an addition, so that the load of the ranks is a part of it.
+template <typename Row, size_t DEPTH>
+ALWAYS_INLINE void verticalPackAVX512(
+    UInt8 * __restrict dst, const UInt8 * __restrict ranks, size_t blocks, typename Row::Vector minus_base)
+{
+    constexpr size_t LANES = Row::LANES;
+    for (; blocks; --blocks)
+    {
+        typename Row::Vector columns[8];
+        verticalInsertAVX512<Row, DEPTH, 0>(columns, Row::addBytes(Row::load(ranks), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 1>(columns, Row::addBytes(Row::load(ranks + LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 2>(columns, Row::addBytes(Row::load(ranks + 2 * LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 3>(columns, Row::addBytes(Row::load(ranks + 3 * LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 4>(columns, Row::addBytes(Row::load(ranks + 4 * LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 5>(columns, Row::addBytes(Row::load(ranks + 5 * LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 6>(columns, Row::addBytes(Row::load(ranks + 6 * LANES), minus_base));
+        verticalInsertAVX512<Row, DEPTH, 7>(columns, Row::addBytes(Row::load(ranks + 7 * LANES), minus_base));
+        for (size_t column = 0; column < DEPTH; ++column)
+            Row::store(dst + column * LANES, columns[column]);
+        dst += DEPTH * LANES;
+        ranks += 8 * LANES;
+    }
+}
+
+/// Packs the 64 codes of DEPTH bits of the vector (the lanes after the last code are zeros) into its first
+/// `8 * DEPTH` bytes. The bytes after them are not specified.
+template <size_t DEPTH>
+ALWAYS_INLINE __m512i packCodesAVX512(__m512i codes)
+{
+    if constexpr (DEPTH == 8)
+    {
+        return codes;
+    }
+    else if constexpr (DEPTH == 2)
+    {
+        /// A byte is four codes: the codes of every field of the bytes are gathered and shifted to the field.
+        /// The shifts of 32 bits move nothing between the bytes, because a code is below 4.
+        const __m512i field0 = _mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.quarters[0]), codes);
+        const __m512i field1 = _mm512_slli_epi32(_mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.quarters[1]), codes), 2);
+        const __m512i field2 = _mm512_slli_epi32(_mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.quarters[2]), codes), 4);
+        const __m512i field3 = _mm512_slli_epi32(_mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.quarters[3]), codes), 6);
+        return _mm512_or_si512(_mm512_ternarylogic_epi32(field0, field1, field2, 0xFE), field3);
+    }
+    else if constexpr (DEPTH == 4)
+    {
+        const __m512i field0 = _mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.halves[0]), codes);
+        const __m512i field1 = _mm512_slli_epi32(_mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.halves[1]), codes), 4);
+        return _mm512_or_si512(field0, field1);
+    }
+    else if constexpr (DEPTH == 3)
+    {
+        /// The 8 codes of each 64 bits become 3 bytes. `vpmultishiftqb` makes every byte of its result from
+        /// the 8 bits of the 64 at the position that its control byte gives; the codes are taken two at a time
+        /// (the codes `k` and `k + 4` of the 8, which do not meet in a byte), and each one is put to its place
+        /// in the three bytes by one or two of the control bytes. The other bytes of the results are not used.
+        const __m512i codes04 = _mm512_and_si512(_mm512_set1_epi64(0x0000000700000007LL), codes);
+        const __m512i codes15 = _mm512_and_si512(_mm512_set1_epi64(0x0000070000000700LL), codes);
+        const __m512i codes26 = _mm512_and_si512(_mm512_set1_epi64(0x0007000000070000LL), codes);
+        const __m512i codes37 = _mm512_and_si512(_mm512_set1_epi64(0x0700000007000000LL), codes);
+        const __m512i bits04 = _mm512_multishift_epi64_epi8(_mm512_set1_epi64(0x0000000000081C00LL), codes04);
+        const __m512i bits15 = _mm512_multishift_epi64_epi8(_mm512_set1_epi64(0x0000000000292105LL), codes15);
+        const __m512i bits26 = _mm512_multishift_epi64_epi8(_mm512_set1_epi64(0x00000000002E120ALL), codes26);
+        const __m512i bits37 = _mm512_multishift_epi64_epi8(_mm512_set1_epi64(0x0000000000331700LL), codes37);
+        const __m512i bytes = _mm512_or_si512(_mm512_ternarylogic_epi32(bits04, bits15, bits26, 0xFE), bits37);
+        return _mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.compact[DEPTH]), bytes);
+    }
+    else
+    {
+        /// The codes are joined by multiplications: of the bytes by 1 and 2^DEPTH with the sum of every two
+        /// products (a code is below 128 and the sum below 2^15), then the same for the sums; then the four codes
+        /// in the upper 32 bits of every 64 are shifted down to the four in the lower bits, and the permutation
+        /// gathers the DEPTH bytes of every 64 bits.
+        const __m512i pair_weights = _mm512_set1_epi16(static_cast<Int16>(1 | (1 << (DEPTH + 8))));
+        const __m512i four_weights = _mm512_set1_epi32(1 | (1 << (2 * DEPTH + 16)));
+        const __m512i lower_four = _mm512_set1_epi64((Int64(1) << (4 * DEPTH)) - 1);
+        const __m512i fours = _mm512_madd_epi16(_mm512_maddubs_epi16(pair_weights, codes), four_weights);
+        const __m512i upper_four = _mm512_srli_epi64(fours, 32 - 4 * DEPTH);
+        /// The bits of `fours` where `lower_four` has them, of `upper_four` elsewhere.
+        const __m512i eights = _mm512_ternarylogic_epi64(fours, upper_four, lower_four, 0xE4);
+        return _mm512_permutexvar_epi8(_mm512_load_si512(pack_permutations.compact[DEPTH]), eights);
+    }
+}
+
+/// Packs the codes in the natural order: 64 in a step, then the rest under the mask of its lanes.
+/// Reads the `count` ranks and writes exactly `(count * DEPTH + 7) / 8` bytes: a step stores its `8 * DEPTH` bytes
+/// (under a mask if they are not 16, 32 or 64), and the rest the bytes of its codes under a mask.
+template <size_t DEPTH>
+ALWAYS_INLINE void naturalPackAVX512(UInt8 * __restrict dst, const UInt8 * __restrict ranks, size_t count, __m512i minus_base)
+{
+    for (; count >= 64; count -= 64)
+    {
+        const __m512i packed = packCodesAVX512<DEPTH>(_mm512_add_epi8(load512(ranks), minus_base));
+        if constexpr (DEPTH == 2)
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), _mm512_castsi512_si128(packed));
+        else if constexpr (DEPTH == 4)
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), _mm512_castsi512_si256(packed));
+        else if constexpr (DEPTH == 8)
+            store512(dst, packed);
+        else
+            _mm512_mask_storeu_epi8(dst, firstLanes(8 * DEPTH), packed);
+        ranks += 64;
+        dst += 8 * DEPTH;
+    }
+    if (count)
+    {
+        /// The lanes after the ranks are zeros, also after the addition: they are the zero bits after the last code.
+        const __mmask64 valid = firstLanes(count);
+        const __m512i codes = _mm512_maskz_add_epi8(valid, _mm512_maskz_loadu_epi8(valid, ranks), minus_base);
+        _mm512_mask_storeu_epi8(dst, firstLanes((count * DEPTH + 7) >> 3), packCodesAVX512<DEPTH>(codes));
+    }
+}
+
+/// The codes of DEPTH bits of a flat region: `in_512` of them in blocks of 512, the next `in_128` in blocks of 128,
+/// the other ones in the natural order.
+template <size_t DEPTH>
+ALWAYS_INLINE void packDepthAVX512(UInt8 * dst, const UInt8 * ranks, size_t count, size_t in_512, size_t in_128, UInt8 base)
+{
+    /// A code is `rank - base` modulo 256.
+    const __m512i minus_base = _mm512_set1_epi8(static_cast<char>(-base));
+    if constexpr (DEPTH < 8)
+    {
+        verticalPackAVX512<Row512, DEPTH>(dst, ranks, in_512 / 512, minus_base);
+        dst += in_512 / 8 * DEPTH;
+        ranks += in_512;
+        verticalPackAVX512<Row128, DEPTH>(dst, ranks, in_128 / 128, _mm512_castsi512_si128(minus_base));
+        dst += in_128 / 8 * DEPTH;
+        ranks += in_128;
+    }
+    naturalPackAVX512<DEPTH>(dst, ranks, count - in_512 - in_128, minus_base);
+}
+
+/// `depth` is from 2 to 8, and every code `ranks[i] - base` is below 2^depth.
+NO_INLINE void packAVX512(UInt8 * dst, const UInt8 * ranks, size_t count, size_t depth, UInt8 base)
+{
+    size_t in_512 = 0;
+    size_t in_128 = 0;
+    verticalSplit(count, depth, in_512, in_128);
+    switch (depth)
+    {
+        case 2: packDepthAVX512<2>(dst, ranks, count, in_512, in_128, base); break;
+        case 3: packDepthAVX512<3>(dst, ranks, count, in_512, in_128, base); break;
+        case 4: packDepthAVX512<4>(dst, ranks, count, in_512, in_128, base); break;
+        case 5: packDepthAVX512<5>(dst, ranks, count, in_512, in_128, base); break;
+        case 6: packDepthAVX512<6>(dst, ranks, count, in_512, in_128, base); break;
+        case 7: packDepthAVX512<7>(dst, ranks, count, in_512, in_128, base); break;
+        default: packDepthAVX512<8>(dst, ranks, count, in_512, in_128, base); break;
+    }
+}
+
+/** The histogram with AVX-512: a port of the one of the reference (`hist` and `consume` of `pivco/kernel/avx512.rs`),
+  * which is a port, through the implementations of the format in C and in Go, of the histogram of Harold Aptroot
+  * (https://gitlab.com/-/snippets/3745720), under the MIT license:
+  *
+  * Copyright (c) 2026 Harold Aptroot
+  *
+  * Permission is hereby granted, free of charge, to any person obtaining a copy
+  * of this software and associated documentation files (the "Software"), to deal
+  * in the Software without restriction, including without limitation the rights
+  * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  * copies of the Software, and to permit persons to whom the Software is
+  * furnished to do so, subject to the following conditions:
+  *
+  * The above copyright notice and this permission notice shall be included in all
+  * copies or substantial portions of the Software.
+  *
+  * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  * SOFTWARE.
+  *
+  * The bytes are sorted by their upper two bits into four bins with `vpcompressb`. In a bin, the lower six bits
+  * of a byte (a morsel) choose one of 64 counters of one bit in 64 bits, and every 64 bits of a vector count
+  * every eighth byte of the bin. Trees of full adders, of `vpternlogd`, add the counters of 8 rows of a bin
+  * into counters of more bits, which are kept as bit planes; a transposition of the bits and `vpopcntb` turn
+  * a plane into the counts of the morsels in bytes.
+  *
+  * The data is taken in rows of 64 bytes at addresses that are multiples of 64, and the bytes before the first row
+  * and after the last one in two vectors under masks, so the kernel reads only the data. The rows run in chunks
+  * that are short enough for no bin to overflow, instead of a check of the bins after every row. Every chunk starts
+  * in a loop for the rows with all the bytes below 0x40 (one bin, nothing to compress) and continues, from
+  * the first row that does not fit, in a loop for the rows with all the bytes below 0x80 (two bins), and then
+  * in the loop of four bins: text and skewed data are sorted for a part of the price of four bins.
+  * The loops of two and of four bins load the next row before they store the bins of the current one: after
+  * them, the load would wait for the addresses of these stores, which depend on the data of the current row.
+  */
+struct HistogramConstants
+{
+    /// The matrix of `gf2p8affineqb` that makes the morsel of a byte: the bits 5, 4, 0, 1, 2, 3 of the byte
+    /// from the lowest bit, and zeros above them. With this order the counters come out in the order of the values.
+    __m512i morsel;
+    /// The bytes with one bit each: as the bytes that `gf2p8affineqb` transforms, with the 8 bytes to transpose
+    /// as its matrix, they give the bit `i` of every byte of the 8 in the byte `i`.
+    __m512i diagonal;
+    __m512i one;
+    __m512i low_bytes;
+    __m512i transpose;
+    __m512i all_ones;
+    __m512i top_two_bits;
+    __m512i second_quarter;
+    __m512i upper_half;
+};
+
+/// The row after `row`, or the last full row when there is none: so that the load is inside the data.
+ALWAYS_INLINE __m512i loadNextRow(const UInt8 * row, const UInt8 * last_row)
+{
+    return _mm512_load_si512(std::min(row + 64, last_row));
+}
+
+/// Puts the morsels of the row, whose lanes of `valid` are bytes of the data and the other ones are zeros,
+/// into the four bins. The count of every bin is at most its size less 64, so the 64 bytes of a store are inside
+/// the bin; the bytes of a store after the morsels are written again by the next store, or by `consumeBinAVX512`.
+/// (`vpcompressb` merges into a copy of the morsels: see `partitionAVX512`.)
+ALWAYS_INLINE void binFour(
+    const HistogramConstants & constants, __m512i row, __mmask64 valid, UInt8 * bins, size_t bin_size, size_t * bin_counts)
+{
+    const __m512i top = _mm512_and_si512(constants.top_two_bits, row);
+    const __mmask64 of_bin[4] = {
+        _mm512_mask_testn_epi8_mask(valid, top, top),
+        _mm512_cmpeq_epi8_mask(constants.second_quarter, top),
+        _mm512_cmpeq_epi8_mask(constants.upper_half, top),
+        _mm512_cmpeq_epi8_mask(constants.top_two_bits, top)};
+    const __m512i morsels = _mm512_gf2p8affine_epi64_epi8(row, constants.morsel, 0);
+    for (size_t bin = 0; bin < 4; ++bin)
+    {
+        store512(bins + bin * bin_size + bin_counts[bin], _mm512_mask_compress_epi8(morsels, of_bin[bin], morsels));
+        bin_counts[bin] += static_cast<size_t>(std::popcount(of_bin[bin]));
+    }
+}
+
+/// The same for a full row with all the bytes below 0x80, into the first two bins.
+ALWAYS_INLINE void binTwo(const HistogramConstants & constants, __m512i row, UInt8 * bins, size_t bin_size, size_t * bin_counts)
+{
+    const __mmask64 of_second = _mm512_test_epi8_mask(constants.second_quarter, row);
+    const __mmask64 of_first = _mm512_testn_epi8_mask(constants.second_quarter, row);
+    const __m512i morsels = _mm512_gf2p8affine_epi64_epi8(row, constants.morsel, 0);
+    store512(bins + bin_counts[0], _mm512_mask_compress_epi8(morsels, of_first, morsels));
+    store512(bins + bin_size + bin_counts[1], _mm512_mask_compress_epi8(morsels, of_second, morsels));
+    const size_t num_second = static_cast<size_t>(std::popcount(of_second));
+    bin_counts[1] += num_second;
+    bin_counts[0] += 64 - num_second;
+}
+
+/// Adds three bits in every position: `sum` becomes their sum without the carry, and `carry` the carry.
+ALWAYS_INLINE void addBits(__m512i a, __m512i & carry, __m512i & sum)
+{
+    sum = _mm512_ternarylogic_epi32(sum, carry, a, 0x96);
+    /// The majority of the three, from two of them and the sum.
+    carry = _mm512_ternarylogic_epi32(carry, sum, a, 0xB2);
+}
+
+/// From the counters of one bit of the morsels, 8 of them for a morsel (the bit of the morsel in each 64 bits),
+/// the number of the set ones of every morsel, in the byte of the morsel.
+ALWAYS_INLINE __m512i countsOfPlane(const HistogramConstants & constants, __m512i plane)
+{
+    const __m512i bytes_of_morsels = _mm512_permutexvar_epi8(constants.transpose, plane);
+    return _mm512_popcnt_epi8(_mm512_gf2p8affine_epi64_epi8(constants.diagonal, bytes_of_morsels, 0));
+}
+
+/// Adds the numbers of the `size` morsels (not zero) of a bin to its 64 counters of 16 bits: the counters
+/// of the even morsels, then of the odd ones. The bin starts at a multiple of 64 and its rows of 64 bytes
+/// are inside it: the last row is filled up with bytes of 0xFF, which count nothing, because a shift by 64 bits
+/// or more gives zero.
+NO_INLINE void consumeBinAVX512(const HistogramConstants & constants, UInt8 * bin, size_t size, UInt16 * counters)
+{
+    const size_t tail = size & 63;
+    if (tail)
+        _mm512_mask_storeu_epi8(bin + (size - tail), ~UInt64(0) << tail, constants.all_ones);
+    size_t rows = (size + 63) >> 6;
+
+    const __m512i zero = _mm512_setzero_si512();
+    /// The planes of the bits 0, 1 and 2 of the counters of the morsels (8 counters for a morsel).
+    __m512i ones = zero;
+    __m512i twos = zero;
+    __m512i fours = zero;
+    /// The sums of the carries out of the planes, which count 8 each, of the even and of the odd morsels.
+    __m512i even_eights = zero;
+    __m512i odd_eights = zero;
+    do
+    {
+        /// The carries of a row are at most 8 for a morsel: of 31 rows they fit into a byte.
+        const size_t group = std::min<size_t>(rows, 31);
+        rows -= group;
+        __m512i eights = zero;
+        for (size_t i = 0; i < group; ++i)
+        {
+            /// The bit of the morsel of every byte of the row: the bytes of 8 are in the 8 parts of 64 bits.
+            __m512i bits[8];
+            for (size_t k = 0; k < 8; ++k)
+            {
+                const __m128i morsels = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(bin + 8 * k));
+                bits[k] = _mm512_sllv_epi64(constants.one, _mm512_cvtepu8_epi64(morsels));
+            }
+            bin += 64;
+            /// The 8 bits and the three planes are added: the carries of the bits 0, 1 and 2 go up,
+            /// and the carry of the last one is in `bits[4]`.
+            addBits(bits[0], bits[1], bits[2]);
+            addBits(bits[3], bits[4], bits[5]);
+            addBits(bits[6], bits[7], ones);
+            addBits(bits[2], bits[5], ones);
+            addBits(bits[1], bits[4], bits[7]);
+            addBits(bits[7], bits[5], twos);
+            addBits(bits[5], bits[4], fours);
+            eights = _mm512_add_epi8(countsOfPlane(constants, bits[4]), eights);
+        }
+        even_eights = _mm512_add_epi16(_mm512_and_si512(constants.low_bytes, eights), even_eights);
+        odd_eights = _mm512_add_epi16(_mm512_srli_epi16(eights, 8), odd_eights);
+    } while (rows);
+
+    /// What is left in the planes: at most 8 + 2 * 8 + 4 * 8 for a morsel.
+    const __m512i of_twos = countsOfPlane(constants, twos);
+    const __m512i of_fours = countsOfPlane(constants, fours);
+    __m512i rest = _mm512_add_epi8(_mm512_add_epi8(countsOfPlane(constants, ones), of_twos), of_twos);
+    rest = _mm512_add_epi8(_mm512_slli_epi64(of_fours, 2), rest);
+    const __m512i even = _mm512_add_epi16(_mm512_and_si512(constants.low_bytes, rest), _mm512_slli_epi16(even_eights, 3));
+    const __m512i odd = _mm512_add_epi16(_mm512_srli_epi16(rest, 8), _mm512_slli_epi16(odd_eights, 3));
+    _mm512_storeu_si512(counters, _mm512_add_epi16(_mm512_loadu_si512(counters), even));
+    _mm512_storeu_si512(counters + 32, _mm512_add_epi16(_mm512_loadu_si512(counters + 32), odd));
+}
+
+/// Counts and empties the bins that have `threshold` bytes or more.
+ALWAYS_INLINE void flushBins(
+    const HistogramConstants & constants, UInt8 * bins, size_t bin_size, size_t * bin_counts, size_t threshold, UInt16 * round_counts)
+{
+    for (size_t bin = 0; bin < 4; ++bin)
+    {
+        if (bin_counts[bin] >= threshold)
+        {
+            consumeBinAVX512(constants, bins + bin * bin_size, bin_counts[bin], round_counts + 64 * bin);
+            bin_counts[bin] = 0;
+        }
+    }
+}
+
+/// Adds the counters of a round to the counts. The 64 counters of a bin are in the order of `consumeBinAVX512`:
+/// with the order of the bits of a morsel, the even ones of 32 counters are the counts of the next 16 values,
+/// and the odd ones of the 16 values after them.
+ALWAYS_INLINE void addRoundCounts(UInt32 * __restrict counts, const UInt16 * __restrict round_counts)
+{
+    const __m512i low_halves = _mm512_set1_epi32(0xFFFF);
+    for (size_t i = 0; i < 256; i += 32)
+    {
+        const __m512i pairs = _mm512_loadu_si512(round_counts + i);
+        _mm512_storeu_si512(counts + i, _mm512_add_epi32(_mm512_loadu_si512(counts + i), _mm512_and_si512(low_halves, pairs)));
+        _mm512_storeu_si512(counts + i + 16, _mm512_add_epi32(_mm512_loadu_si512(counts + i + 16), _mm512_srli_epi32(pairs, 16)));
+    }
+}
+
+/// Adds the numbers of the bytes of [src, src + size) to the 256 counts. `bins` is memory for four bins
+/// of `bin_size` bytes each, at an address that is a multiple of 64; `bin_size` is a multiple of 64 and at least 128.
+/// Reads only the `size` bytes: the rows are loaded whole, the bytes around them under masks.
+NO_INLINE void histogramAVX512(
+    UInt32 * __restrict counts, const UInt8 * __restrict src, size_t size, UInt8 * __restrict bins, size_t bin_size)
+{
+    if (!size)
+        return;
+
+    const HistogramConstants constants{
+        .morsel = _mm512_set1_epi64(0x2010010204080000LL),
+        .diagonal = _mm512_set1_epi64(static_cast<Int64>(0x8040201008040201ULL)),
+        .one = _mm512_set1_epi64(1),
+        .low_bytes = _mm512_set1_epi16(0xFF),
+        .transpose = _mm512_load_si512(histogram_transpose.index),
+        .all_ones = _mm512_set1_epi8(-1),
+        .top_two_bits = _mm512_set1_epi8(static_cast<char>(0xC0)),
+        .second_quarter = _mm512_set1_epi8(0x40),
+        .upper_half = _mm512_set1_epi8(static_cast<char>(0x80))};
+
+    /// A bin with this many bytes or more is counted before the next row: a row can add 64 bytes to a bin,
+    /// and a store at the count of a bin is of 64 bytes.
+    const size_t bin_limit = bin_size - 64;
+
+    /// The bytes before the first row (all the bytes, if they end before it), the full rows, the bytes after them.
+    const size_t head = std::min(size, (64 - reinterpret_cast<uintptr_t>(src) % 64) % 64);
+    const UInt8 * row = src + head;
+    size_t rows = (size - head) >> 6;
+    const size_t tail = (size - head) & 63;
+    const UInt8 * const last_row = row + 64 * (rows ? rows - 1 : 0);
+    /// The two partial rows are counted at the start of the first round, as rows of the round.
+    size_t partial_rows = static_cast<size_t>(head != 0) + static_cast<size_t>(tail != 0);
+
+    /// A round is at most `HISTOGRAM_ROUND_ROWS` rows, so that no counter of 16 bits overflows.
+    alignas(64) UInt16 round_counts[256];
+    while (true)
+    {
+        memset(round_counts, 0, sizeof(round_counts));
+        size_t bin_counts[4] = {};
+        size_t round_rows = std::min(HISTOGRAM_ROUND_ROWS - partial_rows, rows);
+        rows -= round_rows;
+        if (partial_rows)
+        {
+            /// The bins are empty, or have one partial row: there is room for the stores.
+            if (head)
+            {
+                const __mmask64 valid = firstLanes(head);
+                binFour(constants, _mm512_maskz_loadu_epi8(valid, src), valid, bins, bin_size, bin_counts);
+            }
+            if (tail)
+            {
+                const __mmask64 valid = firstLanes(tail);
+                binFour(constants, _mm512_maskz_loadu_epi8(valid, src + (size - tail)), valid, bins, bin_size, bin_counts);
+            }
+            partial_rows = 0;
+        }
+
+        while (round_rows)
+        {
+            const size_t fullest = std::max({bin_counts[0], bin_counts[1], bin_counts[2], bin_counts[3]});
+            if (fullest >= bin_limit)
+            {
+                flushBins(constants, bins, bin_size, bin_counts, bin_limit, round_counts);
+                continue;
+            }
+            /// The rows of the chunk: the store of the row `k` of the chunk is at the count `fullest + 64 * k` at most,
+            /// which must be at most `bin_limit`.
+            size_t left = std::min(((bin_limit - fullest) >> 6) + 1, round_rows);
+            round_rows -= left;
+
+            /// Every loop keeps the row at `row` in `current`; a row that does not fit a loop goes to the next one.
+            /// The rows are full rows of the data at multiples of 64.
+            __m512i current;
+            while (true)
+            {
+                current = _mm512_load_si512(row);
+                if (_mm512_test_epi8_mask(constants.top_two_bits, current))
+                    break;
+                store512(bins + bin_counts[0], _mm512_gf2p8affine_epi64_epi8(current, constants.morsel, 0));
+                bin_counts[0] += 64;
+                row += 64;
+                if (--left == 0)
+                    break;
+            }
+            if (!left)
+                continue;
+            while (true)
+            {
+                const __m512i next = loadNextRow(row, last_row);
+                if (_mm512_movepi8_mask(current))
+                    break;
+                binTwo(constants, current, bins, bin_size, bin_counts);
+                current = next;
+                row += 64;
+                if (--left == 0)
+                    break;
+            }
+            if (!left)
+                continue;
+            do
+            {
+                const __m512i next = loadNextRow(row, last_row);
+                binFour(constants, current, ~UInt64(0), bins, bin_size, bin_counts);
+                current = next;
+                row += 64;
+            } while (--left);
+        }
+
+        flushBins(constants, bins, bin_size, bin_counts, 1, round_counts);
+        addRoundCounts(counts, round_counts);
+        if (!rows)
+            return;
+    }
+}
+
+END_TARGET_SPECIFIC_CODE
+
+#endif
+
+
 /// The kernels that the encoder calls. An implementation for another instruction set is added here:
-/// the callers do not change.
+/// the callers do not change. Where there are kernels with AVX-512, every call of a kernel checks,
+/// with one load of a variable, whether the CPU has them.
 namespace Kernel
 {
 
 /// Sets `ranks[i] = value_to_rank[src[i]]` for the `count` values and returns the largest rank.
 ALWAYS_INLINE UInt8 gather(UInt8 * ranks, const UInt8 * src, size_t count, const UInt8 * value_to_rank)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return gatherAVX512(ranks, src, count, value_to_rank);
+#endif
 #if defined(MINLZ_PIVCO_AVX2)
     return gatherAVX2(ranks, src, count, value_to_rank);
 #elif defined(MINLZ_PIVCO_NEON)
@@ -1481,6 +2244,10 @@ ALWAYS_INLINE UInt8 gather(UInt8 * ranks, const UInt8 * src, size_t count, const
 /// and `bitmap` for `(count + 7) / 8 + RANK_SLACK`.
 ALWAYS_INLINE size_t partitionFull(UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return partitionFullAVX512(ranks, count, right, bitmap, threshold);
+#endif
 #if defined(MINLZ_PIVCO_AVX2)
     return partitionFullAVX2(ranks, count, right, bitmap, threshold);
 #elif defined(MINLZ_PIVCO_NEON)
@@ -1500,6 +2267,10 @@ ALWAYS_INLINE size_t partitionFull(UInt8 * ranks, size_t count, UInt8 * right, U
 /// `partitionFull` without compacting the ranks that stay left.
 ALWAYS_INLINE size_t partitionRight(const UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return partitionRightAVX512(ranks, count, right, bitmap, threshold);
+#endif
 #if defined(MINLZ_PIVCO_AVX2)
     return partitionRightAVX2(ranks, count, right, bitmap, threshold);
 #elif defined(MINLZ_PIVCO_NEON)
@@ -1516,6 +2287,10 @@ ALWAYS_INLINE size_t partitionRight(const UInt8 * ranks, size_t count, UInt8 * r
 /// Writes only the bitmap and returns the number of its set bits.
 ALWAYS_INLINE size_t partitionNone(const UInt8 * ranks, size_t count, UInt8 * bitmap, UInt8 threshold)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+        return partitionNoneAVX512(ranks, count, bitmap, threshold);
+#endif
 #if defined(MINLZ_PIVCO_AVX2)
     return partitionNoneAVX2(ranks, count, bitmap, threshold);
 #elif defined(MINLZ_PIVCO_NEON)
@@ -1533,6 +2308,13 @@ ALWAYS_INLINE size_t partitionNone(const UInt8 * ranks, size_t count, UInt8 * bi
 /// `(count * depth + 7) / 8` bytes at `dst`; the unused bits of the last byte are zero.
 ALWAYS_INLINE void pack(UInt8 * dst, const UInt8 * ranks, size_t count, size_t depth, UInt8 base)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        packAVX512(dst, ranks, count, depth, base);
+        return;
+    }
+#endif
 #if defined(MINLZ_PIVCO_AVX2)
     packAVX2(dst, ranks, count, depth, base);
 #elif defined(MINLZ_PIVCO_NEON)
@@ -1559,9 +2341,27 @@ ALWAYS_INLINE void pack(UInt8 * dst, const UInt8 * ranks, size_t count, size_t d
 #endif
 }
 
-/// Adds the numbers of the bytes of [src, src + size) to the 256 counts.
-ALWAYS_INLINE void histogram(UInt32 * counts, const UInt8 * src, size_t size)
+/// Adds the numbers of the bytes of [src, src + size) to the 256 counts. `scratch` is the scratch memory
+/// of an encoder for `max_count` values, which no block is using.
+ALWAYS_INLINE void histogram(
+    UInt32 * counts, const UInt8 * src, size_t size, [[maybe_unused]] UInt8 * scratch, [[maybe_unused]] size_t max_count)
 {
+#if defined(MINLZ_PIVCO_AVX512)
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        /// The four bins of the kernel are in the scratch memory, after its alignment as in `Encoder::encode`:
+        /// of `HISTOGRAM_BIN_SIZE` bytes if the memory has them (it has for 1257 values and more), or of a quarter
+        /// of the memory. Bins of any size give the same counts.
+        const size_t available = Encoder::scratchSize(max_count) - SCRATCH_ALIGNMENT;
+        const size_t bin_size = std::min(HISTOGRAM_BIN_SIZE, (available / 4) & ~size_t(63));
+        if (bin_size >= HISTOGRAM_MIN_BIN_SIZE)
+        {
+            const size_t padding = (SCRATCH_ALIGNMENT - reinterpret_cast<uintptr_t>(scratch) % SCRATCH_ALIGNMENT) % SCRATCH_ALIGNMENT;
+            histogramAVX512(counts, src, size, scratch + padding, bin_size);
+            return;
+        }
+    }
+#endif
     histogramGeneric(counts, src, size);
 }
 
@@ -1746,7 +2546,8 @@ void Encoder::histogram(UInt64 * counts, const UInt8 * src, size_t size) const
     {
         size_t step = std::min(size, MAX_STEP);
         UInt32 part[256] = {};
-        Kernel::histogram(part, src, step);
+        /// The kernel with AVX-512 keeps its bins in the scratch memory: `encode` leaves nothing there for later.
+        Kernel::histogram(part, src, step, scratch, max_count);
         for (size_t value = 0; value < 256; ++value)
             counts[value] += part[value];
         src += step;

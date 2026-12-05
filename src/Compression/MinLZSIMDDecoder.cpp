@@ -4,6 +4,7 @@
 #include <Compression/MinLZPivco.h>
 
 #include <Common/PODArray.h>
+#include <Common/TargetSpecific.h>
 
 #include <base/defines.h>
 #include <base/unaligned.h>
@@ -30,9 +31,19 @@
 #    define MINLZ_SIMD_AVX2 0
 #endif
 
+/// The kernels for x86-64 with AVX-512 are compiled for the level `TargetArch::x86_64_icelake` whatever the baseline
+/// of the build is, and are chosen when the code runs: see `executeFast` and the statistics of the streams.
+#if USE_X86_64_MULTITARGET_CODE && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_SIMD_AVX512 1
+#else
+#    define MINLZ_SIMD_AVX512 0
+#endif
+
 /** The decoder of SIMD blocks, a port of the decoder of the `minlz` crate ("the reference"):
   * `block/simd/decode.rs` (the sections, the records, the tables, the checks),
-  * `block/simd/exec.rs` (the loops that run the operations), `block/simd/exec_neon.rs` and `block/simd/exec_avx2.rs`.
+  * `block/simd/exec.rs` (the loops that run the operations), `block/simd/exec_neon.rs`, `block/simd/exec_avx2.rs`
+  * and `block/simd/exec_avx512.rs`.
   *
   * The layout of a block, from its flags byte (SPEC_SIMD.md):
   *
@@ -70,6 +81,9 @@
   *   The reference also has loops that take one operation at a time; only the loops that take 8 are ported.
   *   The loop for x86-64 with AVX2 is the NEON loop with other vectors, see `executeAVX2`: the AVX2 loop
   *   of the reference takes one operation at a time.
+  *   The loop for x86-64 with AVX-512 takes the operations 64 at a time and finds their literal lengths and offsets
+  *   with vectors, as the AVX-512 loop of the reference does, and then runs each operation as the NEON loop does:
+  *   see `executeAVX512`.
   * - The checksum of the data that the reference can compute while it decodes is not ported.
   */
 namespace DB::MinLZ::SIMDBlock
@@ -159,6 +173,7 @@ struct Cursors
   * of its record, the size of the records, and the literal section and the size of the LZ section, of at least
   * one byte each.
   * The bytes after the values must not change the output.
+  * The loop with AVX-512 reads only the values of the streams, and of `raw` only its `(num_raw_bits + 7) / 8` bytes.
   */
 struct Chunk
 {
@@ -412,9 +427,119 @@ ALWAYS_INLINE size_t offsetStatisticsOfVectors(const UInt8 *, size_t, OffsetStat
 
 #endif
 
+#if MINLZ_SIMD_AVX512
+
+BEGIN_X86_64_ICELAKE_SPECIFIC_CODE
+
+/// The same statistics with AVX-512, 64 bytes at a time: ports of `tok_stats_avx512`, `ll_stats_avx512` and
+/// `off_stats_avx512` of the reference. They count a whole stream, which may be empty, and read only its bytes:
+/// the last vector is loaded with a mask, and a load with a mask does not touch the memory of the bytes
+/// that the mask leaves out.
+
+/// Calls `function` for every 64 bytes of the data, with the bytes as a vector, where the bytes after the end
+/// of the data are zero, and with the mask of the bytes that are in the data.
+template <typename Function>
+ALWAYS_INLINE void forEachVectorAVX512(const UInt8 * data, size_t size, Function && function)
+{
+    for (size_t i = 0; i < size; i += 64)
+    {
+        const __mmask64 in_data = _bzhi_u64(~UInt64(0), static_cast<UInt32>(std::min<size_t>(size - i, 64)));
+        function(_mm512_maskz_loadu_epi8(in_data, data + i), in_data);
+    }
+}
+
+/// The sum of the 8 lanes of 64 bits.
+ALWAYS_INLINE size_t sumOfLanesAVX512(__m512i lanes) { return static_cast<size_t>(_mm512_reduce_add_epi64(lanes)); }
+
+/// The shifts are of lanes of 16 bits: the masks drop what a byte gets from its neighbour. A zero byte adds nothing
+/// to any of the sums, and is a valid token.
+void tokenStatisticsAVX512(const UInt8 * tokens, size_t count, TokenStatistics & result)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i one = _mm512_set1_epi8(1);
+    const __m512i two = _mm512_set1_epi8(2);
+    const __m512i four = _mm512_set1_epi8(4);
+    const __m512i code = _mm512_set1_epi8(0x3F);
+    const __m512i largest = _mm512_set1_epi8(static_cast<char>(135));
+    __m512i match_codes = zero;
+    __m512i with_literals = zero;
+    __m512i repeats = zero;
+    __m512i escapes = zero;
+    __mmask64 above = 0;
+    forEachVectorAVX512(tokens, count, [&](__m512i v, __mmask64) ALWAYS_INLINE
+    {
+        match_codes = _mm512_add_epi64(match_codes, _mm512_sad_epu8(_mm512_and_si512(_mm512_srli_epi16(v, 2), code), zero));
+        with_literals = _mm512_add_epi64(with_literals, _mm512_sad_epu8(_mm512_and_si512(v, two), zero));
+        repeats = _mm512_add_epi64(repeats, _mm512_sad_epu8(_mm512_and_si512(v, one), zero));
+        /// The match length code 33 has the bits 7 and 2 of the token.
+        const __m512i escape = _mm512_and_si512(_mm512_and_si512(v, _mm512_srli_epi16(v, 5)), four);
+        escapes = _mm512_add_epi64(escapes, _mm512_sad_epu8(escape, zero));
+        above |= _mm512_cmpgt_epu8_mask(v, largest);
+    });
+    result.match_codes = sumOfLanesAVX512(match_codes);
+    result.with_literals = sumOfLanesAVX512(with_literals) >> 1;
+    result.repeats = sumOfLanesAVX512(repeats);
+    result.escapes = sumOfLanesAVX512(escapes) >> 2;
+    result.valid = above == 0;
+}
+
+/// The sum is exact for any bytes, as that of `lengthStatistics` is.
+void lengthStatisticsAVX512(const UInt8 * lengths, size_t count, LengthStatistics & result)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i escape = _mm512_set1_epi8(static_cast<char>(MAX_LENGTH + 1));
+    __m512i sum = zero;
+    size_t escapes = 0;
+    __mmask64 bad = 0;
+    forEachVectorAVX512(lengths, count, [&](__m512i v, __mmask64 in_data) ALWAYS_INLINE
+    {
+        sum = _mm512_add_epi64(sum, _mm512_sad_epu8(v, zero));
+        escapes += countBits(_mm512_cmpeq_epi8_mask(v, escape));
+        /// Above 33, and zero: only the bytes of the data, because the bytes after its end are zero.
+        bad |= _mm512_cmpgt_epu8_mask(v, escape) | _mm512_mask_testn_epi8_mask(in_data, v, v);
+    });
+    result.sum = sumOfLanesAVX512(sum);
+    result.escapes = escapes;
+    result.valid = bad == 0;
+}
+
+void offsetStatisticsAVX512(const UInt8 * symbols, size_t count, OffsetStatistics & result)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i five_bits = _mm512_set1_epi8(0x1F);
+    const __m512i largest = _mm512_set1_epi8(static_cast<char>(175));
+    __m512i sum = zero;
+    size_t without_bits = 0;
+    __mmask64 bad = 0;
+    forEachVectorAVX512(symbols, count, [&](__m512i v, __mmask64 in_data) ALWAYS_INLINE
+    {
+        /// The raw bits of a symbol are max(symbol >> 3, 1) - 1: the sum of symbol >> 3, less one for every symbol,
+        /// plus one for every symbol below 8.
+        const __m512i shifted = _mm512_and_si512(_mm512_srli_epi16(v, 3), five_bits);
+        sum = _mm512_add_epi64(sum, _mm512_sad_epu8(shifted, zero));
+        without_bits += countBits(_mm512_mask_testn_epi8_mask(in_data, shifted, shifted));
+        /// Above 175, and zero.
+        bad |= _mm512_cmpgt_epu8_mask(v, largest) | _mm512_mask_testn_epi8_mask(in_data, v, v);
+    });
+    /// Every symbol adds at least one to the sum or to the count, so this does not wrap around.
+    result.raw_bits = sumOfLanesAVX512(sum) + without_bits - count;
+    result.valid = bad == 0;
+}
+
+END_TARGET_SPECIFIC_CODE
+
+#endif
+
 TokenStatistics tokenStatistics(const UInt8 * tokens, size_t count)
 {
     TokenStatistics result;
+#if MINLZ_SIMD_AVX512
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        tokenStatisticsAVX512(tokens, count, result);
+        return result;
+    }
+#endif
     size_t i = tokenStatisticsOfVectors(tokens, count, result);
     UInt64 bad = 0;
     for (; i + 8 <= count; i += 8)
@@ -447,6 +572,13 @@ TokenStatistics tokenStatistics(const UInt8 * tokens, size_t count)
 LengthStatistics lengthStatistics(const UInt8 * lengths, size_t count)
 {
     LengthStatistics result;
+#if MINLZ_SIMD_AVX512
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        lengthStatisticsAVX512(lengths, count, result);
+        return result;
+    }
+#endif
     size_t i = lengthStatisticsOfVectors(lengths, count, result);
     UInt64 bad = 0;
     for (; i + 8 <= count; i += 8)
@@ -475,6 +607,13 @@ LengthStatistics lengthStatistics(const UInt8 * lengths, size_t count)
 OffsetStatistics offsetStatistics(const UInt8 * symbols, size_t count)
 {
     OffsetStatistics result;
+#if MINLZ_SIMD_AVX512
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        offsetStatisticsAVX512(symbols, count, result);
+        return result;
+    }
+#endif
     size_t i = offsetStatisticsOfVectors(symbols, count, result);
     UInt64 bad = 0;
     for (; i + 8 <= count; i += 8)
@@ -729,6 +868,10 @@ constexpr std::array<UInt64, 256> OFFSET_ENTRIES = []
 
 /// No symbol has more than 24 raw bits: the mask fits in its place.
 static_assert(std::ranges::all_of(OFFSET_TABLE, [](UInt32 entry) { return (entry >> 24) <= 24; }));
+
+#endif
+
+#if MINLZ_SIMD_NEON || MINLZ_SIMD_AVX2 || MINLZ_SIMD_AVX512
 
 /// The indexes that repeat the first bytes of 32 bytes: the row r has i % r in the byte i for r below 32,
 /// and i for r from 32 (a match length code is at most 63). The row 0 is the row 1: the references of the literals
@@ -1324,14 +1467,409 @@ ALWAYS_INLINE void executeAVX2(
 #endif
 
 
-/// The fast loop of the CPU that the code is compiled for: runs the operations `from` to `to` of a chunk
-/// from the positions `cursors`. The requirements are those of `executeGeneric`. This function and the statistics
-/// of the streams above (`tokenStatisticsOfVectors`, `lengthStatisticsOfVectors`, `offsetStatisticsOfVectors`)
-/// are all that depends on the CPU in this file.
+#if MINLZ_SIMD_AVX512
+
+BEGIN_X86_64_ICELAKE_SPECIFIC_CODE
+
+/// The fast loop for x86-64 with AVX-512, a port of `exec` of `exec_avx512.rs`. It takes the operations 64 at a time.
+/// For every batch, vectors find the literal length of every operation (zero without literals) and its offset
+/// (the previous offset for an operation that repeats it), so the loop that copies has nothing to find in the streams
+/// but the escapes, and an operation does not wait for the offset of the previous one.
+/// Then every operation runs as in the NEON loop, with one vector of 32 bytes as in the AVX2 loop: the same test
+/// of the usual operation and the same matches that continue a run with a short period (`executeNEON` tells why).
+/// The loop of the reference tests every rare case of an operation apart.
+///
+/// What it reads of the streams is exact, so it needs less than `executeGeneric` allows: the tokens of the batch
+/// and the bytes of the raw bits are loaded with a mask, the literal lengths and the offset symbols are loaded
+/// by `vpexpandb`, which reads as many bytes as its mask has bits, and none of these loads touches the memory
+/// of the bytes that it leaves out. Only the escapes are read one by one.
+///
+/// The literals and the destination are read and written as by the other loops. Whatever its lengths are,
+/// an operation loads 32 bytes at its first literal, at the references of its literals and at the source of its match,
+/// and stores 32 bytes at the output position and at the start of its match; a run of literals or a match of more
+/// than 32 bytes goes on in pieces of 32 bytes. So an operation reads up to `SLACK` bytes after the literals
+/// that it takes, and reads and writes up to `SLACK` bytes after its end in the destination.
+
+/// No symbol has more than 24 raw bits. The loop relies on that in three places: the bits of 8 operations
+/// are summed in a byte, the bits of an offset are taken from the 4 bytes at the byte of its bit position,
+/// and the bits of 16 operations start inside 64 bytes: (7 + 15 * 24) / 8 + 3 is below 64.
+static_assert(std::ranges::all_of(OFFSET_TABLE, [](UInt32 entry) { return (entry >> 24) <= 24; }));
+
+/// The loop finds the offset of a symbol without the table: the number of the raw bits of a valid symbol
+/// is max(symbol >> 3, 1) - 1, and its base is ((symbol & 7) | (min(symbol, 8) & 8)) shifted left by that number.
+/// `offsetStatisticsAVX512` counts the raw bits in the same way.
+static_assert([]
+{
+    for (UInt32 symbol = 1; symbol <= 175; ++symbol)
+    {
+        const UInt32 bits = std::max<UInt32>(symbol >> 3, 1) - 1;
+        if (OFFSET_TABLE[symbol] != ((((symbol & 7) | (std::min<UInt32>(symbol, 8) & 8)) << bits) | (bits << 24)))
+            return false;
+    }
+    return true;
+}());
+
+ALWAYS_INLINE __m256i load32AVX512(const UInt8 * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i_u *>(p)); }
+ALWAYS_INLINE void store32AVX512(UInt8 * p, __m256i v) { _mm256_storeu_si256(reinterpret_cast<__m256i_u *>(p), v); }
+
+/// The 32 bytes at `from` with their first `period` bytes repeated; `period` is below 64. Reads the 32 bytes.
+/// The bytes after the first `period` ones may be bytes of the destination that are not written yet. The result
+/// does not have them, but MemorySanitizer does not follow which bytes `vpermb` takes: for it, a byte of the result
+/// is uninitialized if the byte of the same lane was. So under it only the bytes that the result has are loaded
+/// (with a period of zero, which no valid block has, the result is the first byte).
+ALWAYS_INLINE __m256i repeatFirstBytesAVX512(const UInt8 * from, size_t period)
+{
+#if defined(MEMORY_SANITIZER)
+    const __mmask32 in_period = _bzhi_u32(~UInt32(0), static_cast<UInt32>(std::clamp<size_t>(period, 1, 32)));
+    const __m256i bytes = _mm256_maskz_loadu_epi8(in_period, from);
+#else
+    const __m256i bytes = load32AVX512(from);
+#endif
+    return _mm256_permutexvar_epi8(load32AVX512(PATTERN_INDEXES.rows[period]), bytes);
+}
+
+/// A vector of zeros that the compiler does not know to be zeros. `vpexpandb` merges the values that it loads
+/// into it. If the compiler knew the zeros, it would take the form of `vpexpandb` that zeroes the other bytes,
+/// and AMD Zen 4 and Zen 5 make that form wait for the previous value of its register, which the compiler
+/// chooses freely: in the reference it was the register of the last copy of the previous batch.
+ALWAYS_INLINE __m512i opaqueZeroAVX512()
+{
+    __m512i zero = _mm512_setzero_si512();
+    __asm__("" : "+v"(zero));
+    return zero;
+}
+
+/// The literal lengths and the offsets of a batch of operations.
+struct BatchAVX512
+{
+    alignas(64) UInt8 literal_lengths[64];
+    alignas(64) UInt32 offsets[64];
+};
+
+/// Runs the operations `from` to `to` of a chunk from the positions `cursors` in its streams.
+/// The requirements for the destination and the literals are those of `executeGeneric`. The streams must be
+/// what `runOperations` has checked: the tokens say how many values the other streams have, every offset symbol
+/// is from 1 to 175, and `chunk.num_raw_bits` is the number of the raw bits of all the offset symbols.
+template <bool DELTA, bool NO_OVERLAP>
+void executeAVX512(
+    UInt8 * const dst,
+    const UInt8 * const literals,
+    const Chunk & chunk,
+    size_t from,
+    size_t to,
+    const Cursors & cursors,
+    State & state)
+{
+    if (from == to)
+        return;
+
+    const UInt8 * tokens = chunk.tokens + from;
+    const UInt8 * const tokens_end = chunk.tokens + to;
+    const UInt8 * literal_lengths = chunk.literal_lengths + cursors.literal_lengths;
+    const UInt8 * offset_symbols = chunk.offset_symbols + cursors.offset_symbols;
+    const UInt8 * escapes = chunk.escapes + cursors.escapes;
+    const UInt8 * const raw = chunk.raw;
+    /// The bytes of the raw bits of the chunk.
+    const size_t raw_size = (chunk.num_raw_bits + 7) >> 3;
+    size_t bit_position = cursors.raw_bits;
+
+    UInt8 * out = dst + state.output_position;
+    const UInt8 * literal = literals + state.literal_position;
+    /// The offset of the previous operation, for the references of the literals: only with DELTA.
+    size_t last = state.repeat_offset;
+    bool invalid = false;
+
+    /// The 32 bytes that the last match with an offset shorter than its length has stored, see `executeNEON`.
+    __m256i pattern = _mm256_setzero_si256();
+    const UInt8 * pattern_end = nullptr;
+    size_t pattern_period = 0;
+    size_t pattern_shift = 0;
+
+    /// The address of a byte as a signed number: the address of the source of a match is compared with the address
+    /// of `dst` so, because an offset can be larger than the address itself.
+    auto addressOf = [](const UInt8 * p) ALWAYS_INLINE { return static_cast<Int64>(reinterpret_cast<uintptr_t>(p)); };
+    const Int64 dst_address = addressOf(dst);
+
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i all_ones = _mm512_set1_epi32(-1);
+    const __m512i ones_in_bytes = _mm512_set1_epi8(1);
+    const __m512i twos_in_bytes = _mm512_set1_epi8(2);
+    const __m512i five_bits_in_bytes = _mm512_set1_epi8(0x1F);
+    const __m512i seven = _mm512_set1_epi32(7);
+    const __m512i eight = _mm512_set1_epi32(8);
+    const __m512i fifteen = _mm512_set1_epi32(15);
+    const __m512i thirty_two = _mm512_set1_epi32(static_cast<int>(MAX_LENGTH));
+    const __m512i lane_numbers = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    /// The lanes 0 to 7 take the lane 0 of 32 bits (the lower half of the first lane of 64 bits),
+    /// the lanes 8 to 15 take the lane 2 (the lower half of the second one).
+    const __m512i halves_of_group = _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2);
+    /// Puts the lowest byte of every lane of 32 bits into all its bytes.
+    const __m512i lowest_bytes = _mm512_broadcast_i32x4(_mm_setr_epi8(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12));
+    const __m512i byte_numbers = _mm512_set1_epi32(0x03020100);
+
+    /// The offset after the last operation of the previous batch, in every lane.
+    __m512i carry = _mm512_set1_epi32(static_cast<int>(state.repeat_offset));
+    BatchAVX512 batch; // NOLINT(cppcoreguidelines-pro-type-member-init): every element is stored before it is read
+
+    do
+    {
+        const size_t count = std::min<size_t>(static_cast<size_t>(tokens_end - tokens), 64);
+        const __mmask64 in_batch = _bzhi_u64(~UInt64(0), static_cast<UInt32>(count));
+        /// Only the tokens of the batch are read: the other bytes of the vector are zero, and such a token
+        /// is an operation without literals and with a new offset, so its bit is taken out of the second mask.
+        __m512i token_vector = _mm512_maskz_loadu_epi8(in_batch, tokens);
+        const __mmask64 with_literals = _mm512_test_epi8_mask(token_vector, twos_in_bytes);
+        __mmask64 with_offset = _mm512_mask_testn_epi8_mask(in_batch, token_vector, ones_in_bytes);
+
+        /// The literal length and the offset symbol of every operation, zero for an operation without one.
+        /// As many bytes of each stream are read as the batch has values in it.
+        _mm512_store_si512(
+            batch.literal_lengths, _mm512_mask_expandloadu_epi8(opaqueZeroAVX512(), with_literals, literal_lengths));
+        literal_lengths += countBits(with_literals);
+        __m512i symbols = _mm512_mask_expandloadu_epi8(opaqueZeroAVX512(), with_offset, offset_symbols);
+        offset_symbols += countBits(with_offset);
+
+        /// The number of the raw bits of every operation: max(symbol >> 3, 1) - 1, and zero for the symbol 0.
+        /// Then the bits before every operation within its 8 operations (the sums of 8 counts fit into a byte),
+        /// the bits of every 8 operations, and the bit position where every 8 operations start.
+        __m512i bit_counts
+            = _mm512_subs_epu8(_mm512_and_si512(_mm512_srli_epi16(symbols, 3), five_bits_in_bytes), ones_in_bytes);
+        __m512i bits_before = bit_counts;
+        bits_before = _mm512_add_epi8(bits_before, _mm512_slli_epi64(bits_before, 8));
+        bits_before = _mm512_add_epi8(bits_before, _mm512_slli_epi64(bits_before, 16));
+        bits_before = _mm512_add_epi8(bits_before, _mm512_slli_epi64(bits_before, 32));
+        bits_before = _mm512_sub_epi8(bits_before, bit_counts);
+        const __m512i bits_of_eight = _mm512_sad_epu8(bit_counts, zero);
+        __m512i bits_up_to_eight = bits_of_eight;
+        bits_up_to_eight = _mm512_add_epi64(bits_up_to_eight, _mm512_alignr_epi64(bits_up_to_eight, zero, 7));
+        bits_up_to_eight = _mm512_add_epi64(bits_up_to_eight, _mm512_alignr_epi64(bits_up_to_eight, zero, 6));
+        bits_up_to_eight = _mm512_add_epi64(bits_up_to_eight, _mm512_alignr_epi64(bits_up_to_eight, zero, 4));
+        __m512i positions_of_eight = _mm512_add_epi64(
+            _mm512_sub_epi64(bits_up_to_eight, bits_of_eight), _mm512_set1_epi64(static_cast<Int64>(bit_position)));
+        /// The last lane has the bits of the whole batch.
+        bit_position += static_cast<size_t>(
+            _mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_alignr_epi64(bits_up_to_eight, bits_up_to_eight, 7))));
+
+        /// The offsets, 16 operations at a time: these are the lowest 16 bytes or 2 lanes of 64 bits of the vectors
+        /// above, which then move down by as much.
+        for (size_t group = 0; group < count; group += 16)
+        {
+            /// For every operation, the lane of the last new offset up to it, or -1 if the group has none up to it:
+            /// such an operation has the offset that the operations before the group have left.
+            __m512i source = _mm512_mask_mov_epi32(all_ones, static_cast<__mmask16>(with_offset), lane_numbers);
+            source = _mm512_max_epi32(_mm512_alignr_epi32(source, all_ones, 15), source);
+            source = _mm512_max_epi32(_mm512_alignr_epi32(source, all_ones, 14), source);
+            source = _mm512_max_epi32(_mm512_alignr_epi32(source, all_ones, 12), source);
+            source = _mm512_max_epi32(_mm512_alignr_epi32(source, all_ones, 8), source);
+
+            const __m512i symbol = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(symbols));
+            const __m512i bits = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(bit_counts));
+            /// The bit position of every operation.
+            const __m512i position = _mm512_add_epi32(
+                _mm512_permutexvar_epi32(halves_of_group, positions_of_eight),
+                _mm512_cvtepu8_epi32(_mm512_castsi512_si128(bits_before)));
+
+            /// The bytes of the raw bits from the byte of the first bit position of the group: up to 64,
+            /// and no byte after the bytes of the raw bits of the chunk is read (such bytes are zero in the vector,
+            /// and are never inside the bits of an offset). A bit position is at most `chunk.num_raw_bits`,
+            /// so its byte is at most `raw_size`.
+            const size_t first_byte = static_cast<size_t>(_mm_cvtsi128_si64(_mm512_castsi512_si128(positions_of_eight))) >> 3;
+            const __mmask64 in_raw = _bzhi_u64(~UInt64(0), static_cast<UInt32>(std::min<size_t>(raw_size - first_byte, 64)));
+            const __m512i window = _mm512_maskz_loadu_epi8(in_raw, raw + first_byte);
+            /// The 4 bytes from the byte of every bit position: the bits of 16 operations start in the first
+            /// 39 bytes of the 64. Then the bits themselves.
+            __m512i index = _mm512_sub_epi32(position, _mm512_set1_epi32(static_cast<int>(first_byte << 3)));
+            index = _mm512_shuffle_epi8(_mm512_srli_epi32(index, 3), lowest_bytes);
+            index = _mm512_add_epi8(index, byte_numbers);
+            __m512i value = _mm512_permutexvar_epi8(index, window);
+            value = _mm512_srlv_epi32(value, _mm512_and_si512(position, seven));
+            value = _mm512_andnot_si512(_mm512_sllv_epi32(all_ones, bits), value);
+            /// The offset is its base, ((symbol & 7) | (min(symbol, 8) & 8)) << bits, plus the raw bits.
+            /// The symbol 0 gives 0, and this lane is not taken below.
+            const __m512i base = _mm512_ternarylogic_epi32(_mm512_min_epu32(eight, symbol), symbol, seven, 0xD8);
+            value = _mm512_add_epi32(_mm512_sllv_epi32(base, bits), value);
+            /// An index of -1 takes the last lane of `carry`.
+            const __m512i offsets = _mm512_permutex2var_epi32(value, source, carry);
+            carry = _mm512_permutexvar_epi32(fifteen, offsets);
+
+            if (NO_OVERLAP && !DELTA)
+            {
+                /// The offsets are raised here to min(match length code, 32). With DELTA the references
+                /// of the literals need the offsets as they are, and the loop below raises them.
+                /// What the next operations repeat is the offset that is not raised.
+                const __m512i codes = _mm512_srli_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(token_vector)), 2);
+                _mm512_store_si512(batch.offsets + group, _mm512_max_epu32(offsets, _mm512_min_epu32(codes, thirty_two)));
+                token_vector = _mm512_alignr_epi32(zero, token_vector, 4);
+            }
+            else
+            {
+                _mm512_store_si512(batch.offsets + group, offsets);
+            }
+
+            with_offset >>= 16;
+            symbols = _mm512_alignr_epi32(zero, symbols, 4);
+            bit_counts = _mm512_alignr_epi32(zero, bit_counts, 4);
+            bits_before = _mm512_alignr_epi32(zero, bits_before, 4);
+            positions_of_eight = _mm512_alignr_epi64(zero, positions_of_eight, 2);
+        }
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            const size_t match_code = tokens[i] >> 2;
+            size_t literal_length = batch.literal_lengths[i];
+            const size_t offset = batch.offsets[i];
+
+            /// The first 32 literals. With DELTA they are added to their references: the 32 bytes at the previous offset
+            /// before the operation, repeated when the offset is shorter. With NO_OVERLAP the offset is raised to 32,
+            /// and it is at most the position, which is at least 32, so the references never repeat.
+            __m256i values = load32AVX512(literal);
+            if (DELTA)
+            {
+                const size_t position = static_cast<size_t>(out - dst);
+                if (NO_OVERLAP)
+                {
+                    values = _mm256_add_epi8(values, load32AVX512(out - std::min(std::max<size_t>(last, 32), position)));
+                }
+                else
+                {
+                    const size_t distance = std::min(last, position);
+                    const UInt8 * const references = out - distance;
+                    values = _mm256_add_epi8(
+                        values, likely(distance >= 32) ? load32AVX512(references) : repeatFirstBytesAVX512(references, distance));
+                }
+                last = offset;
+            }
+            store32AVX512(out, values);
+
+            /// The usual operation: at most 32 literals and a match of at most 32 bytes whose offset is not larger
+            /// than the position. Its literals are stored already, and its match is one store of 32 bytes.
+            /// `match` is in the destination whatever the literal length is: an escape adds to the 33.
+            /// With NO_OVERLAP an offset shorter than the match is not usual; without DELTA there is none,
+            /// because the offsets of the batch are raised.
+            UInt8 * const match = out + literal_length;
+            if (likely(
+                    (literal_length <= MAX_LENGTH)
+                    & (addressOf(match) - static_cast<Int64>(offset) >= dst_address)
+                    & (match_code <= MAX_LENGTH)
+                    & (!(NO_OVERLAP && DELTA) | (offset >= match_code))))
+            {
+                if (NO_OVERLAP || likely(offset >= match_code))
+                {
+                    store32AVX512(match, load32AVX512(match - offset));
+                }
+                else
+                {
+                    /// The offset is below the length, which is at most 32: the match repeats the bytes before it.
+                    if ((match == pattern_end) & (offset == pattern_period))
+                    {
+                        /// The match continues the sequence of the previous one: its bytes are the bytes of `pattern`
+                        /// from `pattern_shift`. The period is below 32 and the shift is at most 32: the indexes
+                        /// are inside the row, and they are below the period.
+                        pattern = _mm256_permutexvar_epi8(load32AVX512(LONG_PATTERN_INDEXES.rows[offset] + pattern_shift), pattern);
+                    }
+                    else
+                    {
+                        pattern = repeatFirstBytesAVX512(match - offset, offset);
+                        pattern_period = offset;
+                    }
+                    store32AVX512(match, pattern);
+                    pattern_end = match + match_code;
+                    pattern_shift = match_code;
+                }
+                out = match + match_code;
+                literal += literal_length;
+                continue;
+            }
+
+            if (literal_length > MAX_LENGTH)
+            {
+                /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
+                const size_t escape = *escapes++;
+                literal_length = MAX_LENGTH + 1 + escape;
+                const UInt8 * source = literal + 32;
+                UInt8 * target = out + 32;
+                for (size_t pieces = (escape + 32) >> 5; pieces != 0; --pieces)
+                {
+                    store32AVX512(target, load32AVX512(source));
+                    source += 32;
+                    target += 32;
+                }
+            }
+            out += literal_length;
+            literal += literal_length;
+
+            /// The first 32 bytes of the match, from the offset clamped to the position.
+            const size_t position = static_cast<size_t>(out - dst);
+            const UInt8 * match_source = nullptr;
+            if (NO_OVERLAP)
+            {
+                /// The offset is raised to min(match length code, 32), if the batch has not done it, and the position
+                /// is at least as large.
+                match_source = out - std::min(std::max(offset, std::min<size_t>(match_code, 32)), position);
+                store32AVX512(out, load32AVX512(match_source));
+            }
+            else if (offset > position)
+            {
+                match_source = dst;
+                store32AVX512(
+                    out, position < match_code ? repeatFirstBytesAVX512(match_source, position) : load32AVX512(match_source));
+            }
+            else
+            {
+                match_source = out - offset;
+                store32AVX512(out, offset < match_code ? repeatFirstBytesAVX512(match_source, offset) : load32AVX512(match_source));
+            }
+            size_t match_length = match_code;
+            if (match_code > MAX_LENGTH)
+            {
+                /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
+                if (!NO_OVERLAP && static_cast<size_t>(out - match_source) < 32)
+                    invalid = true;
+                const size_t escape = *escapes++;
+                match_length = MAX_LENGTH + 1 + escape;
+                const UInt8 * source = match_source + 32;
+                UInt8 * target = out + 32;
+                for (size_t pieces = (escape + 32) >> 5; pieces != 0; --pieces)
+                {
+                    store32AVX512(target, load32AVX512(source));
+                    source += 32;
+                    target += 32;
+                }
+            }
+            out += match_length;
+        }
+
+        tokens += count;
+    } while (tokens != tokens_end);
+
+    state.output_position = static_cast<size_t>(out - dst);
+    state.literal_position = static_cast<size_t>(literal - literals);
+    /// The first lane of `carry` is a UInt32: an offset has at most 24 bits.
+    state.repeat_offset = static_cast<UInt32>(_mm_cvtsi128_si32(_mm512_castsi512_si128(carry)));
+    state.invalid = state.invalid || invalid;
+}
+
+END_TARGET_SPECIFIC_CODE
+
+#endif
+
+
+/// The fast loop of the CPU: runs the operations `from` to `to` of a chunk from the positions `cursors`.
+/// The requirements are those of `executeGeneric`. The loop with AVX-512 is chosen when the code runs, the other ones
+/// when it is compiled. This function and the statistics of the streams above (`tokenStatisticsOfVectors`,
+/// `lengthStatisticsOfVectors`, `offsetStatisticsOfVectors` and their versions with AVX-512) are all that depends
+/// on the CPU in this file.
 template <bool DELTA, bool NO_OVERLAP>
 NO_INLINE void executeFast(
     UInt8 * dst, const UInt8 * literals, const Chunk & chunk, size_t from, size_t to, const Cursors & cursors, State & state)
 {
+#if MINLZ_SIMD_AVX512
+    if (isArchSupported(TargetArch::x86_64_icelake))
+    {
+        executeAVX512<DELTA, NO_OVERLAP>(dst, literals, chunk, from, to, cursors, state);
+        return;
+    }
+#endif
 #if MINLZ_SIMD_NEON
     executeNEON<DELTA, NO_OVERLAP>(
         dst,
