@@ -278,6 +278,7 @@ private:
         LZMA::Status status = LZMA::Status::Ok;
         UInt8 * const output_begin = reinterpret_cast<UInt8 *>(internal_buffer.begin());
         UInt8 * const output_end = reinterpret_cast<UInt8 *>(internal_buffer.end());
+        /// It stays at the beginning while the loop goes on: the loop ends with the first byte of the output.
         UInt8 * output_pos = output_begin;
         do
         {
@@ -292,7 +293,6 @@ private:
             /// With the end of the input, the decoder reports a truncated stream instead of waiting for more.
             const LZMA::Action action = is_header_consumed && in->eof() ? LZMA::Action::Finish : LZMA::Action::Run;
 
-            output_pos = output_begin;
             status = decoder->code(input_pos, input_end, output_pos, output_end, action);
             if (is_header_consumed)
                 in->position() = reinterpret_cast<char *>(const_cast<UInt8 *>(input_pos));
