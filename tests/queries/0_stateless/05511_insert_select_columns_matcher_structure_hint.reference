@@ -1,0 +1,71 @@
+COLUMNS regexp inside a function
+1	2
+COLUMNS list inside a function
+1	2
+COLUMNS regexp
+1	2
+lambda
+1	2
+lambda using only its own argument keeps the structure of the insertion table
+0123	[2]
+identifier inside a function
+1	2
+count(*)
+1	1
+asterisk
+1	2
+asterisk with EXCEPT keeps the structure of the insertion table
+0123	[]
+Parquet
+a	[1,2]
+expression alias
+1	2
+lambda alias
+1	2
+alias of the identifier itself keeps the structure of the insertion table
+0123	[1]
+asterisk with REPLACE
+2
+asterisk with APPLY
+3
+asterisk inside a function
+1	(1,2)
+matcher over a lambda argument keeps the structure of the insertion table
+0123	[(2)]
+SQL user defined function
+1	2
+window
+1	2
+2	1
+named window
+1	2
+2	1
+count(*) and a window without columns keep the structure of the insertion table
+0123	1
+0123	1
+alias of a constant keeps the structure of the insertion table
+0123	tag
+0123	tag	tag
+scalar subquery keeps the structure of the insertion table
+0123	2
+0123	tag
+0123	1	tag
+correlated scalar subquery
+1	2
+asterisk with REPLACE of a covered column keeps the structure of the insertion table
+0123!	1
+asterisk with REPLACE of a removed column
+3
+matcher qualified by a lambda argument that also names the table function
+1	2
+lambda alias, SQL user defined function and named window without columns keep the structure of the insertion table
+0123	1
+0123	2
+0123	2
+count variants keep the structure of the insertion table
+0123	1
+0123	1
+0123	1
+asterisk with REPLACE of a qualified or self-aliased covered column keeps the structure of the insertion table
+0123!	1
+0123?	1
