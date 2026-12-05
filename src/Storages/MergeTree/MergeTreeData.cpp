@@ -6135,6 +6135,8 @@ void MergeTreeData::dropAllData()
     if (isStaticStorage())
     {
         LOG_INFO(log, "dropAllData: Skip cleanup due to all disks are either read-only or write-once");
+        /// The parts stay, but a table created again with this UUID must not find their cache entries.
+        clearCachesOfTable();
         return;
     }
 
