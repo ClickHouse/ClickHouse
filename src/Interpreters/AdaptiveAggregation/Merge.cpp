@@ -1352,8 +1352,7 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(const AdaptiveAggregationSession
 {
     if (!final || session.top_k_threshold || session.top_k_pruning)
         return 1;
-    /// Every chunk passes through one processor, which many threads keep busy, while few threads merge more records each,
-    /// whose table grows with the claim.
+    /// Few threads merge more records each, into a table that grows with the claim.
     const size_t claim_records = merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2;
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
     return std::bit_floor(
