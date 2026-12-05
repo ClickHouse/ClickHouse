@@ -50,6 +50,9 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    /// `group_by_key`, `group_by_assignments` and `recompression_codec` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
     ASTPtr ttl() const { return getExpression(ttl_expr_pos); }
     ASTPtr where() const { return getExpression(where_expr_pos); }
 
