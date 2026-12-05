@@ -790,6 +790,12 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     {
         const auto & lhs_original_name = lhs.getColumnName();
         const auto & rhs_original_name = rhs.getColumnName();
+
+        /// Each direction substitutes the opposite side's key into the pushed filter, so it is that side's key
+        /// which has to survive being evaluated a second time.
+        const bool can_substitute_rhs = canComputeJoinKeyTwice(rhs);
+        const bool can_substitute_lhs = canComputeJoinKeyTwice(lhs);
+
         /* If we originally had an OUTER join with join_use_nulls, which altered the types of the inner joined side,
          * and then converted it to INNER because of WHERE conditions that filter out NULLs, we still should preserve nullability.
          *
@@ -838,9 +844,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             equivalent_expressions_alias[rhs] = alias;
         }
 
-        if (!changes_left_type)
+        if (!changes_left_type && can_substitute_rhs)
             equivalent_left_stream_column_to_right_stream_column[lhs_original_name] = rhs_column;
-        if (!changes_right_type)
+        if (!changes_right_type && can_substitute_lhs)
             equivalent_right_stream_column_to_left_stream_column[rhs_original_name] = lhs_column;
     }
 
