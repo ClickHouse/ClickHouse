@@ -56,6 +56,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/quoteString.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -336,6 +337,31 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Incremental refresh requires exactly one source table, but the query references another table ({}) in `IN` or `joinGet`",
                 *table);
+
+        /// An `ALIAS` column of the source is expanded into its expression only by the analyzer, after this check,
+        /// so a `joinGet` or `IN table` in it is not visible in the query. Reject a source with such a column, also
+        /// when the query does not seem to use it: the analyzer can reach it through other `ALIAS` columns, and a refresh
+        /// that silently loses rows is worse than a rejected definition.
+        if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
+        {
+            const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
+            auto alias_context = Context::createCopy(context);
+            if (!source_id.database_name.empty())
+                alias_context->setCurrentDatabase(source_id.database_name);
+            InOperandScope alias_scope;
+            alias_scope.source_qualifiers.insert(source_id.table_name);
+            alias_scope.source_columns = in_operand_scope.source_columns;
+            for (const auto & column : in_operand_scope.source_columns)
+            {
+                if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression)
+                    continue;
+                if (auto table = findTableOperand(*column.default_desc.expression, alias_scope, alias_context))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Incremental refresh requires exactly one source table, but the `ALIAS` column {} of the source "
+                        "references another table ({}) in `IN` or `joinGet`",
+                        backQuoteIfNeed(column.name), *table);
+            }
+        }
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
         /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
