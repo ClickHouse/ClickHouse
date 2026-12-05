@@ -468,9 +468,20 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-    if (csn != INVALID_CSN)
-        allocation->commit();
+    try
+    {
+        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+        if (csn != INVALID_CSN)
+            allocation->commit();
+    }
+    catch (...)
+    {
+        /// The wait for a lost commit reply ended unresolved. The entry stays: the transaction may still commit,
+        /// and its rollback drops the entry otherwise.
+        if (allocation && transaction.getTransaction()->getState() == MergeTreeTransaction::COMMITTING)
+            allocation->commit();
+        throw;
+    }
 
     return allocation->dedupConflicts();
 }
