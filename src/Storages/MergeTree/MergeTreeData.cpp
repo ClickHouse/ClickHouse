@@ -6585,6 +6585,18 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
                     "ALTER DELETE / ALTER UPDATE is not supported on tables with UNIQUE KEY. "
                     "Use DELETE FROM, which the unique key implements through its delete bitmaps.");
 
+            /// The command of `MODIFY COLUMN` that changes a default expression. It writes parts like any mutation.
+            /// Without it, the `ALTER` would change the values of the column in the rows of the parts that do not
+            /// store it, which the setting promises not to do, so the `ALTER` is refused instead of doing that silently.
+            case MutationCommand::FREEZE_COLUMN_DEFAULT:
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "ALTER MODIFY COLUMN that changes the default expression of column {} is not supported on tables "
+                    "with UNIQUE KEY while the setting `freeze_column_defaults_on_alter` is enabled: it needs a mutation "
+                    "that records the previous default in the data parts that do not store the column, and mutations "
+                    "are not supported on such tables yet. If the setting is disabled, the default expression is "
+                    "changed and the rows of these data parts take the new default",
+                    backQuoteIfNeed(command.column_name));
+
             default:
                 break;
         }

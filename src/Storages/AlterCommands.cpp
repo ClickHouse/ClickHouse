@@ -2945,8 +2945,7 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     const UInt64 max_parser_depth = settings[Setting::max_parser_depth];
     const UInt64 max_parser_backtracks = settings[Setting::max_parser_backtracks];
 
-    /// Mutations of a table with `UNIQUE KEY` are not supported yet (see `MergeTreeData::checkAlterEligibility`).
-    const bool freeze_column_defaults = settings[Setting::freeze_column_defaults_on_alter] && !metadata.hasUniqueKey();
+    const bool freeze_column_defaults = settings[Setting::freeze_column_defaults_on_alter];
 
     MutationCommands result;
     for (const auto & alter_cmd : *this)
