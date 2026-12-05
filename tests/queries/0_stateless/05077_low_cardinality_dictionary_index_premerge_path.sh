@@ -56,6 +56,7 @@ run_aggregation()
     # A high external-aggregation threshold permits two-level tables with one input stream,
     # without actually spilling this three-row query. Disable the ratio and size hints so
     # neither randomized settings nor an earlier run chooses a different aggregation path.
+    # Parallel replicas read the parts on other replicas, which is a different plan.
     ${CLICKHOUSE_CLIENT_TRACE} -q "
         SELECT key, count(), sum(value), ${aggregate}(value)
         FROM
@@ -74,6 +75,7 @@ run_aggregation()
             query_plan_remove_redundant_sorting = 0,
             optimize_aggregation_in_order = 0,
             enable_adaptive_aggregator = 0, use_columns_cache = 0,
+            enable_parallel_replicas = 0,
             collect_hash_table_stats_during_aggregation = 0,
             max_rows_to_group_by = 0,
             max_bytes_before_external_group_by = 1073741824,
