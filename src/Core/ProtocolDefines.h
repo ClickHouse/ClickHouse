@@ -173,6 +173,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds version 1 of the `Join` step, which carries the set operation of a join that runs
 /// `INTERSECT DISTINCT` or `EXCEPT DISTINCT`, and version 3 of the `Distinct` step, which carries its flags
 /// for such a join. A peer below it receives the older versions of both steps, and no set operation join.
+/// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
+/// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
+/// files at once, as before.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -289,6 +292,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TO
 /// `join_in_memory_compression_min_bytes` plan settings. Gates writing them in `JoinSettings::updatePlanSettings`,
 /// which refuses a join step with `enable_join_in_memory_compression` enabled towards a peer below it.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_IN_MEMORY_COMPRESSION = 22;
+/// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
+/// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
+/// because it is the default of the reader.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN = 22;
 /// First global query-plan version that writes version 1 of `LimitBy`, adding the
 /// `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan settings
 /// and the input-order flag. Gates writing the settings in `LimitByStep::serializeSettings`.
