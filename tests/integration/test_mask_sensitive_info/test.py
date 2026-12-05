@@ -536,8 +536,12 @@ def test_create_database_datalake():
         "auth_header",
     ]
 
+    # `auth_header` is validated as `Name: Value` on `CREATE`, so its secret value must have that shape.
+    secret_values = {key: password for key in secret_keys}
+    secret_values["auth_header"] = f"Authorization: {password}"
+
     database_engines_a = [
-        f"DataLakeCatalog(datalake_nc, {key} = '{password}')"
+        f"DataLakeCatalog(datalake_nc, {key} = '{secret_values[key]}')"
         for key in secret_keys
     ]
 
@@ -563,9 +567,9 @@ def test_create_database_datalake():
         target_node=node_unity,
     )
 
-    for secret_key, password_toggle in product(enumerate(secret_keys), enumerate(["[HIDDEN]", password])):
+    for secret_key, toggle in product(enumerate(secret_keys), [0, 1]):
         i, key = secret_key
-        toggle, secret = password_toggle
+        secret = secret_values[key] if toggle else "[HIDDEN]"
         assert (
             node_unity.query(f"SHOW CREATE DATABASE datalake_db_a{i} {show_secrets}={toggle}")
             == f"CREATE DATABASE datalake_db_a{i}\\n"
@@ -577,13 +581,7 @@ def test_create_database_datalake():
                 f"SELECT engine_full FROM system.databases WHERE name = 'datalake_db_a{i}' "
                 f"{show_secrets}={toggle}"
             )
-            == TSV(
-                [
-                    [
-                        "",
-                    ],
-                ]
-            )
+            == f"DataLakeCatalog(datalake_nc, {key} = \\'{secret}\\')\n"
         )
 
     for database_name, query in test_cases_a:
@@ -612,23 +610,17 @@ def test_create_database_datalake():
         target_node=node_unity,
     )
 
-    for toggle, secret in enumerate(["[HIDDEN]", password2]):
+    for toggle in [0, 1]:
         assert (
             node_unity.query(f"SHOW CREATE DATABASE datalake_db_b0 {show_secrets}={toggle}")
             == f"CREATE DATABASE datalake_db_b0\\nENGINE = DataLakeCatalog(datalake_nc_secrets)\n"
         )
         assert (
             node_unity.query(
-            f"SELECT engine_full FROM system.databases WHERE name = 'datalake_db_b0' "
-            f"{show_secrets}={toggle}"
+                f"SELECT engine_full FROM system.databases WHERE name = 'datalake_db_b0' "
+                f"{show_secrets}={toggle}"
             )
-            == TSV(
-            [
-                [
-                    "",
-                ],
-            ]
-            )
+            == "DataLakeCatalog(datalake_nc_secrets)\n"
         )
 
     node_unity.query("DROP DATABASE IF EXISTS datalake_db_b0")

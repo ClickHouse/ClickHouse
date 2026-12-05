@@ -530,9 +530,10 @@ def test_named_collection_with_overrides(started_cluster):
     node1.query(
         f"CREATE NAMED COLLECTION {collection_name} AS "
         f"url = 'http://localhost:8080/api/2.1/unity-catalog', "
-        f"warehouse = 'unity', catalog_type = 'unity', vended_credentials = true"
+        f"warehouse = 'unity', catalog_type = 'unity'"
     )
-    # Override vended_credentials from true to false via inline key-value override
+    # Add a key the collection does not store via an inline key-value override.
+    # Replacing a stored key would need the `SHOW NAMED COLLECTIONS SECRETS` grant.
     node1.query(
         f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog({collection_name}, vended_credentials = false)",
         settings={"allow_experimental_database_unity_catalog": "1"},
