@@ -200,6 +200,11 @@ bool isNestedOf(const String & name, const String & nested_name)
 
 }
 
+bool AlterConversions::isColumnDroppedBy(const String & name, const String & dropped_name, bool share_nested_offsets)
+{
+    return name == dropped_name || (share_nested_offsets && isNestedOf(name, dropped_name));
+}
+
 const AlterConversions::FrozenDefault * AlterConversions::tryGetFrozenDefault(const String & name_in_part, bool share_nested_offsets) const
 {
     auto it = frozen_defaults.find(name_in_part);

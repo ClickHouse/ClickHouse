@@ -49,6 +49,11 @@ public:
     /// `name` is the name the column has in the part, not in the current metadata.
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
 
+    /// Whether a drop of the column `dropped_name` drops the column `name`: the column itself, or with
+    /// `share_nested_offsets` a column of the `Nested` data structure `dropped_name` (`n.a` for `n`).
+    /// It is the rule of `isColumnDropped` for one drop.
+    [[nodiscard]] static bool isColumnDroppedBy(const String & name, const String & dropped_name, bool share_nested_offsets);
+
     /// The default of a column frozen by a pending `FREEZE COLUMN DEFAULT` command (see
     /// `MutationCommand::FREEZE_COLUMN_DEFAULT`): the values of the column in the rows of a part that does not store it.
     struct FrozenDefault

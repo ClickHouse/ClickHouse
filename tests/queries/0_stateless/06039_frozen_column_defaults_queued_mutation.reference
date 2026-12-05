@@ -1,7 +1,12 @@
 q1 pending	1		Hello
 q2 pending	1		Hello
+q3 pending	1	1	World
+q3 the first mutation is executed	1	2	World
+q3 the mutation of the change is done	0
 q1 executed	1	Hello	Hello
 q1 executed	2		World
 q2 executed	1		Hello
 q2 executed	2		World
+q3 executed	1	2	World
+q3 executed	2	0	World
 q2	parts	2	parts that store y	2

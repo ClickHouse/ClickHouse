@@ -48,6 +48,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_postpone_time_for_failed_replicated_tasks_ms;
     extern const MergeTreeSettingsUInt64 replicated_fetches_min_part_level;
     extern const MergeTreeSettingsUInt64 replicated_fetches_min_part_level_timeout_seconds;
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ErrorCodes
@@ -2519,6 +2520,8 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
     if (!params.need_data_mutations && !params.need_alter_mutations && !need_metadata_mutations)
         return std::make_shared<MutationsSnapshot>(params, std::move(mutations_snapshot_counters), std::move(mutations_snapshot), std::move(patch_parts));
 
+    const bool share_nested_offsets = (*storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+
     std::shared_lock lock(state_mutex);
 
     for (const auto & [partition_id, mutations] : mutations_by_partition)
@@ -2547,7 +2550,8 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
                     || alter_version > params.metadata_version || alter_version <= params.min_part_metadata_version)
                     continue;
 
-                auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(status->entry->commands);
+                auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(
+                    status->entry->commands, partition_id, share_nested_offsets);
                 if (!commands_above_max_version.empty())
                 {
                     incrementMutationsCounters(mutations_snapshot_counters, commands_above_max_version);

@@ -5036,8 +5036,14 @@ MergeTreeData::MutationsSnapshotPtr StorageMergeTree::getMutationsSnapshot(const
         return std::make_shared<MutationsSnapshot>(params, std::move(mutations_snapshot_counters), std::move(mutations_snapshot), std::move(patch_parts));
 
     UInt64 max_mutation_version = std::numeric_limits<UInt64>::max();
+    String partition_id_of_max_mutation_version;
     if (params.max_mutation_versions && !params.max_mutation_versions->empty())
+    {
+        partition_id_of_max_mutation_version = params.max_mutation_versions->begin()->first;
         max_mutation_version = params.max_mutation_versions->begin()->second;
+    }
+
+    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
 
     for (const auto & [version, entry] : current_mutations_by_version)
     {
@@ -5051,7 +5057,8 @@ MergeTreeData::MutationsSnapshotPtr StorageMergeTree::getMutationsSnapshot(const
                 incrementMutationsCounters(mutations_snapshot_counters, *entry.commands);
             }
         }
-        else if (auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(*entry.commands);
+        else if (auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(
+                     *entry.commands, partition_id_of_max_mutation_version, share_nested_offsets);
                  !commands_above_max_version.empty())
         {
             /// The other commands of the mutation must not be applied to the parts, so the snapshot gets a copy without them.

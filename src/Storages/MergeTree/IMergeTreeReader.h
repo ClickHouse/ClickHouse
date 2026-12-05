@@ -243,6 +243,10 @@ protected:
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
 
+    /// Returns true if the column at position @pos in columns_to_read is not read from the part and is filled
+    /// from a frozen default (see `FrozenColumn`). Its values have the frozen type, not the requested one.
+    [[nodiscard]] bool isColumnFilledFromFrozenDefault(size_t pos) const;
+
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 

@@ -684,7 +684,13 @@ public:
         /// mutation would fill a column that the part does not store with the new default, and in `ReplicatedMergeTree`
         /// its result would also be at the metadata version of the change, which is what the command is applied by,
         /// so the old default would be lost for the part.
-        static MutationCommands getCommandsAppliedAboveMaxMutationVersion(const MutationCommands & commands);
+        ///
+        /// A command whose default a later command of the same mutation discards (a drop or clear of the column in
+        /// the partition `partition_id`) is not returned. The drop is not applied above the version, and in
+        /// `ReplicatedMergeTree` it is not applied on the fly to the result of the mutation of the part either, so a
+        /// default recorded there would replace the values the drop gives until the drop is executed.
+        static MutationCommands getCommandsAppliedAboveMaxMutationVersion(
+            const MutationCommands & commands, const String & partition_id, bool share_nested_offsets);
 
         virtual ~IMutationsSnapshot() = default;
         virtual void addPatches(DataPartsVector patches_) = 0;

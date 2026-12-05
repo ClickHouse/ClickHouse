@@ -925,12 +925,47 @@ bool MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(const Para
     return false;
 }
 
-MutationCommands MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(const MutationCommands & commands)
+MutationCommands MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(
+    const MutationCommands & commands, const String & partition_id, bool share_nested_offsets)
 {
     MutationCommands result;
+
+    /// The names that the columns of the commands in `result` have after the commands looked through.
+    VectorWithMemoryTracking<String> current_names;
+
     for (const auto & command : commands)
+    {
         if (command.type == MutationCommand::FREEZE_COLUMN_DEFAULT)
+        {
             result.push_back(command);
+            current_names.push_back(command.column_name);
+        }
+        else if (command.type == MutationCommand::RENAME_COLUMN)
+        {
+            for (auto & name : current_names)
+            {
+                if (name == command.column_name)
+                    name = command.rename_to;
+            }
+        }
+        else if (command.type == MutationCommand::DROP_COLUMN)
+        {
+            /// A command that names a partition applies to that partition alone (see `filterCommandsOutsidePartition`).
+            if (command.has_partition && (!command.partition_ids || !command.partition_ids->contains(partition_id)))
+                continue;
+
+            /// The mutation discards the default it has frozen for the column.
+            for (size_t i = result.size(); i > 0; --i)
+            {
+                if (AlterConversions::isColumnDroppedBy(current_names[i - 1], command.column_name, share_nested_offsets))
+                {
+                    result.erase(result.begin() + (i - 1));
+                    current_names.erase(current_names.begin() + (i - 1));
+                }
+            }
+        }
+    }
+
     return result;
 }
 

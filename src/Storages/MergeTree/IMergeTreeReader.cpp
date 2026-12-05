@@ -228,6 +228,11 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
     return alter_conversions && alter_conversions->isColumnDropped(columns_to_read[pos].getNameInStorage(), share_nested);
 }
 
+bool IMergeTreeReader::isColumnFilledFromFrozenDefault(size_t pos) const
+{
+    return std::ranges::any_of(frozen_columns, [&](const auto & frozen) { return frozen.index == pos; });
+}
+
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
 {
     return data_part_info_for_read->isSystemColumnInvalidated(columns_to_read[pos].getNameInStorage());
@@ -964,8 +969,11 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
               *     ALTER TABLE t DROP COLUMN c;               -- c UInt64 still in the part
               *     ALTER TABLE t ADD COLUMN c UInt32;         -- new column, absent from the part
               *     SELECT c FROM t;                           -- read as UInt32, not converted from UInt64
+              *
+              * A column filled from a frozen default is not such a column: its values have the frozen type,
+              * which is the type `columns_to_read` has for it, so it is converted like a column that is read.
               */
-            if (isColumnDroppedByPendingMutation(pos))
+            if (isColumnDroppedByPendingMutation(pos) && !isColumnFilledFromFrozenDefault(pos))
                 continue;
 
             const auto & column_in_part = columns_to_read[pos];
