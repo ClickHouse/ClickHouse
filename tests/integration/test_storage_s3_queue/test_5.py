@@ -3769,9 +3769,13 @@ def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cl
         return ("\n".join(f"{i},{i + offset},{i + 2 * offset}" for i in range(10)) + "\n").encode()
 
     def pointer_value(zk_path):
-        # The pointer's value lives on the /processed node ITSELF; system.zookeeper only
-        # returns the queried node's children, so read the node through its parent.
-        return node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'")
+        # The value lives on the /processed node ITSELF (system.zookeeper returns only
+        # children). Read hex(value): the client's default TSV output doubles the JSON's
+        # `\/`-escaped separators, which a json.loads below would surface as backslashes.
+        hx = node.query(
+            f"SELECT hex(value) FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'"
+        ).strip()
+        return bytes.fromhex(hx).decode() if hx else ""
 
     def pointer_file(zk_path):
         # The node's value is LastProcessedFileInfo JSON; the writer escapes slashes in the
