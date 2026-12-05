@@ -44,6 +44,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -246,7 +247,24 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
             add_agg_info = !agg->getFinal();
     }
 
+    /// The split never lifts through `TotalsHavingStep`: the totals of the split aggregation are computed on the
+    /// initiator, above the merge. So a fragment has totals only in a part that every replica reads whole, e.g. the
+    /// broadcast side of a join with `WITH TOTALS`, every replica sends the same totals, and uniting the pipes keeps
+    /// the first of them (`Pipe::unitePipes`).
     bool add_totals = false;
+    if (const auto * root = query_plan->getRootNode())
+    {
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
+        while (!stack.empty() && !add_totals)
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            add_totals = typeid_cast<const TotalsHavingStep *>(node->step.get()) != nullptr;
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+    }
+
     bool add_extremes = false;
     bool async_read = context->getSettingsRef()[Setting::async_socket_for_remote];
     bool async_query_sending = context->getSettingsRef()[Setting::async_query_sending_for_remote];
