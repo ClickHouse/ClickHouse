@@ -2,6 +2,7 @@
 -- purpose frames and continue with specialized ones, and after `enable_adaptive_codec_selection` is turned off it
 -- must still give no estimate of the number of distinct values from its compressed size
 -- (`estimate_distinct_values_from_metadata`).
+-- The local disk is set explicitly: on a remote disk the files of the parts are not read to find their codec.
 
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
@@ -15,7 +16,7 @@ DROP TABLE IF EXISTS t_plain;
 
 CREATE TABLE t_mixed (id UInt32 CODEC(LZ4), k UInt64)
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4',
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4',
     enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1,
     min_compress_block_size = 65536, max_compress_block_size = 65536,
     ratio_of_defaults_for_sparse_serialization = 1;
@@ -40,7 +41,7 @@ FROM (EXPLAIN SELECT count() FROM t_mixed AS a JOIN t_mixed AS b ON a.k = b.k);
 -- A part written without adaptive selection, with several frames of `LZ4`, gets the estimate: 10 distinct values.
 CREATE TABLE t_plain (id UInt32 CODEC(LZ4), k UInt64)
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4',
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4',
     enable_adaptive_codec_selection = 0, min_compress_block_size = 65536, max_compress_block_size = 65536;
 INSERT INTO t_plain SELECT number, number % 10 FROM numbers(800000);
 
