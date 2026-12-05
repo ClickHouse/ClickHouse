@@ -132,7 +132,7 @@ Takes several states of the same aggregate function and returns the state that t
 if only the values present in all of them were aggregated, i.e. the intersection of the sets of aggregated values.
 
 It generalizes [`bitmapAnd`](/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
-and [`uniqThetaIntersect`](/reference/functions/regular-functions/uniqtheta-functions#uniqThetaIntersect)
+and [`uniqThetaIntersect`](/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
 to every aggregate function that supports the intersection of states:
 - [`uniqExact`](/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/reference/functions/aggregate-functions/groupUniqArray) (without the `max_size` parameter) and [`groupBitmap`](/reference/functions/aggregate-functions/groupBitmap) keep the exact set of values, so the result is exact;
 - [`uniq`](/reference/functions/aggregate-functions/uniq) keeps a deterministic sample of hashes of the values, and the hashes are intersected, not the values. The result is taken with the coarser sampling of the two states, so it can be less precise than a state aggregated from the intersection directly. Different values with the same 32-bit hash also count as common, so the result can report a small overlap between sets that have no common values: two disjoint sets of 60 thousand values each give about one false match, and two disjoint sets of a million values each give a few hundred. The estimate is unreliable when the intersection is small relative to the inputs: use `uniqExact` or `uniqTheta` for that;
