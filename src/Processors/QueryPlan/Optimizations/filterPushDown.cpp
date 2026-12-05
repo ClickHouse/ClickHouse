@@ -1643,6 +1643,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (keys.empty())
             return 0;
 
+        /// A conjunct that stays above, like `blockSize() > 1`, would see only the groups that pass the pushed ones.
+        if (dependsOnItsBlock(filter->getExpression()))
+            return 0;
+
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
             return updated_steps;
     }
@@ -1664,7 +1668,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// `step_changes_the_number_of_rows = true`: LIMIT BY drops rows, so
         /// non-deterministic key predicates must NOT be pushed.
         const auto & keys = limit_by->getColumns();
-        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0)
+        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, ActionsDAG::PushDownIndexHints::Implied))
@@ -1765,6 +1769,9 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             }
         }
     }
+
+    if (typeid_cast<DistinctStep *>(child.get()) && dependsOnItsBlock(filter->getExpression()))
+        return 0;
 
     if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
         return updated_steps;
