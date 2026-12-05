@@ -36,15 +36,16 @@ $CLICKHOUSE_CLIENT --query "
 
     CREATE TABLE t_frozen_q1 (x UInt8, s String)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_q1', 'r1') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
     CREATE TABLE t_frozen_q2 (x UInt8, s String)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_q2', 'r1') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 
     -- With max_replicated_mutations_in_queue = 1, the mutation of the change is not assigned while the first one is in the queue.
     CREATE TABLE t_frozen_q3 (x UInt8, v UInt8)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_q3', 'r1') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 1;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 1,
+        merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 
     INSERT INTO t_frozen_q1 VALUES (1, '');
     INSERT INTO t_frozen_q2 VALUES (1, '');

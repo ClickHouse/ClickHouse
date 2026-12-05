@@ -21,9 +21,9 @@ $CLICKHOUSE_CLIENT --query "
 
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t_frozen_r1 (x UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_r', 'r1') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
     CREATE TABLE t_frozen_r2 (x UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_r', 'r2') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 
     SET alter_sync = 2;
 
@@ -46,7 +46,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT '-- A new replica fetches the parts with the frozen default';
     CREATE TABLE t_frozen_r3 (x UInt8, y String DEFAULT 'Again')
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_r', 'r3') ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
     SYSTEM SYNC REPLICA t_frozen_r3;
     SELECT 'r3', * FROM t_frozen_r3 ORDER BY x;
 
@@ -70,10 +70,12 @@ $CLICKHOUSE_CLIENT --query "
 
     CREATE TABLE t_frozen_p1 (p UInt8, x UInt8)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_p', 'r1') PARTITION BY p ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0,
+        merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
     CREATE TABLE t_frozen_p2 (p UInt8, x UInt8)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_p', 'r2') PARTITION BY p ORDER BY x
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0,
+        merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 
     INSERT INTO t_frozen_p1 VALUES (0, 1);
     INSERT INTO t_frozen_p1 VALUES (0, 2);
