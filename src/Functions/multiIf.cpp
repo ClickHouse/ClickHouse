@@ -381,6 +381,7 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
+        CastColumnToType cast_to_return_type(return_type);
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
@@ -446,7 +447,7 @@ public:
             else
             {
                 /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(castColumn(source_col, return_type));
+                converted_columns_holder.emplace_back(cast_to_return_type(source_col));
                 instruction.source = converted_columns_holder.back();
             }
 
