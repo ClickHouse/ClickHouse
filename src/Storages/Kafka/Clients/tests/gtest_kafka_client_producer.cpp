@@ -55,10 +55,10 @@ String apiVersionsFrame()
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
 
-String metadataFrame(Int32 correlation_id)
+String metadataFrame(Int32 correlation_id, const String & leader_host = "leader-host")
 {
     MetadataResponse response;
-    response.brokers = {{1, "leader-host", 11111, std::nullopt}};
+    response.brokers = {{1, leader_host, 11111, std::nullopt}};
     response.cluster_id = "cid";
     response.controller_id = 1;
     MetadataTopic topic;
@@ -307,6 +307,37 @@ TEST(KafkaClientProducer, ARetriableBrokerErrorSendsTheBatchAgain)
         else
             EXPECT_EQ(records, first_records);
     }
+}
+
+/// The metadata can give a broker another address under the same id: the broker was started again under another
+/// name, or the address belongs to another broker now. What is at the old address answers the metadata and refuses
+/// the batch: the connection to it stays clean, and the batch has to go to the new address all the same.
+TEST(KafkaClientProducer, ABatchGoesToTheAddressThatTheLeaderHasMovedTo)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame(),
+             produceAckFrame(2, -1, BrokerError::NOT_LEADER_OR_FOLLOWER),
+             metadataFrame(3, "leader-host-moved")},
+            {apiVersionsFrame(), produceAckFrame(2, 7)},
+        },
+        /*leader_readable=*/false);
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.retry_backoff = no_backoff});
+    producer.send(makeRecords(5), short_timeout);
+    const auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1);
+    EXPECT_EQ(acks[0].base_offset, 7);
+    EXPECT_EQ(producer.inFlight(), 0);
+    EXPECT_EQ(producer.queued(), 0);
+
+    EXPECT_EQ(rig.transports[1]->connected_host, "leader-host");
+    EXPECT_EQ(rig.transports[2]->connected_host, "leader-host-moved");
+    /// The old address got the batch once.
+    EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 3); // APIVersions + produce + Metadata
+    EXPECT_EQ(rig.transports[2]->writtenFrames().size(), 2); // APIVersions + produce
+    EXPECT_FALSE(rig.transports[1]->isOpen());
 }
 
 /// The errors after which librdkafka sent a produce request again (`rd_kafka_handle_Produce_error`

@@ -79,6 +79,10 @@ public:
         BrokerConnection & operator*() { return *connection; }
         BrokerConnection * operator->() { return connection.get(); }
 
+        /// Whether the connection was opened to this address. The one who keeps a lease for a broker checks it
+        /// when it learns the address of the broker again, see `acquire`.
+        [[nodiscard]] bool isTo(const BrokerAddress & address) const;
+
     private:
         Cluster * cluster;
         Int32 node_id;
@@ -86,7 +90,10 @@ public:
         bool pooled;
     };
 
-    /// Connection to a specific broker.
+    /// Connection to a specific broker, at the address that the metadata has for it now. The connections of
+    /// a broker are kept by its id, and the metadata can give the id another address: the broker was started
+    /// again under another name, or the address belongs to another broker now. A connection to the old address
+    /// is not a connection to this broker anymore, and it is not given out.
     Lease acquire(Int32 node_id, const BrokerAddress & address, const Net::Deadline & deadline);
     /// Connection to any broker (round-robins known brokers, falls back to the
     /// bootstrap list) — used for metadata and coordinator lookups.
@@ -127,6 +134,8 @@ public:
         Int32 controller_id = -1;
     };
     BrokersSnapshot knownBrokers() const;
+    /// The address of a broker in the metadata that was read last, if the broker is there.
+    std::optional<BrokerAddress> brokerAddress(Int32 node_id) const;
 
     /// Deadline-aware retry backoff that honours wakeup().
     void backoff(std::chrono::milliseconds duration, const Net::Deadline & deadline) const;

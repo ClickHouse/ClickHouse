@@ -19,6 +19,17 @@
 namespace DB::Kafka
 {
 
+namespace
+{
+
+/// The address is compared as it was given to the connection, which is how the metadata has it.
+bool isConnectedTo(const BrokerConnection & connection, const BrokerAddress & address)
+{
+    return connection.getHost() == address.host && connection.getPort() == address.port;
+}
+
+}
+
 BrokerAddress parseBrokerAddress(const String & entry)
 {
     static constexpr UInt16 default_port = 9092;
@@ -163,6 +174,11 @@ Cluster::Lease::~Lease()
         cluster->releaseConnection(node_id, std::move(connection), pooled);
 }
 
+bool Cluster::Lease::isTo(const BrokerAddress & address) const
+{
+    return isConnectedTo(*connection, address);
+}
+
 void Cluster::releaseConnection(Int32 node_id, std::unique_ptr<BrokerConnection> connection, bool pooled)
 {
     std::lock_guard lock(pools_mutex);
@@ -191,6 +207,22 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
             /// Drop pooled connections whose SASL session is about to expire (KIP-368).
             if (connection->isAuthSessionExpiring())
             {
+                --pool.total;
+                continue;
+            }
+            /// The broker has another address now. What is at the old one, if anything, answers that it is not
+            /// the leader or the coordinator, the connection stays clean and comes back here, and the one who
+            /// asks for the broker would get it again and again, whatever the metadata says.
+            if (!isConnectedTo(*connection, address))
+            {
+                LOG_DEBUG(
+                    log,
+                    "The broker {} is at {}:{} now: the connection to {}:{} is dropped",
+                    node_id,
+                    address.host,
+                    address.port,
+                    connection->getHost(),
+                    connection->getPort());
                 --pool.total;
                 continue;
             }
@@ -462,6 +494,15 @@ Cluster::BrokersSnapshot Cluster::knownBrokers() const
     snapshot.cluster_id = cluster_id;
     snapshot.controller_id = controller_id;
     return snapshot;
+}
+
+std::optional<BrokerAddress> Cluster::brokerAddress(Int32 node_id) const
+{
+    std::lock_guard lock(cache_mutex);
+    const auto it = brokers.find(node_id);
+    if (it == brokers.end())
+        return std::nullopt;
+    return BrokerAddress{it->second.host, static_cast<UInt16>(it->second.port)};
 }
 
 void Cluster::backoff(std::chrono::milliseconds duration, const Net::Deadline & deadline) const

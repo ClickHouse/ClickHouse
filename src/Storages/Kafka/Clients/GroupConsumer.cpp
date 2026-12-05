@@ -1098,6 +1098,23 @@ void GroupConsumer::sendFetches(Clock::time_point now, const Deadline & deadline
         draft.fetched.push_back({tp, partition.fetch_offset, partition.seek_epoch});
     }
 
+    /// The metadata can give a broker another address under the same id (see `Cluster::acquire`).
+    for (auto & [node_id, draft] : drafts)
+    {
+        /// The partitions of a broker were looked up at different times, and they can have different addresses
+        /// of it. The address is the one of the metadata that was read last: with the address of a partition
+        /// that was looked up before the change, the request would go to the old address with all of them.
+        if (auto address = cluster.brokerAddress(node_id))
+            draft.address = std::move(*address);
+
+        /// A fetcher keeps its connection from one poll to another. What is at the old address answers that it
+        /// is not the leader, the leader is looked up again, and it is the same id: the fetches would go to
+        /// the old address forever. Nothing is in flight on the connection of a fetcher that has a draft.
+        if (const auto fetcher = fetchers.find(node_id);
+            fetcher != fetchers.end() && fetcher->second.lease && !fetcher->second.lease->isTo(draft.address))
+            dropFetcher(fetcher->second);
+    }
+
     /// The order of the requests. First the brokers that are connected: a request to them does not wait.
     /// Then the brokers to connect to, starting after the one that was tried last. When a broker does not
     /// answer in time and the time of the poll is over, the rest of them is left for the next poll (see

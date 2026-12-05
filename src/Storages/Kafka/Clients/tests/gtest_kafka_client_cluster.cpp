@@ -332,6 +332,38 @@ TEST(KafkaClientCluster, FetchRetriesThroughALeaderChange)
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
 }
 
+/// The metadata can give a broker another address under the same id: the broker was started again under another
+/// name, or the address belongs to another broker now. What is at the old address answers, and it is not the
+/// leader: the connection to it stays clean, and it is not the connection of the broker anymore.
+TEST(KafkaClientCluster, AConnectionToTheOldAddressOfABrokerIsNotUsedForTheBroker)
+{
+    auto moved = metadataResponse(1);
+    moved.brokers[0].host = "host-one-moved";
+
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        /// The old address of the node 1.
+        {apiVersionsFrame(), fetchFrame(2, BrokerError::NOT_LEADER_OR_FOLLOWER, 0, {})},
+        /// The node 2 is asked for the metadata: the leader is the node 1 as before, at another address.
+        {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { moved.encode(w, 12); })},
+        /// The new address of the node 1.
+        {apiVersionsFrame(), fetchFrame(2, 0, 0, {"x"})},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    const auto result = Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{10}));
+    ASSERT_EQ(result.records.size(), 1);
+    EXPECT_EQ(result.records[0].value, Bytes{"x"});
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[3]->connected_host, "host-one-moved");
+    /// The old address was asked once.
+    EXPECT_EQ(fetchRequests(*rig.transports[1]).size(), 1);
+    EXPECT_FALSE(rig.transports[1]->isOpen());
+}
+
 /// A leader whose log directory has failed answers with a storage error until another replica
 /// takes the leadership over.
 TEST(KafkaClientCluster, FetchRetriesAfterAStorageErrorOfTheLeader)

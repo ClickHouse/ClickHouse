@@ -208,6 +208,8 @@ public:
     Int32 coordinator = 1;
     /// The brokers of the cluster: `broker-N` for every id.
     std::vector<Int32> broker_ids = {1, 2};
+    /// The brokers that the metadata has at another host: the id -> the host.
+    std::map<Int32, String> moved_brokers;
     /// The hosts that take a connection and answer nothing, the handshake included.
     std::set<String> silent_hosts;
     /// The committed offsets of the group; `OffsetCommit` writes here.
@@ -556,7 +558,11 @@ private:
     {
         MetadataResponse response;
         for (const Int32 node_id : broker_ids)
-            response.brokers.push_back({node_id, fmt::format("broker-{}", node_id), 9092, std::nullopt});
+        {
+            const auto moved = moved_brokers.find(node_id);
+            response.brokers.push_back(
+                {node_id, moved == moved_brokers.end() ? fmt::format("broker-{}", node_id) : moved->second, 9092, std::nullopt});
+        }
         response.cluster_id = "cluster";
         response.controller_id = 1;
         if (!request.topics)
@@ -1827,6 +1833,67 @@ TEST(KafkaClientGroupConsumer, AFetchFromABrokerThatIsNotTheLeaderAnymoreIsRepea
     EXPECT_EQ(statistics.fetch_errors, 0);
     EXPECT_EQ(statistics.partitions[0].leader, 2);
     EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+}
+
+/// The metadata can give a broker another address under the same id: the broker was started again under another
+/// name, or the address belongs to another broker now. What is at the old address answers, and it is not the leader.
+TEST(KafkaClientGroupConsumer, AFetchGoesToTheAddressThatTheLeaderHasMovedTo)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
+
+    rig.brokers.moved_brokers[1] = "broker-1-moved";
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::NOT_LEADER_OR_FOLLOWER)});
+    EXPECT_TRUE(rig.poll().empty());
+
+    /// The leader is the same broker, and the connection that the consumer has for it is to the old address.
+    rig.brokers.replyFetch({fetched("t", 0, 1, {"b"})});
+    EXPECT_EQ(rig.poll(10s), (Strings{"t[0]@1=b"}));
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 3);
+    EXPECT_EQ(fetches[0].host, "broker-1");
+    EXPECT_EQ(fetches[1].host, "broker-1");
+    EXPECT_EQ(fetches[2].host, "broker-1-moved");
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].leader, 1);
+}
+
+/// The leaders of the partitions of a broker are looked up at different times, and the address of the broker is
+/// the one of the metadata that was read last.
+TEST(KafkaClientGroupConsumer, AllThePartitionsOfABrokerThatHasMovedAreFetchedFromItsNewAddress)
+{
+    auto config = consumerConfig();
+    /// The leader of a partition is looked up again in the poll that comes next.
+    config.retry_backoff = 0ms;
+    Rig rig(config);
+    rig.brokers.topics["t"] = {1, 1};
+    rig.expectJoin(1, {{"t", {0, 1}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"}), fetched("t", 1, 0, {"x"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a", "t[1]@0=x"}));
+
+    /// Only the partition 0 is refused, so only its leader is looked up again: the partition 1 keeps what it
+    /// knows about the broker, the old address.
+    rig.brokers.moved_brokers[1] = "broker-1-moved";
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::NOT_LEADER_OR_FOLLOWER), fetched("t", 1, 1, {"y"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@1=y"}));
+
+    rig.brokers.replyFetch({fetched("t", 0, 1, {"b"}), fetched("t", 1, 2, {"z"})});
+    auto records = rig.poll(10s);
+    std::sort(records.begin(), records.end());
+    EXPECT_EQ(records, (Strings{"t[0]@1=b", "t[1]@2=z"}));
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 3);
+    EXPECT_EQ(fetches[1].host, "broker-1");
+    EXPECT_EQ(fetches[2].host, "broker-1-moved");
+    size_t asked = 0;
+    for (const auto & topic : fetches[2].request.topics)
+        asked += topic.partitions.size();
+    EXPECT_EQ(asked, 2);
+    EXPECT_TRUE(rig.errors.empty());
 }
 
 TEST(KafkaClientGroupConsumer, FetchesFromTheReplicaThatTheLeaderPrefers)
