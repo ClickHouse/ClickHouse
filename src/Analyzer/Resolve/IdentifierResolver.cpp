@@ -220,8 +220,13 @@ static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionDat
     {
         const auto * table_node = column_source->as<TableNode>();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : column_source->as<TableFunctionNode &>().getStorageSnapshot();
-        if (storage_snapshot->storage.isMergeTree() && !isReadByKeysIndicesOrProjections(*storage_snapshot->metadata, identifier_full_name))
-            column_name = column_node->getColumnName() + "." + subcolumn_name;
+        auto name_without_hints = column_node->getColumnName() + "." + subcolumn_name;
+        /// The table reads the name without the hints from another column if it has a column of that name, such as `j.a`
+        /// beside `j JSON(a UInt32)`.
+        auto column_in_storage = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name_without_hints);
+        if (storage_snapshot->storage.isMergeTree() && column_in_storage && column_in_storage->getNameInStorage() == column_node->getColumnName()
+            && !isReadByKeysIndicesOrProjections(*storage_snapshot->metadata, identifier_full_name))
+            column_name = std::move(name_without_hints);
     }
     return std::make_shared<ColumnNode>(NameAndTypePair{column_name, subcolumn_info.subcolumn_type}, std::move(column_source));
 }

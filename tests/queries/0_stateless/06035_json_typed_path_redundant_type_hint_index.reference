@@ -80,6 +80,12 @@ ReadFromMergeTree (p)
 ReadFromMergeTree (p)
 {"a":3}
 {"a":3}
+Name without the hint is another column
+j.a.:`UInt32`
+j.a
+1	99	{}
+1
+1
 Tables read through other storages
 1
 1

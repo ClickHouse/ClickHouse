@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_hinted_keys;
 DROP TABLE IF EXISTS t_hinted_partition;
 DROP TABLE IF EXISTS t_projection;
 DROP TABLE IF EXISTS t_hinted_projection;
+DROP TABLE IF EXISTS t_shadowed;
 
 CREATE TABLE events
 (
@@ -145,6 +146,20 @@ SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j FROM t_hinted_projection
 SELECT j FROM t_projection WHERE j.a.:`UInt32` = 3;
 SELECT j FROM t_hinted_projection WHERE j.a.:`UInt32` = 3;
 
+-- The name without the hint is a column of its own, so the hint is kept.
+CREATE TABLE t_shadowed (j JSON(a UInt32), `j.a` UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_shadowed VALUES ('{"a":1}', 99);
+
+SELECT 'Name without the hint is another column';
+SELECT extract(explain, 'column_name: (.*), result_type') FROM
+(
+    EXPLAIN QUERY TREE SELECT j.a.:`UInt32`, j.a FROM t_shadowed
+)
+WHERE explain LIKE '%COLUMN id%';
+SELECT j.a.:`UInt32`, j.a, j.^a FROM t_shadowed;
+SELECT count() FROM t_shadowed WHERE j.a.:`UInt32` = 1;
+SELECT count() FROM t_shadowed WHERE j.a = 99;
+
 -- `Distributed` and `Merge` pass the name to the tables they read, which match it to their keys.
 SELECT 'Tables read through other storages';
 SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_hinted_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
@@ -159,3 +174,4 @@ DROP TABLE t_hinted_keys;
 DROP TABLE t_hinted_partition;
 DROP TABLE t_projection;
 DROP TABLE t_hinted_projection;
+DROP TABLE t_shadowed;
