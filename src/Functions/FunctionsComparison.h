@@ -1566,7 +1566,8 @@ private:
     }
 
     /// Aligned common-prefix elements of two array columns, gathered into flat equally-sized
-    /// columns so they can be compared with a single batch scalar comparison.
+    /// columns so they can be compared with a single batch scalar comparison. Only a window of the
+    /// positions of the common prefixes may be gathered, for a subset of the rows (see `gatherAlignedArrayElements`).
     struct GatheredArrayElements
     {
         /// The gathered element columns with `LowCardinality` and top-level `Nullable` removed,
@@ -1580,6 +1581,8 @@ private:
         NullMap is_null1;
         /// Per row: the aligned prefix length both arrays share.
         PaddedPODArray<UInt64> common_lengths;
+        /// Per row: the number of the gathered element pairs, consecutive in the gathered columns.
+        PaddedPODArray<UInt64> gathered_lengths;
         /// Per row: whether array0 is shorter(-1), equals(0), bigger(1) than array1.
         PaddedPODArray<Int8> length_cmp;
         /// Total number of gathered element pairs.
@@ -1592,10 +1595,15 @@ private:
         PaddedPODArray<UInt64> deferred_positions;
     };
 
+    /// Gathers the aligned elements at the positions `[window_begin, window_end)` of the common prefixes, only for the
+    /// rows where `rows_to_gather` is nonzero.
     [[nodiscard]] GatheredArrayElements gatherAlignedArrayElements(
         const ColumnWithTypeAndName & column_type_name0,
         const ColumnWithTypeAndName & column_type_name1,
-        size_t input_rows_count) const
+        size_t input_rows_count,
+        size_t window_begin,
+        size_t window_end,
+        const PaddedPODArray<UInt8> & rows_to_gather) const
     {
         /// First, unwrap the two array columns. A constant is not materialized: its single row is gathered from
         /// for every input row, so only the elements of the common prefixes are copied.
@@ -1621,6 +1629,7 @@ private:
 
         GatheredArrayElements gathered;
         gathered.common_lengths.resize(input_rows_count);
+        gathered.gathered_lengths.resize(input_rows_count);
         gathered.length_cmp.resize(input_rows_count);
 
         ColumnArray::Offset prev0 = 0;
@@ -1641,8 +1650,10 @@ private:
             size_t len0 = off0 - prev0;
             size_t len1 = off1 - prev1;
             size_t common = std::min(len0, len1);
+            size_t begin = std::min(window_begin, common);
+            size_t end = rows_to_gather[row] ? std::min(window_end, common) : begin;
 
-            for (size_t k = 0; k < common; ++k)
+            for (size_t k = begin; k < end; ++k)
             {
                 /// stores consecutive common positions on both arrays
                 idx0.push_back(prev0 + k);
@@ -1650,6 +1661,7 @@ private:
             }
 
             gathered.common_lengths[row] = common;
+            gathered.gathered_lengths[row] = end - begin;
             gathered.length_cmp[row] = len0 < len1 ? -1 : (len0 == len1 ? 0 : 1);/// shorter(-1), equals(0), greater(1)
 
             /// update previous positions with current offsets
@@ -1666,8 +1678,8 @@ private:
 
         /// A large element of a constant is not copied for every input row (see `deferred_side`). Whatever carries
         /// the payload (a long `FixedString`, a nested array, a `Dynamic` or `Variant` holding an array), the bytes
-        /// that gathering would copy decide: the common prefix of the constant row is copied once per input row, so
-        /// the sizes of exactly those positions are summed, and a few large elements among many small ones count too.
+        /// that gathering would copy decide: the gathered positions of the constant row are copied once per input row,
+        /// so the sizes of exactly those positions are summed, and a few large elements among many small ones count too.
         /// A constant whose gathered elements are small on average is gathered as usual, to compare all pairs at once
         /// rather than one position at a time. Both constants have one row, so there is nothing to defer.
         auto gathers_large_elements = [&](const ColumnArray & column_array)
@@ -1676,14 +1688,24 @@ private:
             if (gathered.num_elements == 0)
                 return false;
             const auto & elements = column_array.getData();
-            const size_t max_common_length = *std::max_element(gathered.common_lengths.begin(), gathered.common_lengths.end());
-            /// The bytes of the first `k` elements of the constant row, which starts at position 0.
-            std::vector<size_t> prefix_bytes(max_common_length + 1); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-            for (size_t k = 0; k < max_common_length; ++k)
-                prefix_bytes[k + 1] = prefix_bytes[k] + elements.byteSizeAt(k);
+            /// The gathered positions of a row are `[begin, begin + gathered_lengths[row])`.
+            auto gathered_begin = [&](size_t row) { return std::min<size_t>(window_begin, gathered.common_lengths[row]); };
+            size_t max_gathered_end = window_begin;
+            for (size_t row = 0; row < input_rows_count; ++row)
+                max_gathered_end = std::max<size_t>(max_gathered_end, gathered_begin(row) + gathered.gathered_lengths[row]);
+            /// The bytes of the elements of the constant row, which starts at position 0, from `window_begin` to `window_begin + k`.
+            const size_t num_positions = max_gathered_end - window_begin;
+            std::vector<size_t> prefix_bytes(num_positions + 1); // STYLE_CHECK_ALLOW_STD_CONTAINERS
+            for (size_t k = 0; k < num_positions; ++k)
+                prefix_bytes[k + 1] = prefix_bytes[k] + elements.byteSizeAt(window_begin + k);
             size_t gathered_bytes = 0;
             for (size_t row = 0; row < input_rows_count; ++row)
-                gathered_bytes += prefix_bytes[gathered.common_lengths[row]];
+            {
+                /// A row with a shorter common prefix than `window_begin` gathers nothing.
+                if (gathered.gathered_lengths[row] == 0)
+                    continue;
+                gathered_bytes += prefix_bytes[gathered.gathered_lengths[row]];
+            }
             return gathered_bytes > max_gathered_constant_element_bytes * gathered.num_elements;
         };
         if (is_const0 != is_const1)
@@ -1949,6 +1971,53 @@ private:
         }
     }
 
+    /// Marks in `undecided` the rows of an array comparison whose common prefix is not empty, and returns their number.
+    /// The other rows are decided by the lengths of the arrays alone: `decide_by_length(row, length_cmp)` is called
+    /// for them, where `length_cmp` is -1, 0 or 1 when the first array is shorter, of the same length, or longer.
+    /// With `skip_unequal_lengths`, a row with arrays of different lengths is decided by the lengths as well.
+    template <typename DecideByLength>
+    static size_t initArrayLexicographicRows(
+        const ColumnWithTypeAndName & column_type_name0,
+        const ColumnWithTypeAndName & column_type_name1,
+        size_t input_rows_count,
+        PaddedPODArray<UInt8> & undecided,
+        DecideByLength && decide_by_length,
+        bool skip_unequal_lengths)
+    {
+        const bool is_const0 = isColumnConst(*column_type_name0.column);
+        const bool is_const1 = isColumnConst(*column_type_name1.column);
+        const auto & column_array0 = assert_cast<const ColumnArray &>(
+            is_const0 ? assert_cast<const ColumnConst &>(*column_type_name0.column).getDataColumn() : *column_type_name0.column);
+        const auto & column_array1 = assert_cast<const ColumnArray &>(
+            is_const1 ? assert_cast<const ColumnConst &>(*column_type_name1.column).getDataColumn() : *column_type_name1.column);
+
+        /// The offset before the first row, at index -1, is 0.
+        const auto & offsets0 = column_array0.getOffsets();
+        const auto & offsets1 = column_array1.getOffsets();
+
+        undecided.resize(input_rows_count);
+        size_t num_undecided = 0;
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            const size_t row0 = is_const0 ? 0 : row;
+            const size_t row1 = is_const1 ? 0 : row;
+            const size_t len0 = offsets0[row0] - offsets0[ssize_t(row0) - 1];
+            const size_t len1 = offsets1[row1] - offsets1[ssize_t(row1) - 1];
+            const Int8 length_cmp = len0 < len1 ? -1 : (len0 == len1 ? 0 : 1);
+            if (std::min(len0, len1) == 0 || (skip_unequal_lengths && length_cmp != 0))
+            {
+                decide_by_length(row, length_cmp);
+                undecided[row] = 0;
+            }
+            else
+            {
+                undecided[row] = 1;
+                ++num_undecided;
+            }
+        }
+        return num_undecided;
+    }
+
     /// Lexicographic equality of two arrays: they are equal iff their lengths match and all aligned elements are equal
     /// (a NULL element is equal only to another NULL). For `!=` and `isDistinctFrom` (instantiated with `NotEqualsOp`)
     /// the result is inverted into inequality.
@@ -1960,41 +2029,68 @@ private:
     {
         static constexpr bool invert = IsOperation<Op>::not_equals;
 
-        GatheredArrayElements gathered = gatherAlignedArrayElements(column_type_name0, column_type_name1, input_rows_count);
-
-        /// Per element pair: 0 if equal, nonzero otherwise. The order of the elements does not matter here.
-        PaddedPODArray<Int8> element_verdict;
-        compareGatheredElements(equals_resolver, /*order_resolver=*/ nullptr, gathered, element_verdict);
-
-        /// Fold the unwrapped null maps into element-level equality using array NULL semantics.
-        auto elem_is_null = [](const NullMap & is_null, size_t j) -> bool { return !is_null.empty() && is_null[j]; };
-
-        /// Null-safe element equality: a NULL is equal only to another NULL.
-        auto elements_equal = [&](size_t j) -> bool
-        {
-            bool n0 = elem_is_null(gathered.is_null0, j);
-            bool n1 = elem_is_null(gathered.is_null1, j);
-            if (n0 || n1)
-                return n0 && n1;
-            return element_verdict[j] == 0;
-        };
-
         auto result = ColumnUInt8::create(input_rows_count);
         auto & res = result->getData();
 
-        size_t pos = 0;
-        /// For each row from both Arrays
-        for (size_t row = 0; row < input_rows_count; ++row)
+        /// Rows with arrays of different lengths are never equal, and empty common prefixes decide at once.
+        /// The other rows are decided by their first unequal element pair, or as equal when there is none.
+        auto decide = [&](size_t row, bool equal) { res[row] = invert ? !equal : equal; };
+        PaddedPODArray<UInt8> undecided;
+        size_t num_undecided = initArrayLexicographicRows(
+            column_type_name0, column_type_name1, input_rows_count, undecided,
+            [&](size_t row, Int8 length_cmp) { decide(row, length_cmp == 0); },
+            /*skip_unequal_lengths=*/ true);
+
+        /// The element pairs are compared in windows of positions that double in size, only in the rows that are not
+        /// decided yet: the first unequal pair usually decides early, and the other pairs are never gathered.
+        size_t window_begin = 0;
+        size_t window_size = 1;
+        PaddedPODArray<Int8> element_verdict;
+        while (num_undecided)
         {
-            size_t common_length = gathered.common_lengths[row];
+            const size_t window_end = window_begin + window_size;
+            GatheredArrayElements gathered = gatherAlignedArrayElements(
+                column_type_name0, column_type_name1, input_rows_count, window_begin, window_end, undecided);
 
-            /// Arrays of different lengths are never equal; otherwise all aligned elements must match.
-            bool equal = gathered.length_cmp[row] == 0;
-            for (size_t k = 0; equal && k < common_length; ++k)
-                equal = elements_equal(pos + k);
-            res[row] = invert ? !equal : equal;
+            /// Per element pair: 0 if equal, nonzero otherwise. The order of the elements does not matter here.
+            compareGatheredElements(equals_resolver, /*order_resolver=*/ nullptr, gathered, element_verdict);
 
-            pos += common_length; /// advance to the next subarray
+            /// Fold the unwrapped null maps into element-level equality using array NULL semantics.
+            auto elem_is_null = [](const NullMap & is_null, size_t j) -> bool { return !is_null.empty() && is_null[j]; };
+
+            /// Null-safe element equality: a NULL is equal only to another NULL.
+            auto elements_equal = [&](size_t j) -> bool
+            {
+                bool n0 = elem_is_null(gathered.is_null0, j);
+                bool n1 = elem_is_null(gathered.is_null1, j);
+                if (n0 || n1)
+                    return n0 && n1;
+                return element_verdict[j] == 0;
+            };
+
+            size_t pos = 0;
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                const size_t length = gathered.gathered_lengths[row];
+                if (length == 0)
+                    continue;
+
+                bool equal = true;
+                for (size_t k = 0; equal && k < length; ++k)
+                    equal = elements_equal(pos + k);
+                pos += length;
+
+                /// The lengths of the arrays of an undecided row are equal.
+                if (!equal || window_begin + length == gathered.common_lengths[row])
+                {
+                    decide(row, equal);
+                    undecided[row] = 0;
+                    --num_undecided;
+                }
+            }
+
+            window_begin = window_end;
+            window_size *= 2;
         }
 
         return result;
@@ -2014,68 +2110,93 @@ private:
         /// True for `<=` and `>=`.
         static constexpr bool or_equals = IsOperation<Op>::less_or_equals || IsOperation<Op>::greater_or_equals;
 
-        GatheredArrayElements gathered = gatherAlignedArrayElements(column_type_name0, column_type_name1, input_rows_count);
-
-        /// Per element pair: 0 if equal, 1 if the left element comes first, -1 otherwise.
-        PaddedPODArray<Int8> element_verdict;
-        compareGatheredElements(equals_resolver, order_resolver, gathered, element_verdict);
-
-        /// Fold the unwrapped null maps into element-level equality/order using array NULL semantics.
-        auto elem_is_null = [](const NullMap & is_null, size_t j) -> bool { return !is_null.empty() && is_null[j]; };
-
-        /// Null-safe element equality: a NULL is equal only to another NULL.
-        auto elements_equal = [&](size_t j) -> bool
-        {
-            bool n0 = elem_is_null(gathered.is_null0, j);
-            bool n1 = elem_is_null(gathered.is_null1, j);
-            if (n0 || n1)
-                return n0 && n1;
-            return element_verdict[j] == 0;
-        };
-
-        /// Order of the first differing element, with NULL sorting after every non-NULL value.
-        auto element_precedes = [&](size_t j) -> UInt8
-        {
-            bool n0 = elem_is_null(gathered.is_null0, j);
-            bool n1 = elem_is_null(gathered.is_null1, j);
-            /// Exactly one side is NULL here: both-NULL counts as equal and never reaches this point.
-            if (n0 || n1)
-                return (order_is_less ? n1 : n0) ? 1 : 0;
-            return element_verdict[j] == 1 ? 1 : 0;
-        };
-
         auto result = ColumnUInt8::create(input_rows_count);
         auto & res = result->getData();
 
-        size_t pos = 0;
-        /// For each row from both Arrays
-        for (size_t row = 0; row < input_rows_count; ++row)
+        /// If the common prefix is equal, the shorter array is "less".
+        auto decide_by_length = [&](size_t row, Int8 lc)
         {
-            size_t common_length = gathered.common_lengths[row];
+            if (order_is_less)
+                res[row] = or_equals ? lc <= 0 : lc < 0;
+            else
+                res[row] = or_equals ? lc >= 0 : lc > 0;
+        };
+        PaddedPODArray<UInt8> undecided;
+        size_t num_undecided = initArrayLexicographicRows(
+            column_type_name0, column_type_name1, input_rows_count, undecided, decide_by_length, /*skip_unequal_lengths=*/ false);
 
-            /// The first differing element decides; if the common prefix is equal, the shorter array is "less".
-            UInt8 value = 0;
-            bool decided = false;
-            for (size_t k = 0; k < common_length; ++k)
+        /// The element pairs are compared in windows of positions that double in size, only in the rows that are not
+        /// decided yet: the first differing pair usually decides early, and the other pairs are never gathered.
+        size_t window_begin = 0;
+        size_t window_size = 1;
+        PaddedPODArray<Int8> element_verdict;
+        while (num_undecided)
+        {
+            const size_t window_end = window_begin + window_size;
+            GatheredArrayElements gathered = gatherAlignedArrayElements(
+                column_type_name0, column_type_name1, input_rows_count, window_begin, window_end, undecided);
+
+            /// Per element pair: 0 if equal, 1 if the left element comes first, -1 otherwise.
+            compareGatheredElements(equals_resolver, order_resolver, gathered, element_verdict);
+
+            /// Fold the unwrapped null maps into element-level equality/order using array NULL semantics.
+            auto elem_is_null = [](const NullMap & is_null, size_t j) -> bool { return !is_null.empty() && is_null[j]; };
+
+            /// Null-safe element equality: a NULL is equal only to another NULL.
+            auto elements_equal = [&](size_t j) -> bool
             {
-                if (!elements_equal(pos + k))
+                bool n0 = elem_is_null(gathered.is_null0, j);
+                bool n1 = elem_is_null(gathered.is_null1, j);
+                if (n0 || n1)
+                    return n0 && n1;
+                return element_verdict[j] == 0;
+            };
+
+            /// Order of the first differing element, with NULL sorting after every non-NULL value.
+            auto element_precedes = [&](size_t j) -> UInt8
+            {
+                bool n0 = elem_is_null(gathered.is_null0, j);
+                bool n1 = elem_is_null(gathered.is_null1, j);
+                /// Exactly one side is NULL here: both-NULL counts as equal and never reaches this point.
+                if (n0 || n1)
+                    return (order_is_less ? n1 : n0) ? 1 : 0;
+                return element_verdict[j] == 1 ? 1 : 0;
+            };
+
+            size_t pos = 0;
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                const size_t length = gathered.gathered_lengths[row];
+                if (length == 0)
+                    continue;
+
+                /// The first differing element decides.
+                bool decided = false;
+                for (size_t k = 0; k < length; ++k)
                 {
-                    value = element_precedes(pos + k);
+                    if (!elements_equal(pos + k))
+                    {
+                        res[row] = element_precedes(pos + k);
+                        decided = true;
+                        break;
+                    }
+                }
+                pos += length;
+
+                if (!decided && window_begin + length == gathered.common_lengths[row])
+                {
+                    decide_by_length(row, gathered.length_cmp[row]);
                     decided = true;
-                    break;
+                }
+                if (decided)
+                {
+                    undecided[row] = 0;
+                    --num_undecided;
                 }
             }
-            if (!decided)
-            {
-                Int8 lc = gathered.length_cmp[row];
-                if (order_is_less)
-                    value = or_equals ? lc <= 0 : lc < 0;
-                else
-                    value = or_equals ? lc >= 0 : lc > 0;
-            }
-            res[row] = value;
 
-            pos += common_length; /// advance to the next subarray
+            window_begin = window_end;
+            window_size *= 2;
         }
 
         return result;
