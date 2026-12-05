@@ -33,6 +33,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/callOnce.h>
 #include <Common/SharedLockGuard.h>
@@ -1672,6 +1673,12 @@ struct ScalarEntry
     bool from_client = false;
 };
 
+struct AdmittedInsertTables
+{
+    std::mutex mutex;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameAndUUIDHash, StorageID::DatabaseAndTableNameAndUUIDEqual> tables;
+};
+
 ContextData::ContextData()
 {
     settings = std::make_unique<Settings>();
@@ -1752,6 +1759,7 @@ ContextData::ContextData(const ContextData &o) :
     runtime_filter_lookup(o.runtime_filter_lookup),
     columns_cache_write_budget(o.columns_cache_write_budget),
     query_max_threads_snapshot(o.query_max_threads_snapshot),
+    admitted_insert_tables(o.admitted_insert_tables),
     kitchen_sink(o.kitchen_sink),
     query_parameters(o.query_parameters),
     host_context(o.host_context),
@@ -4814,6 +4822,7 @@ void Context::makeQueryContext()
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
     query_max_threads_snapshot = std::make_shared<QueryMaxThreadsSnapshot>();
+    admitted_insert_tables.reset();
     /// A new query must classify under its own workload and scheduling settings. The ContextData
     /// copy-ctor copies `classifier`, which now carries this query's scheduling identity (weight,
     /// priority, and its per-query `ResourceSchedulingContext`), so a query context created from
@@ -10856,6 +10865,33 @@ void Context::shareQueryMaxThreadsSnapshot(const Context & from)
 {
     if (from.query_max_threads_snapshot)
         query_max_threads_snapshot = from.query_max_threads_snapshot;
+}
+
+void Context::enableInsertTableAdmission()
+{
+    admitted_insert_tables = std::make_shared<AdmittedInsertTables>();
+}
+
+void Context::shareAdmittedInsertTables(const Context & from)
+{
+    if (from.admitted_insert_tables)
+        admitted_insert_tables = from.admitted_insert_tables;
+}
+
+bool Context::isInsertTableAdmitted(const StorageID & table_id) const
+{
+    if (!admitted_insert_tables)
+        return false;
+    std::lock_guard lock(admitted_insert_tables->mutex);
+    return admitted_insert_tables->tables.contains(table_id);
+}
+
+void Context::recordAdmittedInsertTable(const StorageID & table_id) const
+{
+    if (!admitted_insert_tables)
+        return;
+    std::lock_guard lock(admitted_insert_tables->mutex);
+    admitted_insert_tables->tables.insert(table_id);
 }
 
 UInt64 Context::getClientProtocolVersion() const
