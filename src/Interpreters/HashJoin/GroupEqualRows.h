@@ -35,6 +35,9 @@ class EqualRowGroups
 public:
     static constexpr UInt64 NO_MEMBER = std::numeric_limits<UInt64>::max();
 
+    /// With one build stream no other call adds rows at the same time, so the groups are not split into shards.
+    explicit EqualRowGroups(size_t num_build_streams) : num_shards(num_build_streams > 1 ? MAX_SHARDS : 1) {}
+
     struct AddedBlock
     {
         /// The rows to insert into the hash table: the rows that start a group. Nullptr when all rows go into the hash table.
@@ -57,7 +60,7 @@ public:
         PODArray<UInt64> & next_member);
 
 private:
-    static constexpr size_t NUM_SHARDS = 16;
+    static constexpr size_t MAX_SHARDS = 16;
 
     struct Group
     {
@@ -68,17 +71,18 @@ private:
         UInt64 * next;
     };
 
-    /// The groups by the compared bytes of their rows: packed into a `UInt128` when they have a fixed size and fit, otherwise
-    /// serialized.
+    /// The groups by the compared bytes of their rows: packed into a `UInt64` or a `UInt128` when they have a fixed size and
+    /// fit, otherwise serialized.
     template <typename Key>
     struct Groups
     {
-        /// A packed key is cheap to compare, so its cell does not keep the hash.
-        using Map = std::conditional_t<
+        static constexpr bool packed = !std::is_same_v<Key, std::string_view>;
+        using Hash = std::conditional_t<
             std::is_same_v<Key, UInt128>,
-            HashMap<UInt128, Group, UInt128HashCRC32>,
-            HashMapWithSavedHash<std::string_view, Group>>;
-        using Hash = std::conditional_t<std::is_same_v<Key, UInt128>, UInt128HashCRC32, DefaultHash<std::string_view>>;
+            UInt128HashCRC32,
+            std::conditional_t<packed, HashCRC32<UInt64>, DefaultHash<std::string_view>>>;
+        /// A packed key is cheap to compare, so its cell does not keep the hash.
+        using Map = std::conditional_t<packed, HashMap<Key, Group, Hash>, HashMapWithSavedHash<std::string_view, Group>>;
 
         struct Shard
         {
@@ -86,7 +90,7 @@ private:
             Arena arena;
             Map groups;
         };
-        std::array<Shard, NUM_SHARDS> shards;
+        std::array<Shard, MAX_SHARDS> shards;
     };
 
     template <typename Key>
@@ -114,12 +118,12 @@ private:
 
     /// Whether two rows of the sample `rows` are equal, or a row is equal to a row of an earlier block.
     template <typename Key>
-    static bool hasEqualRows(Groups<Key> & groups, const std::vector<Row<Key>> & rows, UInt32 block_no, size_t & added_bytes);
+    bool hasEqualRows(Groups<Key> & groups, const std::vector<Row<Key>> & rows, UInt32 block_no, size_t & added_bytes);
 
     /// Adds each row to the group of its bytes, or starts a group with it. Sets `insert_flags` of the rows that start a group.
     /// Returns how many rows joined a group.
     template <typename Key>
-    static size_t addRows(
+    size_t addRows(
         Groups<Key> & groups,
         const std::vector<Row<Key>> & rows,
         UInt32 block_no,
@@ -129,7 +133,7 @@ private:
 
     /// Calls `func(shard, row)` for each row, under the lock of the shard of the row.
     template <typename Key, typename Func>
-    static void forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes);
+    void forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes) const;
 
     template <typename Key>
     static void emplace(
@@ -138,11 +142,15 @@ private:
         typename Groups<Key>::Map::LookupResult & group,
         bool & inserted);
 
-    static size_t shardOf(size_t hash) { return (hash >> 32) % NUM_SHARDS; }
+    size_t shardOf(size_t hash) const { return (hash >> 32) % num_shards; }
+
+    const size_t num_shards;
 
     /// Allocated at the first use: a hash map allocates its first buffer at once, and a join uses one kind of key.
-    std::once_flag fixed_once;
-    std::unique_ptr<Groups<UInt128>> fixed_groups;
+    std::once_flag packed64_once;
+    std::unique_ptr<Groups<UInt64>> packed64_groups;
+    std::once_flag packed128_once;
+    std::unique_ptr<Groups<UInt128>> packed128_groups;
     std::once_flag serialized_once;
     std::unique_ptr<Groups<std::string_view>> serialized_groups;
 };
@@ -154,10 +162,14 @@ class FirstEqualRows
 public:
     explicit FirstEqualRows(Columns columns_) : columns(std::move(columns_)) {}
 
-    /// Whether no earlier call had the same `match_word` and the same bytes of `columns` in its row.
+    /// Whether no earlier call had the same `match_word` and the same bytes of `columns` in its row. Once many calls found no
+    /// equal row, all later calls say yes without a check: a check costs about as much as testing a few pairs.
     bool isFirst(UInt64 match_word, size_t row);
 
 private:
+    static constexpr size_t checks_without_equal_rows = 256;
+    size_t checks = 0;
+    bool found_equal_rows = false;
     Columns columns;
     Arena arena;
     HashSetWithSavedHash<std::string_view> seen_rows;

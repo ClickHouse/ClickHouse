@@ -555,7 +555,7 @@ HashJoin::HashJoin(
                 table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes(),
                 [](const NameAndTypePair & input) { return canCompareRowsByBytes(input.type); });
         if (join_equal_rows_once)
-            data->equal_row_groups = std::make_unique<EqualRowGroups>();
+            data->equal_row_groups = std::make_unique<EqualRowGroups>(data->build_streams.size());
     }
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the

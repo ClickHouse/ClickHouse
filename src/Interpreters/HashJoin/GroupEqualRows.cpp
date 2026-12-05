@@ -42,8 +42,8 @@ namespace
 /// this many rows finds equal rows.
 constexpr size_t sample_rows = 1024;
 
-/// The value sizes of `columns` when all of them have a fixed size and fit into a `UInt128` together.
-std::optional<Sizes> fixedKeySizes(const ColumnRawPtrs & columns)
+/// The value sizes of `columns` when all of them have a fixed size, and their sum.
+std::optional<std::pair<Sizes, size_t>> fixedKeySizes(const ColumnRawPtrs & columns)
 {
     Sizes sizes;
     size_t total = 0;
@@ -54,19 +54,17 @@ std::optional<Sizes> fixedKeySizes(const ColumnRawPtrs & columns)
         sizes.push_back(column->sizeOfValueIfFixed());
         total += sizes.back();
     }
-    if (total > sizeof(UInt128))
-        return {};
-    return sizes;
+    return std::pair{std::move(sizes), total};
 }
 
 }
 
-template <>
-class EqualRowGroups::BlockKeys<UInt128>
+template <typename Key>
+class EqualRowGroups::BlockKeys
 {
 public:
     BlockKeys(const ColumnRawPtrs & columns_, Sizes sizes_) : columns(columns_), sizes(std::move(sizes_)) {}
-    UInt128 key(size_t row) { return packFixed<UInt128>(row, columns.size(), columns, sizes); }
+    Key key(size_t row) { return packFixed<Key>(row, columns.size(), columns, sizes); }
 
 private:
     const ColumnRawPtrs & columns;
@@ -102,11 +100,18 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlock(
     const JoinCommon::JoinMask & join_mask,
     PODArray<UInt64> & next_member)
 {
-    if (auto sizes = fixedKeySizes(columns))
+    auto fixed = fixedKeySizes(columns);
+    if (fixed && fixed->second <= sizeof(UInt64))
     {
-        std::call_once(fixed_once, [this] { fixed_groups = std::make_unique<Groups<UInt128>>(); });
-        BlockKeys<UInt128> keys(columns, std::move(*sizes));
-        return addBlockImpl(*fixed_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+        std::call_once(packed64_once, [this] { packed64_groups = std::make_unique<Groups<UInt64>>(); });
+        BlockKeys<UInt64> keys(columns, std::move(fixed->first));
+        return addBlockImpl(*packed64_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+    }
+    if (fixed && fixed->second <= sizeof(UInt128))
+    {
+        std::call_once(packed128_once, [this] { packed128_groups = std::make_unique<Groups<UInt128>>(); });
+        BlockKeys<UInt128> keys(columns, std::move(fixed->first));
+        return addBlockImpl(*packed128_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
     }
     std::call_once(serialized_once, [this] { serialized_groups = std::make_unique<Groups<std::string_view>>(); });
     BlockKeys<std::string_view> keys(columns);
@@ -225,22 +230,30 @@ size_t EqualRowGroups::addRows(
 }
 
 template <typename Key, typename Func>
-void EqualRowGroups::forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes)
+void EqualRowGroups::forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes) const
 {
-    std::array<std::vector<UInt32>, NUM_SHARDS> shard_rows;
-    for (size_t i = 0; i < rows.size(); ++i)
-        shard_rows[shardOf(rows[i].hash)].push_back(static_cast<UInt32>(i));
-
-    for (size_t shard_index = 0; shard_index < NUM_SHARDS; ++shard_index)
+    const auto for_rows_of_shard = [&](size_t shard_index, auto && for_each_row)
     {
-        if (shard_rows[shard_index].empty())
-            continue;
         auto & shard = groups.shards[shard_index];
         std::lock_guard lock(shard.mutex);
         const size_t bytes_before = shard.arena.allocatedBytes() + shard.groups.getBufferSizeInBytes();
-        for (const UInt32 i : shard_rows[shard_index])
-            func(shard, rows[i]);
+        for_each_row([&](const Row<Key> & row) { func(shard, row); });
         added_bytes += shard.arena.allocatedBytes() + shard.groups.getBufferSizeInBytes() - bytes_before;
+    };
+
+    if (num_shards == 1)
+    {
+        for_rows_of_shard(0, [&](auto && call) { for (const auto & row : rows) call(row); });
+        return;
+    }
+
+    std::array<std::vector<UInt32>, MAX_SHARDS> shard_rows;
+    for (size_t i = 0; i < rows.size(); ++i)
+        shard_rows[shardOf(rows[i].hash)].push_back(static_cast<UInt32>(i));
+    for (size_t shard_index = 0; shard_index < num_shards; ++shard_index)
+    {
+        if (!shard_rows[shard_index].empty())
+            for_rows_of_shard(shard_index, [&](auto && call) { for (const UInt32 i : shard_rows[shard_index]) call(rows[i]); });
     }
 }
 
@@ -251,7 +264,7 @@ void EqualRowGroups::emplace(
     typename Groups<Key>::Map::LookupResult & group,
     bool & inserted)
 {
-    if constexpr (std::is_same_v<Key, std::string_view>)
+    if constexpr (!Groups<Key>::packed)
         shard.groups.emplace(ArenaKeyHolder{row.key, shard.arena}, group, inserted, row.hash);
     else
         shard.groups.emplace(row.key, group, inserted, row.hash);
@@ -259,6 +272,9 @@ void EqualRowGroups::emplace(
 
 bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)
 {
+    if (!found_equal_rows && checks >= checks_without_equal_rows)
+        return true;
+    ++checks;
     const char * begin = nullptr;
     char * word_place = arena.allocContinue(sizeof(match_word), begin);
     memcpy(word_place, &match_word, sizeof(match_word));
@@ -270,7 +286,10 @@ bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)
     bool inserted = false;
     seen_rows.emplace(std::string_view(begin, size), found, inserted);
     if (!inserted)
+    {
         arena.rollback(size);
+        found_equal_rows = true;
+    }
     return inserted;
 }
 
