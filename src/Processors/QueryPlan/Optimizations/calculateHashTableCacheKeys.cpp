@@ -39,9 +39,13 @@ namespace
 {
 
 /// `StorageValues` holds data that exists only for the query reading it, e.g. the block inserted into
-/// the source table of a materialized view: the same plan reads other rows on every execution.
+/// the source table of a materialized view: the same plan reads other rows on every execution. The inserted data of
+/// `INSERT ... RETURNING` is read from the prepared pipe of a `StorageValues` by a step of its own.
 bool readsQueryLocalData(const IQueryPlanStep & step)
 {
+    if (StorageValues::isPreparedPipeReadStep(step))
+        return true;
+
     const auto * read = typeid_cast<const ReadFromStorageStep *>(&step);
     return read && typeid_cast<const StorageValues *>(read->getStorage().get());
 }
