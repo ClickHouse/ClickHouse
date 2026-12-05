@@ -9,11 +9,15 @@
 
     <create_query>CREATE TABLE probe_groups (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <create_query>CREATE TABLE build_groups (k UInt32, v UInt32, payload UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE probe_spread (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE build_spread (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <create_query>CREATE TABLE probe_unique (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <create_query>CREATE TABLE build_unique (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
 
     <fill_query>INSERT INTO probe_groups SELECT number % 100, number FROM numbers_mt(20000)</fill_query>
     <fill_query>INSERT INTO build_groups SELECT number % 100, number % 3, number FROM numbers_mt(200000)</fill_query>
+    <fill_query>INSERT INTO probe_spread SELECT number % 1000, number % 101 FROM numbers_mt(100000)</fill_query>
+    <fill_query>INSERT INTO build_spread SELECT number % 1000, number % 97 FROM numbers_mt(1000000)</fill_query>
     <fill_query>INSERT INTO probe_unique SELECT number, number % 23 FROM numbers_mt(1000000)</fill_query>
     <fill_query>INSERT INTO build_unique SELECT number, number % 37 FROM numbers_mt(1000000)</fill_query>
 
@@ -24,11 +28,16 @@
     <query>SELECT sum(p.v) FROM probe_groups AS p RIGHT ANY JOIN build_groups AS b ON p.k = b.k AND p.v != b.v FORMAT Null</query>
     <query>SELECT count() FROM probe_groups AS p RIGHT SEMI JOIN build_groups AS b ON p.k = b.k AND p.v != b.v FORMAT Null</query>
 
+    <!-- The rows of a group are spread over many blocks: a block has few equal rows of its own. -->
+    <query>SELECT count() FROM probe_spread AS p RIGHT SEMI JOIN build_spread AS b ON p.k = b.k AND p.v &gt; b.v FORMAT Null</query>
+
     <!-- Unique keys: no right rows to group, so the check for equal rows must cost little. -->
     <query>SELECT count() FROM probe_unique AS p RIGHT SEMI JOIN build_unique AS b ON p.k = b.k AND p.v &lt;= b.v SETTINGS query_plan_convert_join_to_in = 0 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS probe_groups</drop_query>
     <drop_query>DROP TABLE IF EXISTS build_groups</drop_query>
+    <drop_query>DROP TABLE IF EXISTS probe_spread</drop_query>
+    <drop_query>DROP TABLE IF EXISTS build_spread</drop_query>
     <drop_query>DROP TABLE IF EXISTS probe_unique</drop_query>
     <drop_query>DROP TABLE IF EXISTS build_unique</drop_query>
 </test>

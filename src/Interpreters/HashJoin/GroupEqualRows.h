@@ -6,8 +6,14 @@
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Interpreters/JoinUtils.h>
 #include <Common/Arena.h>
+#include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/PODArray.h>
+#include <base/types.h>
+
+#include <array>
+#include <atomic>
+#include <mutex>
 
 namespace DB
 {
@@ -20,18 +26,126 @@ bool canCompareRowsByBytes(const DataTypePtr & type);
 /// column: the serialization of a NULL has no nested value, but functions such as `assumeNotNull` read it.
 void appendColumnsToCompare(const ColumnPtr & column, Columns & columns);
 
-/// Groups the rows of `selector` that have the same bytes in all `columns`, for `StoredBlock::next_group_member`. Returns the
-/// mask of the rows to insert into the hash table: the first row of each group. The rows that `join_mask` or `null_map` keep
-/// out of the hash table are not grouped and stay out. Returns nullptr, and leaves `next_group_member` empty, when the block
-/// has no equal rows, or when a random sample of a large block has none. The filter columns among `columns` must come from
-/// `appendColumnsToCompare`.
-ColumnPtr groupEqualRows(
-    const ColumnRawPtrs & columns,
-    const ScatteredBlock::Selector & selector,
-    size_t block_rows,
-    ConstNullMapPtr null_map,
-    const JoinCommon::JoinMask & join_mask,
-    PODArray<UInt32> & next_group_member);
+/// Groups the right rows of a hash join that have the same bytes in the compared columns, over all the blocks of the build.
+/// Only the first row of a group goes into the hash table, and the other rows of the group get its join result. The rows of a
+/// group are a chain in `StoredBlock::next_group_member`, from the first row. Several build streams can add blocks at the
+/// same time. The probe reads the chains only after the build.
+class EqualRowGroups
+{
+public:
+    static constexpr UInt64 NO_MEMBER = std::numeric_limits<UInt64>::max();
+
+    struct AddedBlock
+    {
+        /// The rows to insert into the hash table: the rows that start a group. Nullptr when all rows go into the hash table.
+        ColumnPtr insert_mask;
+        /// How many bytes the groups grew by.
+        size_t added_bytes = 0;
+    };
+
+    /// Adds the rows of `selector` of a stored block, except the rows that `join_mask` or `null_map` keep out of the hash
+    /// table. `next_member` is the `StoredBlock::next_group_member` of the block, and it must not move while the join exists.
+    /// A large block is grouped only when a random sample of its rows has two equal rows, or a row equal to a row of an
+    /// earlier block. Otherwise `next_member` stays empty, and the rows of the block do not start groups.
+    AddedBlock addBlock(
+        const ColumnRawPtrs & columns,
+        const ScatteredBlock::Selector & selector,
+        size_t block_rows,
+        UInt32 block_no,
+        ConstNullMapPtr null_map,
+        const JoinCommon::JoinMask & join_mask,
+        PODArray<UInt64> & next_member);
+
+private:
+    static constexpr size_t NUM_SHARDS = 16;
+
+    struct Group
+    {
+        /// The ref word of the first row.
+        UInt64 first_row;
+        /// The place of the first row in `next_member` of its block. The members of the group are added after it. Nullptr for
+        /// a row of a sample of a block that is not grouped: such a row has no group yet.
+        UInt64 * next;
+    };
+
+    /// The groups by the compared bytes of their rows: packed into a `UInt128` when they have a fixed size and fit, otherwise
+    /// serialized.
+    template <typename Key>
+    struct Groups
+    {
+        /// A packed key is cheap to compare, so its cell does not keep the hash.
+        using Map = std::conditional_t<
+            std::is_same_v<Key, UInt128>,
+            HashMap<UInt128, Group, UInt128HashCRC32>,
+            HashMapWithSavedHash<std::string_view, Group>>;
+        using Hash = std::conditional_t<std::is_same_v<Key, UInt128>, UInt128HashCRC32, DefaultHash<std::string_view>>;
+
+        struct Shard
+        {
+            std::mutex mutex;
+            Arena arena;
+            Map groups;
+        };
+        std::array<Shard, NUM_SHARDS> shards;
+    };
+
+    template <typename Key>
+    struct Row
+    {
+        Key key;
+        size_t hash;
+        UInt32 row;
+    };
+
+    /// Computes the keys of the rows of a block for `Groups<Key>`.
+    template <typename Key>
+    class BlockKeys;
+
+    template <typename Key>
+    AddedBlock addBlockImpl(
+        Groups<Key> & groups,
+        BlockKeys<Key> & keys,
+        const ScatteredBlock::Selector & selector,
+        size_t block_rows,
+        UInt32 block_no,
+        ConstNullMapPtr null_map,
+        const JoinCommon::JoinMask & join_mask,
+        PODArray<UInt64> & next_member);
+
+    /// Whether two rows of the sample `rows` are equal, or a row is equal to a row of an earlier block.
+    template <typename Key>
+    static bool hasEqualRows(Groups<Key> & groups, const std::vector<Row<Key>> & rows, UInt32 block_no, size_t & added_bytes);
+
+    /// Adds each row to the group of its bytes, or starts a group with it. Sets `insert_flags` of the rows that start a group.
+    /// Returns how many rows joined a group.
+    template <typename Key>
+    static size_t addRows(
+        Groups<Key> & groups,
+        const std::vector<Row<Key>> & rows,
+        UInt32 block_no,
+        PODArray<UInt64> & next_member,
+        IColumn::Filter & insert_flags,
+        size_t & added_bytes);
+
+    /// Calls `func(shard, row)` for each row, under the lock of the shard of the row.
+    template <typename Key, typename Func>
+    static void forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes);
+
+    template <typename Key>
+    static void emplace(
+        typename Groups<Key>::Shard & shard,
+        const Row<Key> & row,
+        typename Groups<Key>::Map::LookupResult & group,
+        bool & inserted);
+
+    static size_t shardOf(size_t hash) { return (hash >> 32) % NUM_SHARDS; }
+
+    /// Allocated at the first use: a hash map allocates its first buffer at once, and a join uses one kind of key.
+    std::once_flag fixed_once;
+    std::unique_ptr<Groups<UInt128>> fixed_groups;
+    std::once_flag serialized_once;
+    std::unique_ptr<Groups<std::string_view>> serialized_groups;
+};
 
 /// Finds the left rows of a block that are equal to an earlier row: the same match word, so the same right rows, and the same
 /// bytes in all `columns`. The `columns` must come from `appendColumnsToCompare`.

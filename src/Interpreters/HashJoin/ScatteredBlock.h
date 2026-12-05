@@ -387,21 +387,9 @@ struct StoredBlock
     /// Row-major store for fixed size contiguous columns.
     RowDataStorePtr row_store;
 
-    /// Rows with the same key and the same right columns of the additional filter as a row in the hash table. Only that row is
-    /// in the hash table, and it gets the join result of the whole group. For each row: the next row of its group, or
-    /// `NO_GROUP_MEMBER`. The groups start at the rows in the hash table. Empty when the block has no groups.
-    PODArray<UInt32> next_group_member;
-    static constexpr UInt32 NO_GROUP_MEMBER = std::numeric_limits<UInt32>::max();
-
-    /// Calls `func` for each other row of the group that starts at `row`.
-    template <typename Func>
-    void forEachGroupMember(UInt32 row, Func && func) const
-    {
-        if (next_group_member.empty())
-            return;
-        for (UInt32 member = next_group_member[row]; member != NO_GROUP_MEMBER; member = next_group_member[member])
-            func(member);
-    }
+    /// For each row: the next row of its group of equal rows as a ref word, or `EqualRowGroups::NO_MEMBER`. Empty when the
+    /// rows of the block are not grouped.
+    PODArray<UInt64> next_group_member;
 
     StoredBlock() = default;
     explicit StoredBlock(Columns columns_, RowDataStorePtr row_store_ = nullptr);

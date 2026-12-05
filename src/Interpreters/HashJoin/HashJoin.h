@@ -42,6 +42,7 @@ using Sizes = std::vector<size_t>;
 class MatchedRowsStats;
 class HashJoinTable;
 class FirstEqualRows;
+class EqualRowGroups;
 
 namespace JoinStuff
 {
@@ -653,6 +654,9 @@ public:
         /// Resolves RowRef::block_no to the stored block.
         StoredColumnsIndexPtr stored_columns_index = std::make_shared<StoredColumnsIndex>();
 
+        /// The groups of equal right rows when `HashJoin::join_equal_rows_once`, otherwise nullptr.
+        std::unique_ptr<EqualRowGroups> equal_row_groups;
+
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
         /// Number of rows of right table to join
@@ -806,7 +810,7 @@ private:
 
     std::vector<std::pair<size_t, size_t>> additional_filter_required_rhs_pos;
     /// Rows with the same key and the same filter columns get the same join result. So only one right row of each group of
-    /// equal rows goes into the hash table (`StoredBlock::next_group_member`), and a left row equal to an earlier left row of
+    /// equal rows goes into the hash table (`RightTableData::equal_row_groups`), and a left row equal to an earlier left row of
     /// its block is skipped (`JoinProbe::LeftBlockState::first_equal_rows`).
     bool join_equal_rows_once = false;
 
@@ -922,7 +926,8 @@ private:
     /// The finder of equal left rows of `left_block`, over the left columns of the additional filter.
     std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
 
-    /// Fills `stored_block.next_group_member` and removes the other rows of each group from `join_mask`.
+    /// Adds the rows of `stored_block` to `RightTableData::equal_row_groups` and removes the rows that join an earlier group
+    /// from `join_mask`.
     void groupEqualBuildRows(
         const Block & block,
         const ColumnRawPtrs & key_columns,

@@ -554,6 +554,8 @@ HashJoin::HashJoin(
             && std::ranges::all_of(
                 table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes(),
                 [](const NameAndTypePair & input) { return canCompareRowsByBytes(input.type); });
+        if (join_equal_rows_once)
+            data->equal_row_groups = std::make_unique<EqualRowGroups>();
     }
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
@@ -2187,13 +2189,13 @@ void HashJoin::groupEqualBuildRows(
     for (const auto & column : filter_columns)
         group_columns.push_back(column.get());
 
-    ColumnPtr insert_mask
-        = groupEqualRows(group_columns, stored_block.selector, block.rows(), null_map, join_mask, stored_block.next_group_member);
-    if (!insert_mask)
-        return;
+    const auto added = data->equal_row_groups->addBlock(
+        group_columns, stored_block.selector, block.rows(), stored_block.block_no, null_map, join_mask, stored_block.next_group_member);
+    if (added.insert_mask)
+        join_mask = JoinCommon::JoinMask(added.insert_mask);
 
-    join_mask = JoinCommon::JoinMask(std::move(insert_mask));
-    const size_t group_bytes = stored_block.next_group_member.allocated_bytes();
+    /// The groups grow with the rows of this block, so their bytes count as bytes of the block.
+    const size_t group_bytes = added.added_bytes;
     data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + group_bytes);
     stored_block_bytes += group_bytes;
     data->addBytes(data->allocated_size, group_bytes);

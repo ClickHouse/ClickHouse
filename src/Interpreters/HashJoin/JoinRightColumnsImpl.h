@@ -665,13 +665,16 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
 }
 
 /// Calls `func` with the ref of each other row of the group that starts at the right row `ref_word`. These rows are not in the
-/// hash table and get the join result of `ref_word`, see `StoredBlock::next_group_member`.
+/// hash table and get the join result of `ref_word`, see `EqualRowGroups`.
 template <typename Func>
 ALWAYS_INLINE void forEachGroupMember(const AddedColumns & added_columns, UInt64 ref_word, Func && func)
 {
-    const UInt32 block_no = refWordBlockNo(ref_word);
-    added_columns.lazy_output.stored_columns[block_no]->forEachGroupMember(
-        refWordRowNo(ref_word), [&](UInt32 row) { func(RowRef(block_no, row).encode()); });
+    const auto & first_row_next = added_columns.lazy_output.stored_columns[refWordBlockNo(ref_word)]->next_group_member;
+    if (first_row_next.empty())
+        return;
+    for (UInt64 member = first_row_next[refWordRowNo(ref_word)]; member != EqualRowGroups::NO_MEMBER;
+         member = added_columns.lazy_output.stored_columns[refWordBlockNo(member)]->next_group_member[refWordRowNo(member)])
+        func(member);
 }
 
 /// The fewest pairs of a left row for which the probe checks whether an earlier left row was equal, see
