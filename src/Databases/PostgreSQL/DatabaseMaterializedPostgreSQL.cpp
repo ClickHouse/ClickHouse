@@ -2096,8 +2096,9 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         /// though - it instantiates a brand new experimental database - so without the check here it
         /// would be a plain bypass of the opt-in. Enforce it on exactly the paths that are treated as
         /// fresh user input below (an internal metadata replay and the short `ATTACH DATABASE name`
-        /// syntax stay exempt).
-        if (args.create_query.attach && !is_internal_metadata_replay && !args.create_query.attach_short_syntax
+        /// syntax stay exempt). That is exactly `ATTACH_FULL_DEFINITION`: a fresh definition that
+        /// expects existing state.
+        if (isFreshDefinition(args.mode) && expectsExistingState(args.mode) && !is_internal_metadata_replay
             && !args.context->getSettingsRef()[Setting::enable_database_materialized_postgresql])
             throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                             "MaterializedPostgreSQL is an experimental database engine. "
