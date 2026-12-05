@@ -1994,6 +1994,12 @@ void StorageMergeTree::loadDeduplicationLog()
     {
         deduplication_log = std::make_unique<MergeTreeDeduplicationLog>(path, (*settings)[MergeTreeSetting::non_replicated_deduplication_window], format_version, disk);
         deduplication_log->load();
+
+        /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
+        /// if the transaction never committed.
+        for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
+            if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
+                dropDeduplicationOfRolledBackPart(*part);
     }
 }
 
@@ -3700,6 +3706,15 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
     /// Once per batch: each call scans all outdated parts.
     if (outdated_any)
         clearOldPartsFromFilesystem();
+}
+
+void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
+{
+    if (!deduplication_log)
+        return;
+
+    /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
+    deduplication_log->dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart
