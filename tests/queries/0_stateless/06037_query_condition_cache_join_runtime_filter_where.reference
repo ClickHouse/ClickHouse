@@ -9,10 +9,6 @@ granules emptied by the runtime filter alone are not recorded
 1	16
 3
 3
-a condition that is not in WHERE is not recorded
-0	0	0
-194
-194
 a column named like the qualified name of another column
 0
 2

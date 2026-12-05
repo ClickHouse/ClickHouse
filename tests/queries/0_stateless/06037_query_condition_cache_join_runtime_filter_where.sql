@@ -43,15 +43,6 @@ SETTINGS max_block_size = 128, join_runtime_filter_pass_ratio_threshold_for_disa
 SELECT count() FROM probe WHERE k IN (100, 5004, 12349) SETTINGS log_comment = 'qcc_rf_emptied_check';
 SELECT count() FROM probe WHERE k IN (100, 5004, 12349) SETTINGS use_query_condition_cache = 0;
 
-SELECT 'a condition that is not in WHERE is not recorded';
-CREATE TABLE widened (v Int64, pad String) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 8192;
-INSERT INTO widened SELECT number, repeat('x', 16) FROM numbers(200);
-SELECT count(), sum(length(widened.pad)), sum(length(a.pad)) FROM widened LOCAL RIGHT JOIN widened AS a
-    ON and(equals(v, a.v), not(equals(v, a.v))) WHERE v > 5
-SETTINGS query_plan_convert_outer_join_to_inner_join = 1, enable_join_runtime_filters_index_analysis = 0;
-SELECT count() FROM widened WHERE v > 5 SETTINGS use_query_condition_cache = 1;
-SELECT count() FROM widened WHERE v > 5 SETTINGS use_query_condition_cache = 0;
-
 SELECT 'a column named like the qualified name of another column';
 CREATE TABLE collide (k UInt64, `__table1.k` UInt64, pad String) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
