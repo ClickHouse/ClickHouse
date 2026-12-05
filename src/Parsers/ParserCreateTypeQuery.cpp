@@ -41,12 +41,16 @@ bool ParserCreateTypeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     /// The name of the type and the names of its parameters are used where `ParserDataType` parses a type name, so
     /// only the names it accepts are allowed: ``CREATE TYPE `Type-With-Dashes` AS String`` would create a type that no
     /// column declaration or `CAST` could refer to.
+    /// References to the type and to its parameters are formatted without quotes, so a name starting with `$` is rejected
+    /// as well: the lexer reads an unquoted `$` as a standalone dollar sign or as the start of a heredoc, and e.g.
+    /// ``CREATE TYPE T(`$`) AS Array(`$`)`` would be persisted as `Array($)`, which cannot be parsed back.
     auto parse_type_name = [&](ASTPtr & result)
     {
         auto begin = pos;
         if (!name_p.parse(pos, result, expected))
             return false;
-        if (!isValidDataTypeName(typeid_cast<const ASTIdentifier &>(*result).name()))
+        const String & parsed_name = typeid_cast<const ASTIdentifier &>(*result).name();
+        if (!isValidDataTypeName(parsed_name) || parsed_name.starts_with('$'))
         {
             pos = begin;
             expected.add(pos, "type name");

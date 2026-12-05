@@ -20,7 +20,7 @@ CREATE TYPE [IF NOT EXISTS | OR REPLACE] name [(parameter0, ...)] AS base_type
 
 - `name` — the name of the new type. It must be unique among user-defined types and,
   like the names of the parameters, may only contain ASCII letters, digits, `_` and `$`,
-  and must not start with a digit, so that it can be used wherever a data type is
+  and must not start with a digit or `$`, so that it can be used wherever a data type is
   expected. Type names are case-sensitive.
 - `(parameter0, ...)` — an optional list of formal parameters. When the type is used,
   each parameter is substituted by the corresponding argument.
