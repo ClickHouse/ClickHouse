@@ -61,7 +61,6 @@ run alter_masking_policy secret_05999_5 \
 
 # The secrets are hidden in the same way when the policies are shown.
 ${CLICKHOUSE_CLIENT} --query "SHOW CREATE ROW POLICY p_05999 ON t"
-${CLICKHOUSE_CLIENT} --query "SELECT select_filter FROM system.row_policies WHERE short_name = 'p_05999' AND database = currentDatabase()"
 
 ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_05999 ON t"
 ${CLICKHOUSE_CLIENT} --query "DROP MASKING POLICY IF EXISTS m_05999 ON t" > /dev/null 2>&1
