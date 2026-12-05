@@ -321,7 +321,11 @@ Block JoiningTransform::readExecute(Chunk & chunk)
 {
     if (!join_result)
     {
+        const size_t num_rows = chunk.getNumRows();
         Block block = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
+        /// A block takes its number of rows from its columns, so without them it has to be told.
+        if (block.columns() == 0)
+            block.setRowsWithoutColumns(num_rows);
         ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, block.rows());
         join_result = join->joinBlock(std::move(block));
     }
