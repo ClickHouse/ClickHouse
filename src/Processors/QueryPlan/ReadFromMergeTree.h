@@ -868,6 +868,8 @@ private:
     ExpressionActionsSettings actions_settings;
 
     const MergeTreeReadTask::BlockSizeParams block_size;
+    /// `block_size` with the setting `merge_tree_read_at_least_one_granule` applied.
+    MergeTreeReadTask::BlockSizeParams getBlockSizeForUnorderedRead() const;
 
     SortDescription result_sort_description;
 

@@ -1227,7 +1227,11 @@ static size_t getTotalBytesInColumns(const Columns & columns)
 }
 
 MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
-    size_t max_rows, MarkRanges & ranges, size_t max_stripe_block_rows, std::span<IMergeTreeReader * const> columns_cache_readers)
+    size_t max_rows,
+    MarkRanges & ranges,
+    size_t max_stripe_block_rows,
+    std::span<IMergeTreeReader * const> columns_cache_readers,
+    size_t max_rows_to_complete_granule)
 {
     IMergeTreeReader * const this_reader[] = {merge_tree_reader};
     if (columns_cache_readers.empty())
@@ -1308,7 +1312,17 @@ MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
             /// complete granules and exceed max_rows a bit.
             if (use_query_condition_cache || !can_read_incomplete_granules
                 || merge_tree_reader->getMergeTreeReaderSettings().force_read_complete_granules)
+            {
                 current_space = stream.ceilRowsToCompleteGranules(space_left);
+            }
+            else if (space_left <= max_rows && max_rows < stream.current_mark_index_granularity)
+            {
+                /// A block that ends inside a granule does not hold whole compressed blocks of its columns,
+                /// so they are decompressed into a buffer and copied from it instead of into the columns.
+                size_t pending_rows = stream.numPendingRowsInCurrentGranule();
+                if (space_left < pending_rows && max_rows - space_left + pending_rows <= max_rows_to_complete_granule)
+                    current_space = pending_rows;
+            }
 
             auto rows_to_read = std::min(current_space, stream.numPendingRowsInCurrentGranule());
 

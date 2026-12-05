@@ -43,8 +43,13 @@ public:
 
     using ReadResult = MergeTreeRangeReader::ReadResult;
 
-    ReadResult
-    read(size_t max_rows, MarkRanges & ranges, std::vector<MarkRanges> & patch_ranges, size_t max_stripe_block_rows = 0);
+    /// See `MergeTreeRangeReader::startReadingChain` for `max_stripe_block_rows` and `max_rows_to_complete_granule`.
+    ReadResult read(
+        size_t max_rows,
+        MarkRanges & ranges,
+        std::vector<MarkRanges> & patch_ranges,
+        size_t max_stripe_block_rows = 0,
+        size_t max_rows_to_complete_granule = 0);
 
     [[nodiscard]] size_t numReadRowsInCurrentGranule() const;
     [[nodiscard]] size_t numPendingRowsInCurrentGranule() const;

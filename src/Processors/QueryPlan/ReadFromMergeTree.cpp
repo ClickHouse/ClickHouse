@@ -406,6 +406,8 @@ namespace Setting
     extern const SettingsBool use_columns_cache;
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
     extern const SettingsUInt64 merge_tree_read_end_tasks_per_stream;
+    extern const SettingsBool merge_tree_read_at_least_one_granule;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
@@ -856,6 +858,18 @@ static void setAnalyzedSkipIndexReadRanges(
     }
 }
 
+MergeTreeReadTask::BlockSizeParams ReadFromMergeTree::getBlockSizeForUnorderedRead() const
+{
+    const auto & settings = context->getSettingsRef();
+
+    auto res = block_size;
+    /// A block size below the setting is one that a `LIMIT` lowered, to read no more rows than it needs.
+    const UInt64 max_block_size_setting = settings[Setting::max_block_size];
+    res.read_at_least_one_granule = settings[Setting::merge_tree_read_at_least_one_granule]
+        && block_size.max_block_size_rows >= max_block_size_setting;
+    return res;
+}
+
 Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -895,7 +909,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         reader_settings,
         required_columns,
         pool_settings,
-        block_size,
+        getBlockSizeForUnorderedRead(),
         context);
 
     pool->setReadRangesRefiner(addQueryConditionCacheReadRangesRefiner(
@@ -1011,7 +1025,7 @@ Pipe ReadFromMergeTree::readFromPool(
             reader_settings,
             required_columns,
             pool_settings,
-            block_size,
+            getBlockSizeForUnorderedRead(),
             context,
             dataflow_cache_updater);
 
@@ -1035,7 +1049,7 @@ Pipe ReadFromMergeTree::readFromPool(
             reader_settings,
             required_columns,
             pool_settings,
-            block_size,
+            getBlockSizeForUnorderedRead(),
             context,
             dataflow_cache_updater);
 
@@ -1236,6 +1250,9 @@ Pipe ReadFromMergeTree::readInOrder(
     if (use_virtual_row_per_block && read_type == ReadType::InReverseOrder)
         reader_settings.force_read_complete_granules = true;
 
+    /// A single stream reads without order through this pool too.
+    const auto pool_block_size = read_type == ReadType::Default ? getBlockSizeForUnorderedRead() : block_size;
+
     MergeTreeReadPoolPtr pool;
 
     /// Used when reading multiple table splits with parallel replicas. The initiator node owns
@@ -1283,7 +1300,7 @@ Pipe ReadFromMergeTree::readInOrder(
             reader_settings,
             required_columns,
             pool_settings,
-            block_size,
+            pool_block_size,
             context);
 
         in_order_pool->setReadRangesRefiner(addQueryConditionCacheReadRangesRefiner(
@@ -1330,7 +1347,7 @@ Pipe ReadFromMergeTree::readInOrder(
             reader_settings,
             required_columns,
             pool_settings,
-            block_size,
+            pool_block_size,
             context,
             dataflow_cache_updater);
 

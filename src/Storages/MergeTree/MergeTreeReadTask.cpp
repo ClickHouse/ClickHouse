@@ -482,7 +482,17 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
             max_stripe_block_rows = std::max(rows_to_read, static_cast<UInt64>(rows_before_filtration));
     }
 
-    auto read_result = readers_chain.read(rows_to_read, mark_ranges, patches_mark_ranges, max_stripe_block_rows);
+    /// Lifts only the limit of `max_block_size_rows`: the estimate by bytes, when there is one, still bounds the block.
+    UInt64 max_rows_to_complete_granule = 0;
+    if (block_size_params.read_at_least_one_granule)
+    {
+        max_rows_to_complete_granule = DEFAULT_BLOCK_SIZE;
+        if (size_predictor)
+            max_rows_to_complete_granule = std::min(max_rows_to_complete_granule, recommended_rows);
+    }
+
+    auto read_result = readers_chain.read(
+        rows_to_read, mark_ranges, patches_mark_ranges, max_stripe_block_rows, max_rows_to_complete_granule);
 
     /// All rows were filtered. Repeat.
     if (read_result.num_rows == 0)

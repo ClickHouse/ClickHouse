@@ -9111,6 +9111,15 @@ Makes the tasks at the end of a `MergeTree` read 1/N of one thread's share of th
 threads better but add per-task overhead. 0 disables it.
 )", 0, \
         {"26.11", 0, 32, "New setting: the tasks at the end of a `MergeTree` read are smaller, so that all threads finish at about the same time."}) \
+    DECLARE(Bool, merge_tree_read_at_least_one_granule, false, R"(
+Makes an unordered read of a `MergeTree` table with `max_block_size` below the rows of a granule return blocks that end at
+a granule boundary. A block that ends inside a granule does not hold whole compressed blocks of its columns, so their data
+is copied once more after decompression. This is noticeable for `String` columns.
+
+The block stays within `preferred_block_size_bytes` and within the default `max_block_size`. A block size that a `LIMIT`
+lowers is kept, as are the blocks of a read in the order of the sorting key.
+)", 0, \
+        {"26.12", false, false, "New setting: an unordered read of a `MergeTree` table with `max_block_size` below the granule size returns whole granules."}) \
     DECLARE(UInt64, merge_tree_compact_parts_min_granules_to_multibuffer_read, 16, R"(
 Only has an effect in ClickHouse Cloud. Number of granules in stripe of compact part of MergeTree tables to use multibuffer reader, which supports parallel reading and prefetch. In case of reading from remote fs using of multibuffer reader increases number of read request.
 )", 0) \
