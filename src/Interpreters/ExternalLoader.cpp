@@ -1046,20 +1046,32 @@ private:
         if (enable_async_loading)
         {
             /// Put a job to the thread pool for the loading.
-            ThreadFromGlobalPool thread;
+            /// The map entry is reserved before the thread is started: every operation after the thread
+            /// becomes joinable must be non-throwing, otherwise unwinding destroys a joinable
+            /// `ThreadFromGlobalPool` and aborts the process instead of propagating the exception.
+            auto thread_it = loading_threads.end();
             try
             {
-                thread = ThreadFromGlobalPool{NamedJob{ThreadName::EXTERNAL_LOADER, [this, name = info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, thread_group = CurrentThread::getGroup()]
-                {
-                    doLoading(name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, thread_group);
-                }}};
+                bool inserted = false;
+                std::tie(thread_it, inserted) = loading_threads.try_emplace(loading_id);
+                chassert(inserted);
+
+                /// The move assignment is `noexcept`. The thread returns when the object is loaded, so it does
+                /// not take one of the slots reserved for the long-lived threads of the global pool, and it may
+                /// wait in the queue behind ordinary jobs: `loadImpl` waits for the loading to finish anyway.
+                thread_it->second = ThreadFromGlobalPool{
+                    NamedJob{ThreadName::EXTERNAL_LOADER, [this, name = info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, thread_group = CurrentThread::getGroup()]
+                    {
+                        doLoading(name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, thread_group);
+                    }}};
             }
             catch (...)
             {
+                if (thread_it != loading_threads.end())
+                    loading_threads.erase(thread_it);
                 cancelLoading(info);
                 throw;
             }
-            loading_threads.try_emplace(loading_id, std::move(thread));
         }
         else
         {
@@ -1391,7 +1403,10 @@ public:
                 try
                 {
                     /// Starts the thread which will do periodic updates.
-                    thread = ThreadFromGlobalPool{&PeriodicUpdater::doPeriodicUpdates, this};
+                    thread = ThreadFromGlobalPool{
+                        ThreadFromGlobalPoolScheduleMode::FailIfNoWorker,
+                        &PeriodicUpdater::doPeriodicUpdates,
+                        this};
                 }
                 catch (Exception & e)
                 {

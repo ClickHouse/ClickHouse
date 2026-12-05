@@ -872,15 +872,15 @@ public:
         cv.notify_one();
     }
 
-    /// Waits for a task and returns nothing when the queue is cancelled.
+    /// Waits for a task and returns nothing when the queue is cancelled or the cleanup thread is asked to stop.
     std::optional<CleanupTask> waitAndPop()
     {
         std::unique_lock lock(mutex);
-        cv.wait(lock, [&] { return cancelled || size != 0; });
+        cv.wait(lock, [&] { return cancelled || stop_requested || (size != 0 && !consumption_paused); });
         return popUnlocked();
     }
 
-    /// Returns nothing when no task is waiting or the queue is cancelled.
+    /// Returns nothing when no task is waiting, the queue is cancelled, or the cleanup threads are asked to stop.
     std::optional<CleanupTask> tryPop()
     {
         std::lock_guard lock(mutex);
@@ -899,6 +899,33 @@ public:
         CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, dropped_elements);
 
         empty_key_directories_from_startup.clear();
+    }
+
+    /// Makes the cleanup threads return, keeping the queue usable, see `stop_requested`.
+    void requestStop()
+    {
+        {
+            std::lock_guard lock(mutex);
+            stop_requested = true;
+        }
+        cv.notify_all();
+    }
+
+    /// After the cleanup threads are joined: a new cleanup thread waits for `resumeConsumption` again.
+    void resetAfterStop()
+    {
+        std::lock_guard lock(mutex);
+        stop_requested = false;
+        consumption_paused = true;
+    }
+
+    void resumeConsumption()
+    {
+        {
+            std::lock_guard lock(mutex);
+            consumption_paused = false;
+        }
+        cv.notify_all();
     }
 
     void cancel()
@@ -921,7 +948,7 @@ private:
     /// the cleanup threads remove directories under different parents and take this mutex less often.
     std::optional<CleanupTask> popUnlocked()
     {
-        if (cancelled)
+        if (cancelled || stop_requested || consumption_paused)
             return {};
 
         std::optional<CleanupTask> task;
@@ -956,6 +983,14 @@ private:
     std::mutex mutex;
     std::condition_variable cv;
     bool cancelled = false;
+    /// Unlike `cancelled`, stops the cleanup thread while keeping the queue usable,
+    /// so that a retried `CacheMetadata::startup` gets a functional cleanup thread.
+    bool stop_requested = false;
+    /// While set, the cleanup thread does not take keys from the queue. It is set until the metadata is
+    /// loaded (see `CacheMetadata::startCleanup`): a key that is still being loaded may be seen as empty by
+    /// a concurrent iteration (e.g. `SYSTEM SYNC FILESYSTEM CACHE`), which submits it for removal, and its
+    /// directory must not be removed while the segments in it are being loaded.
+    bool consumption_paused = true;
 };
 
 void CacheMetadata::removeKeyIfStillQueuedForRemoval(const Key & key)
@@ -1035,7 +1070,7 @@ void CacheMetadata::cleanupThreadFunc()
         try
         {
             auto task = cleanup_queue->waitAndPop();
-            /// Only at shutdown: with an empty queue `waitAndPop` waits, and it returns nothing once cancelled.
+            /// Only at shutdown or by `stopThreads`: with an empty or paused queue `waitAndPop` waits.
             if (!task)
                 return;
             runCleanupTask(*task);
@@ -1298,13 +1333,66 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
 void CacheMetadata::startup()
 {
     download_threads.reserve(download_threads_num);
-    for (size_t i = 0; i < download_threads_num; ++i)
+    try
     {
-        download_threads.emplace_back(std::make_shared<DownloadThread>());
-        download_threads.back()->thread = std::make_unique<ThreadFromGlobalPool>(
-            [this, thread = download_threads.back()] { downloadThreadFunc(thread->stop_flag); });
+        for (size_t i = 0; i < download_threads_num; ++i)
+        {
+            download_threads.emplace_back(std::make_shared<DownloadThread>());
+            try
+            {
+                download_threads.back()->thread = std::make_unique<ThreadFromGlobalPool>(
+                    ThreadFromGlobalPoolScheduleMode::FailIfNoWorker,
+                    [this, thread = download_threads.back()] { downloadThreadFunc(thread->stop_flag); });
+            }
+            catch (...)
+            {
+                download_threads.pop_back();
+                throw;
+            }
+        }
+        cleanup_thread = std::make_unique<ThreadFromGlobalPool>(
+            ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, [this]{ cleanupThreadFunc(); });
     }
-    cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this]{ cleanupThreadFunc(); });
+    catch (...)
+    {
+        stopThreads();
+        throw;
+    }
+}
+
+void CacheMetadata::stopThreads()
+{
+    /// Stop and join the threads using their stop flags rather than cancelling
+    /// the queues, so that a subsequent shutdown() (or a retried startup) still
+    /// finds the queues in a usable state.
+    {
+        std::lock_guard lock(download_queue->mutex);
+        for (auto & download_thread : download_threads)
+            download_thread->stop_flag = true;
+    }
+    download_queue->cv.notify_all();
+
+    for (auto & download_thread : download_threads)
+    {
+        if (download_thread->thread && download_thread->thread->joinable())
+            download_thread->thread->join();
+    }
+    download_threads.clear();
+
+    cleanup_queue->requestStop();
+
+    if (cleanup_thread && cleanup_thread->joinable())
+        cleanup_thread->join();
+    cleanup_thread.reset();
+
+    /// The cleanup thread is joined; lift the stop request so that a retried
+    /// startup() gets a functional cleanup thread, which again waits for `startCleanup`.
+    cleanup_queue->resetAfterStop();
+}
+
+void CacheMetadata::startCleanup()
+{
+    cleanup_queue->resumeConsumption();
 }
 
 void CacheMetadata::shutdown()
@@ -1342,6 +1430,7 @@ bool CacheMetadata::setBackgroundDownloadThreads(size_t threads_num)
             try
             {
                 download_threads.back()->thread = std::make_unique<ThreadFromGlobalPool>(
+                    ThreadFromGlobalPoolScheduleMode::FailIfNoWorker,
                     [this, thread = download_threads.back()] { downloadThreadFunc(thread->stop_flag); });
             }
             catch (...)
