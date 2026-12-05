@@ -2213,6 +2213,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 std::vector<std::pair<FilterDAGInfo, DescriptionHolderPtr>> where_filters;
                 bool row_policy_filter_not_pushed = false;
 
+                /// The value of a correlated column exists only above the read, after decorrelation.
+                const bool is_correlated_prewhere = prewhere_actions && prewhere_actions->hasCorrelatedColumns();
+                if (is_correlated_prewhere && table_expression_query_info.table_expression_modifiers
+                    && table_expression_query_info.table_expression_modifiers->hasFinal())
+                    throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                        "PREWHERE that references a column of an outer query is not supported with FINAL");
+
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,
                 /// which is then moved into the read of its table, see `QueryPlan::tryMoveRootFilterToPrewhere`.
                 const bool is_prewhere_on_view = prewhere_actions && typeid_cast<const StorageView *>(storage.get());
@@ -2220,7 +2227,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 if (is_prewhere_on_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
                     planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 
-                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
+                if (prewhere_actions && (select_query_options.build_logical_plan || is_correlated_prewhere || is_prewhere_on_view))
                 {
                     /// Collect columns needed by row policy and additional filters
                     NameSet columns_needed_by_other_filters;

@@ -568,6 +568,10 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
     if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
         return false;
 
+    /// The value of a correlated column exists only above the read, after decorrelation.
+    if (dag.hasCorrelatedColumns())
+        return false;
+
     const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
     if (const auto supported_columns = storage.supportedPrewhereColumns())
         for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
