@@ -21,7 +21,7 @@
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIPrompts.h>
 #include <Client/AI/AIQueryValidation.h>
-#include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #endif
 
 #include <Core/Block.h>
@@ -1381,17 +1381,25 @@ try
 
 #if USE_CLIENT_AI
         /// The result of a query that the AI agent runs without asking the user is chosen by the
-        /// model, which the data it reads can prompt-inject, and every format writes the bytes of
-        /// a value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
-        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So
-        /// the output of such a query goes through a buffer that makes every control character
-        /// visible (`INTO OUTFILE` is not allowed for it, so the output is the terminal or the
-        /// pager). The escape sequences of the formats themselves - colors and the redrawing of
-        /// the glued chunks of `Pretty` - would be made visible as well, so they are turned off
-        /// for the query; only on the client, where the output is formatted, so the server does
-        /// not see a changed setting, which a `readonly = 1` session would reject.
-        const bool sanitize_output = ai_running_unconfirmed_query && !select_into_file;
-        if (sanitize_output)
+        /// model, which the data it reads can prompt-inject, and the formats write the bytes of a
+        /// value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
+        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So no
+        /// control character of the data of such a query may reach the terminal (`INTO OUTFILE` is
+        /// not allowed for it, so the output is the terminal or the pager), while the result has
+        /// to look like the result of the same query typed by the user.
+        ///
+        /// The `Pretty` formats and `Vertical`, which are what the user sees unless a format is
+        /// asked for, make the control characters of the values and of the names visible by
+        /// themselves when told so, and keep their own escape sequences: the colors and the
+        /// redrawing of the glued chunks. The output of every other format goes through a buffer
+        /// that makes every control character visible. It would do so to the escape sequences of
+        /// a format as well, so they are turned off for these formats. Both are done only on the
+        /// client, where the output is formatted, so the server does not see a changed setting,
+        /// which a `readonly = 1` session would reject.
+        const bool output_is_not_trusted = ai_running_unconfirmed_query && !select_into_file;
+        const bool format_sanitizes_data
+            = output_is_not_trusted && FormatFactory::instance().checkIfOutputFormatSanitizesDataForTerminal(current_format);
+        if (output_is_not_trusted && !format_sanitizes_data)
         {
             sanitizing_out_buf = std::make_unique<WriteBufferSanitizingTerminalOutput>(*out_buf);
             out_buf = sanitizing_out_buf.get();
@@ -1411,7 +1419,11 @@ try
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
 #if USE_CLIENT_AI
-        if (sanitize_output)
+        if (format_sanitizes_data)
+        {
+            format_settings.sanitize_data_for_terminal = true;
+        }
+        else if (output_is_not_trusted)
         {
             format_settings.pretty.color = 0;
             format_settings.pretty.glue_chunks = 0;
