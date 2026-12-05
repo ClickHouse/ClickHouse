@@ -2008,6 +2008,8 @@ def test_stream_error_mode_does_not_swallow_resource_errors(pulsar_cluster):
                  pulsar_commit_on_select = 1
         """
     )
+    # The send timeout of a producer is the poll timeout of its table (500 ms by
+    # default), which a busy broker can exceed.
     instance.query(
         """
         CREATE TABLE test.pulsar_stream_writer (data String)
@@ -2015,7 +2017,8 @@ def test_stream_error_mode_does_not_swallow_resource_errors(pulsar_cluster):
         SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                  pulsar_topic_list = 'stream_resource_error_topic',
                  pulsar_group_name = 'stream_resource_error_writer_group',
-                 pulsar_format = 'RawBLOB'
+                 pulsar_format = 'RawBLOB',
+                 pulsar_poll_timeout_ms = 30000
         """
     )
 
