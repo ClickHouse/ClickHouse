@@ -869,6 +869,13 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
     }
 
+    /// `DISTINCT ON (x) ... OFFSET k` is formatted as `LIMIT 1 BY x OFFSET k`.
+    if (limit_by_length && !limit_length && !limit_offset && !limit_after && !limit_until && s_offset.ignore(pos, expected))
+    {
+        if (!exp_elem.parse(pos, limit_offset, expected))
+            return false;
+    }
+
     /// WITH TIES was used without ORDER BY
     if (!order_expression_list && select_query->limit_with_ties)
         throw Exception(ErrorCodes::WITH_TIES_WITHOUT_ORDER_BY, "Can not use WITH TIES without ORDER BY");
