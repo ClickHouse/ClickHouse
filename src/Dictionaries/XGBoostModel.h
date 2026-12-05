@@ -45,7 +45,6 @@ public:
     void addTrainingData(const Block & batch);
 
     /// Build/train the model. After this the model is ready to predict.
-    /// Calls check_cancellation before every boosting round.
     void finalizeTraining(const std::function<void()> & check_cancellation);
 
     /// Predict on a batch of feature rows. Returns a Float64 column of predictions with one element per

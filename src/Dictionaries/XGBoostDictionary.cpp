@@ -60,7 +60,6 @@ void XGBoostDictionary::trainModel()
     /// Without a query that triggered the load, a local source attaches its own query scope, whose limits must not stop the training.
     const bool started_by_query = CurrentThread::getGroup() != nullptr;
 
-    /// Resolved on every call: the load follows the query that started it only while that query runs.
     const auto check_cancellation = [started_by_query]
     {
         ExternalLoader::checkLoadingCancelled();

@@ -35,7 +35,6 @@ namespace ErrorCodes
 
 namespace
 {
-    /// The stop token of the loading the current thread performs, empty outside of a loading.
     thread_local StopToken current_loading_stop_token;
 
     template <typename ReturnType>
@@ -425,7 +424,6 @@ private:
     {
         while (!loading_threads.empty())
         {
-            /// A loading can start while we join, so every pass stops the running ones.
             stopLoadings();
             auto it = loading_threads.begin();
             auto thread = std::move(it->second);
@@ -437,7 +435,6 @@ private:
         }
     }
 
-    /// Unlike cancelLoading(), keeps the loadings, so their waiters get the result (`ABORTED` if a loading stops).
     void stopLoadings()
     {
         for (auto & [name, info] : infos)
@@ -449,7 +446,7 @@ public:
 
     using ObjectConfigsPtr = LoadablesConfigReader::ObjectConfigsPtr;
 
-    /// Reads the configurations with read_configs and applies them under one lock, so a new object is loaded by the thread that added it.
+    /// Sets new configurations for all the objects.
     void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
         std::lock_guard config_lock{config_mutex};
@@ -1106,8 +1103,7 @@ private:
         if (!info.isLoading())
             return;
 
-        /// The loading can be running in another thread: resetting `loading_id` makes doLoading() discard its result,
-        /// and the stop request lets it stop early (see checkLoadingCancelled).
+        /// A loading running in another thread discards its result once `loading_id` is reset; the stop request lets it end early.
         info.loading_id = info.state_id;
         info.stop_source.request_stop();
         info.loading_end_time = std::chrono::system_clock::now();
@@ -1373,8 +1369,7 @@ private:
     const ExternalLoader & external_loader;
 
     /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
-    /// Nothing that runs inside it may call setConfiguration() again (`read_configs`, a repository callback,
-    /// a synchronous load started by the apply, a destructor run by the apply): the thread would deadlock on itself.
+    /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
     std::mutex config_mutex;
     mutable std::mutex mutex;
     std::condition_variable event;
