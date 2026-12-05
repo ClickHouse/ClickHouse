@@ -161,6 +161,7 @@ ManifestFilesPruner::ManifestFilesPruner(
             /* single_point_ */ true,
             /* skip_analysis_ */ false,
             require_ready_sets);
+        integer_truncate_fields = getIntegerTruncateFields(partition_specification, partition_key->data_types);
 
         NamesAndTypesList nullable_columns;
         for (const auto & [name, type] : partition_key->expression->getRequiredColumnsWithTypes())
@@ -175,6 +176,26 @@ ManifestFilesPruner::ManifestFilesPruner(
             /* single_point_ */ true,
             /* skip_analysis_ */ false,
             require_ready_sets);
+
+        if (!integer_truncate_fields.empty())
+        {
+            partition_key_range_condition.emplace(
+                inverted_dag,
+                context,
+                partition_key->column_names,
+                partition_key->expression,
+                /* single_point_ */ false,
+                /* skip_analysis_ */ false,
+                require_ready_sets);
+            nullable_partition_key_range_condition.emplace(
+                inverted_dag,
+                context,
+                nullable_partition_key->column_names,
+                nullable_partition_key->expression,
+                /* single_point_ */ false,
+                /* skip_analysis_ */ false,
+                require_ready_sets);
+        }
 
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
     }
@@ -294,6 +315,56 @@ std::vector<Int32TruncateWraparound> getInt32TruncateWraparounds(
         if (value < min_value)
             result.push_back({static_cast<size_t>(field.tuple_index), value + (Int64{1} << 32), value, width <= (size_t{1} << 30)});
     }
+    return result;
+}
+
+std::optional<Int64> getIntegerTruncateWidth(const PartitionSpecsEntry & partition_field, const DB::DataTypePtr & key_type)
+{
+    const auto transform = parseTransformAndArgument(partition_field.transform_name);
+    if (!transform || transform->transform_name != "icebergTruncate" || !transform->argument.has_value())
+        return {};
+
+    const size_t width = *transform->argument;
+    if (width < 1 || width > static_cast<size_t>(std::numeric_limits<Int64>::max())
+        || !WhichDataType(removeNullable(key_type)).isNativeInteger())
+        return {};
+
+    return static_cast<Int64>(width);
+}
+
+std::vector<IntegerTruncateField> getIntegerTruncateFields(
+    const PartitionSpecification & partition_specification, const DB::DataTypes & partition_key_types)
+{
+    std::vector<IntegerTruncateField> result;
+    for (const auto & partition_field : partition_specification)
+    {
+        if (partition_field.tuple_index < 0 || static_cast<size_t>(partition_field.tuple_index) >= partition_key_types.size())
+            return {};
+
+        if (const auto width = getIntegerTruncateWidth(partition_field, partition_key_types[partition_field.tuple_index]))
+            result.push_back({static_cast<size_t>(partition_field.tuple_index), *width});
+    }
+    return result;
+}
+
+bool isLegacyTruncateValue(const DB::Field & value, Int64 width)
+{
+    if (value.getType() != Field::Types::Int64)
+        return false;
+
+    const Int64 stored = value.safeGet<Int64>();
+    return stored < 0 && stored % width != 0;
+}
+
+std::optional<Int64> floorToMultiple(Int64 value, Int64 width)
+{
+    Int64 remainder = value % width;
+    if (remainder < 0)
+        remainder += width;
+
+    Int64 result = 0;
+    if (common::subOverflow(value, remainder, result))
+        return {};
     return result;
 }
 
@@ -518,9 +589,32 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                 }
             }
 
-            bool can_be_true = ambiguous_key
-                || key_condition.mayBeTrueInRange(
-                    partition_value.size(), index_value.data(), index_value.data(), key.data_types);
+            Hyperrectangle hyperrectangle(index_value.begin(), index_value.end());
+            std::optional<Hyperrectangle> legacy_fields_unbounded;
+            /// A row of an entry with a legacy truncate value has one of the two multiples of `W` around it as its key.
+            for (const auto & [tuple_index, width] : integer_truncate_fields)
+            {
+                if (!isLegacyTruncateValue(partition_value[tuple_index], width))
+                    continue;
+                if (!legacy_fields_unbounded)
+                    legacy_fields_unbounded = hyperrectangle;
+                (*legacy_fields_unbounded)[tuple_index] = Range::createWholeUniverse();
+                if (const auto multiple = floorToMultiple(partition_value[tuple_index].safeGet<Int64>(), width))
+                    hyperrectangle[tuple_index] = Range(*multiple, true, *multiple + width, true);
+                else
+                    hyperrectangle[tuple_index] = Range::createWholeUniverse();
+            }
+
+            bool can_be_true = ambiguous_key;
+            if (!can_be_true && !legacy_fields_unbounded)
+                can_be_true = key_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
+            else if (!can_be_true)
+            {
+                /// The point condition, with the legacy fields unbounded, still checks any deterministic predicate of the other fields.
+                const auto & range_condition = holds_null ? *nullable_partition_key_range_condition : *partition_key_range_condition;
+                can_be_true = range_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true
+                    && key_condition.checkInHyperrectangle(*legacy_fields_unbounded, key.data_types).can_be_true;
+            }
 
             if (!can_be_true)
             {

@@ -1,0 +1,104 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : 764581036351526607,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 2,
+    "last-partition-id" : 1002,
+    "last-sequence-number" : 1,
+    "last-updated-ms" : 1796172380474,
+    "location" : "/iceberg_truncate_negative_legacy_null/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/iceberg_truncate_negative_legacy_null/metadata/v2.metadata.json",
+            "timestamp-ms" : 1796172380474
+        }
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+                {
+                    "field-id" : 1001,
+                    "name" : "a",
+                    "source-id" : 1,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1002,
+                    "name" : "n",
+                    "source-id" : 2,
+                    "transform" : "truncate[10]"
+                }
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 764581036351526607,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "a",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 2,
+                    "name" : "n",
+                    "required" : false,
+                    "type" : "int"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 764581036351526607,
+            "timestamp-ms" : 1796172380474
+        }
+    ],
+    "snapshots" : [
+        {
+            "manifest-list" : "/iceberg_truncate_negative_legacy_null/metadata/snap-764581036351526607-2-3595f5e4-f451-4abd-a191-b797dd34b28f.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 764581036351526607,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "738",
+                "added-records" : "1",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "1",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "738",
+                "total-position-deletes" : "0",
+                "total-records" : "1"
+            },
+            "timestamp-ms" : 1796172380474
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "0c179491-54ae-4a7f-ad9e-ae663ab28820"
+}

@@ -1,0 +1,152 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : 8829924707021548210,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 6,
+    "last-partition-id" : 1006,
+    "last-sequence-number" : 1,
+    "last-updated-ms" : 1796153302730,
+    "location" : "/iceberg_truncate_negative_legacy_many/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/iceberg_truncate_negative_legacy_many/metadata/v2.metadata.json",
+            "timestamp-ms" : 1796153302730
+        }
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+                {
+                    "field-id" : 1001,
+                    "name" : "a",
+                    "source-id" : 1,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1002,
+                    "name" : "b",
+                    "source-id" : 2,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1003,
+                    "name" : "c",
+                    "source-id" : 3,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1004,
+                    "name" : "d",
+                    "source-id" : 4,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1005,
+                    "name" : "e",
+                    "source-id" : 5,
+                    "transform" : "truncate[10]"
+                },
+                {
+                    "field-id" : 1006,
+                    "name" : "k",
+                    "source-id" : 6,
+                    "transform" : "bucket[2]"
+                }
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 8829924707021548210,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "a",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 2,
+                    "name" : "b",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 3,
+                    "name" : "c",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 4,
+                    "name" : "d",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 5,
+                    "name" : "e",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 6,
+                    "name" : "k",
+                    "required" : true,
+                    "type" : "long"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 8829924707021548210,
+            "timestamp-ms" : 1796153302730
+        }
+    ],
+    "snapshots" : [
+        {
+            "manifest-list" : "/iceberg_truncate_negative_legacy_many/metadata/snap-8829924707021548210-2-f2b09c0d-f65c-4651-95e4-145d356f1133.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 8829924707021548210,
+            "summary" : {
+                "added-data-files" : "2",
+                "added-files-size" : "4822",
+                "added-records" : "2",
+                "changed-partition-count" : "2",
+                "operation" : "append",
+                "total-data-files" : "2",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "4822",
+                "total-position-deletes" : "0",
+                "total-records" : "2"
+            },
+            "timestamp-ms" : 1796153302730
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "ea36352d-87b3-46d1-8d21-07e7ee14999a"
+}
