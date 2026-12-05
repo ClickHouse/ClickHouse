@@ -360,7 +360,16 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
         socket->setReceiveTimeout(timeouts.handshake_timeout);
         socket->setSendTimeout(timeouts.handshake_timeout);
         socket->setNoDelay(true);
-        int tcp_keep_alive_timeout_in_sec = timeouts.tcp_keep_alive_timeout.totalSeconds();
+        /// `totalSeconds()` returns a 32-bit int, which overflows for timeouts above 2^31 seconds.
+        /// The kernel also rejects idle times above MAX_TCP_KEEPIDLE (32767 seconds on Linux),
+        /// so clamp to the largest value it can honor.
+        static constexpr Int64 max_tcp_keep_alive_timeout_in_sec = 32767;
+        const Int64 tcp_keep_alive_timeout_us = timeouts.tcp_keep_alive_timeout.totalMicroseconds();
+        int tcp_keep_alive_timeout_in_sec = static_cast<int>(
+            std::min(tcp_keep_alive_timeout_us / 1000000, max_tcp_keep_alive_timeout_in_sec));
+        if (tcp_keep_alive_timeout_us > 0 && tcp_keep_alive_timeout_in_sec == 0)
+            tcp_keep_alive_timeout_in_sec = 1;
+
         if (tcp_keep_alive_timeout_in_sec)
         {
             socket->setKeepAlive(true);

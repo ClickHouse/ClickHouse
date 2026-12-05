@@ -18,6 +18,8 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/Timestamp.h"
 #include "Poco/ErrorHandler.h"
+#include <algorithm>
+#include <limits>
 #include <string.h> // FD_SET needs memset on some platforms, so we can't use <cstring>
 #include <algorithm>
 #include <limits>
@@ -555,11 +557,27 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 	if (mode & SELECT_READ) pollBuf.events |= POLLIN;
 	if (mode & SELECT_WRITE) pollBuf.events |= POLLOUT;
 
+	constexpr Poco::Timespan::TimeDiff max_poll_timeout_ms = std::numeric_limits<int>::max();
+
 	int rc;
-	do
+	while (true)
 	{
 		Poco::Timestamp start;
-		rc = ::poll(&pollBuf, 1, remainingTime.totalMilliseconds());
+		const Poco::Timespan::TimeDiff timeout_ms = remainingTime.totalMilliseconds();
+		/// The timeout of poll() is a 32-bit int. A larger value would wrap around and could turn
+		/// a long timeout into a very short one, so wait in chunks of at most INT_MAX milliseconds.
+		const int poll_timeout = timeout_ms < 0
+			? -1
+			: static_cast<int>(std::min(timeout_ms, max_poll_timeout_ms));
+
+		rc = ::poll(&pollBuf, 1, poll_timeout);
+
+		if (rc == 0 && timeout_ms > max_poll_timeout_ms)
+		{
+			remainingTime -= Poco::Timespan(max_poll_timeout_ms * 1000);
+			continue;
+		}
+
 		/// Decrease timeout in case of retriable error.
 		///
 		/// But do this only if the timeout is positive,
@@ -572,9 +590,12 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 				remainingTime -= waited;
 			else
 				remainingTime = 0;
+
+			continue;
 		}
+
+		break;
 	}
-	while (rc < 0 && lastError() == POCO_EINTR);
 	if (rc < 0) error();
 	return rc > 0;
 
@@ -603,8 +624,10 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 	do
 	{
 		struct timeval tv;
-		tv.tv_sec  = (long) remainingTime.totalSeconds();
-		tv.tv_usec = (long) remainingTime.useconds();
+		/// `totalSeconds()` returns a 32-bit int, which would overflow for large timeouts.
+		const Poco::Timespan::TimeDiff total_usec = remainingTime.totalMicroseconds();
+		tv.tv_sec  = (long) (total_usec / 1000000);
+		tv.tv_usec = (long) (total_usec % 1000000);
 		Poco::Timestamp start;
 		rc = ::select(int(sockfd) + 1, &fdRead, &fdWrite, &fdExcept, &tv);
 		if (rc < 0 && (errorCode = lastError()) == POCO_EINTR)
@@ -915,8 +938,10 @@ void SocketImpl::setOption(int level, int option, const IPAddress& value)
 void SocketImpl::setOption(int level, int option, const Poco::Timespan& value)
 {
 	struct timeval tv;
-	tv.tv_sec  = (long) value.totalSeconds();
-	tv.tv_usec = (long) value.useconds();
+	/// `totalSeconds()` returns a 32-bit int, which would overflow for large timeouts.
+	const Poco::Timespan::TimeDiff total_usec = value.totalMicroseconds();
+	tv.tv_sec  = (long) (total_usec / 1000000);
+	tv.tv_usec = (long) (total_usec % 1000000);
 
 	setRawOption(level, option, &tv, sizeof(tv));
 }
