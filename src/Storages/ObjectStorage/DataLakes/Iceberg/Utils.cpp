@@ -58,7 +58,10 @@
 
 namespace ProfileEvents
 {
-    /// The hits and misses of the metadata-files cache are declared next to the cache itself.
+    /// Repeated here for the style check, which wants an event used in a file declared in that file;
+    /// the cache header declares the hits and misses next to the cache itself.
+    extern const Event IcebergMetadataFilesCacheHits;
+    extern const Event IcebergMetadataFilesCacheMisses;
     extern const Event IcebergMetadataFilesCacheSkipped;
 }
 

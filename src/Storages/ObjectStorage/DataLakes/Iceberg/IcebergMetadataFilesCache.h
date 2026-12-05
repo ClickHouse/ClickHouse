@@ -25,10 +25,6 @@ namespace ProfileEvents
 
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/CurrentMetrics.h>
-#include <Common/logger_useful.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 namespace CurrentMetrics
 {
