@@ -3509,6 +3509,11 @@ template <typename LeftColumnType, typename A, typename B>
             Decimal,
             /// The result is calculated as a `Decimal` and converted to the integer type of the result.
             DecimalToInteger,
+            /// The arguments are converted in advance, and the plan of the converted pair is executed:
+            /// see `IsPairWidenedForDecimal512`.
+            WidenedForDecimal512,
+            /// The same, see `IsPairOfNarrowerDecimalAnd512BitInteger`.
+            NarrowedFrom512,
         };
 
         Kind kind = Kind::Unsupported;
@@ -3564,13 +3569,10 @@ template <typename LeftColumnType, typename A, typename B>
         {
             /// See `IsPairWidenedForDecimal512`. The pair keeps its own kernel if the result type depends on the width
             /// of an argument, as it does for `intDiv` with a narrower dividend.
-            const ColumnsWithTypeAndName widened_arguments{widenArgumentForDecimal512(arguments[0]), widenArgumentForDecimal512(arguments[1])};
-            return executeNumeric(
-                widened_arguments,
-                assert_cast<const WidenedForDecimal512<LeftDataType> &>(*widened_arguments[0].type),
-                assert_cast<const WidenedForDecimal512<RightDataType> &>(*widened_arguments[1].type),
-                right_nullmap,
-                result_nullmap);
+            constexpr bool is_widened_pair_supported
+                = getNumericPairPlan<WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>().kind
+                    != NumericPairPlan::Kind::Unsupported;
+            return {.kind = is_widened_pair_supported ? NumericPairPlan::Kind::WidenedForDecimal512 : NumericPairPlan::Kind::Unsupported};
         }
         else if constexpr (IsPairOfNarrowerDecimalAnd512BitInteger<LeftDataType, RightDataType>
             && std::is_same_v<
@@ -3581,15 +3583,10 @@ template <typename LeftColumnType, typename A, typename B>
                 DecimalResultType>)
         {
             /// See `IsPairOfNarrowerDecimalAnd512BitInteger`.
-            const ColumnsWithTypeAndName narrowed_arguments{
-                narrowIntegerFrom512(arguments[0], check_decimal_overflow, right_nullmap),
-                narrowIntegerFrom512(arguments[1], check_decimal_overflow, right_nullmap)};
-            return executeNumeric(
-                narrowed_arguments,
-                assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),
-                assert_cast<const NarrowedFrom512<RightDataType> &>(*narrowed_arguments[1].type),
-                right_nullmap,
-                result_nullmap);
+            constexpr bool is_narrowed_pair_supported
+                = getNumericPairPlan<NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>().kind
+                    != NumericPairPlan::Kind::Unsupported;
+            return {.kind = is_narrowed_pair_supported ? NumericPairPlan::Kind::NarrowedFrom512 : NumericPairPlan::Kind::Unsupported};
         }
         else // we can't avoid the else because otherwise the compiler may assume the ResultDataType may be Invalid
              // and that would produce the compile error.
@@ -3794,6 +3791,28 @@ template <typename LeftColumnType, typename A, typename B>
             using ResultDataType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType;
             using DecimalResultType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::DecimalResultDataType;
             return executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType, ResultDataType>(arguments, left, right, right_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::WidenedForDecimal512)
+        {
+            const ColumnsWithTypeAndName widened_arguments{widenArgumentForDecimal512(arguments[0]), widenArgumentForDecimal512(arguments[1])};
+            return executeNumeric(
+                widened_arguments,
+                assert_cast<const WidenedForDecimal512<LeftDataType> &>(*widened_arguments[0].type),
+                assert_cast<const WidenedForDecimal512<RightDataType> &>(*widened_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::NarrowedFrom512)
+        {
+            const ColumnsWithTypeAndName narrowed_arguments{
+                narrowIntegerFrom512(arguments[0], check_decimal_overflow, right_nullmap),
+                narrowIntegerFrom512(arguments[1], check_decimal_overflow, right_nullmap)};
+            return executeNumeric(
+                narrowed_arguments,
+                assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),
+                assert_cast<const NarrowedFrom512<RightDataType> &>(*narrowed_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
         }
         else
         {
