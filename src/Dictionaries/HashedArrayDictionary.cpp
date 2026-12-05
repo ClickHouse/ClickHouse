@@ -76,7 +76,60 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getColumn(
     const size_t attribute_index = dict_struct.attribute_name_to_index.find(attribute_name)->second;
     auto & attribute = attributes[attribute_index];
 
-    return getAttributeColumn(attribute, dictionary_attribute, keys_size, default_or_filter, extractor);
+    IColumn::Filter * default_mask = nullptr;
+    if (std::holds_alternative<RefFilter>(default_or_filter))
+        default_mask = &std::get<RefFilter>(default_or_filter).get();
+
+    KeyIndexToElementIndex key_index_to_element_index;
+    findElementIndexes(extractor, key_index_to_element_index, default_mask);
+
+    return getAttributeColumn(attribute, dictionary_attribute, keys_size, default_or_filter, key_index_to_element_index);
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sharded>
+void HashedArrayDictionary<dictionary_key_type, sharded>::findElementIndexes(
+    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+    KeyIndexToElementIndex & key_index_to_element_index,
+    IColumn::Filter * default_mask) const
+{
+    const size_t keys_size = keys_extractor.getKeysSize();
+
+    key_index_to_element_index.resize(keys_size);
+    if (default_mask)
+        default_mask->resize(keys_size);
+
+    /// `getShard` returns an index below the number of shards, which is the size of the vector.
+    const auto * key_attribute_containers = key_attribute.containers.data();
+    auto * element_indexes = key_index_to_element_index.data();
+    UInt8 * mask = default_mask ? default_mask->data() : nullptr;
+
+    size_t keys_found = 0;
+
+    for (size_t key_index = 0; key_index < keys_size; ++key_index)
+    {
+        auto key = keys_extractor.extractCurrentKey();
+        auto shard = getShard(key);
+        const auto & key_attribute_container = key_attribute_containers[shard];
+
+        const auto it = key_attribute_container.find(key);
+        const bool found = it != key_attribute_container.end();
+        const ssize_t element_index = found ? static_cast<ssize_t>(it->getMapped()) : -1;
+
+        if constexpr (sharded)
+            element_indexes[key_index] = std::make_pair(element_index, shard);
+        else
+            element_indexes[key_index] = element_index;
+
+        if (mask)
+            mask[key_index] = !found;
+
+        keys_found += found;
+
+        keys_extractor.rollbackCurrentKey();
+    }
+
+    query_count.fetch_add(keys_size, std::memory_order_relaxed);
+    found_count.fetch_add(keys_found, std::memory_order_relaxed);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
@@ -100,60 +153,11 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
 
     IColumn::Filter * default_mask = nullptr;
     if (is_short_circuit)
-    {
         default_mask = &std::get<RefFilter>(defaults_or_filter).get();
-        default_mask->resize(keys_size);
-    }
 
+    /// The elements of the keys are found once for all attributes.
     KeyIndexToElementIndex key_index_to_element_index;
-
-    /** Optimization for multiple attributes.
-      * For each key save element index in key_index_to_element_index array.
-      * Later in type_call for attribute use getItemsImpl specialization with key_index_to_element_index array
-      * instead of DictionaryKeyExtractor.
-      */
-    if (attribute_names.size() > 1)
-    {
-        size_t keys_found = 0;
-
-        key_index_to_element_index.resize(keys_size);
-
-        for (size_t key_index = 0; key_index < keys_size; ++key_index)
-        {
-            auto key = extractor.extractCurrentKey();
-            auto shard = getShard(key);
-            const auto & key_attribute_container = key_attribute.containers[shard];
-
-            auto it = key_attribute_container.find(key);
-            if (it == key_attribute_container.end())
-            {
-                if constexpr (sharded)
-                    key_index_to_element_index[key_index] = std::make_pair(-1, shard);
-                else
-                    key_index_to_element_index[key_index] = -1;
-
-                if (default_mask)
-                    (*default_mask)[key_index] = 1;
-            }
-            else
-            {
-                if constexpr (sharded)
-                    key_index_to_element_index[key_index] = std::make_pair(it->getMapped(), shard);
-                else
-                    key_index_to_element_index[key_index] = it->getMapped();
-
-                if (default_mask)
-                    (*default_mask)[key_index] = 0;
-
-                ++keys_found;
-            }
-
-            extractor.rollbackCurrentKey();
-        }
-
-        query_count.fetch_add(keys_size, std::memory_order_relaxed);
-        found_count.fetch_add(keys_found, std::memory_order_relaxed);
-    }
+    findElementIndexes(extractor, key_index_to_element_index, default_mask);
 
     size_t attribute_names_size = attribute_names.size();
 
@@ -173,23 +177,15 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
 
         if (is_short_circuit)
         {
-            if (attribute_names_size > 1)
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    *default_mask, key_index_to_element_index);
-            else
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    *default_mask, extractor);
+            result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
+                *default_mask, key_index_to_element_index);
         }
         else
         {
             const Columns & default_values_columns = std::get<RefDefaults>(defaults_or_filter).get();
             const auto & default_values_column = default_values_columns[i];
-            if (attribute_names_size > 1)
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    default_values_column, key_index_to_element_index);
-            else
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    default_values_column, extractor);
+            result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
+                default_values_column, key_index_to_element_index);
         }
 
         result_columns.emplace_back(std::move(result_column));
@@ -640,13 +636,12 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::resize(size_t total_ro
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename KeysProvider>
 ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColumn(
     const Attribute & attribute,
     const DictionaryAttribute & dictionary_attribute,
     size_t keys_size,
     DefaultOrFilter default_or_filter,
-    KeysProvider && keys_object) const
+    const KeyIndexToElementIndex & keys_object) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
@@ -836,112 +831,6 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
         result = ColumnNullable::create(result, std::move(col_null_map_to));
 
     return result;
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsImpl(
-    const Attribute & attribute,
-    const AttributeContainerShardsType<AttributeType> & containers,
-    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter set_value,
-    DefaultValueExtractor & default_value_extractor) const
-{
-    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = containers.data();
-    const auto * key_attribute_containers = key_attribute.containers.data();
-    const size_t keys_size = keys_extractor.getKeysSize();
-
-    size_t keys_found = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        auto key = keys_extractor.extractCurrentKey();
-        auto shard = getShard(key);
-        const auto & key_attribute_container = key_attribute_containers[shard];
-        const auto & attribute_container = attribute_containers[shard];
-
-        const auto it = key_attribute_container.find(key);
-
-        if (it != key_attribute_container.end())
-        {
-            size_t element_index = it->getMapped();
-
-            const auto & element = attribute_container[element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][element_index]);
-            else
-                set_value(key_index, element, false);
-
-            ++keys_found;
-        }
-        else
-        {
-            if constexpr (is_nullable)
-                set_value(key_index, default_value_extractor[key_index], default_value_extractor.isNullAt(key_index));
-            else
-                set_value(key_index, default_value_extractor[key_index], false);
-        }
-
-        keys_extractor.rollbackCurrentKey();
-    }
-
-    query_count.fetch_add(keys_size, std::memory_order_relaxed);
-    found_count.fetch_add(keys_found, std::memory_order_relaxed);
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsShortCircuitImpl(
-    const Attribute & attribute,
-    const AttributeContainerShardsType<AttributeType> & containers,
-    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter set_value,
-    IColumn::Filter & default_mask) const
-{
-    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = containers.data();
-    const auto * key_attribute_containers = key_attribute.containers.data();
-    const size_t keys_size = keys_extractor.getKeysSize();
-    default_mask.resize(keys_size);
-    size_t keys_found = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        auto key = keys_extractor.extractCurrentKey();
-        auto shard = getShard(key);
-        const auto & key_attribute_container = key_attribute_containers[shard];
-        const auto & attribute_container = attribute_containers[shard];
-
-        const auto it = key_attribute_container.find(key);
-
-        if (it != key_attribute_container.end())
-        {
-            size_t element_index = it->getMapped();
-
-            const auto & element = attribute_container[element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][element_index]);
-            else
-                set_value(key_index, element, false);
-
-            default_mask[key_index] = 0;
-
-            ++keys_found;
-        }
-        else
-        {
-            default_mask[key_index] = 1;
-            set_value(key_index, AttributeType{}, true);
-        }
-
-        keys_extractor.rollbackCurrentKey();
-    }
-
-    query_count.fetch_add(keys_size, std::memory_order_relaxed);
-    found_count.fetch_add(keys_found, std::memory_order_relaxed);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>

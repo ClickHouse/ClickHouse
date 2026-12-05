@@ -213,13 +213,25 @@ private:
         return StringViewHash()(key) % configuration.shards;
     }
 
-    template <typename KeysProvider>
+    /// For every key, the index of its element in the containers of the attributes (and the shard), or -1 if
+    /// the dictionary does not have the key.
+    using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
+
+    /// A lookup has two steps. The first one finds the elements of the keys in the hash table of the keys:
+    /// it does not depend on the attribute, so it is done once for all requested attributes, and its code exists
+    /// once and not for every type of an attribute. The second one takes the values of an attribute by the indexes.
+    /// If `default_mask` is not nullptr, it gets 1 for the keys that are not found and 0 for the rest.
+    void findElementIndexes(
+        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+        KeyIndexToElementIndex & key_index_to_element_index,
+        IColumn::Filter * default_mask) const;
+
     ColumnPtr getAttributeColumn(
         const Attribute & attribute,
         const DictionaryAttribute & dictionary_attribute,
         size_t keys_size,
         DefaultOrFilter default_or_filter,
-        KeysProvider && keys_object) const;
+        const KeyIndexToElementIndex & key_index_to_element_index) const;
 
     /// The loops over the keys take the containers of the attribute, which the caller gets from `Attribute::containers`
     /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
@@ -229,24 +241,6 @@ private:
     /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
     /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
     /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
-    template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    NO_INLINE void getItemsImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & containers,
-        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter set_value,
-        DefaultValueExtractor & default_value_extractor) const;
-
-    template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    NO_INLINE void getItemsShortCircuitImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & containers,
-        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter set_value,
-        IColumn::Filter & default_mask) const;
-
-    using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
-
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
     NO_INLINE void getItemsImpl(
         const Attribute & attribute,
