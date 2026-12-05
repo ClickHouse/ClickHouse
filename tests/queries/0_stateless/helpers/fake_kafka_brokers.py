@@ -2,12 +2,16 @@
 """Two fake Kafka brokers, A and B, for the tests of a broker that changes its address.
 
 The cluster has one broker, the node 0, which leads the only partition of the topic. At first the node is at
-the address of A. A acknowledges the first `Produce` request, and from that moment the node is at the address
-of B: A says so in every `Metadata` response and answers `Produce` with `NOT_LEADER_OR_FOLLOWER`, and B, which
-says the same about the node, acknowledges every `Produce` request. A real cluster looks like this when
-a broker is started again under another name, or when its address is given to another broker.
+the address of A, and both A and B say so. A acknowledges the first `Produce` request, and from that moment
+the node is at the address of B, which acknowledges every `Produce` request. What is at the address of A after
+that is the choice of `--after-move`:
+- `refuse`: A answers. It says in every `Metadata` response that the node is at the address of B, and it answers
+  `Produce` with `NOT_LEADER_OR_FOLLOWER`. A real cluster looks like this when the address of a broker is given
+  to another broker.
+- `close`: nothing is at the address of A. It stops listening and closes its connections. A real cluster looks
+  like this when a broker is started again under another name.
 
-Usage: fake_kafka_brokers.py --port-file FILE --log FILE --topic TOPIC
+Usage: fake_kafka_brokers.py --port-file FILE --log FILE --topic TOPIC [--after-move refuse|close]
 
 The brokers listen on free ports that the kernel selects, and the ports are written to the port file, the one
 of A and the one of B, one per line. The log gets a line for every `Produce` request: the broker, the number
@@ -19,6 +23,7 @@ the encoding is short.
 
 import argparse
 import os
+import socket
 import socketserver
 import struct
 import threading
@@ -28,6 +33,7 @@ API_METADATA = 3
 API_VERSIONS = 18
 NODE = 0
 NOT_LEADER_OR_FOLLOWER = 6
+MAX_REQUEST_SIZE = 1 << 20
 
 
 def string(value):
@@ -35,9 +41,10 @@ def string(value):
 
 
 class Cluster:
-    def __init__(self, topic, log):
+    def __init__(self, topic, log, after_move):
         self.topic = topic.encode()
         self.log = log
+        self.after_move = after_move
         self.lock = threading.Lock()
         self.ports = {}
         self.moved = False
@@ -53,9 +60,9 @@ class Cluster:
         body += struct.pack(">i", 0) + b"\x00"
         return body
 
-    def metadata(self, broker):
+    def metadata(self):
         with self.lock:
-            port = self.ports["B" if broker == "B" or self.moved else "A"]
+            port = self.ports["B" if self.moved else "A"]
         body = struct.pack(">i", 0)  # throttle_time_ms
         body += struct.pack(">i", 1)  # brokers
         body += struct.pack(">i", NODE) + string(b"127.0.0.1") + struct.pack(">i", port) + struct.pack(">h", -1)
@@ -120,6 +127,14 @@ def countMessages(request):
 
 
 class Handler(socketserver.BaseRequestHandler):
+    def setup(self):
+        with self.server.lock:
+            self.server.connections.add(self.request)
+
+    def finish(self):
+        with self.server.lock:
+            self.server.connections.discard(self.request)
+
     def readExact(self, size):
         data = b""
         while len(data) < size:
@@ -137,14 +152,18 @@ class Handler(socketserver.BaseRequestHandler):
                 prefix = self.readExact(4)
                 if prefix is None:
                     return
-                request = self.readExact(struct.unpack(">i", prefix)[0])
-                if request is None:
+                (size,) = struct.unpack(">i", prefix)
+                # A request has a header of eight bytes at least, and the requests of the tests are small.
+                if size < 8 or size > MAX_REQUEST_SIZE:
+                    return
+                request = self.readExact(size)
+                if request is None or self.server.dead:
                     return
                 api_key, _, correlation_id = struct.unpack_from(">hhi", request)
                 if api_key == API_VERSIONS:
                     body = cluster.apiVersions()
                 elif api_key == API_METADATA:
-                    body = cluster.metadata(broker)
+                    body = cluster.metadata()
                 elif api_key == API_PRODUCE:
                     body = cluster.produce(broker, request)
                 else:
@@ -152,7 +171,12 @@ class Handler(socketserver.BaseRequestHandler):
                     return
                 response = struct.pack(">i", correlation_id) + body
                 self.request.sendall(struct.pack(">i", len(response)) + response)
-        except OSError:
+                if api_key == API_PRODUCE and broker == "A" and cluster.after_move == "close":
+                    self.server.die()
+                    return
+        except (OSError, struct.error, IndexError):
+            # The connection is broken, or it is not a client of Kafka on the other side: something else that
+            # has found the port. It is closed, and nothing is written about it.
             pass
 
 
@@ -160,20 +184,43 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def __init__(self, address, handler, cluster, broker):
+        super().__init__(address, handler)
+        self.cluster = cluster
+        self.broker = broker
+        self.lock = threading.Lock()
+        self.connections = set()
+        self.dead = False
+
+    def die(self):
+        """After it nothing is at the address: a connection to it is refused, and the open ones are closed."""
+        with self.lock:
+            if self.dead:
+                return
+            self.dead = True
+        self.shutdown()
+        self.server_close()
+        with self.lock:
+            connections = list(self.connections)
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--topic", required=True)
+    parser.add_argument("--after-move", choices=("refuse", "close"), default="refuse")
     arguments = parser.parse_args()
 
-    cluster = Cluster(arguments.topic, arguments.log)
+    cluster = Cluster(arguments.topic, arguments.log, arguments.after_move)
     servers = []
     for broker in ("A", "B"):
-        server = Server(("127.0.0.1", 0), Handler)
-        server.cluster = cluster
-        server.broker = broker
+        server = Server(("127.0.0.1", 0), Handler, cluster, broker)
         cluster.ports[broker] = server.server_address[1]
         servers.append(server)
 
@@ -183,7 +230,8 @@ def main():
             f.write(f"{server.server_address[1]}\n")
     os.rename(arguments.port_file + ".tmp", arguments.port_file)
 
-    threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
+    # The short interval is the time that a broker takes to stop listening.
+    threads = [threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True) for server in servers]
     for thread in threads:
         thread.start()
     for thread in threads:

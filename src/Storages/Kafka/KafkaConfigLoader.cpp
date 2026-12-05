@@ -142,7 +142,7 @@ constexpr PropertyInfo property_table[] = {
     {"message.copy.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 0, 1000000000},
     {"receive.message.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1000, 2147483647},
     {"max.in.flight.requests.per.connection", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1, 1000000},
-    {"metadata.recovery.strategy", PropertyScope::Any, PropertyType::Enum, PropertyUse::Ignored, 0, 0, "none,rebootstrap"},
+    {"metadata.recovery.strategy", PropertyScope::Any, PropertyType::Enum, PropertyUse::Mapped, 0, 0, "none,rebootstrap"},
     {"metadata.recovery.rebootstrap.trigger.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 0, 2147483647},
     {"topic.metadata.refresh.interval.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, -1, 3600000},
     {"metadata.max.age.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1, 86400000},
@@ -1534,6 +1534,9 @@ void fillClientConfig(
     if (properties.has("socket.connection.setup.timeout.ms"))
         client.connect_timeout = std::chrono::milliseconds(properties.getInt("socket.connection.setup.timeout.ms", 0));
     client.metadata_max_age = getMetadataMaxAge(properties);
+    /// The client goes back to the list of brokers as soon as none of the brokers of the metadata gives
+    /// a connection. It does not wait for `metadata.recovery.rebootstrap.trigger.ms` without the metadata.
+    client.rebootstrap = properties.getString("metadata.recovery.strategy", "rebootstrap") != "none";
     client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
     /// A consumer makes room in it for its fetches, see `getConsumerConfiguration`.
     client.receive_message_max_bytes

@@ -95,8 +95,9 @@ public:
     /// again under another name, or the address belongs to another broker now. A connection to the old address
     /// is not a connection to this broker anymore, and it is not given out.
     Lease acquire(Int32 node_id, const BrokerAddress & address, const Net::Deadline & deadline);
-    /// Connection to any broker (round-robins known brokers, falls back to the
-    /// bootstrap list) — used for metadata and coordinator lookups.
+    /// Connection to any broker, used for metadata and coordinator lookups. The brokers of the metadata
+    /// are asked in a circle. The addresses of the configuration are for a cluster whose brokers are not known
+    /// yet, and for one whose known brokers do not give a connection anymore (`ClientConfig::rebootstrap`).
     Lease acquireControl(const Net::Deadline & deadline);
 
     /// Fetch metadata for `topics` from any broker and merge it into the
@@ -177,6 +178,8 @@ private:
     mutable std::mutex pools_mutex;
     std::map<Int32, Pool> pools;
     size_t control_round_robin = 0;
+    /// The calls of `acquireControl` in a row that have waited for a broker until their time was over.
+    size_t control_timeouts = 0;
 
     friend class Lease;
 };

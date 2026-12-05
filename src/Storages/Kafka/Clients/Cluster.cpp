@@ -22,6 +22,9 @@ namespace DB::Kafka
 namespace
 {
 
+/// The addresses of the configuration have pseudo node ids from this one down, see `Cluster::controlCandidates`.
+constexpr Int32 first_bootstrap_node_id = -1000;
+
 /// The address is compared as it was given to the connection, which is how the metadata has it.
 bool isConnectedTo(const BrokerConnection & connection, const BrokerAddress & address)
 {
@@ -253,39 +256,89 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
 
 std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
 {
-    std::vector<std::pair<Int32, BrokerAddress>> candidates;
+    std::vector<std::pair<Int32, BrokerAddress>> known;
     {
         std::lock_guard lock(cache_mutex);
         for (const auto & [node_id, broker] : brokers)
-            candidates.emplace_back(node_id, BrokerAddress{broker.host, static_cast<UInt16>(broker.port)});
+            known.emplace_back(node_id, BrokerAddress{broker.host, static_cast<UInt16>(broker.port)});
     }
-    if (candidates.empty())
+
+    /// The addresses of the configuration. The client starts with them, and it comes back to them when
+    /// the brokers that it has learned do not give a connection: all of them can get other addresses at once
+    /// (the only broker of a cluster is started again under another name), and then nothing but
+    /// the configuration tells where the cluster is. librdkafka does the same (`rd_kafka_rebootstrap`).
+    std::vector<std::pair<Int32, BrokerAddress>> configured;
+    if (known.empty() || config.rebootstrap)
     {
-        /// Bootstrap addresses get stable pseudo node ids below -1000 so they
-        /// pool separately from real brokers.
+        /// They get stable pseudo node ids from -1000 down, so that they pool separately from real brokers.
         for (size_t i = 0; i < bootstrap.size(); ++i)
-            candidates.emplace_back(static_cast<Int32>(-1000 - i), bootstrap[i]);
+            configured.emplace_back(first_bootstrap_node_id - static_cast<Int32>(i), bootstrap[i]);
     }
+
     size_t start = 0;
+    size_t timeouts = 0;
     {
         std::lock_guard lock(pools_mutex);
         start = control_round_robin++;
+        timeouts = control_timeouts;
     }
-    std::rotate(candidates.begin(), candidates.begin() + static_cast<ptrdiff_t>(start % candidates.size()), candidates.end());
-    return candidates;
+
+    const auto rotate = [](std::vector<std::pair<Int32, BrokerAddress>> & list, size_t by)
+    {
+        if (!list.empty())
+            std::rotate(list.begin(), list.begin() + static_cast<ptrdiff_t>(by % list.size()), list.end());
+    };
+
+    if (known.empty() || timeouts < known.size())
+    {
+        /// The known brokers in a circle, and the addresses of the configuration after them: a call gets
+        /// to them when every known broker refuses the connection.
+        rotate(known, start);
+        rotate(configured, start);
+        known.insert(known.end(), configured.begin(), configured.end());
+        return known;
+    }
+
+    /// A broker that does not answer at all takes the whole time of a call, and the call does not get to
+    /// the candidates after it. As many calls in a row as there are known brokers have ended this way: what
+    /// is at their addresses drops the packets. Now a call starts with an address of the configuration, and
+    /// while the calls go on to end this way, with the candidate after the one of the previous call, the known
+    /// brokers among them: an address of the configuration can be the one that does not answer.
+    configured.insert(configured.end(), known.begin(), known.end());
+    rotate(configured, timeouts - known.size());
+    return configured;
 }
 
 Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
 {
+    const auto candidates = controlCandidates();
+    const bool brokers_are_known
+        = std::ranges::any_of(candidates, [](const auto & candidate) { return candidate.first > first_bootstrap_node_id; });
+
     std::exception_ptr last_error;
-    for (const auto & [node_id, address] : controlCandidates())
+    for (const auto & [node_id, address] : candidates)
     {
         try
         {
-            return acquire(node_id, address, deadline);
+            auto lease = acquire(node_id, address, deadline);
+            if (brokers_are_known && node_id <= first_bootstrap_node_id)
+                LOG_INFO(
+                    log,
+                    "The brokers of the metadata do not give a connection: {}:{} of the configured list of brokers is asked",
+                    address.host,
+                    address.port);
+            std::lock_guard lock(pools_mutex);
+            control_timeouts = 0;
+            return lease;
         }
         catch (const Exception & e)
         {
+            if (e.getKind() == ErrorKind::Timeout)
+            {
+                /// See `controlCandidates`.
+                std::lock_guard lock(pools_mutex);
+                ++control_timeouts;
+            }
             if (e.getKind() == ErrorKind::Wakeup || e.getKind() == ErrorKind::Timeout)
                 throw;
             last_error = std::current_exception();

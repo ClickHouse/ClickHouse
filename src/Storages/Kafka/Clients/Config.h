@@ -133,6 +133,11 @@ struct ClientConfig
 {
     /// "host:port" entries used for the first metadata bootstrap.
     std::vector<String> bootstrap_brokers;
+    /// Whether the client goes back to `bootstrap_brokers` when none of the brokers that it has learned from
+    /// the metadata gives a connection (`metadata.recovery.strategy` of librdkafka: `rebootstrap`, its default,
+    /// or `none`). All the brokers of a cluster can get other addresses while the client does not talk to
+    /// them, and then the addresses of the configuration are the only way to find the cluster again.
+    bool rebootstrap = true;
     String client_id = "ClickHouse";
 
     SecurityProtocol security_protocol = SecurityProtocol::Plaintext;

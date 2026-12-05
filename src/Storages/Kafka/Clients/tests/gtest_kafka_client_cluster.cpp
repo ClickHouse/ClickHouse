@@ -14,6 +14,7 @@
 
 #include "ScriptedTransport.h"
 
+#include <algorithm>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -362,6 +363,117 @@ TEST(KafkaClientCluster, AConnectionToTheOldAddressOfABrokerIsNotUsedForTheBroke
     /// The old address was asked once.
     EXPECT_EQ(fetchRequests(*rig.transports[1]).size(), 1);
     EXPECT_FALSE(rig.transports[1]->isOpen());
+}
+
+/// All the brokers that the client knows can get other addresses at once. Nothing is at the old ones, and
+/// the configured list of brokers is the only way to find the cluster again.
+TEST(KafkaClientCluster, TheConfiguredBrokersAreAskedWhenTheKnownOnesRefuseTheConnection)
+{
+    auto moved = metadataResponse(1);
+    moved.brokers = {{1, "host-one-moved", 11111, std::nullopt}};
+
+    Rig rig({
+        /// The configured broker: the metadata, and later the metadata of the cluster at its new address.
+        {apiVersionsFrame(),
+         frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); }),
+         frameResponse(3, true, [&](Writer & w) { moved.encode(w, 12); })},
+        /// The two known brokers.
+        {},
+        {},
+    });
+    rig.transports[1]->scriptEof();
+    rig.transports[2]->scriptEof();
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    ASSERT_TRUE(rig.cluster.brokerAddress(1));
+    EXPECT_EQ(rig.cluster.brokerAddress(1)->host, "host-one");
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    ASSERT_TRUE(rig.cluster.brokerAddress(1));
+    EXPECT_EQ(rig.cluster.brokerAddress(1)->host, "host-one-moved");
+    EXPECT_FALSE(rig.cluster.brokerAddress(2));
+
+    /// Both known brokers were asked before the configured one.
+    std::vector<String> asked{rig.transports[1]->connected_host, rig.transports[2]->connected_host};
+    std::sort(asked.begin(), asked.end());
+    EXPECT_EQ(asked, (std::vector<String>{"host-one", "host-two"}));
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// `metadata.recovery.strategy = none` of librdkafka: the configured list of brokers is only for the start.
+TEST(KafkaClientCluster, TheConfiguredBrokersAreNotAskedAgainWhenTheConfigurationSaysSo)
+{
+    auto config = Rig::makeConfig();
+    config.rebootstrap = false;
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            {},
+            {},
+        },
+        config);
+    rig.transports[1]->scriptEof();
+    rig.transports[2]->scriptEof();
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    try
+    {
+        rig.cluster.refreshMetadata({"t"}, false, false, forever);
+        FAIL() << "The metadata was read";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Connection);
+    }
+    /// The handshake and the first request for the metadata.
+    EXPECT_EQ(rig.transports[0]->writtenFrames().size(), 2);
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// What is at the old address of a broker can drop the packets instead of refusing the connection. A call waits
+/// for such a broker until its time is over, and it does not get to the candidates after it.
+TEST(KafkaClientCluster, TheConfiguredBrokersAreAskedFirstWhenTheKnownOnesDoNotAnswer)
+{
+    auto one_broker = metadataResponse(1);
+    one_broker.brokers = {{1, "host-one", 11111, std::nullopt}};
+
+    /// No connection is kept: every call opens the next connection of the test.
+    auto config = Rig::makeConfig();
+    config.max_connections_per_broker = 0;
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { one_broker.encode(w, 12); })},
+            /// The known broker does not answer.
+            {},
+            /// The call after it starts with the configured broker, which does not answer either.
+            {},
+            /// The known broker has its turn again, and now it answers.
+            {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { one_broker.encode(w, 12); })},
+        },
+        config);
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    for (size_t i = 0; i < 2; ++i)
+    {
+        try
+        {
+            rig.cluster.refreshMetadata({"t"}, false, false, forever);
+            FAIL() << "The metadata was read";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+        }
+    }
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    EXPECT_EQ(rig.transports[0]->connected_host, "bootstrap");
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[2]->connected_host, "bootstrap");
+    EXPECT_EQ(rig.transports[3]->connected_host, "host-one");
+    EXPECT_TRUE(rig.pending->empty());
 }
 
 /// A leader whose log directory has failed answers with a storage error until another replica
