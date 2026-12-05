@@ -25,12 +25,12 @@ settings=(
   --max_threads 1
   --max_rows_to_read 0
   --max_bytes_to_read 0
-  --min_bytes_to_spill 20Mi
+  --min_bytes_to_spill 5Mi
   --join_algorithm 'hash'
   --max_bytes_ratio_before_external_join 0
   --max_bytes_before_external_join 1Ti
 )
-query="SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number)"
+query="SELECT count() FROM numbers(5e6) l INNER JOIN numbers(5e6) r USING (number)"
 
 function run_two()
 {
@@ -40,10 +40,10 @@ function run_two()
 }
 
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION)"
-$CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '3Gi', max_memory_before_spill = '1Gi'"
+$CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '768Mi', max_memory_before_spill = '256Mi'"
 run_two soft
 
-for limit in 2Gi 1536Mi; do
+for limit in 512Mi 384Mi; do
   $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '$limit'"
   run_two "hard_$limit"
 done
