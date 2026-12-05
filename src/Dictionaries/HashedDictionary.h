@@ -18,7 +18,8 @@
 
 #include <Common/ArenaUtils.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -172,15 +173,35 @@ public:
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
 private:
+    /// For `Array`, `Map` and `Object` the hash map stores a row of the shard's `ColumnAttributeContainer`.
+    /// No default member initializer: `PackedHashMap` packs only POD mapped values.
     template <typename Value>
-    using CollectionsHolder = VectorWithMemoryTracking<typename HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, Value>::Type>;
+    struct ColumnAttributeRow
+    {
+        UInt64 row;
+    };
+
+    template <typename Value>
+    using MappedType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeRow<Value>, Value>;
+
+    template <typename Mapped>
+    struct MappedValue { using Type = Mapped; };
+
+    template <typename Value>
+    struct MappedValue<ColumnAttributeRow<Value>> { using Type = Value; };
+
+    template <typename Value>
+    using CollectionsHolder = VectorWithMemoryTracking<typename HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<Value>>::Type>;
+
+    template <typename Value>
+    using ColumnAttributeShards = VectorWithMemoryTracking<ColumnAttributeContainer<Value>>;
 
     using NullableSet = HashSet<KeyType, DefaultHash<KeyType>>;
     using NullableSets = VectorWithMemoryTracking<NullableSet>;
 
     struct Attribute final
     {
-        AttributeUnderlyingType type;
+        AttributeUnderlyingType type{};
         std::optional<NullableSets> is_nullable_sets;
 
         std::variant<
@@ -211,7 +232,20 @@ private:
             CollectionsHolder<Map>,
             CollectionsHolder<Object>>
             containers;
+
+        /// Values of `Array`, `Map` and `Object` attributes, one column per shard.
+        std::variant<std::monostate, ColumnAttributeShards<Array>, ColumnAttributeShards<Map>, ColumnAttributeShards<Object>> column_values;
     };
+
+    /// Returns the value of a found cell; for `Array`, `Map` and `Object` it refers to a row of the shard's column.
+    template <typename AttributeType, typename Cell>
+    AttributeLookupValue<AttributeType> getCellValue(const Attribute & attribute, UInt64 shard, const Cell & cell) const
+    {
+        if constexpr (is_column_attribute_value<AttributeType>)
+            return std::get<ColumnAttributeShards<AttributeType>>(attribute.column_values)[shard][getValueFromCell(cell).row];
+        else
+            return getValueFromCell(cell);
+    }
 
     void createAttributes();
 
@@ -258,30 +292,40 @@ private:
     void getItemsImpl(
         const Attribute & attribute,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
+    /// The loops over the keys take the hash maps of the attribute, which the caller gets from `Attribute::containers`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
+    /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
+    /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename NullAndDefaultSetter>
     void getItemsShortCircuitImpl(
         const Attribute & attribute,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
-        NullAndDefaultSetter && set_null_and_default,
+        ValueSetter set_value,
+        NullAndDefaultSetter set_null_and_default,
         IColumn::Filter & default_mask) const;
 
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename NullAndDefaultSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
-        NullAndDefaultSetter && set_null_and_default,
+        ValueSetter set_value,
+        NullAndDefaultSetter set_null_and_default,
         IColumn::Filter & default_mask) const;
 
     template <typename GetContainersFunc>
@@ -361,17 +405,15 @@ HashedDictionary<dictionary_key_type, sparse>::~HashedDictionary()
         if (container.empty())
             return;
 
-        if (!pool.trySchedule([&container, thread_group = getCurrentThreadGroup()]
+        if (!pool.trySchedule(attachedJob(ThreadName::HASHED_DICT_DTOR, [&container]
             {
-                ThreadGroupSwitcher switcher(thread_group, ThreadName::HASHED_DICT_DTOR);
-
                 /// Do not account memory that was occupied by the dictionaries for the query/user context.
-                MemoryTrackerBlockerInThread memory_blocker;
+                ServerOwnedMemoryScope memory_blocker;
 
                 clearContainer(container);
-            }))
+            })))
         {
-            MemoryTrackerBlockerInThread memory_blocker;
+            ServerOwnedMemoryScope memory_blocker;
             clearContainer(container);
         }
 
@@ -433,11 +475,11 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
     bool is_attribute_nullable = attribute.is_nullable_sets.has_value();
 
     ColumnUInt8::MutablePtr col_null_map_to;
-    ColumnUInt8::Container * vec_null_map_to = nullptr;
+    UInt8 * null_map = nullptr;
     if (is_attribute_nullable)
     {
         col_null_map_to = ColumnUInt8::create(size, false);
-        vec_null_map_to = &col_null_map_to->getData();
+        null_map = col_null_map_to->getData().data();
     }
 
     auto type_call = [&](const auto & dictionary_attribute_type)
@@ -453,29 +495,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
         {
             IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
 
-            if constexpr (std::is_same_v<ValueType, Array>)
-            {
-                auto * out = column.get();
-
-                getItemsShortCircuitImpl<ValueType, false>(
-                    attribute,
-                    extractor,
-                    [&](const size_t, const Array & value) { out->insert(value); },
-                    [&](size_t) { out->insertDefault(); },
-                    default_mask);
-            }
-            else if constexpr (std::is_same_v<ValueType, Map>)
-            {
-                auto * out = column.get();
-
-                getItemsShortCircuitImpl<ValueType, false>(
-                    attribute,
-                    extractor,
-                    [&](const size_t, const Map & value) { out->insert(value); },
-                    [&](size_t) { out->insertDefault(); },
-                    default_mask);
-            }
-            else if constexpr (std::is_same_v<ValueType, Object>)
+            if constexpr (is_column_attribute_value<ValueType>)
             {
                 auto * out = column.get();
                 if (is_attribute_nullable)
@@ -483,14 +503,14 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const Object & value)
+                        [out, null_map](size_t row, const ColumnAttributeValue<ValueType> & value)
                         {
-                            (*vec_null_map_to)[row] = false;
-                            out->insert(value);
+                            null_map[row] = false;
+                            value.insertInto(*out);
                         },
-                        [&](size_t row)
+                        [out, null_map](size_t row)
                         {
-                            (*vec_null_map_to)[row] = true;
+                            null_map[row] = true;
                             out->insertDefault();
                         },
                         default_mask);
@@ -499,8 +519,8 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](const size_t, const Object & value) { out->insert(value); },
-                        [&](size_t) { out->insertDefault(); },
+                        [out](const size_t, const ColumnAttributeValue<ValueType> & value) { value.insertInto(*out); },
+                        [out](size_t) { out->insertDefault(); },
                         default_mask);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
@@ -512,14 +532,14 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, std::string_view value)
+                        [out, null_map](size_t row, std::string_view value)
                         {
-                            (*vec_null_map_to)[row] = false;
+                            null_map[row] = false;
                             out->insertData(value.data(), value.size());
                         },
-                        [&](size_t row)
+                        [out, null_map](size_t row)
                         {
-                            (*vec_null_map_to)[row] = true;
+                            null_map[row] = true;
                             out->insertDefault();
                         },
                         default_mask);
@@ -528,28 +548,28 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t, std::string_view value) { out->insertData(value.data(), value.size()); },
-                        [&](size_t) { out->insertDefault(); },
+                        [out](size_t, std::string_view value) { out->insertData(value.data(), value.size()); },
+                        [out](size_t) { out->insertDefault(); },
                         default_mask);
             }
             else
             {
-                auto & out = column->getData();
+                auto * out = column->getData().data();
 
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value)
+                        [out, null_map](size_t row, const auto value)
                         {
-                            (*vec_null_map_to)[row] = false;
+                            null_map[row] = false;
                             out[row] = value;
                         },
-                        [&](size_t row) { (*vec_null_map_to)[row] = true; },
+                        [null_map](size_t row) { null_map[row] = true; },
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, extractor, [&](size_t row, const auto value) { out[row] = value; }, [&](size_t) {}, default_mask);
+                        attribute, extractor, [out](size_t row, const auto value) { out[row] = value; }, [](size_t) {}, default_mask);
             }
         }
         else
@@ -559,44 +579,24 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
             DictionaryDefaultValueExtractor<AttributeType> default_value_extractor(
                 dictionary_attribute.null_value, default_values_column);
 
-            if constexpr (std::is_same_v<ValueType, Array>)
-            {
-                auto * out = column.get();
-
-                getItemsImpl<ValueType, false>(
-                    attribute,
-                    extractor,
-                    [&](const size_t, const Array & value, bool) { out->insert(value); },
-                    default_value_extractor);
-            }
-            else if constexpr (std::is_same_v<ValueType, Map>)
-            {
-                auto * out = column.get();
-
-                getItemsImpl<ValueType, false>(
-                    attribute,
-                    extractor,
-                    [&](const size_t, const Map & value, bool) { out->insert(value); },
-                    default_value_extractor);
-            }
-            else if constexpr (std::is_same_v<ValueType, Object>)
+            if constexpr (is_column_attribute_value<ValueType>)
             {
                 auto * out = column.get();
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const Object & value, bool is_null)
+                        [out, null_map](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
-                            out->insert(value);
+                            null_map[row] = is_null;
+                            value.insertInto(*out);
                         },
                         default_value_extractor);
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](const size_t, const Object & value, bool) { out->insert(value); },
+                        [out](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
                         default_value_extractor);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
@@ -607,9 +607,9 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, std::string_view value, bool is_null)
+                        [out, null_map](size_t row, std::string_view value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
+                            null_map[row] = is_null;
                             out->insertData(value.data(), value.size());
                         },
                         default_value_extractor);
@@ -617,20 +617,20 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
+                        [out](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
                         default_value_extractor);
             }
             else
             {
-                auto & out = column->getData();
+                auto * out = column->getData().data();
 
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value, bool is_null)
+                        [out, null_map](size_t row, const auto value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
+                            null_map[row] = is_null;
                             out[row] = value;
                         },
                         default_value_extractor);
@@ -638,7 +638,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value, bool) { out[row] = value; },
+                        [out](size_t row, const auto value, bool) { out[row] = value; },
                         default_value_extractor);
             }
         }
@@ -716,7 +716,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
             /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
             UInt8 * __restrict out_data = out.data();
             const auto * __restrict containers_data = containers.data();
-            const bool nullable = is_attribute_nullable;
+            const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
             size_t found = 0;
 
             extractor.forEachKey([&](size_t requested_key_index, auto key)
@@ -725,8 +725,8 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 const auto & container = containers_data[shard];
 
                 UInt8 has = container.find(key) != container.end();
-                if (nullable && !has)
-                    has = (*attribute.is_nullable_sets)[shard].find(key) != nullptr;
+                if (nullable_sets_data && !has)
+                    has = nullable_sets_data[shard].find(key) != nullptr;
 
                 out_data[requested_key_index] = has;
                 found += has;
@@ -981,15 +981,23 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
                 for (size_t i = 0; i < configuration.shards; ++i)
                     collections.emplace_back(grower);
 
-                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), std::move(collections)};
+                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), std::move(collections), {}};
                 attributes.emplace_back(std::move(attribute));
             }
             else
             {
-                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), CollectionsHolder<ValueType>(configuration.shards)};
+                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), CollectionsHolder<ValueType>(configuration.shards), {}};
                 for (auto & container : std::get<CollectionsHolder<ValueType>>(attribute.containers))
                     container.max_load_factor(configuration.max_load_factor);
                 attributes.emplace_back(std::move(attribute));
+            }
+
+            if constexpr (is_column_attribute_value<ValueType>)
+            {
+                auto & shards = attributes.back().column_values.template emplace<ColumnAttributeShards<ValueType>>();
+                shards.reserve(configuration.shards);
+                for (size_t i = 0; i < configuration.shards; ++i)
+                    shards.emplace_back(dictionary_attribute);
             }
 
             if constexpr (IsBuiltinHashTable<typename CollectionsHolder<ValueType>::value_type>)
@@ -1087,16 +1095,24 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
 
     if (unlikely(attributes_size == 0))
     {
+        auto & container = no_attributes_containers[shard];
+
         for (size_t key_index = 0; key_index < keys_size; ++key_index)
         {
             auto key = keys_extractor.extractCurrentKey();
 
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                key = copyStringInArena(*string_arenas[shard], key);
+            /// A key that the source returns more than once is one element, as in a dictionary with attributes,
+            /// and it is copied to the arena only when it is inserted.
+            typename std::remove_reference_t<decltype(container)>::LookupResult it;
+            bool inserted = false;
 
-            no_attributes_containers[shard].insert(key);
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted);
+            else
+                container.emplace(key, it, inserted);
+
+            new_element_count += inserted;
             keys_extractor.rollbackCurrentKey();
-            ++new_element_count;
         }
 
         element_count += new_element_count;
@@ -1115,7 +1131,8 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
         getAttributeContainers(attribute_index, [&](auto & containers)
         {
             using ContainerType = std::decay_t<decltype(containers.front())>;
-            using AttributeValueType = typename ContainerType::mapped_type;
+            using AttributeMappedType = typename ContainerType::mapped_type;
+            using AttributeValueType = typename MappedValue<AttributeMappedType>::Type;
 
             auto & container = containers[shard];
 
@@ -1158,13 +1175,9 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
             /// of loading a dictionary when the hash table does not fit in the cache.
             /// A source is not required to return the exact attribute type (e.g. `UInt16` for a `UInt64` attribute),
             /// so other columns are read through `Field`, which converts between the types.
-            constexpr bool has_typed_column = !std::is_same_v<AttributeValueType, Array>
-                && !std::is_same_v<AttributeValueType, Map>
-                && !std::is_same_v<AttributeValueType, Object>;
-
             bool inserted_from_typed_column = false;
 
-            if constexpr (has_typed_column)
+            if constexpr (!is_column_attribute_value<AttributeValueType>)
             {
                 using ValuesColumnType = std::conditional_t<std::is_same_v<AttributeValueType, std::string_view>,
                     ColumnString,
@@ -1199,11 +1212,18 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
             {
                 auto is_null = [&](size_t row) { return attribute_column.isNullAt(row); };
 
-                insert_rows(is_null, [&](size_t row) -> AttributeValueType
+                insert_rows(is_null, [&](size_t row) -> AttributeMappedType
                 {
                     attribute_column.get(row, column_value_to_insert);
 
-                    if constexpr (std::is_same_v<AttributeValueType, std::string_view>)
+                    if constexpr (is_column_attribute_value<AttributeValueType>)
+                    {
+                        auto & values = std::get<ColumnAttributeShards<AttributeValueType>>(attribute.column_values)[shard];
+                        AttributeMappedType mapped{values.size()};
+                        values.insert(column_value_to_insert);
+                        return mapped;
+                    }
+                    else if constexpr (std::is_same_v<AttributeValueType, std::string_view>)
                         return copyStringInArena(*string_arenas[shard], column_value_to_insert.safeGet<String>());
                     else
                         return static_cast<AttributeValueType>(column_value_to_insert.safeGet<AttributeValueType>());
@@ -1252,26 +1272,32 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter, typena
 void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     const Attribute & attribute,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
+    ValueSetter set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
+    /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
+    const auto & collections = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+
     if (sharded())
         getItemsImpl<AttributeType, is_nullable, true>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, set_value, default_value_extractor);
     else
         getItemsImpl<AttributeType, is_nullable, false>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, set_value, default_value_extractor);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename DefaultValueExtractor>
 void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     const Attribute & attribute,
+    const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
+    ValueSetter set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
-    const auto & attribute_containers = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
+    const auto * attribute_containers = collections.data();
+    [[maybe_unused]] const auto * nullable_sets = is_nullable ? attribute.is_nullable_sets->data() : nullptr;
     const size_t keys_size = keys_extractor.getKeysSize();
 
     size_t keys_found = 0;
@@ -1286,14 +1312,14 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
 
         if (it != container.end())
         {
-            set_value(key_index, getValueFromCell(it), false);
+            set_value(key_index, getCellValue<AttributeType>(attribute, shard, it), false);
             ++keys_found;
         }
         else
         {
             if constexpr (is_nullable)
             {
-                bool is_value_nullable = ((*attribute.is_nullable_sets)[shard].find(key) != nullptr) || default_value_extractor.isNullAt(key_index);
+                bool is_value_nullable = (nullable_sets[shard].find(key) != nullptr) || default_value_extractor.isNullAt(key_index);
                 set_value(key_index, default_value_extractor[key_index], is_value_nullable);
             }
             else
@@ -1314,28 +1340,36 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter, typena
 void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     const Attribute & attribute,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    NullAndDefaultSetter && set_null_and_default,
+    ValueSetter set_value,
+    NullAndDefaultSetter set_null_and_default,
     IColumn::Filter & default_mask) const
 {
+    /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
+    const auto & collections = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+
     if (sharded())
         getItemsShortCircuitImpl<AttributeType, is_nullable, true>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            attribute, collections, keys_extractor,
+            set_value, set_null_and_default, default_mask);
     else
         getItemsShortCircuitImpl<AttributeType, is_nullable, false>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            attribute, collections, keys_extractor,
+            set_value, set_null_and_default, default_mask);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename NullAndDefaultSetter>
 void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     const Attribute & attribute,
+    const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    NullAndDefaultSetter && set_null_and_default,
+    ValueSetter set_value,
+    NullAndDefaultSetter set_null_and_default,
     IColumn::Filter & default_mask) const
 {
-    const auto & attribute_containers = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
+    const auto * attribute_containers = collections.data();
+    const auto * nullable_sets = is_nullable ? attribute.is_nullable_sets->data() : nullptr;
     const size_t keys_size = keys_extractor.getKeysSize();
     default_mask.resize(keys_size);
     size_t keys_found = 0;
@@ -1350,13 +1384,13 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
 
         if (it != container.end())
         {
-            set_value(key_index, getValueFromCell(it));
+            set_value(key_index, getCellValue<AttributeType>(attribute, shard, it));
             default_mask[key_index] = 0;
 
             ++keys_found;
         }
         // Need to consider items in is_nullable_sets as well, see blockToAttributes()
-        else if (is_nullable && (*attribute.is_nullable_sets)[shard].find(key) != nullptr)
+        else if (is_nullable && nullable_sets[shard].find(key) != nullptr)
         {
             set_null_and_default(key_index);
             default_mask[key_index] = 0;
@@ -1456,6 +1490,16 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
         });
 
         const auto & attribute = attributes[attribute_index];
+
+        std::visit([&](const auto & shards)
+        {
+            if constexpr (!std::is_same_v<std::decay_t<decltype(shards)>, std::monostate>)
+            {
+                for (const auto & values : shards)
+                    bytes_allocated += values.allocatedBytes();
+            }
+        }, attribute.column_values);
+
         bytes_allocated += sizeof(attribute.is_nullable_sets);
 
         if (attribute.is_nullable_sets.has_value())
