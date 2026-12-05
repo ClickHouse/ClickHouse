@@ -3810,6 +3810,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+Introduced in: v26.12.0
+
+Takes several states of the same aggregate function and returns the state that the function would have
+if only the values present in all of them were aggregated, i.e. the intersection of the sets of aggregated values.
+
+It generalizes [`bitmapAnd`](/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+and [`uniqThetaIntersect`](/reference/functions/regular-functions/uniqtheta-functions#uniqThetaIntersect)
+to every aggregate function that supports the intersection of states:
+- [`uniqExact`](/reference/functions/aggregate-functions/reference/uniqexact), [`groupUniqArray`](/reference/functions/aggregate-functions/reference/groupuniqarray) (without the `max_size` parameter) and [`groupBitmap`](/reference/functions/aggregate-functions/reference/groupbitmap) keep the exact set of values, so the result is exact;
+- [`uniq`](/reference/functions/aggregate-functions/reference/uniq) keeps a deterministic sample of hashes of the values, and the hashes are intersected, not the values. The result is taken with the coarser sampling of the two states, so it can be less precise than a state aggregated from the intersection directly. Different values with the same 32-bit hash also count as common, so the result can report a small overlap between sets that have no common values: two disjoint sets of 60 thousand values each give about one false match, and two disjoint sets of a million values each give a few hundred. The estimate is unreliable when the intersection is small relative to the inputs: use `uniqExact` or `uniqTheta` for that;
+- [`uniqTheta`](/reference/functions/aggregate-functions/reference/uniqthetasketch) applies the intersection of Theta sketches.
+
+The states can be produced with combinators that keep the state of the nested function, such as `-If` or `-Array`,
+or with `Nullable` arguments. The states of [`uniqCombined`](/reference/functions/aggregate-functions/reference/uniqcombined)
+and [`uniqHLL12`](/reference/functions/aggregate-functions/reference/uniqhll12) cannot be intersected:
+a HyperLogLog sketch cannot tell which values it contains.
+
+**Syntax**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Arguments**
+
+- `state1[, state2, ...]` — States of the same aggregate function, or of functions with the same state representation, e.g. `uniqState` and `uniqIfState` over the same types. [`AggregateFunction`](/reference/data-types/aggregatefunction)
+
+**Returned value**
+
+Returns the state of the intersection, of the same type as the first argument. [`AggregateFunction`](/reference/data-types/aggregatefunction)
+
+**Examples**
+
+**Exact intersection**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Intersection of the sets of values**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 Introduced in: v20.3.0
