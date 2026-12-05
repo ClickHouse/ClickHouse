@@ -56,29 +56,15 @@ size_t SetVariantsTemplate<Variant>::estimateGrowthMemory(const ColumnRawPtrs & 
         arena_growth_memory = string_pool.estimateGrowthMemory(num_rows, key_bytes);
     }
 
-    auto estimate = [num_rows, arena_growth_memory]<typename Method>(const Method & method) -> size_t
+    auto estimate = [num_rows, arena_growth_memory](const auto & method) -> size_t
     {
-        using Table = typename Method::Data;
-        if constexpr (std::is_same_v<Table, FixedHashSet<UInt8>> || std::is_same_v<Table, FixedHashSet<UInt16>>)
-            return 0;
-        else
-        {
-            size_t growth_memory = 0;
-            if (common::addOverflow(method.data.estimateGrowthMemory(num_rows), arena_growth_memory, growth_memory))
-                return std::numeric_limits<size_t>::max();
-            return growth_memory;
-        }
+        size_t growth_memory = 0;
+        if (common::addOverflow(method.data.estimateGrowthMemory(num_rows), arena_growth_memory, growth_memory))
+            return std::numeric_limits<size_t>::max();
+        return growth_memory;
     };
 
-    switch (type)
-    {
-        case Type::EMPTY: UNREACHABLE();
-
-    #define M(NAME) case Type::NAME: return estimate(*(NAME));
-        APPLY_FOR_SET_VARIANTS(M)
-    #undef M
-    }
-    UNREACHABLE();
+    return callOnMethod(estimate);
 }
 
 template <typename Variant>
@@ -94,29 +80,16 @@ size_t SetVariantsTemplate<Variant>::estimatePreparedKeysMemory(size_t num_rows,
             return 0;
     };
 
-    switch (type)
-    {
-        case Type::EMPTY: UNREACHABLE();
-
-    #define M(NAME) case Type::NAME: return estimate(*(NAME));
-        APPLY_FOR_SET_VARIANTS(M)
-    #undef M
-    }
-    UNREACHABLE();
+    return callOnMethod(estimate);
 }
 
 template <typename Variant>
 size_t SetVariantsTemplate<Variant>::getTotalRowCount() const
 {
-    switch (type)
-    {
-        case Type::EMPTY: return 0;
+    if (empty())
+        return 0;
 
-    #define M(NAME) \
-        case Type::NAME: return (NAME)->data.size();
-        APPLY_FOR_SET_VARIANTS(M)
-    #undef M
-    }
+    return callOnMethod([](const auto & method) -> size_t { return method.data.size(); });
 }
 
 template <typename Variant>
@@ -124,15 +97,8 @@ size_t SetVariantsTemplate<Variant>::getTotalByteCount() const
 {
     /// String keys are stored in the string_pool arena, not in the hash table buffer.
     size_t bytes = string_pool.allocatedBytes();
-    switch (type)
-    {
-        case Type::EMPTY: break;
-
-    #define M(NAME) \
-        case Type::NAME: bytes += (NAME)->data.getBufferSizeInBytes(); break;
-        APPLY_FOR_SET_VARIANTS(M)
-    #undef M
-    }
+    if (!empty())
+        bytes += callOnMethod([](const auto & method) -> size_t { return method.data.getBufferSizeInBytes(); });
     return bytes;
 }
 

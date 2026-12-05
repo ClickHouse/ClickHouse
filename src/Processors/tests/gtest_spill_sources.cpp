@@ -20,8 +20,9 @@ namespace
 enum class SourceKind
 {
     File,
+    OwnedFile,
     SortedChunks,
-    UniqueChunks,
+    LimitedGroupRows,
 };
 
 class SpillSourceTest : public testing::TestWithParam<std::tuple<SourceKind, IProcessor::CancelReason, bool>>
@@ -52,7 +53,7 @@ protected:
             chunks.emplace_back(Columns{std::move(column)}, 2);
         }
 
-        if (kind == SourceKind::File)
+        if (kind == SourceKind::File || kind == SourceKind::OwnedFile)
         {
             disk = createDisk("spill_source");
             tmp_data = std::make_shared<TemporaryDataOnDiskScope>(
@@ -62,6 +63,9 @@ protected:
                 (*stream)->write(header->cloneWithColumns(chunk.detachColumns()));
             stream->finishWriting();
 
+            if (kind == SourceKind::OwnedFile)
+                return std::make_unique<BufferingFromFileSource>(header, std::move(*stream), getLogger("SpillSourceTest"));
+
             auto source = std::make_unique<BufferingFromFileSource>(header, *stream, getLogger("SpillSourceTest"));
             connect(completion, source->getCompletionPort());
             completion.finish();
@@ -70,7 +74,7 @@ protected:
 
         SortDescription description;
         description.emplace_back("key", 1, 1);
-        auto mode = kind == SourceKind::UniqueChunks ? MergeSorter::Mode::MergeUniqueChunks : MergeSorter::Mode::PreserveRows;
+        auto mode = kind == SourceKind::LimitedGroupRows ? MergeSorter::Mode::LimitGroupRows : MergeSorter::Mode::PreserveRows;
         return std::make_unique<MergeSorterSource>(header, std::move(chunks), description, 2, 0, mode);
     }
 };
@@ -136,7 +140,7 @@ INSTANTIATE_TEST_SUITE_P(
     Replay,
     SpillSourceTest,
     testing::Combine(
-        testing::Values(SourceKind::File, SourceKind::SortedChunks, SourceKind::UniqueChunks),
+        testing::Values(SourceKind::File, SourceKind::OwnedFile, SourceKind::SortedChunks, SourceKind::LimitedGroupRows),
         testing::Values(
             IProcessor::CancelReason::PartialResult,
             IProcessor::CancelReason::Unknown,

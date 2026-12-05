@@ -16,7 +16,7 @@ struct ProcessorProfileLogElement
     Decimal64 event_time_microseconds{};
 
     UInt64 id{};
-    std::vector<UInt64> parent_ids;
+    VectorWithMemoryTracking<UInt64> parent_ids;
 
     UInt64 plan_step{};
     UInt64 plan_group{};
@@ -55,15 +55,19 @@ class ProcessorsProfileLog : public SystemLog<ProcessorProfileLogElement>
 {
 public:
     using SystemLog<ProcessorProfileLogElement>::SystemLog;
+
+    static const char * getDefaultTTL() { return "event_date + INTERVAL 30 DAY DELETE"; }
 };
 
 VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo(const Processors & processors);
+
+/// Writes the pipeline dump to the test-level log; the dump is built only if that message is written.
+void logProcessorsPipeline(const ContextPtr & context, const Processors & processors);
 
 void logProcessorProfile(ContextPtr context, const Processors & processors, Int32 exception_code = 0, const String & exception = {});
 void logProcessorProfile(
     ContextPtr context,
     const VectorWithMemoryTracking<ProcessorsProfileLogInfo> & profile_infos,
-    String pipeline_dump,
     Int32 exception_code = 0,
     const String & exception = {});
 
