@@ -142,7 +142,14 @@ StorageView::StorageView(
         storage_metadata.setSQLSecurity(query.sql_security->as<ASTSQLSecurity &>());
 
     if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+    {
+        if (!storage_metadata.definer)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                getName(), table_id_.getNameForLogs());
         ViewDefinerDependencies::instance().addViewDependency(*storage_metadata.definer, table_id_);
+    }
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());

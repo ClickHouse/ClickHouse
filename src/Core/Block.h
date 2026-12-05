@@ -203,6 +203,13 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
 
 void assertBlocksHaveEqualStructureAllowReplicated(const Block & lhs, const Block & rhs, std::string_view context_description);
 
+/// Compare the number, the names and the types of the columns, and the columns themselves with `IColumn::structureEquals`,
+/// so, unlike for `blocksHaveEqualStructure`, a column in a special representation (e.g. sparse) differs from an
+/// ordinary column of the same type. It is the check for a block from an untrusted source (e.g. another server)
+/// before its columns are appended to the columns of another block or cast to their classes.
+/// Both blocks must have the columns.
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs);
+
 /// Actual header is compatible to desired if block have equal structure except constants.
 /// It is allowed when column from actual header is constant, but in desired is not.
 /// If both columns are constant, it is checked that they have the same value.
