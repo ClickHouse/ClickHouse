@@ -46,9 +46,8 @@ namespace DB::Iceberg
 
 class IcebergSchemaProcessor;
 
-/// Extracts the manifest metrics of the requested columns from the data files that a read keeps after pruning and
-/// merges them with `DataLakeColumnStatistics`.
-class ManifestColumnStatistics
+/// The statistics of the requested columns from the manifest metrics of the data files that a read keeps after pruning.
+class ManifestColumnStatistics : public DataLakeColumnStatistics
 {
 public:
     /// Keeps the columns of `column_names` that are physical, not `Array`, `Map`, `Tuple` or `Variant`, and have a
@@ -64,17 +63,7 @@ public:
     /// Adds a data file with a non-negative `record_count`.
     void addFile(const ProcessedManifestFileEntry & entry, const IcebergPathFromMetadata & path_to_manifest_file);
 
-    /// Removes deleted rows from the row count; the column statistics keep them, and their coverage is still checked
-    /// against the rows before deletes. Called after the last file.
-    void subtractDeletedRows(UInt64 rows);
-
-    /// Sets the rows of `estimate` and its estimator: the merged statistics of the requested columns with their numbers of
-    /// distinct values. Called once, after the last file.
-    void finalize(DataLakeReadEstimate & estimate);
-
 private:
-    using ColumnMetrics = DataLakeColumnStatistics::ColumnMetrics;
-
     /// A target's type in one schema.
     struct FieldType
     {
@@ -98,9 +87,7 @@ private:
 
     /// Resolves field ids and the column types of each file's schema.
     const IcebergSchemaProcessor & schema_processor;
-    /// The targets, their merged statistics and numbers of distinct values.
-    DataLakeColumnStatistics statistics;
-    /// Iceberg field ids of the targets, which survive a rename; the manifest metrics are keyed by them.
+    /// Iceberg field ids of the targets, aligned with `targets`; they survive a rename, and the manifest metrics are keyed by them.
     std::vector<Int32> field_ids;
     /// By the schema id with which a file was written, so the files written with one schema share the lookups.
     std::unordered_map<Int32, SchemaTypes> schema_types;

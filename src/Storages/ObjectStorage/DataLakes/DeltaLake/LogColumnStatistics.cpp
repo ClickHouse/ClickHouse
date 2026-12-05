@@ -102,7 +102,7 @@ LogColumnStatistics::LogColumnStatistics(
     const DB::Names & partition_columns,
     const DB::NameToNameMap & physical_names_map,
     DB::ContextPtr context)
-    : statistics(std::move(context))
+    : DB::DataLakeColumnStatistics(std::move(context))
     , parser(std::make_unique<Parser>())
 {
     format_settings.date_time_input_format = DB::FormatSettings::DateTimeInputFormat::BestEffort;
@@ -114,7 +114,7 @@ LogColumnStatistics::LogColumnStatistics(
             continue;
 
         auto nested_type = DB::removeLowCardinalityAndNullable(column->type);
-        if (!DB::DataLakeColumnStatistics::canBeTarget(*nested_type))
+        if (!canBeTarget(*nested_type))
             continue;
 
         auto physical_name = tryGetPhysicalName(appendToLogicalPath({}, name), physical_names_map);
@@ -127,7 +127,7 @@ LogColumnStatistics::LogColumnStatistics(
         if (const auto it = std::ranges::find(partition_columns, name); it != partition_columns.end())
             source.partition_index = it - partition_columns.begin();
 
-        statistics.addTarget({name, column->type, std::move(nested_type), std::nullopt});
+        addTarget({name, column->type, std::move(nested_type), std::nullopt});
         sources.push_back(std::move(source));
     }
 }
@@ -147,21 +147,22 @@ bool LogColumnStatistics::addFile(const TableSnapshot::DataFileStatistics & file
         return false;
     const UInt64 rows = *num_records;
 
+    UInt64 file_deleted_rows = 0;
     if (file.deleted_rows)
     {
         if (*file.deleted_rows < 0 || static_cast<UInt64>(*file.deleted_rows) > rows)
             return false;
-        deleted_rows += static_cast<UInt64>(*file.deleted_rows);
+        file_deleted_rows = static_cast<UInt64>(*file.deleted_rows);
         has_deletion_vectors = true;
     }
 
     if (rows == 0)
         return true;
 
-    const auto & targets = statistics.getTargets();
     if (targets.empty())
     {
-        statistics.addFile(rows, {});
+        addFileMetrics(rows, {});
+        subtractDeletedRows(file_deleted_rows);
         return true;
     }
 
@@ -169,7 +170,7 @@ bool LogColumnStatistics::addFile(const TableSnapshot::DataFileStatistics & file
     const auto max_values = getObject(*stats, "maxValues");
     const auto null_counts = getObject(*stats, "nullCount");
 
-    std::vector<DB::DataLakeColumnStatistics::ColumnMetrics> file_metrics(targets.size());
+    std::vector<ColumnMetrics> file_metrics(targets.size());
     for (size_t i = 0; i < targets.size(); ++i)
     {
         const auto & source = sources[i];
@@ -202,14 +203,9 @@ bool LogColumnStatistics::addFile(const TableSnapshot::DataFileStatistics & file
         if (const auto nulls = getCount(null_counts, source.physical_name); nulls && *nulls <= rows)
             metrics.nulls = *nulls;
     }
-    statistics.addFile(rows, file_metrics);
+    addFileMetrics(rows, file_metrics);
+    subtractDeletedRows(file_deleted_rows);
     return true;
-}
-
-void LogColumnStatistics::finalize(DB::DataLakeReadEstimate & estimate)
-{
-    statistics.subtractDeletedRows(deleted_rows);
-    statistics.finalize(estimate);
 }
 
 }

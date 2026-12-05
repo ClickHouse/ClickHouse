@@ -17,7 +17,7 @@ struct DataLakeReadEstimate;
 
 /// Merges the per-file statistics that a data lake keeps in its metadata over the data files a read keeps after
 /// pruning, as the `Basic` statistics of MergeTree parts are merged, and estimates the number of distinct values of
-/// each column. The format-specific code extracts the `ColumnMetrics` of each data file.
+/// each column. A class of a data lake format derives from it and extracts the `ColumnMetrics` of each data file.
 class DataLakeColumnStatistics
 {
 public:
@@ -50,24 +50,28 @@ public:
         void setIdentityPartitionValue(Field value, UInt64 rows, bool tracks_min_max);
     };
 
-    explicit DataLakeColumnStatistics(ContextPtr context);
-
-    /// Whether a column of this type, without `LowCardinality` and `Nullable`, can be a target.
-    static bool canBeTarget(const IDataType & nested_type);
-
-    void addTarget(Target target);
-    [[nodiscard]] const std::vector<Target> & getTargets() const { return targets; }
-
-    /// Adds a data file with `rows` rows; `file_metrics` is aligned with the targets.
-    void addFile(UInt64 rows, const std::vector<ColumnMetrics> & file_metrics);
-
     /// Removes deleted rows from the row count; the column statistics keep them, and their coverage is still checked
-    /// against the rows before deletes. Called after the last file.
+    /// against the rows before deletes. Called after the files that hold these rows.
     void subtractDeletedRows(UInt64 rows);
 
     /// Sets the rows of `estimate` and its estimator: the merged statistics of the targets with their numbers of
     /// distinct values. Called once, after the last file.
     void finalize(DataLakeReadEstimate & estimate);
+
+protected:
+    explicit DataLakeColumnStatistics(ContextPtr context);
+    ~DataLakeColumnStatistics() = default;
+
+    /// Whether a column of this type, without `LowCardinality` and `Nullable`, can be a target.
+    static bool canBeTarget(const IDataType & nested_type);
+
+    void addTarget(Target target);
+
+    /// Adds the metrics of a data file with `rows` rows; `file_metrics` is aligned with `targets`, or empty without targets.
+    void addFileMetrics(UInt64 rows, const std::vector<ColumnMetrics> & file_metrics);
+
+    /// The requested columns that get statistics.
+    std::vector<Target> targets;
 
 private:
     /// What the number of distinct values needs beyond the merged statistics. Unlike those, it is known only when
@@ -86,7 +90,6 @@ private:
     static std::optional<UInt64> estimateDistinctValues(
         const Target & target, const DistinctValuesInputs & inputs, const ColumnStats & column, UInt64 rows);
 
-    std::vector<Target> targets;
     /// Aligned with `targets`.
     std::vector<DistinctValuesInputs> distinct_values_inputs;
     /// Sum of the rows of the added files, deleted rows included.

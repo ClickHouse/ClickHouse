@@ -45,8 +45,8 @@ ManifestColumnStatistics::ManifestColumnStatistics(
     Int32 schema_id,
     ContextPtr context,
     const std::unordered_map<Int32, UInt64> & table_distinct_values)
-    : schema_processor(schema_processor_)
-    , statistics(std::move(context))
+    : DataLakeColumnStatistics(std::move(context))
+    , schema_processor(schema_processor_)
 {
     for (const auto & name : column_names)
     {
@@ -55,7 +55,7 @@ ManifestColumnStatistics::ManifestColumnStatistics(
             continue;
 
         auto nested_type = removeLowCardinalityAndNullable(column->type);
-        if (!DataLakeColumnStatistics::canBeTarget(*nested_type))
+        if (!canBeTarget(*nested_type))
             continue;
 
         /// Represents unchanged column id across all schemas
@@ -66,7 +66,7 @@ ManifestColumnStatistics::ManifestColumnStatistics(
         std::optional<UInt64> distinct_values;
         if (const auto it = table_distinct_values.find(*field_id); it != table_distinct_values.end())
             distinct_values = it->second;
-        statistics.addTarget({name, column->type, std::move(nested_type), distinct_values});
+        addTarget({name, column->type, std::move(nested_type), distinct_values});
         field_ids.push_back(*field_id);
     }
 }
@@ -94,7 +94,6 @@ std::vector<ManifestColumnStatistics::ColumnMetrics> ManifestColumnStatistics::e
     /// mapping is empty for field_id
     const auto & file_types = getSchemaTypes(entry.resolved_schema_id);
 
-    const auto & targets = statistics.getTargets();
     std::vector<ColumnMetrics> file_metrics(targets.size());
     for (size_t i = 0; i < targets.size(); ++i)
     {
@@ -164,20 +163,10 @@ void ManifestColumnStatistics::addFile(const ProcessedManifestFileEntry & entry,
 
     const auto rows = static_cast<UInt64>(entry.parsed_entry->record_count);
     /// Trusted as written, although ClickHouse before 26.5 wrote the row count of the whole commit into each file.
-    if (statistics.getTargets().empty())
-        statistics.addFile(rows, {});
+    if (targets.empty())
+        addFileMetrics(rows, {});
     else
-        statistics.addFile(rows, extractFileMetrics(entry, path_to_manifest_file, rows));
-}
-
-void ManifestColumnStatistics::subtractDeletedRows(UInt64 rows)
-{
-    statistics.subtractDeletedRows(rows);
-}
-
-void ManifestColumnStatistics::finalize(DataLakeReadEstimate & estimate)
-{
-    statistics.finalize(estimate);
+        addFileMetrics(rows, extractFileMetrics(entry, path_to_manifest_file, rows));
 }
 
 }

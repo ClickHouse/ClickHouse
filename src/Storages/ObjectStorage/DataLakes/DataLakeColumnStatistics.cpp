@@ -93,7 +93,7 @@ void DataLakeColumnStatistics::addTarget(Target target)
     distinct_values_inputs.emplace_back();
 }
 
-void DataLakeColumnStatistics::addFile(UInt64 rows, const std::vector<ColumnMetrics> & file_metrics)
+void DataLakeColumnStatistics::addFileMetrics(UInt64 rows, const std::vector<ColumnMetrics> & file_metrics)
 {
     total_rows += rows;
     if (targets.empty())
