@@ -14,6 +14,11 @@ OK
 --- a chain through an Alias table needs the grants on every table
 (ACCESS_DENIED)
 OK
+--- the forwarding of a table without grants is not inspected
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- with a grant on it, the cycle is reported
+(TOO_DEEP_RECURSION)
 --- a materialized view with SQL SECURITY DEFINER writes with the grants of the definer, not of the user
 (ACCESS_DENIED)
 OK

@@ -477,8 +477,10 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
     local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name, columns_to_insert);
 
     /// The target can forward the inserts further (it can be another `Merge` table). The nested queries would never end
-    /// if the chain returned to a table in it. The tables further in the chain are not named in the messages: the grants
-    /// on them are checked only by the nested queries.
+    /// if the chain returned to a table in it. The tables further in the chain are not named in the messages. Each of
+    /// them is inspected only if the user has some grant on it, so that the configuration of a table they have no access
+    /// to (where it forwards the inserts) is not disclosed by the messages below. The exact grants on them are checked by
+    /// the nested queries.
     {
         static constexpr size_t max_forwarding_depth = 16;
         auto same_table = [](const StorageID & lhs, const StorageID & rhs)
@@ -499,6 +501,9 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
                 throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
                     "Inserts into the Merge table {} are forwarded through more than {} tables",
                     getStorageID().getNameForLogs(), max_forwarding_depth);
+
+            if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, next_id.database_name, next_id.table_name))
+                local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
 
             auto next = DatabaseCatalog::instance().tryGetTable(next_id, local_context);
             if (!next || !next->insertsThroughNestedQuery())

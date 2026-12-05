@@ -63,6 +63,28 @@ result -q "INSERT INTO m_alias VALUES (9)"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.target_alias TO $user"
 result -q "INSERT INTO m_alias VALUES (10)"
 
+echo "--- the forwarding of a table without grants is not inspected"
+# secret_fwd forwards back to mid_fwd, but the user has no grants on it, so the cycle must not be reported.
+$CLICKHOUSE_CLIENT --multiline -q "
+    CREATE TABLE public_fwd (a UInt64) ENGINE = Merge(currentDatabase(), '^mid_fwd$', mid_fwd);
+    CREATE TABLE mid_fwd (a UInt64) ENGINE = Merge(currentDatabase(), '^secret_fwd$', secret_fwd);
+    CREATE TABLE secret_fwd (a UInt64) ENGINE = Merge(currentDatabase(), '^mid_fwd$', mid_fwd);
+    CREATE TABLE secret_memory (a UInt64) ENGINE = Memory;
+    CREATE TABLE mid_memory (a UInt64) ENGINE = Merge(currentDatabase(), '^secret_memory$', secret_memory);
+    CREATE TABLE public_memory (a UInt64) ENGINE = Merge(currentDatabase(), '^mid_memory$', mid_memory);
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.public_fwd TO $user;
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.mid_fwd TO $user;
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.public_memory TO $user;
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.mid_memory TO $user;
+"
+result -q "INSERT INTO public_fwd VALUES (11)"
+result -q "INSERT INTO public_memory VALUES (11)"
+echo "--- with a grant on it, the cycle is reported"
+$CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.secret_fwd TO $user"
+result -q "INSERT INTO public_fwd VALUES (12)"
+# mid_fwd and secret_fwd also read each other: drop them at once, or a concurrent SELECT FROM system.tables overflows the stack on them.
+$CLICKHOUSE_CLIENT -q "DROP TABLE public_fwd, mid_fwd, secret_fwd"
+
 echo "--- a materialized view with SQL SECURITY DEFINER writes with the grants of the definer, not of the user"
 $CLICKHOUSE_CLIENT --multiline -q "
     CREATE TABLE src_definer (a UInt32) ENGINE = MergeTree ORDER BY a;
