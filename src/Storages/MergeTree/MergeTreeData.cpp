@@ -2958,12 +2958,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});

@@ -95,23 +95,18 @@ Int64 findMinPosition(const NameSet & condition_table_columns, const NameToIndex
     return min_position;
 }
 
+/// A condition reads only the columns the step returns, so only the queried columns are resolved.
 NameSet getTableColumns(const StorageSnapshotPtr & storage_snapshot, const Names & queried_columns)
 {
     GetColumnsOptions options(GetColumnsOptions::All);
     options.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
     options.withSubcolumns();
 
-    auto columns_list = storage_snapshot->getColumns(options);
     NameSet table_columns;
-
-    for (const auto & column : columns_list)
-        table_columns.insert(column.name);
-
-    const auto & storage_columns = storage_snapshot->metadata->getColumns();
-    /// Add also requested subcolumns to known table columns.
+    table_columns.reserve(queried_columns.size());
     for (const auto & column : queried_columns)
     {
-        if (storage_columns.hasSubcolumn(options.kind, column))
+        if (storage_snapshot->tryGetColumn(options, column))
             table_columns.insert(column);
     }
 
