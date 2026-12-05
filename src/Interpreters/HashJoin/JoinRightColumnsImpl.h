@@ -314,6 +314,33 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
+/// Whether the first rows of the batch look sorted by the equality keys and then by the ASOF column, in either direction.
+/// Not inlined: it would be copied into every ASOF probe instantiation.
+NO_INLINE inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
+{
+    static constexpr size_t checked_rows = 65;
+    /// The ASOF column is the last key column.
+    const ColumnRawPtrs & keys = data.left_block_state.disjuncts[0].columns.key_columns;
+    const IColumn & asof_key = data.added_columns.leftAsofKey();
+    const size_t end = data.batch_first_row + std::min(data.batch_rows, checked_rows);
+    size_t pairs = 0;
+    size_t ascending = 0;
+    size_t descending = 0;
+    for (size_t row = data.batch_first_row + 1; row < end; ++row)
+    {
+        ++pairs;
+        bool same_key = true;
+        for (size_t k = 0; same_key && k + 1 < keys.size(); ++k)
+            same_key = keys[k]->compareAt(row, row - 1, *keys[k], 1) == 0;
+        if (!same_key)
+            continue;
+        const int order = asof_key.compareAt(row, row - 1, asof_key, 1);
+        ascending += order >= 0;
+        descending += order <= 0;
+    }
+    return pairs != 0 && 8 * std::max(ascending, descending) >= 7 * pairs;
+}
+
 /// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. A found row
 /// that loses its claim or has no ASOF row is a miss. The row refs are kept in order at the front of
 /// `JoinRightColumnsData::match_words`.
@@ -345,7 +372,10 @@ public:
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
+        {
             asof_key = &added_columns.leftAsofKey();
+            use_asof_hint = asofRowsLookSorted(data_);
+        }
     }
 
     /// A row whose key was found. `word_of_key` gives its match word. The word is read only when the row needs it, after the
@@ -363,7 +393,12 @@ public:
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
-            const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i);
+            auto & lookup = *reinterpret_cast<SortedLookupVectorBase *>(word_of_key());
+            const RowRef * row = nullptr;
+            if (use_asof_hint)
+                row = lookup.findAsof(*asof_key, first_row + i, asof_lookup_hint);
+            else
+                row = lookup.findAsof(*asof_key, first_row + i);
             if (!row)
                 return addMiss(i);
             addMatch(i, row->encode());
@@ -477,6 +512,8 @@ private:
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
     const IColumn * asof_key = nullptr;
+    bool use_asof_hint = false;
+    AsofLookupHint asof_lookup_hint;
     size_t matched_count = 0;
     size_t kept = 0;
     size_t row_count = 0;
