@@ -129,6 +129,10 @@ public:
 
     /// Connection to the group coordinator, resolving and caching it via
     /// FindCoordinator on first use.
+    /// `deadline` is the one of a request (`ClientConfig::request_timeout`), because the lookup is a request:
+    /// with the time of a connection setup, a broker that answers the lookup later than that and in time
+    /// for a request would fail the call every time. The setup of a connection within the call has
+    /// `ClientConfig::connect_timeout` at most.
     Lease acquireCoordinator(const String & group, const Net::Deadline & deadline);
     /// Drop the cached coordinator: it has answered that it is not the one (NOT_COORDINATOR /
     /// COORDINATOR_NOT_AVAILABLE), or it has not answered at all.

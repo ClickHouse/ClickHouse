@@ -327,6 +327,16 @@ public:
         cut_next_response[toWire(Request::api_key)] = bytes;
     }
 
+    /// How long the reads that found no data would have waited for a broker that does not answer: of all
+    /// connections, in the order of their opening. Such a read of the tests fails at once.
+    [[nodiscard]] std::vector<std::chrono::milliseconds> waits() const
+    {
+        std::vector<std::chrono::milliseconds> res;
+        for (const auto & transport : transports)
+            res.insert(res.end(), transport->waits.begin(), transport->waits.end());
+        return res;
+    }
+
     void replyFetch(std::vector<FetchedData> data, Int16 error_code = BrokerError::NONE)
     {
         /// The response refers to the record blobs that the closure owns.
@@ -1439,6 +1449,52 @@ TEST(KafkaClientGroupConsumer, CommitGoesOnLookingForTheCoordinatorWhileItHasTim
     rig.consumer.commit({offsetOf("t", 0, 10)}, 10s);
     EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
     EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
+}
+
+/// The coordinator of the group is found with a request (`FindCoordinator`). A join waits for the answer
+/// as long as for a request, and not as long as for the setup of a connection: with the shorter time,
+/// a broker that answers the lookup later than that failed every join, and the next one asked it again
+/// with the same time.
+TEST(KafkaClientGroupConsumer, TheLookupOfTheCoordinatorForAJoinHasTheTimeOfARequest)
+{
+    auto client_config = clientConfig();
+    client_config.connect_timeout = 1s;
+    client_config.request_timeout = 1h;
+    Rig rig(consumerConfig(), modernBrokers(), client_config);
+
+    /// The broker takes the lookup and has not answered it yet. The read of the test fails at once and
+    /// tells how long it would have waited.
+    rig.brokers.neverByDefault<FindCoordinatorRequest>();
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+    const auto waits = rig.brokers.waits();
+    ASSERT_EQ(waits.size(), 1);
+    EXPECT_GT(waits[0], 30min);
+}
+
+/// The setup of a connection to the coordinator has the time of a setup, whatever time the call has:
+/// a coordinator that drops the packets is not waited for as long as an answer to a request is.
+TEST(KafkaClientGroupConsumer, AConnectionToTheCoordinatorHasTheTimeOfASetup)
+{
+    /// No connection is kept: the commit needs a new one.
+    auto client_config = clientConfig();
+    client_config.max_connections_per_broker = 0;
+    client_config.connect_timeout = 1s;
+    client_config.request_timeout = 1h;
+    Rig rig(consumerConfig(), modernBrokers(), client_config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    const size_t waits_before = rig.brokers.waits().size();
+
+    /// The coordinator takes a connection and says nothing until the commit has waited for it.
+    rig.brokers.silent_hosts = {"broker-1"};
+    rig.brokers.whileARequestWaits([&] { rig.brokers.silent_hosts.clear(); });
+    rig.consumer.commit({offsetOf("t", 0, 10)}, 1h);
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
+    const auto waits = rig.brokers.waits();
+    ASSERT_EQ(waits.size(), waits_before + 1);
+    EXPECT_LE(waits.back(), client_config.connect_timeout);
 }
 
 /// The coordinator does not answer the consumer that leaves the group. Whoever joins next looks

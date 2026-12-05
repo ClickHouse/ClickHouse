@@ -557,9 +557,14 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
                 cached->second = BrokerAddress{broker->second.host, static_cast<UInt16>(broker->second.port)};
         }
     }
+    /// The time of the call is the time of a request: the lookup is one. The setup of the connection to
+    /// the coordinator has the time of a setup within it and not more, like a candidate of `acquireControl`:
+    /// a coordinator that drops the packets is not waited for as long as an answer is.
+    const auto setup_deadline = [&] { return Net::Deadline::after(deadline.remainingClamped(config.connect_timeout)); };
+
     /// Not under the lock: it can open a connection, and the other threads need the cache meanwhile.
     if (cached)
-        return acquire(cached->first, cached->second, deadline);
+        return acquire(cached->first, cached->second, setup_deadline());
 
     Protocol::FindCoordinatorRequest request;
     request.key_type = Protocol::coordinator_type_group;
@@ -598,7 +603,7 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
         }
     }
     LOG_DEBUG(log, "Coordinator for group '{}' is node {}", group, coordinator->node_id);
-    return acquire(coordinator->node_id, address, deadline);
+    return acquire(coordinator->node_id, address, setup_deadline());
 }
 
 void Cluster::invalidateCoordinator(const String & group)
