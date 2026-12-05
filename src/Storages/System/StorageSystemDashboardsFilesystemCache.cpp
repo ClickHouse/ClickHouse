@@ -300,6 +300,17 @@ const std::vector<Chart> & getCharts()
             },
         },
         {
+            "Background eviction (per second)",
+            {
+                {"NothingToEvict", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNothingToEvict)"},
+                {"StateLockTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts)"},
+                {"NoCandidates", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNoCandidates)"},
+                {"QueuePushTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts)"},
+                {"CollectedBatches", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadCollectedBatches)"},
+                {"FailedFileSegments", "sum(ProfileEvent_FilesystemCacheBackgroundEvictionFailedFileSegments)"},
+            },
+        },
+        {
             "Time spent in background jobs (seconds/second)",
             {
                 {"FreeSpaceKeeping", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds) / 1000"},
