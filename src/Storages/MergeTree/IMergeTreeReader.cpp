@@ -51,6 +51,7 @@ namespace
 }
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -406,9 +407,25 @@ ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
     if (!dag)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No actions to evaluate the frozen default expression of column {}", column_name);
 
+    /// The expression was read from the part or from a mutation, where only its syntax is checked. The server records
+    /// an expression that was the default expression of a column, which cannot contain `arrayJoin`, and the code that
+    /// takes the result relies on the one row that a constant gives for the one row of the block.
+    if (dag->hasArrayJoin())
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "The frozen default expression of column {} requires ARRAY JOIN, which a default expression cannot contain: {} "
+            "(while reading from part {})",
+            column_name, default_expression, data_part_info_for_read->getDataPartStorage()->getFullPath());
+
     ExpressionActions actions(std::move(*dag), ExpressionActionsSettings(context->getSettingsRef()));
     actions.execute(block);
-    return block.getByName(column_name).column->convertToFullColumnIfConst();
+
+    auto result = block.getByName(column_name).column->convertToFullColumnIfConst();
+    if (result->size() != 1)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "The frozen default expression of column {} returned {} rows instead of one: {} (while reading from part {})",
+            column_name, result->size(), default_expression, data_part_info_for_read->getDataPartStorage()->getFullPath());
+
+    return result;
 }
 
 ColumnPtr IMergeTreeReader::getFrozenDefaultRow(

@@ -33,6 +33,12 @@ pending	1	[1,2]	[3,4]
 pending	[1,2]	2
 the mutation is done	1	[1,2]	[3,4]
 both are arrays	1	[1,2]	[3,4]
+-- The mutation of the type change is killed, and a merge writes the column
+killed	1	[7,8]	[1,2]
+killed	2	[5,6]	[9,10]
+merged	1	[7,8]	[1,2]
+merged	2	[5,6]	[9,10]
+parts	1
 -- The default of another column reads the array
 pending	102
 pending	1	[1,2]	102

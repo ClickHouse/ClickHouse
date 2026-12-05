@@ -144,6 +144,26 @@ SELECT 'both are arrays', * FROM t_frozen_to_array;
 
 DROP TABLE t_frozen_to_array;
 
+SELECT '-- The mutation of the type change is killed, and a merge writes the column';
+
+CREATE TABLE t_frozen_to_array (x UInt8, `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY x
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_frozen_to_array VALUES (1, [7, 8]);
+ALTER TABLE t_frozen_to_array ADD COLUMN `n.a` String DEFAULT '[1,2]';
+ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` DEFAULT '[9,10]';
+SYSTEM STOP MERGES t_frozen_to_array;
+ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` Array(UInt8) SETTINGS alter_sync = 0, mutations_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_frozen_to_array' AND NOT is_done FORMAT Null;
+SYSTEM START MERGES t_frozen_to_array;
+INSERT INTO t_frozen_to_array (x, `n.b`) VALUES (2, [5, 6]);
+SELECT 'killed', * FROM t_frozen_to_array ORDER BY x;
+OPTIMIZE TABLE t_frozen_to_array FINAL;
+SELECT 'merged', * FROM t_frozen_to_array ORDER BY x;
+SELECT 'parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_frozen_to_array' AND active;
+
+DROP TABLE t_frozen_to_array;
+
 SELECT '-- The default of another column reads the array';
 
 CREATE TABLE t_frozen_to_array (x UInt8) ENGINE = MergeTree ORDER BY x
