@@ -284,7 +284,7 @@ void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPer
     }
     else
     {
-        columns_buffer.add(result_block.mutateColumns(), block_bytes);
+        columns_buffer.add(result_block.getColumns(), block_bytes);
         if (shouldWriteStripe(columns_buffer.size(), columns_buffer.bytes()))
         {
             flushed_bytes = columns_buffer.bytes();
@@ -730,27 +730,31 @@ void MergeTreeDataPartWriterCompact::addToChecksums(MergeTreeDataPartChecksums &
     checksums.files[marks_file_name].file_hash = marks_file_hashing->getHash();
 }
 
-void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(MutableColumns && columns, size_t bytes)
+void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(Columns && columns, size_t bytes)
 {
-    accumulated_bytes += bytes;
-
     if (accumulated_columns.empty())
+    {
         accumulated_columns = std::move(columns);
+    }
     else
     {
         for (size_t i = 0; i < columns.size(); ++i)
         {
+            /// A no-op if the buffer owns the column exclusively, a copy if it is still shared with the caller.
+            auto column = IColumn::mutate(std::move(accumulated_columns[i]));
             /// Fix dynamic structure so it won't changed after insertion of new rows.
-            accumulated_columns[i]->fixDynamicStructure();
-            accumulated_columns[i]->insertRangeFrom(*columns[i], 0, columns[i]->size());
+            column->fixDynamicStructure();
+            column->insertRangeFrom(*columns[i], 0, columns[i]->size());
+            accumulated_columns[i] = std::move(column);
         }
     }
+
+    accumulated_bytes += bytes;
 }
 
 Columns MergeTreeDataPartWriterCompact::ColumnsBuffer::releaseColumns()
 {
-    Columns res(std::make_move_iterator(accumulated_columns.begin()),
-        std::make_move_iterator(accumulated_columns.end()));
+    Columns res = std::move(accumulated_columns);
     accumulated_columns.clear();
     accumulated_bytes = 0;
     return res;

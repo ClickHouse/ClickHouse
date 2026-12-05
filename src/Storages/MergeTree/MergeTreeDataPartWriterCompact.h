@@ -77,12 +77,15 @@ private:
     {
     public:
         /// `bytes` is the size of the added columns estimated by `getBlockSizeForGranularity`.
-        void add(MutableColumns && columns, size_t bytes);
+        /// The columns of the first block are kept as they are, without a copy: they may be shared with the block
+        /// of the caller, and a block that forms a whole stripe is often buffered alone and then written as is.
+        /// They are copied (by `IColumn::mutate`) only when the rows of the next block have to be appended.
+        void add(Columns && columns, size_t bytes);
         [[nodiscard]] size_t size() const;
         [[nodiscard]] size_t bytes() const { return accumulated_bytes; }
         Columns releaseColumns();
     private:
-        MutableColumns accumulated_columns;
+        Columns accumulated_columns;
         /// Tracked incrementally to avoid recomputing the size of the whole buffer: `IColumn::byteSize`
         /// does not count the states of `AggregateFunction` columns, so the size is estimated by serializing them.
         size_t accumulated_bytes = 0;
