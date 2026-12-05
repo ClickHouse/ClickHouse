@@ -71,3 +71,8 @@ paired in subqueries	1	2
 paired in subqueries	2	1
 paired in subqueries	2	2
 paired in subqueries	3	3
+repeated remote subquery	0	1
+repeated remote subquery	0	1
+repeated remote subquery	0	1
+repeated remote subquery	1	1
+repeated remote subquery	1	2
