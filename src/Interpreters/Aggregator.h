@@ -687,6 +687,14 @@ public:
       */
     AggregatedChunks convertToChunks(AggregatedDataVariants & data_variants, bool final, size_t max_rows_per_block = 0) const;
 
+    /// Aggregation by dictionary index (see `AggregationMethodSingleLowCardinalityDictionaryIndex`) inserts the keys
+    /// into a column that shares the dictionary of the whole `MergeTree` part. That dictionary also holds the values
+    /// of the rows that did not reach the aggregation, e.g. of the rows that `WHERE` or a TTL condition filtered out.
+    /// A function over the key is evaluated on the whole dictionary, so it would also be evaluated on (and could throw
+    /// for) values that are not in the result. Every consumer that evaluates expressions over a converted result must
+    /// call this first: it leaves only the referenced values, as the aggregation by value does.
+    static void compactSharedDictionaries(Chunk & chunk);
+
     /// A single-level result smaller than `max_block_size` is converted to one chunk, and a `Resize`
     /// hands out whole chunks, so everything downstream of it runs in one thread. Returns a chunk size
     /// that splits `rows` into about one chunk per output stream, never below 512 rows per chunk, or 0

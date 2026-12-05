@@ -6075,6 +6075,45 @@ Aggregator::AggregatedChunks Aggregator::convertToChunks(AggregatedDataVariants 
     return chunks;
 }
 
+/// If the result references every value, the dictionary is kept as is. The values keep their binary
+/// representation: different `NaN` values of a legacy dictionary are different groups.
+void Aggregator::compactSharedDictionaries(Chunk & chunk)
+{
+    auto references_whole_dictionary = [](const ColumnLowCardinality & column)
+    {
+        const auto & dictionary = column.getDictionary();
+        const size_t dictionary_size = dictionary.size();
+        /// The default value (and `NULL`) is a part of every dictionary.
+        const size_t num_special_values = dictionary.getNestedTypeDefaultValueIndex() + 1;
+        const size_t rows = column.size();
+        if (rows + num_special_values < dictionary_size)
+            return false;
+
+        PaddedPODArray<UInt8> is_referenced(dictionary_size, 0);
+        size_t num_referenced = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t index = column.getIndexAt(row);
+            if (index >= num_special_values && !is_referenced[index])
+            {
+                is_referenced[index] = 1;
+                ++num_referenced;
+            }
+        }
+        return num_referenced + num_special_values >= dictionary_size;
+    };
+
+    const size_t rows = chunk.getNumRows();
+    auto columns = chunk.detachColumns();
+    for (auto & column : columns)
+    {
+        const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get());
+        if (low_cardinality && low_cardinality->isSharedDictionary() && !references_whole_dictionary(*low_cardinality))
+            column = low_cardinality->compactPreservingEncodings();
+    }
+    chunk.setColumns(std::move(columns), rows);
+}
+
 namespace
 {
 
