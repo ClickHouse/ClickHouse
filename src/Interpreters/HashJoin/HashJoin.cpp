@@ -52,6 +52,7 @@
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
+#include <Interpreters/HashJoin/GroupEqualRows.h>
 
 #include <numeric>
 
@@ -103,6 +104,21 @@ size_t getMinBytesForPrefetchInJoin()
 
 namespace
 {
+
+/// Whether evaluating `dag` once for a group of equal rows can replace evaluating it for each row: its functions return the
+/// same values for equal arguments and have no side effect that depends on the number of rows, also in lambda bodies.
+bool evaluatesSameForEqualRows(const ActionsDAG & dag)
+{
+    static constexpr auto depends_on_evaluated_rows = [](const IFunctionBase & function)
+    { return function.isStateful() || !function.isDeterministicInScopeOfQuery() || function.hasObservableSideEffects(); };
+    return std::ranges::none_of(
+        dag.getNodes(),
+        [](const ActionsDAG::Node & node)
+        {
+            return (node.type == ActionsDAG::ActionType::FUNCTION && depends_on_evaluated_rows(*node.function_base))
+                || ActionsDAG::hasUnsafeHiddenLambdaBody(node, depends_on_evaluated_rows);
+        });
+}
 
 /// With zero-copy approach we won't copy the source columns, but will store them as they are.
 /// This is not beneficial when the whole set of columns is e.g. a single small column.
@@ -528,6 +544,18 @@ HashJoin::HashJoin(
             }
             ++pos;
         }
+
+        /// In these joins the result of a right row depends only on whether a left row passes the filter with it, so all right
+        /// rows with the same key and the same filter inputs have the same result.
+        join_equal_rows_once = kind == JoinKind::Right
+            && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)
+            && table_join->oneDisjunct()
+            && evaluatesSameForEqualRows(table_join->getMixedJoinExpression()->getActionsDAG())
+            && std::ranges::all_of(
+                table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes(),
+                [](const NameAndTypePair & input) { return canCompareRowsByBytes(input.type); });
+        if (join_equal_rows_once)
+            data->equal_row_groups = std::make_unique<EqualRowGroups>(data->build_streams.size());
     }
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
@@ -1193,6 +1221,9 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 for (size_t r : sel)
                     mark_if_needed(r);
             }
+
+            if (join_equal_rows_once && join_mask_col.getKind() != JoinCommon::JoinMask::Kind::AllFalse)
+                groupEqualBuildRows(block, key_columns, null_map, *stored_columns, join_mask_col, data_allocated_bytes);
 
             bool is_inserted = false;
 
@@ -2141,6 +2172,50 @@ void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additiona
 bool HashJoin::isUsed(UInt32 block_no, size_t row_idx) const
 {
     return used_flags->getUsedSafe(block_no, row_idx);
+}
+
+void HashJoin::groupEqualBuildRows(
+    const Block & block,
+    const ColumnRawPtrs & key_columns,
+    ConstNullMapPtr null_map,
+    StoredBlock & stored_block,
+    JoinCommon::JoinMask & join_mask,
+    size_t & stored_block_bytes)
+{
+    Columns filter_columns;
+    for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
+        appendColumnsToCompare(block.getByName(data->sample_block.getByPosition(sample_pos).name).column, filter_columns);
+    ColumnRawPtrs group_columns = key_columns;
+    for (const auto & column : filter_columns)
+        group_columns.push_back(column.get());
+
+    const auto added = data->equal_row_groups->addBlock(
+        group_columns, stored_block.selector, block.rows(), stored_block.block_no, null_map, join_mask, stored_block.next_group_member);
+    if (added.insert_mask)
+        join_mask = JoinCommon::JoinMask(added.insert_mask);
+
+    /// The groups grow with the rows of this block, so their bytes count as bytes of the block.
+    const size_t group_bytes = added.added_bytes;
+    data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + group_bytes);
+    stored_block_bytes += group_bytes;
+    data->addBytes(data->allocated_size, group_bytes);
+}
+
+std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_block) const
+{
+    Columns columns;
+    const auto & required_columns = table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes();
+    auto rhs_pos_it = additional_filter_required_rhs_pos.begin();
+    size_t pos = 0;
+    for (const auto & required_column : required_columns)
+    {
+        if (rhs_pos_it != additional_filter_required_rhs_pos.end() && rhs_pos_it->first == pos)
+            ++rhs_pos_it;
+        else
+            appendColumnsToCompare(left_block.getByName(required_column.name).column, columns);
+        ++pos;
+    }
+    return std::make_unique<FirstEqualRows>(std::move(columns));
 }
 
 bool HashJoin::needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const

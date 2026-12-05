@@ -1,0 +1,38 @@
+Number of pairs	1
+LEFT SEMI	1
+LEFT ANTI	1
+RIGHT SEMI	1
+RIGHT ANTI	1
+LEFT ANY	1
+LEFT ALL	1
+RIGHT ALL	1
+FULL ALL	1
+Small output blocks: the probe stops in the middle of the candidate rows
+RIGHT SEMI	1
+LEFT ANTI	1
+FULL ALL	1
+Keys with one row and keys with two rows in the same block
+Number of pairs	1
+LEFT SEMI	1
+RIGHT ANTI	1
+FULL ALL	1
+Every key with one row: LEFT ALL	1
+Nested right columns, copied one row at a time, beside a column copied in a batch
+Number of pairs	1
+LEFT SEMI	1
+RIGHT ANTI	1
+LEFT ALL	1
+A replicated right column, copied one row at a time
+LEFT SEMI	1
+A plain String right column with empty values, copied in a batch
+Type	String
+Number of pairs	1
+LEFT ALL	1
+RIGHT SEMI	1
+One left row with more than 1024 candidates, so one filter call copies them in a batch
+LEFT ALL	1000	1	500499
+LEFT SEMI	[1]
+LEFT ANTI	[2]
+RIGHT SEMI	999	2	1000
+Two disjuncts keep the check for rows that both match
+LEFT ALL	1

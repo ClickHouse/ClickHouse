@@ -387,6 +387,10 @@ struct StoredBlock
     /// Row-major store for fixed size contiguous columns.
     RowDataStorePtr row_store;
 
+    /// For each row: the next row of its group of equal rows as a ref word, or `EqualRowGroups::NO_MEMBER`. Empty when the
+    /// rows of the block are not grouped.
+    PODArray<UInt64> next_group_member;
+
     StoredBlock() = default;
     explicit StoredBlock(Columns columns_, RowDataStorePtr row_store_ = nullptr);
     StoredBlock(Columns columns_, detail::Selector selector_, RowDataStorePtr row_store_ = nullptr);

@@ -475,16 +475,22 @@ Expression (Project names)
 -- Q21
 Expression (Project names)
   Limit (preliminary LIMIT)
-    Sorting
-      Expression ((Before ORDER BY + Projection))
-        MergingAggregated
-          GatherExchange
-            Aggregating
-              Expression ((Before GROUP BY + WHERE))
-                JoinLogical (Shuffle HashJoin (by __table2.l_orderkey)  swapped)
-                  Expression ((WHERE + WHERE))
-                    JoinLogical (Shuffle HashJoin (by __table2.l_orderkey)  swapped)
-                      Expression (WHERE)
+    Limit (TopN merge Sorting for ORDER BY)
+      GatherExchange
+        Sorting
+          Expression ((Before ORDER BY + Projection))
+            MergingAggregated
+              ShuffleExchange
+                Aggregating
+                  Expression ((Before GROUP BY + WHERE))
+                    JoinLogical (Shuffle HashJoin )
+                      Expression (((Join filter + (Create result for always true EXISTS expression + Change column names to column identifiers)) + ((Join filter + (Create result for always true EXISTS expression + Change column names to column identifiers)))[split]))
+                        ShuffleExchange
+                          ReadFromMergeTree (ParallelRead default.lineitem)
+                      JoinLogical (Shuffle HashJoin )
+                        Expression ((Create result for always true EXISTS expression + Change column names to column identifiers))
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.lineitem)
                         JoinLogical (Shuffle HashJoin )
                           ShuffleExchange
                             JoinLogical (Broadcast HashJoin  swapped)
@@ -500,79 +506,6 @@ Expression (Project names)
                           Expression ((WHERE + Change column names to column identifiers))
                             ShuffleExchange
                               ReadFromMergeTree (ParallelRead default.orders)
-                      Expression (Create result for always true EXISTS expression)
-                        Filter (WHERE)
-                          JoinLogical (Shuffle HashJoin )
-                            Expression (Change column names to column identifiers)
-                              ShuffleExchange
-                                ReadFromMergeTree (ParallelRead default.lineitem)
-                            Distinct (Shuffle (by __table2.l_orderkey))
-                              Expression ((Project only used columns + WHERE))
-                                JoinLogical (Shuffle HashJoin )
-                                  ShuffleExchange
-                                    JoinLogical (Broadcast HashJoin  swapped)
-                                      Expression ((WHERE + Change column names to column identifiers))
-                                        ReadFromMergeTree (ParallelRead default.lineitem)
-                                      BroadcastExchange
-                                        GatherExchange
-                                          JoinLogical (Broadcast HashJoin )
-                                            Expression (Change column names to column identifiers)
-                                              ReadFromMergeTree (ParallelRead default.supplier)
-                                            Expression ((WHERE + Change column names to column identifiers))
-                                              ReadFromMergeTree (ReplicatedRead default.nation)
-                                  Expression ((WHERE + Change column names to column identifiers))
-                                    ShuffleExchange
-                                      ReadFromMergeTree (ParallelRead default.orders)
-                  Expression (Create result for always true EXISTS expression)
-                    ShuffleExchange
-                      Filter (WHERE)
-                        JoinLogical (Broadcast HashJoin )
-                          Expression ((WHERE + Change column names to column identifiers))
-                            ReadFromMergeTree (ParallelRead default.lineitem)
-                          BroadcastExchange
-                            GatherExchange
-                              Distinct (Shuffle (by __table2.l_orderkey))
-                                Expression ((Project only used columns + WHERE))
-                                  JoinLogical (Shuffle HashJoin (by __table2.l_orderkey)  swapped)
-                                    Expression (WHERE)
-                                      JoinLogical (Shuffle HashJoin )
-                                        ShuffleExchange
-                                          JoinLogical (Broadcast HashJoin  swapped)
-                                            Expression ((WHERE + Change column names to column identifiers))
-                                              ReadFromMergeTree (ParallelRead default.lineitem)
-                                            BroadcastExchange
-                                              GatherExchange
-                                                JoinLogical (Broadcast HashJoin )
-                                                  Expression (Change column names to column identifiers)
-                                                    ReadFromMergeTree (ParallelRead default.supplier)
-                                                  Expression ((WHERE + Change column names to column identifiers))
-                                                    ReadFromMergeTree (ReplicatedRead default.nation)
-                                        Expression ((WHERE + Change column names to column identifiers))
-                                          ShuffleExchange
-                                            ReadFromMergeTree (ParallelRead default.orders)
-                                    Expression (Create result for always true EXISTS expression)
-                                      Filter (WHERE)
-                                        JoinLogical (Shuffle HashJoin )
-                                          Expression (Change column names to column identifiers)
-                                            ShuffleExchange
-                                              ReadFromMergeTree (ParallelRead default.lineitem)
-                                          Distinct (Shuffle (by __table2.l_orderkey))
-                                            Expression ((Project only used columns + WHERE))
-                                              JoinLogical (Shuffle HashJoin )
-                                                ShuffleExchange
-                                                  JoinLogical (Broadcast HashJoin  swapped)
-                                                    Expression ((WHERE + Change column names to column identifiers))
-                                                      ReadFromMergeTree (ParallelRead default.lineitem)
-                                                    BroadcastExchange
-                                                      GatherExchange
-                                                        JoinLogical (Broadcast HashJoin )
-                                                          Expression (Change column names to column identifiers)
-                                                            ReadFromMergeTree (ParallelRead default.supplier)
-                                                          Expression ((WHERE + Change column names to column identifiers))
-                                                            ReadFromMergeTree (ReplicatedRead default.nation)
-                                                Expression ((WHERE + Change column names to column identifiers))
-                                                  ShuffleExchange
-                                                    ReadFromMergeTree (ParallelRead default.orders)
 -- Q22
 Expression (Project names)
   GatherExchange

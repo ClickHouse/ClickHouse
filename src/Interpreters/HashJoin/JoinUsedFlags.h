@@ -146,6 +146,12 @@ public:
         return !need_flags;
     }
 
+    /// Whether the flag of a row is set. Another thread can set it at any moment.
+    [[nodiscard]] bool isUsed(UInt32 block_no, size_t row_num) const
+    {
+        return per_row_flags[block_no][row_num].load(std::memory_order_relaxed);
+    }
+
     template <bool use_flags>
     void setUsed(UInt32 block_no, size_t row_num)
     {

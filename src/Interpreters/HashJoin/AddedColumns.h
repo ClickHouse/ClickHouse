@@ -219,6 +219,9 @@ public:
         lazy_output.emit_bytes_per_row = plan.emit_bytes_per_row;
         lazy_output.emit_dictionary_bytes = plan.emit_dictionary_bytes;
         lazy_output.emit_dictionary_bytes_per_row = plan.emit_dictionary_bytes_per_row;
+
+        if (additional_filter_expression && !additional_filter_required_rhs_pos.empty())
+            joined_data = join.getJoinedData().get();
     }
 
     [[nodiscard]] size_t size() const { return columns.size(); }
@@ -260,6 +263,12 @@ public:
     Block left_block;
     ExpressionActionsPtr additional_filter_expression;
     const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos;
+    /// How to copy the right columns of the additional filter, parallel to `additional_filter_required_rhs_pos`.
+    /// A column without a node is copied one row at a time.
+    VectorWithMemoryTracking<GatherColumn> additional_filter_gather;
+
+    /// Fills `additional_filter_gather` on the first call.
+    void planAdditionalFilterGather();
 
     size_t max_joined_block_rows = 0;
     size_t rows_to_add;
@@ -344,6 +353,9 @@ private:
         columns.push_back(src_column.column->cloneEmpty());
         lazy_output.type_name.emplace_back(src_column.name, src_column.type);
     }
+
+    /// Set when the additional filter reads right columns.
+    const HashJoin::RightTableData * joined_data = nullptr;
 };
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index);
