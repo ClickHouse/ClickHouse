@@ -565,3 +565,22 @@ zz	other
 2
 1
 1
+-- An outer Dynamic that holds a Tuple with a Dynamic does not make a partition value parsed again for a multi-column key
+zz	1	other
+-- A represented FixedString that a Variant carries is matched by its bytes in a subquery and is not looked up in a Set of Strings
+1	1	1
+1	1
+-- A nullable branch of if does not parse the rows that the condition does not select
+6162
+6364
+6162
+6364
+6162
+\N
+6364
+-- The combinators Array and ForEach read the parameter in the same way as the plain function
+(['AKb'],[1])
+['AKb','4k8']
+[['AKb','4k8']]
+-- A chain of comparisons through a raw FixedString does not compare two representations
+7a7a	zz

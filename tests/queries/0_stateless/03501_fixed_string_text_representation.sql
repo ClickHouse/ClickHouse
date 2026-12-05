@@ -751,3 +751,33 @@ SELECT length(toString(least(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (S
 SELECT length(toString(greatest(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
 SELECT length(array(CAST('6162' AS FixedString(2, 'Hex')), s)) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
 SELECT nullIf(CAST('6162' AS FixedString(2, 'Hex')), s) IS NULL FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+
+SELECT '-- An outer Dynamic that holds a Tuple with a Dynamic does not make a partition value parsed again for a multi-column key';
+DROP TABLE IF EXISTS t_fs_partition_multi;
+CREATE TABLE t_fs_partition_multi (id FixedString(2, 'Base58'), k UInt8, label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (id, k);
+INSERT INTO t_fs_partition_multi VALUES ('AKb', 1, 'target'), ('zz', 1, 'other');
+ALTER TABLE t_fs_partition_multi DROP PARTITION CAST(tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 1) AS Dynamic);
+SELECT toString(id), k, label FROM t_fs_partition_multi;
+DROP TABLE t_fs_partition_multi;
+
+SELECT '-- A represented FixedString that a Variant carries is matched by its bytes in a subquery and is not looked up in a Set of Strings';
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT x = 'ABCD', x IN ('ABCD'), x IN (SELECT 'ABCD');
+WITH CAST('ab' AS Variant(FixedString(2), UInt64)) AS x SELECT x IN ('ab'), x IN (SELECT 'ab');
+DROP TABLE IF EXISTS t_fs_set_string;
+CREATE TABLE t_fs_set_string (s String) ENGINE = Set;
+INSERT INTO t_fs_set_string VALUES ('ABCD');
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT x IN t_fs_set_string; -- { serverError UNSUPPORTED_METHOD }
+DROP TABLE t_fs_set_string;
+
+SELECT '-- A nullable branch of if does not parse the rows that the condition does not select';
+SELECT if(i = 0, CAST('6162' AS FixedString(2, 'Hex')), s) FROM values('i UInt8, s Nullable(String)', (0, 'zz'), (1, '6364')) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT if(i = 0, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM values('i UInt8, s Nullable(String)', (1, 'zz'), (0, '6364')) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT if(i = 0, CAST('6162' AS FixedString(2, 'Hex')), s) FROM values('i UInt8, s Nullable(String)', (0, 'zz'), (1, NULL), (1, '6364')) SETTINGS short_circuit_function_evaluation = 'disable';
+
+SELECT '-- The combinators Array and ForEach read the parameter in the same way as the plain function';
+SELECT sumMapFilteredArray([toFixedString('zz', 2)])([[CAST('AKb' AS FixedString(2, 'Base58'))]], [[toUInt64(1)]]);
+SELECT groupArrayInsertAtArray(toFixedString('zz', 2), 2)([CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT groupArrayInsertAtForEach(toFixedString('zz', 2), 2)([CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+
+SELECT '-- A chain of comparisons through a raw FixedString does not compare two representations';
+SELECT a, b FROM (SELECT CAST(arrayJoin(['7a7a', '6162']) AS FixedString(2, 'Hex')) AS a) x CROSS JOIN (SELECT toFixedString(arrayJoin(['zz', 'ab']), 2) AS b) y WHERE a = b AND b = CAST('AKb' AS FixedString(2, 'Base58')) ORDER BY a, b;

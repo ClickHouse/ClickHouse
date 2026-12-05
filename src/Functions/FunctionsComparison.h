@@ -1093,8 +1093,11 @@ private:
             return {.kind = Kind::Decimal, .scale = getDecimalScale(*nested_type)};
         /// Cross-width `FixedString` comparisons zero-pad into one shared byte order; `String`
         /// stays separate, it distinguishes values that differ only in trailing zero bytes.
+        /// A `FixedString(N, 'representation')` is comparable only with the same type or a raw `FixedString`: chaining two comparisons through a raw
+        /// `FixedString` would compare two representations, which is an error, so the type keys its domain.
         if (isFixedString(nested_type))
-            return {.kind = Kind::FixedString};
+            return hasFixedStringWithTextRepresentation(*nested_type) ? ComparisonOrderDomain{.kind = Kind::ExactType, .exact_type = nested_type}
+                                                                       : ComparisonOrderDomain{.kind = Kind::FixedString};
         /// Remaining comparable types chain only with their equal type and its canonical order.
         /// Three-valued comparisons (Nullable Tuple elements) never reach the pass at all.
         return {.kind = Kind::ExactType, .exact_type = nested_type};

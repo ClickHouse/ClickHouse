@@ -1818,27 +1818,39 @@ void adaptFunctionParametersToArgumentTypes(
     if (argument_types.empty() || parameters.empty() || parameter_nodes.empty())
         return;
 
-    /// The combinators `If`, `State`, `OrNull`, `OrDefault` and `Distinct` keep the first argument as it is.
+    /// The combinators `If`, `State`, `OrNull`, `OrDefault` and `Distinct` keep the first argument as it is. `Array` and `ForEach` apply the function
+    /// to the elements of the arrays that are the arguments, so the first argument of the function is the element of the first argument.
     std::string_view base_name = function_name;
+    size_t array_levels = 0;
     for (bool stripped = true; stripped;)
     {
         stripped = false;
-        for (std::string_view combinator : {"If", "State", "OrNull", "OrDefault", "Distinct"})
+        for (std::string_view combinator : {"If", "State", "OrNull", "OrDefault", "Distinct", "Array", "ForEach"})
         {
             if (base_name.size() > combinator.size() && base_name.ends_with(combinator))
             {
                 base_name.remove_suffix(combinator.size());
+                array_levels += combinator == "Array" || combinator == "ForEach";
                 stripped = true;
             }
         }
     }
 
+    DataTypePtr first_argument_type = argument_types[0];
+    for (size_t level = 0; level < array_levels; ++level)
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(first_argument_type.get());
+        if (!array_type)
+            return;
+        first_argument_type = array_type->getNestedType();
+    }
+
     DataTypePtr target;
     if (base_name == "groupArrayInsertAt")
-        target = argument_types[0];
+        target = first_argument_type;
     else if (base_name == "sumMapFiltered" || base_name == "sumMapFilteredWithOverflow")
     {
-        target = argument_types[0];
+        target = first_argument_type;
         if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(target.get()); tuple_type && !tuple_type->getElements().empty())
             target = tuple_type->getElement(0);
         if (!typeid_cast<const DataTypeArray *>(target.get()))

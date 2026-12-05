@@ -11714,7 +11714,8 @@ static std::pair<Field, DataTypePtr> evaluatePartitionExpression(const ASTPtr & 
     const auto constant = evaluateConstantExpressionAsColumn(ast, context);
     if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
     {
-        if (DataTypePtr target = getPartitionCastTarget(constant.getType(), key_types))
+        /// The shape of the value is the one of its active alternative when an outer `Dynamic` or `Variant` holds it.
+        if (DataTypePtr target = getPartitionCastTarget(getActiveValueType(*constant.getColumn(), 0, constant.getType()), key_types))
         {
             const ColumnPtr casted = castColumnAccurate(ColumnWithTypeAndName{constant.getColumn(), constant.getType(), ""}, target);
             return {(*casted)[0], target};

@@ -25,6 +25,6 @@ struct SubquerySetSource
     QueryTreeNodePtr query;
     IQueryTreeNode::Hash key;
 };
-SubquerySetSource prepareSubquerySetSource(const DataTypePtr & lhs_type, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context);
+SubquerySetSource prepareSubquerySetSource(const QueryTreeNodePtr & in_first_argument, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context);
 
 }

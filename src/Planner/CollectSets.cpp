@@ -24,12 +24,14 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
 #include <Interpreters/Context.h>
 #include <Planner/PlannerContext.h>
 
+#include <algorithm>
 #include <unordered_set>
 
 
@@ -58,6 +60,11 @@ bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, con
     const DataTypePtr probe = removeLowCardinalityAndNullable(probe_type);
     const DataTypePtr stored = removeLowCardinalityAndNullable(stored_type);
 
+    /// A `Variant` can hold such a value in any of its alternatives.
+    if (const auto * probe_variant = typeid_cast<const DataTypeVariant *>(probe.get()))
+        return std::ranges::any_of(
+            probe_variant->getVariants(), [&](const DataTypePtr & alternative) { return storedStringFacesRepresentedFixedString(alternative, stored_type); });
+
     if (WhichDataType(stored).isString())
         return hasFixedStringWithTextRepresentation(*probe);
 
@@ -83,6 +90,16 @@ bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, con
             || storedStringFacesRepresentedFixedString(probe_map->getValueType(), stored_map->getValueType());
 
     return false;
+}
+
+/// The type of the left side of `IN`. A `Field` and a `Variant` or `Dynamic` type do not tell the type of the value, so the type of a constant is the
+/// one of the value that it holds: a represented `FixedString` that a `Variant` carries is then the same as a plain one.
+DataTypePtr getProbeType(const QueryTreeNodePtr & in_first_argument)
+{
+    DataTypePtr type = in_first_argument->getResultType();
+    if (const auto * constant = in_first_argument->as<ConstantNode>(); constant && hasDynamicOrVariant(*type))
+        return getActiveValueType(*constant->getColumn(), 0, type);
+    return type;
 }
 
 /// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN`, also nested in an `Array`, a `Tuple` or a
@@ -197,7 +214,7 @@ public:
             /// The `Set` table holds the `String` values as they are, not the bytes of a `FixedString(N, 'representation')`. The same bytes
             /// have several spellings, so the lookup by the canonical text would miss them: do not compare silently.
             {
-                const auto lhs_type = in_first_argument->getResultType();
+                const auto lhs_type = getProbeType(in_first_argument);
                 const auto & set_types = storage_set->getSet()->getDataTypes();
                 DataTypes lhs_types = {lhs_type};
                 if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get());
@@ -273,7 +290,7 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
             /// The set holds the values converted to the type of the left side, so the key tells the conversion from the other uses of the subquery.
-            auto source = prepareSubquerySetSource(in_first_argument->getResultType(), in_second_argument, planner_context.getQueryContext());
+            auto source = prepareSubquerySetSource(in_first_argument, in_second_argument, planner_context.getQueryContext());
             auto set_key = source.key;
             const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
@@ -312,8 +329,9 @@ private:
 }
 
 SubquerySetSource prepareSubquerySetSource(
-    const DataTypePtr & lhs_type, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context)
+    const QueryTreeNodePtr & in_first_argument, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context)
 {
+    const DataTypePtr lhs_type = getProbeType(in_first_argument);
     QueryTreeNodePtr query = in_second_argument;
     if (const auto table_node = std::dynamic_pointer_cast<TableNode>(in_second_argument))
         query = buildSubqueryToReadColumnsFromTableExpression(table_node, query_context);

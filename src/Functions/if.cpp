@@ -1132,6 +1132,11 @@ private:
         if (isVariant(result_type) || isDynamic(result_type))
             return nullptr;
 
+        /// A `String` that faces a `FixedString(N, 'representation')` is parsed, and the conversion below runs on every row, also on the ones that
+        /// the condition does not select. The generic path converts the rows that it selects.
+        if (isStringFacingTextRepresentation(arguments[1].type, arguments[2].type))
+            return nullptr;
+
         const ColumnWithTypeAndName & arg_cond = arguments[0];
         const ColumnWithTypeAndName arg_then = castNullableEnumToResultType(arguments[1], result_type);
         const ColumnWithTypeAndName arg_else = castNullableEnumToResultType(arguments[2], result_type);

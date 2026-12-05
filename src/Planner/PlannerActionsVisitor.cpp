@@ -1113,7 +1113,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
     {
         /// The set of a subquery has the key of its conversion to the type of the left side, see `prepareSubquerySetSource`.
         const auto subquery_key
-            = prepareSubquerySetSource(in_first_argument->getResultType(), in_second_argument, planner_context->getQueryContext()).key;
+            = prepareSubquerySetSource(in_first_argument, in_second_argument, planner_context->getQueryContext()).key;
         set = planner_context->getPreparedSets().findSubquery(subquery_key);
         if (!set)
             set = planner_context->getPreparedSets().findStorage(set_key);
