@@ -1793,6 +1793,9 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
     options.max_batch_bytes = static_cast<size_t>(properties.getInt("batch.size", static_cast<Int64>(options.max_batch_bytes)));
     if (properties.has("message.max.bytes"))
         options.max_batch_bytes = std::min(options.max_batch_bytes, static_cast<size_t>(properties.getInt("message.max.bytes", 0)));
+    /// It is also the limit of one message, set or not. The limit of a batch above does not do it: a batch
+    /// has at least one message, whatever the size of the message is.
+    res.message_max_bytes = static_cast<size_t>(properties.getInt("message.max.bytes", static_cast<Int64>(res.message_max_bytes)));
 
     /// The codec of a topic has a higher priority, and `inherit` there is the codec of the client.
     String codec = properties.getString("topic.compression.codec", "inherit");

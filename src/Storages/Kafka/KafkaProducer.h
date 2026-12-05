@@ -50,6 +50,8 @@ public:
         std::chrono::milliseconds poll_timeout{500};
         size_t batch_num_messages = 10'000;
         std::chrono::milliseconds linger{5};
+        /// `message.max.bytes`: the limit of one message, see `produce`.
+        size_t message_max_bytes = 1'000'000;
     };
 
     /// The options that correspond to the loaded configuration of a producer.

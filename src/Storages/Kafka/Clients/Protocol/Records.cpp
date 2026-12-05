@@ -169,6 +169,26 @@ size_t recordWireSize(const BatchRecord & record)
     return varintSize(static_cast<Int32>(body)) + body;
 }
 
+size_t messageSizeForLimit(const Record & record)
+{
+    /// The length of the record, the difference of its offset, the lengths of its key and of its value and
+    /// the count of its headers take five bytes each at most, the difference of its timestamp takes ten,
+    /// and the attributes take one.
+    static constexpr size_t max_overhead = 5 + 1 + 10 + 5 + 5 + 5 + 5;
+
+    size_t size = max_overhead;
+    if (record.key)
+        size += record.key->size();
+    if (record.value)
+        size += record.value->size();
+    for (const auto & header : record.headers)
+    {
+        size += unsignedVarintSize(header.key.size() << 1) + header.key.size();
+        size += header.value ? unsignedVarintSize(header.value->size() << 1) + header.value->size() : varintSize(-1);
+    }
+    return size;
+}
+
 const char * compressionTypeName(CompressionType type)
 {
     switch (type)

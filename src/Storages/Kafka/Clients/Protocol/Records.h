@@ -118,6 +118,12 @@ struct DecodedBatches
 /// batches against the broker's message.max.bytes without encoding twice.
 size_t recordWireSize(const BatchRecord & record);
 
+/// The size of a message for the limit of one message, with the arithmetic of librdkafka for its
+/// `message.max.bytes`: the key, the value and the headers (each header with the lengths of its name and
+/// of its value, as they are written), plus the most that the rest of a record can take, whatever the
+/// place of the record in a batch and its timestamp are.
+size_t messageSizeForLimit(const Record & record);
+
 /// Fixed size of everything in a batch before the records array
 /// (baseOffset..recordCount).
 inline constexpr size_t record_batch_header_size = 61;

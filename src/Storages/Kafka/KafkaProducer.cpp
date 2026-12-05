@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
@@ -28,6 +29,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
@@ -84,6 +86,7 @@ KafkaProducer::Options KafkaProducer::makeOptions(
     res.poll_timeout = std::max(poll_timeout, std::chrono::milliseconds{1});
     res.batch_num_messages = configuration.batch_num_messages;
     res.linger = configuration.linger;
+    res.message_max_bytes = configuration.message_max_bytes;
     return res;
 }
 
@@ -159,6 +162,22 @@ void KafkaProducer::produce(const String & message, size_t rows_in_message, cons
             record.headers.push_back(
                 Kafka::RecordHeader{String(name.data(), name.size()), Kafka::Bytes(value.data(), value.size())});
         }
+    }
+
+    /// A message above `message.max.bytes` is refused here, before anything of it is sent, as librdkafka
+    /// refused it, and whatever the limit of the brokers is: the client would send it alone in a batch
+    /// (the limit of a batch does not apply to its first message), and a broker that allows more would
+    /// take it.
+    if (const size_t size = Kafka::Protocol::messageSizeForLimit(record); size > options.message_max_bytes)
+    {
+        ProfileEvents::increment(ProfileEvents::KafkaProducerErrors);
+        throw Exception(
+            ErrorCodes::LIMIT_EXCEEDED,
+            "Message size too large: a message for Kafka topic '{}' takes up to {} bytes (its key, its value and its headers,"
+            " and what a record adds to them), which is more than the Kafka property `message.max.bytes` ({})",
+            topic,
+            size,
+            options.message_max_bytes);
     }
 
     if (batch.empty())
