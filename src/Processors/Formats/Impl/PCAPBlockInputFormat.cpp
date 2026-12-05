@@ -456,13 +456,13 @@ UInt32 appendCompleteVlanTags(Tins::PDU *& last, const uint8_t * data, UInt32 of
 }
 
 /// Appends to `last` the MPLS labels that follow a header ending at `offset` and were captured
-/// completely, when `ether_type`, the type field of that header, names MPLS: the labels up to the
-/// one with the bottom-of-stack bit, as `libtins` dissects them. Returns the offset after the last
+/// completely, when `ether_type`, the type field of that header, names MPLS, unicast or multicast:
+/// the labels up to the one with the bottom-of-stack bit, as `libtins` dissects them. Returns the offset after the last
 /// appended label; `last` is left pointing to it. At most `max_nested_layers` labels are appended:
 /// the labels after them are left to the caller, which keeps them raw.
 UInt32 appendCompleteMPLSLabels(Tins::PDU *& last, const uint8_t * data, UInt32 offset, UInt32 caplen, UInt16 ether_type)
 {
-    if (ether_type != Tins::Constants::Ethernet::MPLS)
+    if (ether_type != Tins::Constants::Ethernet::MPLS && ether_type != Tins::Constants::Ethernet::MPLS_MULTICAST)
         return offset;
 
     static constexpr UInt32 mpls_label_size = 4;

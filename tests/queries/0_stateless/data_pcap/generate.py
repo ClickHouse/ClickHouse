@@ -464,3 +464,18 @@ truncated_mpls = [
 write_pcap(out_dir / "truncated_mpls.pcap", truncated_mpls, snaplen=50)
 sll_mpls = struct.pack(">HHH", 0, 1, 6) + bytes.fromhex("0011223344550000") + struct.pack(">H", 0x8847) + mpls_labels + ipv4(17, udp)
 write_pcap(out_dir / "truncated_sll_mpls.pcap", [(sll_mpls[:16 + 8 + 16], len(sll_mpls))], snaplen=40, linktype=113)
+
+# MPLS multicast frames (EtherType 0x8848) with the same two labels: a complete
+# IPv4 packet behind them, the same behind an 802.1Q tag (VLAN 7), the same in a
+# Linux cooked capture, and the first frame cut inside the IPv4 header. They are
+# dissected like the unicast MPLS frames above.
+mpls_multicast_ipv4 = ethernet(mpls_labels + ipv4(6, tcp), ether_type=0x8848)
+mpls_multicast_vlan_ipv4 = ethernet(mpls_labels + ipv4(17, udp), vlan_id=7, ether_type=0x8848)
+mpls_multicast = [
+    (mpls_multicast_ipv4, len(mpls_multicast_ipv4)),
+    (mpls_multicast_vlan_ipv4, len(mpls_multicast_vlan_ipv4)),
+    (mpls_multicast_ipv4[:14 + 8 + 16], len(mpls_multicast_ipv4)),
+]
+write_pcap(out_dir / "mpls_multicast.pcap", mpls_multicast)
+sll_mpls_multicast = struct.pack(">HHH", 0, 1, 6) + bytes.fromhex("0011223344550000") + struct.pack(">H", 0x8848) + mpls_labels + ipv4(17, udp)
+write_pcap(out_dir / "sll_mpls_multicast.pcap", [(sll_mpls_multicast, len(sll_mpls_multicast))], linktype=113)

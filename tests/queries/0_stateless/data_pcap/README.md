@@ -81,3 +81,7 @@ rewrite each other's files.
   802.3 frame, and MPLS labels, and a packet with 2000 IPv4 headers that each
   carry an IPv4 packet. They are dissected up to a fixed number of layers, and
   the rest is kept raw.
+- `mpls_multicast.pcap`, `sll_mpls_multicast.pcap` — MPLS multicast frames
+  (EtherType `0x8848`) with two labels in front of an IPv4 packet: complete,
+  behind an 802.1Q tag, cut inside the IPv4 header, and in a Linux cooked
+  capture. They are dissected like the unicast MPLS frames.
