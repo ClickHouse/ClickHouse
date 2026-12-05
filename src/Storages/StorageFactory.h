@@ -102,6 +102,9 @@ public:
         bool supports_unique_key = false;
         bool supports_sql_security = false;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// The first argument of the engine, if it is an identifier, names a named collection.
+        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
+        bool named_collection_argument = false;
 
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
         GetExportAccessFn * get_export_access_fn = nullptr;
@@ -153,6 +156,7 @@ public:
         .supports_unique_key = false,
         .supports_sql_security = false,
         .source_access_type = std::nullopt,
+        .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,

@@ -1508,6 +1508,7 @@ void registerStorageNATS(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
         Documentation{

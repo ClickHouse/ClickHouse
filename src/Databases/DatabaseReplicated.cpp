@@ -1,4 +1,5 @@
 #include <Core/UUID.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -37,6 +38,7 @@
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
@@ -236,7 +238,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -766,9 +768,9 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(String collection_name)
+void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context)
 {
-    auto collection = NamedCollectionFactory::instance().get(collection_name);
+    auto collection = NamedCollectionFactory::instance().get(collection_name, local_context);
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
@@ -1674,6 +1676,10 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
 
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
+
+    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`.
+    if (!flags.internal)
+        query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
     checkQueryValid(query, query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());

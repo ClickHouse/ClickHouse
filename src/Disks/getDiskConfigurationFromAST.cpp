@@ -12,7 +12,6 @@
 #include <Disks/ReadOnlyDiskWrapper.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -71,6 +70,28 @@ namespace ServerSetting
         ErrorCodes::BAD_ARGUMENTS,
         "Incorrect configuration{}. Example of expected configuration: `(type=s3 ...`)`",
         message.empty() ? "" : ": " + message);
+}
+
+std::optional<String> tryGetDiskFunctionArgumentValue(const ASTPtr & value)
+{
+    if (const auto * identifier = value->as<ASTIdentifier>())
+        return identifier->name();
+    if (const auto * literal = value->as<ASTLiteral>())
+        return convertFieldToString(literal->value);
+    return std::nullopt;
+}
+
+String getDiskFunctionArgumentValue(const ASTPtr & value)
+{
+    auto result = tryGetDiskFunctionArgumentValue(value);
+    if (!result)
+        throwBadConfiguration("expected values to be literals or identifiers");
+    return std::move(*result);
+}
+
+String getCacheNameOfDisk(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+{
+    return config.getString(config_prefix + ".cache_name", "");
 }
 
 /// A Boolean value of a disk setting as the disk reads it (`Poco::Util::AbstractConfiguration::parseBool`):
@@ -229,11 +250,8 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         Poco::AutoPtr<Poco::XML::Element> key_element(xml_document->createElement(Poco::XML::toXMLString(key)));
         root->appendChild(key_element);
 
-        if (!function_args[1]->as<ASTLiteral>() && !function_args[1]->as<ASTIdentifier>())
-            throwBadConfiguration("expected values to be literals or identifiers");
-
-        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(function_args[1], context);
-        auto value_str = convertFieldToString<Poco::XML::XMLString>(value->as<ASTLiteral>()->value);
+        const auto value = getDiskFunctionArgumentValue(function_args[1]);
+        Poco::XML::XMLString value_str(value.data(), value.size());
 
         const bool indirect = is_indirect_value(value_str);
         if (indirect && is_s3_credential_or_auth_field(key))

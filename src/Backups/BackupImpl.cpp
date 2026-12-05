@@ -1,4 +1,5 @@
 #include <Backups/BackupImpl.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
@@ -28,6 +29,8 @@
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <IO/copyData.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Poco/Util/XMLConfiguration.h>
 #if CLICKHOUSE_CLOUD && USE_SSL
 #include <Backups/BackupEncryptionSidecar.h>
@@ -429,6 +432,13 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
         }
 
         BackupFactory::CreateParams base_params = params.getCreateParamsForBaseBackup(std::move(effective_base_backup_info), archive_params.password);
+        /// A host of `RESTORE ... ON CLUSTER` takes the base backup from the metadata of this backup, as its initiator did.
+        if (open_mode == OpenMode::READ && !base_params.backup_info.id_arg.empty())
+        {
+            auto base_context = Context::createCopy(base_params.context);
+            base_context->addReplayNamedCollectionRights(getNamedCollectionsOfBackupDestination(base_params.backup_info).getRights());
+            base_params.context = std::move(base_context);
+        }
         /// A backup being written only looks up the sizes and checksums of the files of its base, to skip the files the base
         /// already has. For a base of millions of files, the rest of the information about its files takes gigabytes.
         base_params.for_file_lookups_only = (open_mode == OpenMode::WRITE);
