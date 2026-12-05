@@ -102,7 +102,7 @@ labels "SELECT count() FROM t JOIN dim ON t.k = dim.k WHERE t.dec = -5" ${OFF} |
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t WHERE dec = -5"
 
 echo '--- T5: join on s with 10 of its values'
-echo 'Expect 600: 3000 * 10 / max(50, 10); off 100, by the guessed 300 (true 600).'
+echo 'Expect 600: 3000 * 10 / max(50, 10); off 3000, by the 10 of dim_s alone, as the guessed 300 is not an NDV (true 600).'
 labels "SELECT count() FROM t JOIN dim_s ON t.s = dim_s.s" ${ON}
 labels "SELECT count() FROM t JOIN dim_s ON t.s = dim_s.s" ${OFF}
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t JOIN dim_s ON t.s = dim_s.s"

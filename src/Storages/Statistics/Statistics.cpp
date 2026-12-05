@@ -267,6 +267,73 @@ std::optional<Float64> StatisticsUtils::interpolateLessLinear(
     return interpolateLessLinearTyped<Float64>(Field(*val_as_float), Field(*min_as_float), Field(*max_as_float), row_count);
 }
 
+namespace
+{
+
+/// Whether every value of `data_type` is represented by an integer, unscaled for the types with a scale, so that the
+/// values between two bounds are among the integers between their representations.
+bool hasCountableValues(const DataTypePtr & data_type)
+{
+    const WhichDataType which(removeLowCardinalityAndNullable(data_type));
+    return which.isInteger() || which.isDecimal() || which.isEnum() || which.isIPv4()
+        || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64();
+}
+
+/// `max - min + 1`, saturated at the maximum of `UInt64`; std::nullopt for a minimum above the maximum. The difference
+/// of two values of a signed type fits in the unsigned type of the same width, where it is computed modulo 2^bits:
+/// `max - min` of the extremes of `Int64` overflows `Int64`.
+template <typename T>
+std::optional<UInt64> countIntegersBetween(T min, T max)
+{
+    if (max < min)
+        return std::nullopt;
+    using Unsigned = make_unsigned_t<T>;
+    const Unsigned difference = static_cast<Unsigned>(max) - static_cast<Unsigned>(min);
+    if (difference >= std::numeric_limits<UInt64>::max())
+        return std::numeric_limits<UInt64>::max();
+    return static_cast<UInt64>(difference) + 1;
+}
+
+/// The span of the unscaled integers of two decimals, which have the scale of their column type.
+template <typename T>
+std::optional<UInt64> countDecimalsBetween(const Field & min, const Field & max)
+{
+    const auto & min_decimal = min.safeGet<DecimalField<T>>();
+    const auto & max_decimal = max.safeGet<DecimalField<T>>();
+    if (min_decimal.getScale() != max_decimal.getScale())
+        return std::nullopt;
+    /// `Decimal32` is widened, so that only 64-bit and wider integers are counted.
+    using Native = std::conditional_t<sizeof(typename T::NativeType) < sizeof(Int64), Int64, typename T::NativeType>;
+    return countIntegersBetween<Native>(min_decimal.getValue().value, max_decimal.getValue().value);
+}
+
+}
+
+std::optional<UInt64> StatisticsUtils::getValueSpan(const Field & min, const Field & max, const DataTypePtr & data_type)
+{
+    if (!hasCountableValues(data_type) || min.getType() != max.getType())
+        return std::nullopt;
+
+    switch (min.getType())
+    {
+        case Field::Types::UInt64: return countIntegersBetween(min.safeGet<UInt64>(), max.safeGet<UInt64>());
+        case Field::Types::Int64: return countIntegersBetween(min.safeGet<Int64>(), max.safeGet<Int64>());
+        case Field::Types::Bool: return countIntegersBetween<UInt64>(min.safeGet<bool>(), max.safeGet<bool>());
+        case Field::Types::IPv4:
+            return countIntegersBetween<UInt64>(min.safeGet<IPv4>().toUnderType(), max.safeGet<IPv4>().toUnderType());
+        case Field::Types::UInt128: return countIntegersBetween(min.safeGet<UInt128>(), max.safeGet<UInt128>());
+        case Field::Types::Int128: return countIntegersBetween(min.safeGet<Int128>(), max.safeGet<Int128>());
+        case Field::Types::UInt256: return countIntegersBetween(min.safeGet<UInt256>(), max.safeGet<UInt256>());
+        case Field::Types::Int256: return countIntegersBetween(min.safeGet<Int256>(), max.safeGet<Int256>());
+        /// Also `DateTime64` and `Time64`.
+        case Field::Types::Decimal32: return countDecimalsBetween<Decimal32>(min, max);
+        case Field::Types::Decimal64: return countDecimalsBetween<Decimal64>(min, max);
+        case Field::Types::Decimal128: return countDecimalsBetween<Decimal128>(min, max);
+        case Field::Types::Decimal256: return countDecimalsBetween<Decimal256>(min, max);
+        default: return std::nullopt;
+    }
+}
+
 /// Returns the first available uniq-style cardinality estimator (prefers Uniq over UniqV2 because Uniq has better precision).
 static const IStatistics * findUniqStats(const ColumnStatistics::StatsMap & m)
 {
@@ -520,9 +587,50 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
     return *right_count - *left_count;
 }
 
+std::optional<UInt64> ColumnStatistics::getValueSpanOfBounds() const
+{
+    const Field * min = nullptr;
+    const Field * max = nullptr;
+    if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
+    {
+        const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
+        /// The source of a summary (of a data lake file) decides the distinct count from its own metadata, and bounds
+        /// merged with a summary without bounds miss the values of its rows.
+        if (!basic.hasNumericMinMax() || basic.includesSummary() || !basic.minMaxCoversAllValues())
+            return std::nullopt;
+        min = &basic.getMin();
+        max = &basic.getMax();
+    }
+    else if (auto minmax_it = stats.find(StatisticsType::MinMax); minmax_it != stats.end())
+    {
+        const auto & minmax = assert_cast<const StatisticsMinMax &>(*minmax_it->second);
+        min = &minmax.getMin();
+        max = &minmax.getMax();
+    }
+    else
+        return std::nullopt;
+
+    return StatisticsUtils::getValueSpan(*min, *max, stats_desc.data_type);
+}
+
+std::optional<UInt64> ColumnStatistics::getCardinalityFromValueSpan() const
+{
+    /// The span is only an upper bound: the values between the bounds need not all occur. Those of a low-cardinality
+    /// column, such as a status, a small enumeration or the days of a period, usually do, but a span close to the rows is
+    /// typical of a key with gaps. TPC-H order keys use 8 of every 32 values, so their span is 4 times their distinct
+    /// count but still below the rows of `lineitem`: taken as the distinct count, it made a join on the key look 4 times
+    /// more selective than it is. So the span is taken only where the non-NULL rows average at least
+    /// `min_rows_per_value_of_span` per value of it, which also keeps it below the guess of `default_cardinality_ratio` of
+    /// the rows. A span above the rows, of a sparse key or a timestamp, is never taken.
+    const auto span = getValueSpanOfBounds();
+    if (!span || *span > getNonNullRowCount() / min_rows_per_value_of_span)
+        return std::nullopt;
+    return span;
+}
+
 bool ColumnStatistics::hasCardinality() const
 {
-    return external_cardinality || findUniqStats(stats) != nullptr;
+    return external_cardinality || findUniqStats(stats) != nullptr || getCardinalityFromValueSpan().has_value();
 }
 
 UInt64 ColumnStatistics::estimateCardinality() const
@@ -533,8 +641,17 @@ UInt64 ColumnStatistics::estimateCardinality() const
     {
         return uniq_stats->estimateCardinality();
     }
-    /// if we don't have uniq statistics, we use a mock one, assuming there are 90% different unique values.
-    return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
+    /// Without `uniq` statistics, the span of the bounds bounds the distinct values, e.g. 5 for the values 0 to 4. As
+    /// the interpolation of ranges between the bounds, it takes the values to fill the span.
+    if (const auto span = getCardinalityFromValueSpan())
+        return *span;
+    /// Otherwise, guess that a share of `default_cardinality_ratio` (10%) of the rows are distinct. A span too close to
+    /// the non-NULL rows to be taken as the distinct count still bounds it, which can be below the guess where many rows
+    /// are NULL.
+    const UInt64 guess = UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
+    if (const auto span = getValueSpanOfBounds())
+        return std::min(guess, *span);
+    return guess;
 }
 
 bool ColumnStatistics::hasNullCount() const

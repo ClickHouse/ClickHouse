@@ -34,11 +34,11 @@ Join: t[no_stats~500] ⋈ dim[10]
 Join: t[no_stats~30] ⋈ dim[10]
 500
 --- T5: join on s with 10 of its values
-Expect 600: 3000 * 10 / max(50, 10); off 100, by the guessed 300 (true 600).
+Expect 600: 3000 * 10 / max(50, 10); off 3000, by the 10 of dim_s alone, as the guessed 300 is not an NDV (true 600).
 Join: t[3000] ⋈ dim_s[10]
 ResultRows: 600
 Join: t[3000] ⋈ dim_s[10]
-ResultRows: 100
+ResultRows: 3000
 600
 --- T3: the current snapshot has no statistics
 Expect 400, 10% of the 4000 rows, for d, dec, n, s, sid: the statistics are of the previous snapshot.

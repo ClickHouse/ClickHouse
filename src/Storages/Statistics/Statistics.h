@@ -59,6 +59,15 @@ struct StatisticsUtils
     static std::optional<Float64> interpolateLessLinear(
         const Field & val, const Field & min, const Field & max, UInt64 row_count, const DataTypePtr & data_type);
 
+    /// The span of the values of a column of type `data_type` from `min` to `max`: the number of values of the type
+    /// between them, both included, which bounds the number of distinct values between them. It is `max - min + 1` of
+    /// the integers that represent the values, saturated at the maximum of `UInt64`, for integers, `Bool`, `Enum`,
+    /// `IPv4`, dates and times, also inside `Nullable` and `LowCardinality`. For `Decimal`, `DateTime64` and `Time64`
+    /// it is the span of the unscaled integers: `Decimal(9, 2)` has 101 values from 1 to 2. std::nullopt for other
+    /// types (floats, strings, ...), for bounds of other types than the values of `data_type`, and for a minimum above
+    /// the maximum.
+    static std::optional<UInt64> getValueSpan(const Field & min, const Field & max, const DataTypePtr & data_type);
+
     /// Returns true iff two aggregate functions have the same state size and identical argument
     /// types. Statistics implementations use this to decide whether states from two parts can be
     /// merged: a column type change (e.g. numeric → String) may preserve the state size while
@@ -212,8 +221,9 @@ public:
     /// (`MinMax`, or `Basic` on a numeric/temporal column).
     [[nodiscard]] bool hasMinMax() const;
     [[nodiscard]] bool hasSum() const;
-    /// True iff `estimateCardinality` is backed by a uniq sketch or set by `setCardinality`. When it is not, that method
-    /// returns a fixed fraction of the row count, which callers dividing by the cardinality must not mistake for a
+    /// True iff `estimateCardinality` is backed by a uniq sketch, set by `setCardinality`, or derived from the span of
+    /// the bounds (see `getCardinalityFromValueSpan`). When it is not, that method returns a fixed fraction of the row
+    /// count, at most the span of the bounds, which callers dividing by the cardinality must not mistake for a
     /// measurement.
     [[nodiscard]] bool hasCardinality() const;
     [[nodiscard]] UInt64 estimateCardinality() const;
@@ -249,6 +259,18 @@ private:
     UInt64 rows = 0; /// the number of rows in the column
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
+
+    /// A span of the bounds is taken as the distinct count only if the non-NULL rows average at least this many per value
+    /// of the span, see `getCardinalityFromValueSpan`.
+    static constexpr UInt64 min_rows_per_value_of_span = 10;
+
+    /// The span of the bounds of `basic` or `minmax` statistics (see `StatisticsUtils::getValueSpan`), which bounds the
+    /// number of distinct values. Not for statistics that include a summary of a data lake file (see
+    /// `StatisticsBasic::includesSummary`), whose source decides the distinct count itself.
+    [[nodiscard]] std::optional<UInt64> getValueSpanOfBounds() const;
+    /// `getValueSpanOfBounds` as the number of distinct values, if the non-NULL rows average at least
+    /// `min_rows_per_value_of_span` per value of the span.
+    [[nodiscard]] std::optional<UInt64> getCardinalityFromValueSpan() const;
 };
 
 class ColumnsStatistics : public std::map<String, ColumnStatisticsPtr>

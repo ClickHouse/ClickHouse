@@ -1,0 +1,51 @@
+-- the true distinct counts
+5	30	7	11	13	3	13	2	9	101	17	2	10000	5	200
+-- UInt8 0..4: 5
+Join: t_dim[1000] ⋈ a[5]
+-- Date with 30 days: 30
+Join: t_dim[1000] ⋈ a[30]
+-- Nullable(UInt8) 0..6 in 6666 non-NULL rows: 7
+Join: t_dim[1000] ⋈ a[7]
+-- LowCardinality(UInt16) 0..10: 11
+Join: t_dim[1000] ⋈ a[11]
+-- LowCardinality(Nullable(UInt16)) 0..12 in 5000 non-NULL rows: 13
+Join: t_dim[1000] ⋈ a[13]
+-- Enum8 with the values -3, 0 and 5: the span 9 bounds the 3 values
+Join: t_dim[1000] ⋈ a[9]
+-- IPv4 10.0.0.0..10.0.0.12: 13
+Join: t_dim[1000] ⋈ a[13]
+-- Bool: 2
+Join: t_dim[1000] ⋈ a[2]
+-- Int128 -4..4: 9
+Join: t_dim[1000] ⋈ a[9]
+-- Decimal(9, 2) 1.00..2.00: the span of the unscaled values, 101, not 2
+Join: t_dim[1000] ⋈ a[101]
+-- DateTime64(3) over 17 milliseconds: the span of the unscaled values, 17, not 1
+Join: t_dim[1000] ⋈ a[17]
+-- the extremes of Int64: the span saturates above the rows, the guess of 1000
+Join: t_dim[1000] ⋈ a[1000]
+-- a sparse key, with a span above the rows: the guess of 1000
+Join: t_dim[1000] ⋈ a[1000]
+-- Float64 has no span: the guess of 1000
+Join: t_dim[1000] ⋈ a[1000]
+-- Nullable(UInt16) 0..199 in 1000 non-NULL rows: the guess of 1000 bounded by the span 200
+Join: t_dim[1000] ⋈ a[200]
+-- u = 3: 10000 / 5 = 2000 rows
+Join: t_dim[1000] ⋈ a[2000]
+-- f = 1.5 has no distinct count: 1% of 10000 rows
+Join: t_dim[1000] ⋈ a[100]
+-- self join on u
+Join: t1[999] ⋈ t2[999]
+ResultRows: 199600
+200000
+-- keys with gaps: the rows of the larger side
+1	5988	1500	6000
+Join: o[1500] ⋈ i[6000]
+ResultRows: 6000
+6000
+-- minmax, UInt8 0..4: 5
+Join: t_dim[1000] ⋈ a[5]
+-- minmax, Nullable(UInt8) 0..6: 7
+Join: t_dim[1000] ⋈ a[7]
+-- two parts with the values 0..4 and 10..14: the span 15 bounds the 10 values
+Join: t_dim[1000] ⋈ a[15]
