@@ -158,6 +158,7 @@ void MetadataStorageFromDisk::startup()
 
     std::lock_guard guard(removed_objects_mutex);
     bool needs_compaction = loadRemovalLog();
+    dead_blobs_estimate.store(std::ssize(objects_to_remove), std::memory_order_relaxed);
 
     if (needs_compaction)
         compactRemovalLog();
@@ -308,6 +309,7 @@ int64_t MetadataStorageFromDisk::recordAsRemoved(const StoredObjects & blobs)
     /// as ADD entries in the compacted file — otherwise a restart after compaction
     /// would resurrect them as zombie pending-removal entries.
     auto removed_count = objects_to_remove.markAsRemoved(blobs);
+    dead_blobs_estimate.store(std::ssize(objects_to_remove), std::memory_order_relaxed);
 
     if (persist_removal_queue && !blobs.empty())
     {
@@ -327,8 +329,7 @@ bool MetadataStorageFromDisk::hasPendingRemovalBlobs(const StoredObjects & blobs
 
 int64_t MetadataStorageFromDisk::getDeadBlobsQueueEstimate()
 {
-    std::lock_guard guard(removed_objects_mutex);
-    return std::ssize(objects_to_remove);
+    return dead_blobs_estimate.load(std::memory_order_relaxed);
 }
 
 MetadataStorageFromDiskTransaction::MetadataStorageFromDiskTransaction(MetadataStorageFromDisk & metadata_storage_)
@@ -366,6 +367,7 @@ void MetadataStorageFromDiskTransaction::commit(const TransactionCommitOptionsVa
         }
 
         metadata_storage.objects_to_remove.submitForRemoval(objects_to_remove);
+        metadata_storage.dead_blobs_estimate.store(std::ssize(metadata_storage.objects_to_remove), std::memory_order_relaxed);
     }
 }
 

@@ -15,6 +15,8 @@
 
 #include <base/defines.h>
 
+#include <atomic>
+
 namespace DB
 {
 
@@ -32,6 +34,8 @@ private:
 
     mutable std::mutex removed_objects_mutex;
     InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+    /// Size of `objects_to_remove`, readable while the removal log is being written.
+    std::atomic<int64_t> dead_blobs_estimate = 0;
 
     static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
     static constexpr std::string_view REMOVAL_LOG_FILE = ".metadata/blobs_to_remove.log";
