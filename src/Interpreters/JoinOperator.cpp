@@ -607,9 +607,8 @@ static void serializeNodeList(WriteBuffer & out, const UnorderedMapWithMemoryTra
     }
 }
 
-void JoinOperator::serialize(WriteBuffer & out, const ActionsDAG * actions_dag, UInt64 step_version) const
+void JoinOperator::serialize(WriteBuffer & out, const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> & node_to_id, UInt64 step_version) const
 {
-    auto node_to_id = actions_dag->getNodeToIdMap();
     serializeNodeList(out, node_to_id, expression);
     serializeNodeList(out, node_to_id, residual_filter);
 

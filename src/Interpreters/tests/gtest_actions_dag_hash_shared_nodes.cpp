@@ -3,6 +3,8 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
+#include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
@@ -75,4 +77,33 @@ TEST(ActionsDAGHash, StructureNotSharing)
     const auto with_n = shared.getHash();
     shared.getOutputs() = {&shared_plus, &x};
     EXPECT_NE(shared.getHash(), with_n);
+}
+
+TEST(ActionsDAGHash, FormatRowArgumentNames)
+{
+    tryRegisterFunctions();
+    tryRegisterFormats();
+    /// `formatRowNoNewline('TSKV', c0, c1, ...)` over the same DAG, built with its arguments named `argument_names`.
+    const auto make = [](const Names & argument_names)
+    {
+        const auto string_type = std::make_shared<DataTypeString>();
+        const ColumnConstPtr format = string_type->createColumnConst(1, Field("TSKV"));
+        ActionsDAG dag;
+        const auto & format_node = dag.addColumn(format, string_type, "'TSKV'_String");
+        ColumnsWithTypeAndName arguments{{format, string_type, "'TSKV'"}};
+        ActionsDAG::NodeRawConstPtrs children{&format_node};
+        for (size_t i = 0; i < argument_names.size(); ++i)
+        {
+            const auto & input = dag.addInput("__table1.c" + std::to_string(i), std::make_shared<DataTypeUInt8>());
+            arguments.push_back({nullptr, input.result_type, argument_names[i]});
+            children.push_back(&input);
+        }
+        const auto function = FunctionFactory::instance().get("formatRowNoNewline", getContext().context)->build(arguments);
+        dag.getOutputs() = {&dag.addFunction(function, std::move(children), "f")};
+        return dag;
+    };
+
+    EXPECT_EQ(make({"n"}).getHash(), make({"n"}).getHash());
+    EXPECT_NE(make({"n"}).getHash(), make({"__table1.n"}).getHash());
+    EXPECT_NE(make({"ab", "c"}).getHash(), make({"a", "bc"}).getHash());
 }

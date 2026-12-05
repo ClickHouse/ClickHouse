@@ -4,16 +4,20 @@
 
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/typeid_cast.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeSet.h>
+#include <DataTypes/DataTypeTuple.h>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 
 #include <Functions/IFunction.h>
+#include <Functions/formatRow.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
@@ -248,6 +252,37 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     return result_function;
 }
 
+namespace
+{
+
+/// The names written for the arguments, index-aligned with them; the ones before `first_named_argument` and empty ones are not written.
+const Names * getWrittenArgumentNames(const FunctionNode & function_node, size_t & first_named_argument)
+{
+    auto function = function_node.getFunction();
+    if (!function)
+        return nullptr;
+
+    if (const auto * format_row_names = tryGetFormatRowArgumentNames(*function))
+    {
+        first_named_argument = 1;
+        return format_row_names;
+    }
+
+    if (function->getName() == "tuple")
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
+        if (tuple_type && tuple_type->hasExplicitNames())
+        {
+            first_named_argument = 0;
+            return &tuple_type->getElementNames();
+        }
+    }
+
+    return nullptr;
+}
+
+}
+
 ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto function_ast = make_intrusive<ASTFunction>();
@@ -298,6 +333,30 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->children.push_back(arguments.toAST(new_options));
 
     function_ast->arguments = function_ast->children.back();
+
+    if (options.argument_name_aliases)
+    {
+        size_t first_named_argument = 0;
+        const auto * argument_names = getWrittenArgumentNames(*this, first_named_argument);
+        auto & argument_asts = function_ast->arguments->children;
+        if (argument_names && argument_names->size() == argument_asts.size())
+        {
+            for (size_t i = first_named_argument; i < argument_asts.size(); ++i)
+            {
+                const auto & name = (*argument_names)[i];
+                auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(argument_asts[i].get());
+                if (name.empty() || !argument_with_alias || !argument_with_alias->alias.empty())
+                    continue;
+
+                const auto * identifier = argument_asts[i]->as<ASTIdentifier>();
+                if (identifier && identifier->name() == name)
+                    continue;
+
+                argument_with_alias->setAlias(name);
+                options.argument_name_aliases->push_back(argument_asts[i]);
+            }
+        }
+    }
 
     auto window_node = getWindowNode();
     if (window_node)

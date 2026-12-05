@@ -26,6 +26,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/CastOverloadResolver.h>
+#include <Functions/formatRow.h>
 #include <Functions/indexHint.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -5528,25 +5529,63 @@ static ColumnConst::Ptr deserializeConstant(
     return ColumnConst::create(std::move(column), 0);
 }
 
-UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> ActionsDAG::getNodeToIdMap() const
-{
-    UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
-    for (const auto & node : nodes)
-        node_to_id.emplace(&node, node_to_id.size());
-
-    if (nodes.size() != node_to_id.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate nodes in ActionsDAG");
-
-    return node_to_id;
-}
-
 std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
 {
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
+static bool isWrittenUnderOtherName(const ActionsDAG::Node & node, const Names & names, size_t argument)
 {
+    return !names[argument].empty() && names[argument] != node.children[argument]->result_name;
+}
+
+/// The names a `formatRow` node writes for its arguments, if one of them is not the name of its argument node.
+static const Names * tryGetArgumentNamesToAlias(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+        return nullptr;
+    const auto * names = tryGetFormatRowArgumentNames(*node.function_base);
+    if (!names || names->size() != node.children.size())
+        return nullptr;
+    /// The first argument is the format name, which is not written.
+    for (size_t i = 1; i < names->size(); ++i)
+        if (isWrittenUnderOtherName(node, *names, i))
+            return names;
+    return nullptr;
+}
+
+void ActionsDAG::addAliasesForFormatRowArguments()
+{
+    std::vector<Node *> functions;
+    for (auto & node : nodes)
+        if (tryGetArgumentNamesToAlias(node))
+            functions.push_back(&node);
+
+    for (auto * node : functions)
+    {
+        const auto & names = *tryGetFormatRowArgumentNames(*node->function_base);
+        for (size_t i = 1; i < names.size(); ++i)
+            if (isWrittenUnderOtherName(*node, names, i))
+                node->children[i] = &addAlias(*node->children[i], names[i]);
+    }
+}
+
+UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t>
+ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
+{
+    if (!registry.for_cache_key && std::ranges::any_of(nodes, [](const Node & node) { return tryGetArgumentNamesToAlias(node) != nullptr; }))
+    {
+        NodeMapping old_to_new;
+        auto copy = clone(old_to_new);
+        copy.addAliasesForFormatRowArguments();
+        auto copy_ids = copy.serialize(out, registry, input_header);
+
+        UnorderedMapWithMemoryTracking<const Node *, size_t> ids;
+        for (const auto & [node, copy_node] : old_to_new)
+            ids.emplace(node, copy_ids.at(copy_node));
+        return ids;
+    }
+
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
 
@@ -5691,6 +5730,8 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
     writeVarUInt(outputs.size(), out);
     for (const auto * output : outputs)
         writeVarUInt(node_to_id.at(output), out);
+
+    return node_to_id;
 }
 
 ActionsDAG ActionsDAG::deserialize(

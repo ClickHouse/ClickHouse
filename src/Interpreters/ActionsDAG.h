@@ -201,9 +201,10 @@ public:
     [[nodiscard]] std::string dumpDAG() const;
 
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
-    [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// Returns the id written for each node; a step that refers to nodes of its DAG writes these ids.
+    UnorderedMapWithMemoryTracking<const Node *, size_t> serialize(
+        WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
@@ -749,6 +750,10 @@ private:
 #endif
 
     bool removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter);
+
+    /// A receiver of a serialized DAG rebuilds a function with the names of its argument nodes, while `formatRow` writes
+    /// the names it was built with: put those names on aliases of its arguments.
+    void addAliasesForFormatRowArguments();
 };
 
 struct ActionsDAG::SplitResult
