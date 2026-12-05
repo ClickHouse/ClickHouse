@@ -740,6 +740,8 @@ static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, co
     if (pulling_pipeline)
     {
         io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        /// For the X-ClickHouse-Summary HTTP header.
+        res.rows_before_limit_at_least = io.pipeline.tryGetRowsBeforeLimitAtLeast();
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
