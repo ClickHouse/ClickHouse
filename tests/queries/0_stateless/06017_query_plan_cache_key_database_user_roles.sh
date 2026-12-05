@@ -47,7 +47,7 @@ run()
         "hits: $($CLICKHOUSE_CLIENT --query "
             SYSTEM FLUSH LOGS query_log;
             SELECT ProfileEvents['QueryPlanCacheHits'] FROM system.query_log
-            WHERE type = 'QueryFinish' AND current_database IN ('$db1', '$db2') AND query_id = '$query_id'")"
+            WHERE type = 'QueryFinish' AND current_database IN ('$CLICKHOUSE_DATABASE', '$db2') AND query_id = '$query_id'")"
 }
 
 $CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY PLAN CACHE"
