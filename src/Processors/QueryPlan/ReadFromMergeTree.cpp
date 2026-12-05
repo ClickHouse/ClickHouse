@@ -3764,7 +3764,6 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
-/// Whether the partition key reads a column that a `text` index reads.
 static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & metadata)
 {
     const Names partition_columns = metadata.getPartitionKey().expression->getRequiredColumns();
@@ -3794,9 +3793,8 @@ void ReadFromMergeTree::buildIndexes(
     auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
 
-    /// Partition analysis and the partition values folded into the key and skip index conditions see the filter without
-    /// the text index tokenizer, preprocessor and postprocessor that the rows get, so they must not use a text-search
-    /// function on such a column.
+    /// Partition analysis and the partition values folded into the key and skip index conditions evaluate text-search
+    /// functions without the text index tokenizer, preprocessor and postprocessor that the rows get.
     const bool skip_text_search_partition_pruning = metadata_snapshot->hasPartitionKey() && filter.dag->predicate
         && partitionKeyReadsTextIndexedColumn(*metadata_snapshot)
         && QueryPlanOptimizations::hasTextSearchFunction(*filter.dag->dag);
