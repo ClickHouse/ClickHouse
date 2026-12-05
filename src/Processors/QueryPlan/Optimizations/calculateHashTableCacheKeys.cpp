@@ -24,6 +24,7 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
@@ -31,6 +32,7 @@
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMerge.h>
@@ -790,8 +792,9 @@ static void updateHashWithoutConstantValues(SipHash & hash, const ActionsDAG & d
 }
 
 /// The join tree without the values of the constants of its expressions: the tables it reads and their modifiers, each
-/// join's kind and conditions, each filter and expression, and each other step as its own key hashes it. Runs that differ
-/// only in such a constant share it; the constants of a build input's own filters are in its own key.
+/// join's kind and conditions, each filter and expression, each sort's order, each set operator, and each other step as
+/// its own key hashes it. Runs that differ only in such a constant share it; the constants of a build input's own filters
+/// are in its own key.
 static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
 {
     SipHash hash;
@@ -879,6 +882,18 @@ static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
         }
         else if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
             updateHashWithoutConstantValues(hash, expression->getExpression());
+        /// Not `calculateHashFromStep`, which skips a sort that keeps every row: a LIMIT BY above it keeps rows by its order.
+        else if (const auto * sorting = typeid_cast<const SortingStep *>(&step))
+        {
+            SipHashingWriteBuffer wbuf(hash);
+            const auto * input_header = sorting->getInputHeaders().front().get();
+            for (const auto * description : {&sorting->getSortDescription(), &sorting->getPartitionByDescription()})
+                serializeSortDescription(*description, wbuf, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, /*for_cache_key=*/true, input_header);
+            writeVarUInt(sorting->getLimit(), wbuf);
+            wbuf.finalize();
+        }
+        else if (const auto * set_operation = typeid_cast<const IntersectOrExceptStep *>(&step))
+            hash.update(static_cast<UInt8>(set_operation->getOperator()));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(&step))
             hash.update(calculateHashFromStep(*transform, /*for_autopr_plan_matching=*/false));
         else if (const auto * merge = typeid_cast<const ReadFromMerge *>(&step))

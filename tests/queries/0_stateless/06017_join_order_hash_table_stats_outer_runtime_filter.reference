@@ -45,6 +45,12 @@ a predicate in indexHint outside b: another constant reads the reduced size of b
 a top-N outside b: the same order reads the reduced size of b, the opposite one does not
 1
 0
+a LIMIT BY outside b: the same order reads the reduced size of b, the opposite one does not
+1
+0
+EXCEPT outside b: the same set operation reads the reduced size of b, the other one does not
+1
+0
 FINAL outside b: the same read reads the reduced size of b, a read without FINAL does not
 1
 0

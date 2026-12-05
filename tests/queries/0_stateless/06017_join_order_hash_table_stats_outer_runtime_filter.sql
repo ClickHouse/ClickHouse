@@ -265,6 +265,43 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x DESC LIMIT 200) AS c ON b.k2 = c.k2
     WHERE b.v < 500 AND b.k1 >= 250);
 
+-- The same for a LIMIT BY over a sort that keeps every row: the first row of each `x % 200` is in the lowest 200 `x`. The
+-- run without runtime filters records the size of `c`, so that the next one builds `c` and filters `b` by it.
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x LIMIT 1 BY x % 200) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 0 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x LIMIT 1 BY x % 200) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'a LIMIT BY outside b: the same order reads the reduced size of b, the opposite one does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x LIMIT 1 BY x % 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x DESC LIMIT 1 BY x % 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+
+-- The same for INTERSECT ALL and EXCEPT ALL of the same two queries outside `b`.
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+JOIN (SELECT k2 FROM t_rf_co INTERSECT ALL SELECT k2 FROM t_rf_co WHERE x < 200) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 0 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+JOIN (SELECT k2 FROM t_rf_co INTERSECT ALL SELECT k2 FROM t_rf_co WHERE x < 200) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'EXCEPT outside b: the same set operation reads the reduced size of b, the other one does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+    JOIN (SELECT k2 FROM t_rf_co INTERSECT ALL SELECT k2 FROM t_rf_co WHERE x < 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+    JOIN (SELECT k2 FROM t_rf_co EXCEPT ALL SELECT k2 FROM t_rf_co WHERE x < 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+
 -- The same for `FINAL` outside `b`: the newer rows of `cf` hold the keys of `c`, the older ones the others.
 CREATE TABLE t_rf_cf (k2 UInt64, x UInt64) ENGINE = ReplacingMergeTree ORDER BY x SETTINGS auto_statistics_types = 'basic, uniq_v2';
 INSERT INTO t_rf_cf SELECT 5 + number % 95, number FROM numbers(100);
