@@ -184,6 +184,8 @@ class Session:
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_BASE_URL",
+                "GOOGLE_API_KEY",
+                "GEMINI_API_KEY",
             ]:
                 os.environ.pop(variable, None)
             # So would be a provider that `? login` has saved for the user who runs the test.
@@ -359,16 +361,17 @@ def main():
     finally:
         session.close()
 
-    # A credential of the environment is a provider to use.
-    session = Session(
-        "credential in the environment",
-        local_argv(),
-        environment={"OPENAI_API_KEY": "mock-key", "OPENAI_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1"},
-    )
-    try:
-        session.failing_query("ELECT 1", "Syntax error")
-    finally:
-        session.close()
+    # A credential of the environment is a provider to use, whichever provider it is of. Nothing
+    # is asked here, so no provider is contacted.
+    for environment in [
+        {"OPENAI_API_KEY": "mock-key", "OPENAI_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1"},
+        {"GEMINI_API_KEY": "mock-key"},
+    ]:
+        session = Session(f"{next(iter(environment))} in the environment", local_argv(), environment=environment)
+        try:
+            session.failing_query("ELECT 1", "Syntax error")
+        finally:
+            session.close()
 
     # So is the one that `? login` has saved.
     session = Session(

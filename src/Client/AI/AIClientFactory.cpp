@@ -239,17 +239,10 @@ std::string AIClientFactory::runCredentialCommand(const std::string & command)
 
 bool AIClientFactory::hasCredentialInEnvironment()
 {
-    /// The same variables, under the same conditions, as in the environment-based fallbacks of
-    /// `createClient`.
-#if defined(AI_SDK_HAS_OPENAI)
-    if (getFromEnvironment("OPENAI_API_KEY"))
-        return true;
-#endif
-#if defined(AI_SDK_HAS_ANTHROPIC)
-    if (getFromEnvironment("ANTHROPIC_API_KEY") || getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
-        return true;
-#endif
-    return false;
+    /// The variables that the environment-based fallbacks of `createClient` look at.
+    return std::ranges::any_of(
+        ENVIRONMENT_CREDENTIALS,
+        [](const EnvironmentCredential & credential) { return getFromEnvironment(credential.variable) != nullptr; });
 }
 
 AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
