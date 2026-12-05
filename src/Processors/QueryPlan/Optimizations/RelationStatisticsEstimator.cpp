@@ -505,6 +505,21 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     };
 }
 
+/// Caps the rows of `profile` and the distinct values of each of its columns at `selected_rows`, the rows of the ranges
+/// that index analysis selected for a MergeTree read. The statistics describe every row of the selected parts, but the
+/// read returns only rows of the selected ranges: filters, `FINAL`, deleted rows and patch parts only drop or rewrite
+/// rows of those ranges. So the cap holds even where rows outside the selected granules could pass the filter, as with
+/// `FINAL`. It matters where the selectivity of the filter is a default, e.g. for a function of a key column, while the
+/// primary key selects a few granules of a large part. A column cannot have more distinct values than the read has
+/// rows, so the cap of the distinct values is a true bound, unlike the clamp to an estimated row count, and records no
+/// `EstimatedRowCountClamp`.
+void capProfileBySelectedRows(RelationProfile & profile, UInt64 selected_rows)
+{
+    profile.rows = std::min(profile.rows, selected_rows);
+    for (auto & [_, column_stats] : profile.column_stats)
+        column_stats.num_distinct_values = std::min(column_stats.num_distinct_values, selected_rows);
+}
+
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
 /// already optimized logical join. Returns `std::nullopt` for every other step.
 std::optional<RelationStats>
@@ -516,8 +531,8 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         String table_display_name = reading->getStorageID().getTableName();
 
         /// Analyze partition and primary-key ranges before estimating the relation so column
-        /// statistics come only from parts that can satisfy the query. Reuse the result for
-        /// the index-based fallback below.
+        /// statistics come only from parts that can satisfy the query. Reuse the result to cap
+        /// the statistics estimate and for the index-based fallback below.
         ReadFromMergeTree::AnalysisResultPtr analyzed_result = reading->getAnalyzedResult();
         if (!analyzed_result)
         {
@@ -623,13 +638,23 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             if (auto estimator = reading->getConditionSelectivityEstimator(reading->getAllColumnNames(), analyzed_result))
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
+                /// The estimator has the statistics of the parts of `analyzed_result`, and the read returns rows only of
+                /// its ranges. An analysis for estimation only, under a throwing read limit, selects the ranges of the
+                /// executed read, or more if later planning narrows them, e.g. by a top-K filter. A read of the automatic
+                /// parallel replicas probe takes the analysis of its single-node read if chosen. A `STREAM` read, which
+                /// its placeholder analysis does not bound, has returned above.
+                if (analyzed_result)
+                    capProfileBySelectedRows(relation_profile, analyzed_result->selected_rows);
                 RelationStats stats{
                     .estimated_rows = relation_profile.rows,
                     .column_stats = relation_profile.column_stats,
                     .table_name = table_display_name,
                     .rows_exact = !coverage.mayDropRows(relation_profile.rows),
                     .source = RowEstimateSource::Statistics};
-                coverage.recordIn(stats, relation_profile.rows);
+                /// The column statistics describe all rows of the selected parts, so whether the read returns only some
+                /// of them is asked for these rows: a top-K read can keep every row of its selected ranges, but not of
+                /// its parts.
+                coverage.recordIn(stats, estimator->getTotalRows());
                 LOG_TRACE(getLogger("optimizeJoin"), "estimate statistics {}", dumpRelationStatsForLogs(stats));
                 return stats;
             }
