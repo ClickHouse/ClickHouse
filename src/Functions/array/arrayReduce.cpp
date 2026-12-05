@@ -274,7 +274,9 @@ private:
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
         auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        /// Key and default expressions of a table are analysed under the global context, which has no query settings.
+        if (getContext()->hasQueryContext())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
         return aggregate_function;
     }
 };

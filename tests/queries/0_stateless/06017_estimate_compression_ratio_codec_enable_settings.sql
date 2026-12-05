@@ -54,3 +54,11 @@ SET enable_wallaby_codec = 0;
 DETACH TABLE estimate_wallaby_file;
 ATTACH TABLE estimate_wallaby_file;
 DROP TABLE estimate_wallaby_file;
+
+DROP TABLE IF EXISTS estimate_wallaby_key;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_key (x Float64) ENGINE = MergeTree ORDER BY toUInt64(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]));
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_key;
+ATTACH TABLE estimate_wallaby_key;
+DROP TABLE estimate_wallaby_key;

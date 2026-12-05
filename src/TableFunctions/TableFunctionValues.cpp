@@ -145,7 +145,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error, !arguments_from_stored_definition))
         {
             has_structure_in_arguments = true;
             return;
