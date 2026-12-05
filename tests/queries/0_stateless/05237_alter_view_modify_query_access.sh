@@ -118,5 +118,5 @@ DROP TABLE $db.mv_migrate SYNC;
 DROP TABLE $db.mv_real SYNC;
 DROP USER $author, $definer;
 "
-# Dropping its last view also removes a definer named <user>:definer.
-${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS \`$real\`"
+# A user created with SQL is kept when its last view is dropped, whatever its name.
+${CLICKHOUSE_CLIENT} --query "DROP USER \`$real\`"

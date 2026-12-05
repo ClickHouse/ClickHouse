@@ -1,0 +1,12 @@
+-- a user created with SQL with the name of a clone is kept when its last view is dropped
+1
+-- and the clone of an ephemeral user does not replace it
+ACCESS_ENTITY_ALREADY_EXISTS
+['no_password']
+-- a clone is replaced when its user creates another view, and removed with the last view
+1
+0
+-- a user cannot be renamed to or from the name of a clone
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+2

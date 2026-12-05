@@ -7,9 +7,11 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerClone.h>
 #include <Access/ReplicatedAccessStorage.h>
 #include <Access/User.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/Access/InterpreterSetRoleQuery.h>
 #include <Interpreters/Access/getValidUntilFromAST.h>
@@ -346,6 +348,19 @@ BlockIO InterpreterCreateUserQuery::execute()
 
     if (query.new_name && !query.alter)
         access->checkAccess(AccessType::CREATE_USER, query.new_name->toString());
+
+    /// The name is what identifies a definer clone, see `DefinerClone.h`, so a user cannot be renamed from or to such a name.
+    if (query.new_name && !query.attach)
+    {
+        const auto new_name = query.new_name->toString();
+        for (const auto & name : query.names->toStrings())
+        {
+            if (isDefinerCloneName(name) || isDefinerCloneName(new_name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot rename user {} to {}: a name with the suffix {} identifies the definer clone of an ephemeral user",
+                    backQuote(name), backQuote(new_name), DEFINER_CLONE_SUFFIX);
+        }
+    }
 
     bool implicit_no_password_allowed = access_control.isImplicitNoPasswordAllowed();
     bool no_password_allowed = access_control.isNoPasswordAllowed();
