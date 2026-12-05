@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Access/EnabledQuota.h>
+#include <Interpreters/Cache/QueryPlanCacheUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
@@ -59,6 +60,7 @@ namespace Setting
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsBool enable_scalar_subquery_optimization;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool query_plan_cache_allow_scalar_subqueries;
 }
 
 namespace
@@ -104,6 +106,20 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     restoreReplacedTableStoragesIfNeeded(node);
 
     auto & context = scope.context;
+
+    /// A scalar subquery is folded into a constant (or a `__getScalar` call), and the enclosing query
+    /// tree keeps no evidence of what it evaluated: the source of the folded constant is not walked
+    /// when `query_plan_cache_allow_scalar_subqueries` is enabled, and a `__getScalar` call has no
+    /// source at all. A hit serves the frozen value without analyzing the subquery again, so it would
+    /// skip an access check made while the subquery is planned, e.g. creating `flameGraph` from a
+    /// computed name (`arrayReduce(concat('flame', 'Graph'), ...)`) after `INTROSPECTION` was revoked.
+    /// Check the resolved subquery here, before it is optimized and evaluated. The collector of storage
+    /// identities is set only while a cacheable logical plan is being built.
+    if (auto identities = context->getPlanCacheStorageIdentities();
+        identities
+        && !queryTreeIsEligibleForPlanCache(
+            node, context, context->getSettingsRef()[Setting::query_plan_cache_allow_scalar_subqueries]))
+        identities->markIneligible();
 
     /// Scalar subqueries in table function or parameterized view arguments are executed even in
     /// only-analyze mode. The table function / view is resolved into a storage during analysis
