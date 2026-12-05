@@ -243,7 +243,11 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     RedirectCallback redirect_callback_,
     bool delay_initialization,
     std::optional<HTTPFileInfo> file_info_,
-    String expected_etag_)
+    String expected_etag_
+#if USE_SSL
+    , Poco::Net::Context::Ptr client_tls_context_
+#endif
+    )
     : SeekableReadBuffer(nullptr, 0)
     , connection_group(connection_group_)
     , initial_uri(uri_)
@@ -251,6 +255,9 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     , proxy_config(std::move(proxy_config_))
     , read_settings(std::move(read_settings_))
     , timeouts(std::move(timeouts_))
+#if USE_SSL
+    , client_tls_context(client_tls_context_)
+#endif
     , deadline(deadline_)
     , credentials(credentials_)
     , remote_host_filter(remote_host_filter_)
@@ -321,7 +328,12 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     prepareRequest(request, range, with_request_body);
 
     auto session = makeHTTPSession(
-        connection_group, current_uri, getTimeoutsForTry(), proxy_config, /*connect_time=*/ nullptr, HTTPConnectionTransport::FiberUnaware, deadline);
+        connection_group, current_uri, getTimeoutsForTry(), proxy_config, /*connect_time=*/ nullptr, HTTPConnectionTransport::FiberUnaware,
+        deadline
+#if USE_SSL
+        , client_tls_context
+#endif
+    );
     /// Connecting and sending use up some of the time.
     if (deadline)
         setTimeouts(*session, getTimeoutsForTry());
@@ -1251,7 +1263,11 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         redirect_callback,
         delay_initialization,
         /*file_info_=*/ std::nullopt,
-        expected_etag));
+        expected_etag
+#if USE_SSL
+        , client_tls_context
+#endif
+    ));
     return ptr;
 }
 
