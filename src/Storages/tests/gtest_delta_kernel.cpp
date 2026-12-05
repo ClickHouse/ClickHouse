@@ -17,6 +17,7 @@
 #include <Interpreters/SetSerialization.h>
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 
 #include <Poco/Logger.h>
 #include <Poco/AutoPtr.h>
@@ -633,5 +634,26 @@ TEST(DeltaLakeAzureKernelHelper, EntrypointsRefuseRestrictedSessionWhateverTheSh
 }
 
 #endif
+
+TEST(DeltaKernelUtils, StaleCredentialsErrorClassification)
+{
+    using DeltaLake::KernelUtils::isStaleCredentialsError;
+
+    /// S3 session tokens.
+    EXPECT_TRUE(isStaleCredentialsError("Generic S3 error: ExpiredToken: The provided token has expired."));
+    EXPECT_TRUE(isStaleCredentialsError("InvalidToken"));
+    EXPECT_TRUE(isStaleCredentialsError("TokenRefreshRequired"));
+
+    /// An expired or revoked Azure SAS, as the kernel object store reports it during snapshot
+    /// initialization (`_delta_log/_last_checkpoint`) or the scan.
+    EXPECT_TRUE(isStaleCredentialsError(
+        "Error performing GET https://account.blob.core.windows.net/container/table/_delta_log/_last_checkpoint "
+        "- Server returned non-2xx status code: 403 Forbidden: <?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<Error><Code>AuthenticationFailed</Code><Message>Signature not valid in the specified time frame</Message></Error>"));
+    EXPECT_TRUE(isStaleCredentialsError("Client error with status 403 Forbidden: "));
+
+    EXPECT_FALSE(isStaleCredentialsError("Generic S3 error: 404 Not Found"));
+    EXPECT_FALSE(isStaleCredentialsError("Failed to parse the checkpoint"));
+}
 
 #endif

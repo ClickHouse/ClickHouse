@@ -236,10 +236,7 @@ public:
         if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
             return false;
         const auto & msg = e.message();
-        const bool stale_credentials_error =
-            msg.contains("ExpiredToken")
-            || msg.contains("InvalidToken")
-            || msg.contains("TokenRefreshRequired");
+        const bool stale_credentials_error = KernelUtils::isStaleCredentialsError(msg);
         if (!stale_credentials_error)
             return false;
 
@@ -889,10 +886,7 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
         return false;
     const auto & msg = e.message();
-    const bool stale_credentials_error =
-        msg.contains("ExpiredToken")
-        || msg.contains("InvalidToken")
-        || msg.contains("TokenRefreshRequired");
+    const bool stale_credentials_error = KernelUtils::isStaleCredentialsError(msg);
     if (!stale_credentials_error)
         return false;
 

@@ -51,6 +51,14 @@ namespace KernelUtils
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
 
+    /// Whether a `DELTA_KERNEL_ERROR` message means that the request was rejected because the
+    /// credentials are stale, so that refreshing them and rebuilding the engine may help.
+    /// S3 reports this with `ExpiredToken` / `InvalidToken` / `TokenRefreshRequired`. An expired
+    /// or revoked Azure SAS is rejected with HTTP 403 and `AuthenticationFailed`, and the kernel's
+    /// object store does not always keep the response body, so a bare `403 Forbidden` counts too.
+    /// The callers retry only once and only when the refresh actually produced new credentials.
+    bool isStaleCredentialsError(std::string_view message);
+
     /// Process DeltaKernel result in cases is is ::ExternResult,
     /// which means that it would either contain the result of type `T` or the error.
     template <class T>
