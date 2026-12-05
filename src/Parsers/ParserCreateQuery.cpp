@@ -3116,6 +3116,16 @@ This codec is experimental and requires `SET enable_sz3_codec = 1` to use.
 
 `T64` — Compression approach that crops unused high bits of values in integer data types (including `Enum`, `Date` and `DateTime`). At each step of its algorithm, codec takes a block of 64 values, puts them into 64x64 bit matrix, transposes it, crops the unused bits of values and returns the rest as a sequence. Unused bits are the bits, that do not differ between maximum and minimum values in the whole data part for which the compression is used.
 
+The codec accepts an optional variant argument:
+
+- `T64` or `T64('byte')` (default) — The bit matrix is transposed by bytes, and only the last, partially used byte of the values is transposed by bits.
+- `T64('bit')` — The bit matrix is transposed by bits in full. It is slower, and usually compresses better when followed by `ZSTD`, but worse when followed by `LZ4`.
+- `T64('byte_mask')` and `T64('bit_mask')` — The same two ways to transpose, but the codec crops every bit that is the same in all values of the compressed block, wherever in the value it is, and not only the high bits. For signed types, such bits are found separately for the negative and for the non-negative values. This saves space when low or middle bits of the values are constant, for example when the values are multiples of a power of two. These variants never store more bits per value than `T64('byte')` and `T64('bit')` do, and they store the same number of bits when only the high bits are constant.
+
+<Note>
+The `byte_mask` and `bit_mask` variants are experimental and require `SET enable_t64_codec_mask_variants = 1` to use.
+</Note>
+
 `DoubleDelta` and `Gorilla` codecs are used in Gorilla TSDB as the components of its compressing algorithm. Gorilla approach is effective in scenarios when there is a sequence of slowly changing values with their timestamps. Timestamps are effectively compressed by the `DoubleDelta` codec, and values are effectively compressed by the `Gorilla` codec. For example, to get an effectively stored table, you can create it in the following configuration:
 
 ```sql
