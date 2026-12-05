@@ -70,6 +70,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -785,7 +786,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
         }
 
         auto current_zookeeper = getZooKeeper();
-        if (mode < LoadingStrictnessLevel::ATTACH && !current_zookeeper->exists(zookeeper_path))
+        if (!expectsExistingState(mode) && !current_zookeeper->exists(zookeeper_path))
         {
             /// Create new database, multiple nodes can execute it concurrently
             createDatabaseNodesInZooKeeper(current_zookeeper);
@@ -795,7 +796,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
     }
     catch (...)
     {
-        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
+        if (!isLoadingFromExistingMetadata(mode))
             throw;
 
         /// It's server startup, ignore error.
@@ -806,7 +807,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
 
 void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode)
 {
-    bool is_create_query = mode == LoadingStrictnessLevel::CREATE;
+    bool is_create_query = mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::RESTORE;
 
     String replica_host_id;
     bool replica_exists_in_zk = current_zookeeper->tryGet(replica_path, replica_host_id);
@@ -1168,7 +1169,7 @@ LoadTaskPtr DatabaseReplicated::startupDatabaseAsync(AsyncLoader & async_loader,
             {
                 std::lock_guard lock{mutex};
                 for (const auto & table : tables)
-                    digest += getMetadataHash(table.first);
+                    digest = common::addIgnoreOverflow(digest, getMetadataHash(table.first));
                 LOG_DEBUG(log, "Calculated metadata digest of {} tables: {}", tables.size(), digest);
             }
 
@@ -1280,7 +1281,7 @@ void DatabaseReplicated::restoreDatabaseNodesInKeeper(const ZooKeeperPtr & zooke
             const String table_metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_name);
             add_ops({zkutil::makeCreateRequest(table_metadata_zk_path, statement, zkutil::CreateMode::Persistent)});
 
-            digest += DB::getMetadataHash(table_name, statement);
+            digest = common::addIgnoreOverflow(digest, DB::getMetadataHash(table_name, statement));
         }
 
         tables_metadata_digest = digest;
@@ -1552,7 +1553,7 @@ bool DatabaseReplicated::checkDigestValid(const ContextPtr & local_context) cons
     {
         std::lock_guard lock{mutex};
         for (const auto & table : tables)
-            local_digest += getMetadataHash(table.first);
+            local_digest = common::addIgnoreOverflow(local_digest, getMetadataHash(table.first));
     }
 
     if (local_digest != tables_metadata_digest)
@@ -1931,7 +1932,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
             std::lock_guard lock{metadata_mutex};
             UInt64 new_digest = tables_metadata_digest;
-            new_digest -= getMetadataHash(broken_table_name);
+            new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(broken_table_name));
             DatabaseAtomic::renameTable(make_query_context(), broken_table_name, *to_db_ptr, to_name, /* exchange */ false, /* dictionary */ false);
             tables_metadata_digest = new_digest;
             assertDigest(getContext());
@@ -1958,7 +1959,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
             std::lock_guard lock{metadata_mutex};
             UInt64 new_digest = tables_metadata_digest;
-            new_digest -= getMetadataHash(table_name);
+            new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
 
             DatabaseAtomic::dropTableImpl(make_query_context(), table_name, /* sync */ true);
 
@@ -1993,8 +1994,8 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
         std::lock_guard lock{metadata_mutex};
         UInt64 new_digest = tables_metadata_digest;
         String statement = readMetadataFile(from);
-        new_digest -= DB::getMetadataHash(from, statement);
-        new_digest += DB::getMetadataHash(to, statement);
+        new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(from, statement));
+        new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(to, statement));
 
         DatabaseAtomic::renameTable(make_query_context(), from, *this, to, false, false);
 
@@ -2790,7 +2791,7 @@ void DatabaseReplicated::dropTable(ContextPtr local_context, const String & tabl
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest -= getMetadataHash(table_name);
+    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
     if (txn && !txn->isCreateOrReplaceQuery() && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -2860,12 +2861,12 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
     }
 
     UInt64 new_digest = tables_metadata_digest;
-    new_digest -= DB::getMetadataHash(table_name, statement);
-    new_digest += DB::getMetadataHash(to_table_name, statement);
+    new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(table_name, statement));
+    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(to_table_name, statement));
     if (exchange)
     {
-        new_digest -= DB::getMetadataHash(to_table_name, statement_to);
-        new_digest += DB::getMetadataHash(table_name, statement_to);
+        new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(to_table_name, statement_to));
+        new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(table_name, statement_to));
     }
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
@@ -2900,7 +2901,7 @@ void DatabaseReplicated::commitCreateTable(const ASTCreateQuery & query, const S
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest += DB::getMetadataHash(query.getTable(), statement);
+    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(query.getTable(), statement));
     if (txn && !txn->isCreateOrReplaceQuery() && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -2925,8 +2926,8 @@ void DatabaseReplicated::commitAlterTable(const StorageID & table_id,
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest -= getMetadataHash(table_id.table_name);
-    new_digest += DB::getMetadataHash(table_id.table_name, statement);
+    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_id.table_name));
+    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(table_id.table_name, statement));
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -2967,7 +2968,7 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest -= getMetadataHash(table_name);
+    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -2993,7 +2994,7 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
     UInt64 new_digest = tables_metadata_digest;
     if (attach)
     {
-        new_digest += getMetadataHash(table_name);
+        new_digest = common::addIgnoreOverflow(new_digest, getMetadataHash(table_name));
         if (txn && !is_recovering)
             txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
     }
@@ -3011,7 +3012,7 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
 void DatabaseReplicated::adjustDigestOnTableLostFromRestart(const String & table_name)
 {
     std::lock_guard lock{metadata_mutex};
-    tables_metadata_digest -= getMetadataHash(table_name);
+    tables_metadata_digest = common::subIgnoreOverflow(tables_metadata_digest, getMetadataHash(table_name));
     LOG_WARNING(log, "Table {} was lost from in-memory tables map due to failed SYSTEM RESTART REPLICA. "
                      "Adjusted in-memory digest to {}. The table will be restored on server restart or recovery.",
                 table_name, tables_metadata_digest);
@@ -3257,7 +3258,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         ASTFunction * engine = engine_define->engine;
 
         /// Fill in default parameters
-        if (!args.create_query.attach)
+        if (!args.create_query.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         {
             if (!engine->arguments)
             {
@@ -3293,7 +3294,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         const bool is_on_cluster = args.context->isDDLOrOnClusterInternal();
         /// Allow implicit {uuid} macros only for zookeeper_path in ON CLUSTER queries
         /// and if UUID was explicitly passed in CREATE DATABASE (like for ATTACH)
-        bool allow_uuid_macro = is_on_cluster || args.create_query.attach || args.create_query.has_uuid;
+        bool allow_uuid_macro = is_on_cluster || args.create_query.attach || args.create_query.has_uuid; // STYLE_CHECK_ALLOW_ATTACH_FLAG
         if (allow_uuid_macro)
             info.table_id.uuid = args.uuid;
         zookeeper_path = args.context->getMacros()->expand(zookeeper_path, info);
