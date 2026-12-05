@@ -2309,7 +2309,18 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         std::string url;
         bool from_named_collection = false;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, /* throw_unknown_collection */false))
+        /// The `SETTINGS` clause overrides the keys of the collection, so it is subject to the same checks as the
+        /// arguments: a `NOT OVERRIDABLE` key is rejected and replacing a stored key requires `SHOW NAMED COLLECTIONS SECRETS`.
+        /// A stored definition was checked where it was created.
+        const ASTSetQuery * overriding_settings = is_stored_definition ? nullptr : database_engine_define->settings;
+
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                engine_args,
+                args.context,
+                /* throw_unknown_collection */ false,
+                /* complex_args */ nullptr,
+                /* dependent_table_id */ nullptr,
+                overriding_settings))
         {
             from_named_collection = true;
             url = named_collection->getOrDefault<String>("url", "");
