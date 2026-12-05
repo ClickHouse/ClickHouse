@@ -119,6 +119,7 @@ class Compiler;
 class MarkCache;
 class UniqueKeyIndexCache;
 class DeleteBitmapCache;
+class UniqueKeySSTReaderCache;
 class PrimaryIndexCache;
 class StatisticsCache;
 class PageCache;
@@ -699,6 +700,11 @@ protected:
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
+    /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`): only where
+    /// the access rights of a user apply to them (`setUser`, or the client side of a program reading its own user's data).
+    /// Elsewhere (a streaming engine consuming, a dictionary source) there is no user, so they would run with full access.
+    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it on.
+    bool allow_expressions_in_input_data = false;
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static ContextPtr global_context_instance;
@@ -1811,6 +1817,13 @@ public:
     std::shared_ptr<DeleteBitmapCache> getDeleteBitmapCache() const;
     void clearDeleteBitmapCache() const;
 
+    /// UNIQUE KEY SST reader cache: shares opened SST readers across INSERT dedup
+    /// probes. Size 0 leaves it unregistered (callers get `nullptr`).
+    void setUniqueKeySSTReaderCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio);
+    void updateUniqueKeySSTReaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    std::shared_ptr<UniqueKeySSTReaderCache> getUniqueKeySSTReaderCache() const;
+    void clearUniqueKeySSTReaderCache() const;
+
     void setPrimaryIndexCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio);
     void updatePrimaryIndexCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<PrimaryIndexCache> getPrimaryIndexCache() const;
@@ -2154,6 +2167,10 @@ public:
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
+
+    /// See `allow_expressions_in_input_data`. Copies of the context inherit it.
+    [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
+    void allowExpressionsInInputData() { allow_expressions_in_input_data = true; }
 
     ActionLocksManagerPtr getActionLocksManager() const;
 
