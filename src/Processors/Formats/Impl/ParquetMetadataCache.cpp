@@ -59,6 +59,7 @@ size_t ParquetMetadataCacheCell::calculateMemorySize() const
     total_size += footer->column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
     for (const auto & offsets : footer->column_chunk_offsets)
         total_size += offsets.capacity() * sizeof(offsets[0]);
+    total_size += footer->row_group_start_rows.capacity() * sizeof(footer->row_group_start_rows[0]);
 
     total_size += column_chunks.capacity() * sizeof(column_chunks[0]);
     for (const auto & column : column_chunks)
