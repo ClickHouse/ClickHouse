@@ -610,19 +610,25 @@ def _review_completed_for_commit(info):
     return marker in out
 
 
-def _review_threads_gate(info):
+def _review_threads_gate(info, bypass):
     """(blocked, description) of the review-threads gate from live GitHub state.
 
     The job turns red while the PR has unresolved blocking AI review threads,
-    unless the `ignore-unresolved-threads` label bypasses the gate. Raises on
-    API failure (handled as a fail-open infrastructure error by the caller)."""
+    unless the `ignore-unresolved-threads` label bypasses the gate, or `bypass`
+    is set. `bypass` is true on a re-run of an already-reviewed commit: re-running
+    the job (manually, or by the reconciliation workflow after the threads were
+    resolved) is an explicit decision to proceed, so the gate goes green and only
+    records in the description that the threads were bypassed. Raises on API
+    failure (handled as a fail-open infrastructure error by the caller)."""
     if review_threads_gate_bypassed(fetch_live_labels(info)):
         return False, "review threads gate bypassed by CI label"
     count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
     assert count < 5, "unexpectedly many unresolved review threads"
-    if count > 0:
-        return True, f"{count} unresolved review thread(s)"
-    return False, "all review threads resolved"
+    if count == 0:
+        return False, "all review threads resolved"
+    if bypass:
+        return False, f"{count} unresolved review thread(s) bypassed by re-run"
+    return True, f"{count} unresolved review thread(s)"
 
 
 def _is_empty_merge_commit(info):
@@ -652,12 +658,12 @@ def _is_empty_merge_commit(info):
     return num_parents >= 2 and num_files == 0
 
 
-def review(info):
+def review(info, already_reviewed):
     """Run the codex review for the current head commit, unless it was already
-    reviewed or is an empty merge commit, in which case the code is unchanged and
-    only the thread gate below applies."""
+    reviewed (a re-run) or is an empty merge commit, in which case the code is
+    unchanged and only the thread gate below applies."""
     os.makedirs("./ci/tmp", exist_ok=True)
-    if _review_completed_for_commit(info):
+    if already_reviewed:
         print(
             f"Commit {info.sha} was already reviewed - skipping the codex pass, "
             "evaluating the review threads only"
@@ -703,12 +709,16 @@ if __name__ == "__main__":
         print("Not a PR, skipping")
     else:
         try:
-            review(pr_info)
-            blocked, description = _review_threads_gate(pr_info)
+            # A commit already reviewed is a re-run: skip the model pass, and
+            # treat the re-run as an explicit decision to proceed so the gate goes
+            # green even if blocking threads remain (recorded in the description).
+            already_reviewed = _review_completed_for_commit(pr_info)
+            review(pr_info, already_reviewed)
+            blocked, description = _review_threads_gate(pr_info, bypass=already_reviewed)
             print(f"Review threads gate: blocked [{blocked}] ({description})")
+            info_str = description
             if blocked:
                 status = Result.Status.FAIL
-                info_str = description
         except Exception as e:
             # An infrastructure failure (the model/provider or a GitHub API error)
             # blocks the merge but must not drop the downstream matrix; the review
