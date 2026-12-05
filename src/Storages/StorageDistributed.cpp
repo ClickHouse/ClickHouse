@@ -1257,9 +1257,20 @@ public:
         localized_subquery->resolveProjectionColumns({right_key});
         localized_subquery->getJoinTreeNode() = std::move(local_table);
 
-        args[1] = std::move(localized_subquery);
-        resolveOrdinaryFunctionNodeByName(*function_node, *local_function_name, context);
+        /// Replace the `FunctionNode` with a new node rather than mutating it in place.
+        /// Alias expansion (e.g. `SELECT k GLOBAL IN r AS x ... WHERE x GROUP BY x` or `WITH ... AS x`)
+        /// can share the same `FunctionNodePtr` across `WHERE` and `PROJECTION`/`GROUP BY`/`ORDER BY`/
+        /// `LIMIT BY`. Mutating in place would alter other clauses (breaking `GROUP BY`/projection
+        /// matching on shards or changing initiator vs shard action names); cloning keeps the rewrite
+        /// strictly scoped to `WHERE`.
+        auto localized_function = std::make_shared<FunctionNode>(*local_function_name);
+        localized_function->getArguments().getNodes() = {args[0], std::move(localized_subquery)};
+        resolveOrdinaryFunctionNodeByName(*localized_function, *local_function_name, context);
+        node = std::move(localized_function);
+        rewritten = true;
     }
+
+    bool hasRewritten() const { return rewritten; }
 
 private:
     const TableNode & source_table;
@@ -1267,6 +1278,7 @@ private:
     const IQueryTreeNode * replaced_left_table;
     const ClusterPtr & cluster;
     const ContextPtr & context;
+    bool rewritten = false;
 };
 
 void optimizeColocatedGlobalIn(
@@ -1304,8 +1316,14 @@ void optimizeColocatedGlobalIn(
     if (!query->hasWhere())
         return;
 
+    /// Clone the `WHERE` expression before rewriting so that if `WHERE` shares any parent expression
+    /// node (e.g. `AND`/`NOT` from a `WITH` alias) with `PROJECTION`/`GROUP BY`/`ORDER BY`/`LIMIT BY`,
+    /// replacing a child inside `WHERE` cannot mutate the shared parent seen by other clauses.
+    QueryTreeNodePtr where_copy = query->getWhere()->clone();
     OptimizeColocatedGlobalInVisitor visitor(*source, *source_storage, replaced_left_table, cluster, context);
-    visitor.visit(query->getWhere());
+    visitor.visit(where_copy);
+    if (visitor.hasRewritten())
+        query->getWhere() = std::move(where_copy);
 }
 
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,

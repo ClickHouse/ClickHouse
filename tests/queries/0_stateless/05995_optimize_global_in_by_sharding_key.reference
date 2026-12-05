@@ -16,6 +16,23 @@ negative_guards_keep_global_materialization
 shared_subquery_prewhere_and_select_equivalence
 300
 300
+alias_reuse_across_clauses
+1	300
+1	300
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1	300
+1	300
+1	100
+1	100
 row_policy_skips_localization
 key_declared_type_conversion_preserved
 6

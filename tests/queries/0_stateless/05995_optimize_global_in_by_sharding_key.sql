@@ -16,6 +16,7 @@ SET distributed_foreground_insert = 1;
 SET prefer_localhost_replica = 0;
 SET prefer_global_in_and_join = 0;
 SET distributed_product_mode = 'deny';
+SET serialize_query_plan = 0;
 
 DROP TABLE IF EXISTS l_local_05995;
 DROP TABLE IF EXISTS r_local_05995;
@@ -365,6 +366,87 @@ SETTINGS optimize_global_in_by_sharding_key = 1;
 SELECT countIf(k GLOBAL IN (SELECT rk FROM r_dist_direct_05995))
 FROM l_dist_direct_05995
 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT 'alias_reuse_across_clauses';
+-- Direct-table and subquery GLOBAL IN aliases reused across WHERE and GROUP BY / ORDER BY /
+-- DISTINCT / LIMIT BY (and WITH aliases): rewriting WHERE must not mutate shared nodes in other clauses.
+SELECT k GLOBAL IN r_dist_1col_05995 AS x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+SELECT k GLOBAL IN r_dist_1col_05995 AS x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+ORDER BY x
+LIMIT 3
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+SELECT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+ORDER BY x
+LIMIT 3
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT DISTINCT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+ORDER BY x
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+SELECT DISTINCT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+ORDER BY x
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+LIMIT 1 BY x
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+SELECT k GLOBAL IN r_dist_1col_05995 AS x
+FROM l_dist_direct_05995
+WHERE x
+LIMIT 1 BY x
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+WITH (k GLOBAL IN r_dist_1col_05995) AS x
+SELECT x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+WITH (k GLOBAL IN r_dist_1col_05995) AS x
+SELECT x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+WITH (NOT (k GLOBAL IN r_dist_1col_05995)) AS x
+SELECT x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
+SETTINGS optimize_global_in_by_sharding_key = 0;
+
+WITH (NOT (k GLOBAL IN r_dist_1col_05995)) AS x
+SELECT x, count()
+FROM l_dist_direct_05995
+WHERE x
+GROUP BY x
 SETTINGS optimize_global_in_by_sharding_key = 1;
 
 SELECT 'row_policy_skips_localization';
