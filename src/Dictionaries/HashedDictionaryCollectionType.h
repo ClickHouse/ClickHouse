@@ -241,6 +241,7 @@ template <> struct UnsignedIntegerOfSize<4> { using Type = UInt32; };
 template <> struct UnsignedIntegerOfSize<8> { using Type = UInt64; };
 template <> struct UnsignedIntegerOfSize<16> { using Type = UInt128; };
 template <> struct UnsignedIntegerOfSize<32> { using Type = UInt256; };
+template <> struct UnsignedIntegerOfSize<64> { using Type = UInt512; };
 
 /// `std::variant` of the types, each of them once.
 template <typename Variant, typename... Types>
