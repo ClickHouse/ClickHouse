@@ -28,7 +28,7 @@ OPTIMIZE TABLE t_autopr_skip_index FINAL;
 SET use_skip_indexes_on_data_read = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 SET use_query_condition_cache = 0;
 
 SELECT sum(key) FROM t_autopr_skip_index WHERE np < 20000

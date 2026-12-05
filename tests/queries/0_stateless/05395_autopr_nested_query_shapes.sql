@@ -23,7 +23,9 @@ SET query_plan_remove_redundant_sorting = 1;
 -- With a single reading thread the cost model sees replicas as a win on a table of this size.
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+-- The size of a read task is randomized, and the table must have one for each replica.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
 
 -- Results on a single node.
 SELECT sum(cityHash64(tuple(*))) FROM (SELECT kind, count() FROM t_nested WHERE key < 900000 GROUP BY kind)

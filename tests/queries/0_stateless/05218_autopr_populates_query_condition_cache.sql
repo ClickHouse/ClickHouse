@@ -29,7 +29,9 @@ SET optimize_move_to_prewhere = 0;
 -- With one reading thread the cost model sees replicas as a win on a table of this size, which is what
 -- makes the optimization actually rewrite the query rather than decline.
 SET max_threads = 1;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+-- The size of a read task is randomized, and the table must have one for each replica.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 
 SET enable_parallel_replicas = 1;

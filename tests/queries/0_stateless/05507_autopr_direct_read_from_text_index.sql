@@ -33,7 +33,7 @@ SET max_parallel_replicas = 3;
 SET cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 -- Let the cost model of mode 1 choose parallel replicas for this small table.
 SET max_threads = 1;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 SET parallel_replicas_min_number_of_rows_per_replica = 0;
 -- The query condition cache filled by the first query would make the second one select fewer rows, which mode 1

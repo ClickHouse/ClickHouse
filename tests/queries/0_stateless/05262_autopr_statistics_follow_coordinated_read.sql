@@ -49,7 +49,7 @@ SET use_statistics = 1;
 SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 -- The coordinated read is the small table and every replica reads the big one in full, so nearly all of the
 -- reading is duplicated. That gate is not what this test is about; without lifting it the apply runs decline.
 SET automatic_parallel_replicas_max_duplicated_read_ratio = 1;

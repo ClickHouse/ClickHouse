@@ -52,7 +52,7 @@ SET use_statistics = 1;
 SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 
 -- What the query answers without parallel replicas, so the adopted plan can be checked against it.
 INSERT INTO t_right_baseline

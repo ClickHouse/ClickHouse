@@ -34,7 +34,7 @@ SET use_statistics = 1;
 SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 SET automatic_parallel_replicas_max_duplicated_read_ratio = 1;
 -- Without `PREWHERE` the plans of the shape with two subqueries written alike do not match, and it is skipped
 -- before the cost model, where its reads are to be declined.

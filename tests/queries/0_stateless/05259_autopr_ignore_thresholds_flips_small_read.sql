@@ -23,8 +23,8 @@ SET enable_analyzer=1;
 -- max_block_size is set explicitly to ensure enough blocks will be fed to the statistics collector
 SET max_threads=4, max_block_size=128;
 
--- The gate this setting deliberately does NOT bypass. Pinned to 1 so that the only threshold left to
--- decide these queries is the task check, which is what the test is about.
+-- A threshold set explicitly is not ignored. A byte lets every read through, so that the only threshold left
+-- to decide these queries is the task check, which is what the test is about.
 SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 INSERT INTO t_autopr_cap SELECT number, number FROM numbers(20000);

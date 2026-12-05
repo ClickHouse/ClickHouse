@@ -32,7 +32,7 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition
 SET max_rows_to_read = 0;
 -- Small blocks so enough are fed to the statistics collector.
 SET max_threads = 4, max_block_size = 128;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1, merge_tree_min_bytes_per_task_for_remote_reading = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0, merge_tree_min_bytes_per_task_for_remote_reading = 0;
 -- External aggregation is not supported, i.e. no statistics would be reported.
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
