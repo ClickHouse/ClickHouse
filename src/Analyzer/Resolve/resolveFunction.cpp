@@ -2798,9 +2798,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     else if (is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
         && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
     {
-        /// The same for the table name of `joinGet`, resolved as `getJoin` resolves it. A temporary table and a name that
-        /// would not parse back are left as is, and so is the name a secondary query received: its column and set names
-        /// must match the sender's, which can be an older server.
+        /// The same for the table name of `joinGet`, but not on a secondary query: its column and set names must match
+        /// the sender's, which can be an older server.
         auto & arguments = function_node_ptr->getArguments().getNodes();
         const auto * table_name_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
         if (table_name_node && isString(table_name_node->getResultType()))
