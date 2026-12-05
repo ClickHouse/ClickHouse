@@ -1,3 +1,5 @@
+#include <Columns/ColumnAggregateFunction.h>
+#include <Columns/ColumnBLOB.h>
 #include <IO/NullWriteBuffer.h>
 #include <Processors/Formats/LazyOutputFormat.h>
 #include <Processors/Port.h>
@@ -51,9 +53,35 @@ void LazyOutputFormat::setRowsBeforeAggregation(size_t rows_before_aggregation)
     info.setRowsBeforeAggregation(rows_before_aggregation);
 }
 
+namespace
+{
+
+bool hasAggregateFunctionColumn(const IColumn & column)
+{
+    /// A `ColumnBLOB` of a result that is sent to the initiator keeps the column it serialized.
+    if (const auto * blob = typeid_cast<const ColumnBLOB *>(&column))
+        return hasAggregateFunctionColumn(*blob->getWrappedColumn());
+
+    bool found = typeid_cast<const ColumnAggregateFunction *>(&column) != nullptr;
+    column.forEachSubcolumnRecursively([&](const IColumn & subcolumn)
+    {
+        found = found || typeid_cast<const ColumnAggregateFunction *>(&subcolumn) != nullptr;
+    });
+    return found;
+}
+
+}
+
 bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
 {
-    const size_t chunk_bytes = chunk.allocatedBytes();
+    /// `allocatedBytes` does not include the memory owned by aggregate function states, so a chunk with them never counts as small.
+    size_t chunk_bytes = 0;
+    if (max_chunks > min_chunks)
+    {
+        const bool has_aggregate_states = std::ranges::any_of(
+            chunk.getColumns(), [](const ColumnPtr & column) { return hasAggregateFunctionColumn(*column); });
+        chunk_bytes = has_aggregate_states ? max_bytes + 1 : chunk.allocatedBytes();
+    }
     {
         std::unique_lock lock(mutex);
         push_condition.wait(lock, [&]
