@@ -104,6 +104,7 @@ namespace Setting
     extern const SettingsBool optimize_constant_columns_after_filter;
     extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
+    extern const SettingsBool compile_aggregate_expressions;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool enable_memory_bound_merging_of_aggregation_results;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
@@ -124,6 +125,7 @@ namespace Setting
     extern const SettingsTotalsMode totals_mode;
     extern const SettingsBool use_with_fill_by_sorting_prefix;
     extern const SettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
+    extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -978,6 +980,8 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         settings[Setting::serialize_string_in_memory_with_zero_byte],
         settings[Setting::enable_packed_string_keys_in_aggregation],
         settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
+    params.compile_aggregate_expressions = settings[Setting::compile_aggregate_expressions];
+    params.min_count_to_compile_aggregate_expression = settings[Setting::min_count_to_compile_aggregate_expression];
 
     bool is_remote_storage = false;
     bool parallel_replicas_from_merge_tree = false;
