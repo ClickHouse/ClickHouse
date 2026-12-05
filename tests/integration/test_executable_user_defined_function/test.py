@@ -622,7 +622,9 @@ def test_executable_function_in_alias_with_implicit_index_after_restart(started_
     node.query(
         "CREATE TABLE t_alias_implicit_index_legacy "
         "(id UInt64, a String ALIAS test_function_bash_deterministic(id), INDEX legacy_a a TYPE minmax() GRANULARITY 1) "
-        "ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1"
+        "ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1",
+        # An explicit skip index on an executable user-defined function is refused by default.
+        settings={"allow_unstable_functions_in_keys": 1},
     )
     node.query("DETACH TABLE t_alias_implicit_index_legacy")
     node.exec_in_container(

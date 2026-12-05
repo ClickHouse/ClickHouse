@@ -5,6 +5,9 @@
 -- `test_function_deterministic(a, b)` is an executable user-defined function from `tests/config/test_function.xml`,
 -- which is declared deterministic.
 
+-- `MODIFY ORDER BY` below appends to the sorting key, which is refused when the randomized setting makes it descending.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_unstable;
 DROP TABLE IF EXISTS t_stable;
 
