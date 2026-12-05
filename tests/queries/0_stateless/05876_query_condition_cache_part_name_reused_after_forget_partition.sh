@@ -39,12 +39,16 @@ function check()
     local forget="ALTER TABLE $table FORGET PARTITION 1;"
     if [[ -n $lost_reply ]]; then
         # The Keeper removal of `FORGET PARTITION` took effect, but its reply was lost, so the query failed.
-        # `SYSTEM RESTART REPLICA` drops the cached existence of the removed node, which the next `INSERT` would rely on.
         $CLICKHOUSE_KEEPER_CLIENT -q "rm '/clickhouse/tables/$CLICKHOUSE_DATABASE/$table/block_numbers/1'"
-        $CLICKHOUSE_CLIENT -m -q "
-            ALTER TABLE $table FORGET PARTITION 1; -- { serverError CANNOT_FORGET_PARTITION }
-            SYSTEM RESTART REPLICA $table;
-        "
+        # Any other error, e.g. `Partition 1 is not empty`, means the partition still has parts, whose names the next
+        # `INSERT` would reuse.
+        if ! $CLICKHOUSE_CLIENT -q "ALTER TABLE $table FORGET PARTITION 1" 2>&1 | grep -q 'Partition 1 is unknown'; then
+            echo "FORGET PARTITION did not report partition 1 as unknown" >&2
+            $CLICKHOUSE_CLIENT -q "DROP TABLE $table SYNC"
+            return 1
+        fi
+        # `SYSTEM RESTART REPLICA` drops the cached existence of the removed node, which the next `INSERT` would rely on.
+        $CLICKHOUSE_CLIENT -q "SYSTEM RESTART REPLICA $table"
         forget=""
     fi
 
