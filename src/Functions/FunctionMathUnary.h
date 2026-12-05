@@ -111,7 +111,7 @@ private:
             /// 19-23% slower in the CI performance tests on m7i (Sapphire Rapids) with clang 22,
             /// while a Zen 5 machine showed no difference with the same binaries.
 #pragma clang loop unroll(disable)
-            for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
+            [[clang::code_align(Impl::loop_alignment)]] for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
                 Impl::execute(&src_data[i], &dst_data[i]);
 
             if (rows_remaining != 0)
@@ -228,6 +228,9 @@ struct UnaryFunctionVectorized
     static constexpr auto rows_per_iteration = 1;
     static constexpr bool always_returns_float64 = true;
     static constexpr bool convert_arguments_first = !inline_function;
+    /// The per-row loop of an inlined function starts on a cache line, so the number of lines it spans does not depend
+    /// on the code before it. 1 keeps the default alignment for a loop around a libm call.
+    static constexpr size_t loop_alignment = inline_function ? 64 : 1;
 
     template <typename T>
     static void execute(const T * src, Float64 * dst)
