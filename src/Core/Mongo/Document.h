@@ -25,7 +25,8 @@ public:
     Document(Document && other) noexcept : document(std::move(other.document)) { }
     Document & operator=(const Document & other)
     {
-        document = other.document;
+        if (this != &other)
+            document = other.document;
         return *this;
     }
     Document & operator=(Document && other) noexcept
@@ -38,22 +39,22 @@ public:
 
     void serialize(WriteBuffer & out) const override;
 
-    Int32 size() const override { return static_cast<Int32>(document.data().size()); }
+    [[nodiscard]] Int32 size() const override { return static_cast<Int32>(document.data().size()); }
 
-    std::vector<String> getDocumentKeys() const;
+    [[nodiscard]] std::vector<String> getDocumentKeys() const;
 
     /// The encoded document, with its length and terminator.
-    std::string_view data() const { return document.data(); }
+    [[nodiscard]] std::string_view data() const { return document.data(); }
 
-    BSON::DocumentView view() const { return document.view(); }
+    [[nodiscard]] BSON::DocumentView view() const { return document.view(); }
 
     /// Returns the document as an owning rapidjson value. The returned Document
     /// owns its allocator, so the JSON stays valid after this function returns
     /// (the data must not reference the temporary local document's allocator).
-    rapidjson::Document getRapidJSONRepresentation() const;
+    [[nodiscard]] rapidjson::Document getRapidJSONRepresentation() const;
 
     /// The MongoDB Extended JSON of the document in its legacy form.
-    String getJSON() const;
+    [[nodiscard]] String getJSON() const;
 
 private:
     BSON::Document document;
