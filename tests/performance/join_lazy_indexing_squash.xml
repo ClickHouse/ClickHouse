@@ -1,0 +1,29 @@
+<test>
+    <create_query>CREATE TABLE join_lazy_squash_filter (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
+    <create_query>CREATE TABLE join_lazy_squash_fanout (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
+    <create_query>CREATE TABLE join_lazy_squash_all (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
+
+    <fill_query>INSERT INTO join_lazy_squash_filter SELECT number * 4 FROM numbers(65536)</fill_query>
+    <fill_query>INSERT INTO join_lazy_squash_fanout SELECT intDiv(number, 20) * 4 FROM numbers(1310720)</fill_query>
+    <fill_query>INSERT INTO join_lazy_squash_all SELECT number FROM numbers(262144)</fill_query>
+    <fill_query>OPTIMIZE TABLE join_lazy_squash_filter FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_lazy_squash_fanout FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_lazy_squash_all FINAL</fill_query>
+
+    <substitutions>
+        <substitution>
+            <name>lazy_indexing</name>
+            <values>
+                <value>0</value>
+                <value>3</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- A filtering join, a fan-out and a third join over generated String columns; the join output squash concatenates small lazily indexed chunks -->
+    <query>SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)) FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2, repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l JOIN join_lazy_squash_filter AS f ON l.a = f.a JOIN join_lazy_squash_fanout AS o ON l.a = o.a JOIN join_lazy_squash_all AS x ON l.a = x.a SETTINGS max_threads = 8, max_block_size = 65409, joined_block_split_single_row = 0, min_joined_block_size_bytes = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 1, query_plan_join_swap_table = false, join_algorithm = 'hash', enable_lazy_columns_replication = 1, query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}</query>
+
+    <drop_query>DROP TABLE IF EXISTS join_lazy_squash_filter</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_lazy_squash_fanout</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_lazy_squash_all</drop_query>
+</test>
