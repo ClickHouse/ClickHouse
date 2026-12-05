@@ -53,6 +53,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Common/SipHash.h>
+#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -104,6 +105,8 @@ extern const Event IndexGenericExclusionSearchStepLimitReached;
 extern const Event TextIndexGenericExclusionSearchAlgorithm;
 extern const Event TextIndexGenericExclusionSearchStepLimitReached;
 extern const Event FilterPartsByVirtualColumnsMicroseconds;
+extern const Event IndexBulkFilteringEvaluatedGranules;
+extern const Event IndexBulkFilteringBatches;
 extern const Event QueryConditionCacheHits;
 extern const Event QueryConditionCacheMisses;
 }
@@ -3581,7 +3584,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
 
     /// Whether we should use a more optimal filtering.
-    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering() && !use_skip_indexes_for_disjunctions;
+    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
+        && index_helper->supportsBulkFiltering()
+        && condition->supportsBulkFiltering()
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
 
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
@@ -3733,67 +3739,117 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
     else if (bulk_filtering)
     {
-        IMergeTreeIndexCondition::FilteredGranules filtered_granules;
-        MergeTreeIndexBulkGranulesPtr granules;
-        auto filter_granules = [&]
+        /// Granules are evaluated in batches. A batch is not tied to one index range: when an earlier index
+        /// or the primary key leaves the ranges fragmented, it collects the granules of many ranges, so the
+        /// number of evaluations of the condition depends on the number of granules and not on the number of
+        /// ranges. A batch is cut by `IMergeTreeIndexBulkGranules::batchCapacity` to avoid part-sized
+        /// intermediate storage: after `max_block_size` granules of an index with one value per granule
+        /// (minmax), or once it holds at least `DEFAULT_BLOCK_SIZE` values of an index like `set`, where a
+        /// single granule stores many values.
+        const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
+
+        /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
+        /// granule instead: a later index may restore its marks by merging the ranges across a seek gap, and
+        /// the final merge must still exclude them.
+        const bool report_rejected_granules = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
+
+        /// The granules of a batch are numbered densely from zero in the order they are read, because they
+        /// are not consecutive index marks once the batch spans several ranges. A segment maps a run of
+        /// these numbers back to the index marks of one range.
+        struct BatchSegment
         {
-            auto batch = condition->getPossibleGranules(granules);
-            filtered_granules.append_range(batch);
-            granules.reset();
+            size_t range_idx;
+            size_t index_mark_begin;
+            size_t num_granules;
+        };
+        VectorWithMemoryTracking<BatchSegment> batch_segments;
+        MergeTreeIndexBulkGranulesPtr batch_granules;
+        size_t num_granules_in_batch = 0;
+
+        auto filter_batch = [&]
+        {
+            /// Observable signal that the vectorized bulk path was actually taken for this
+            /// part (as opposed to silently falling back to the per-granule scalar path).
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringEvaluatedGranules, num_granules_in_batch);
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringBatches);
+
+            /// Granule numbers are visited in ascending order, so the segment is found by moving forward.
+            size_t segment_idx = 0;
+            size_t segment_first_granule = 0;
+            auto data_range_of = [&](size_t granule_num)
+            {
+                while (granule_num >= segment_first_granule + batch_segments[segment_idx].num_granules)
+                {
+                    segment_first_granule += batch_segments[segment_idx].num_granules;
+                    ++segment_idx;
+                }
+                const BatchSegment & segment = batch_segments[segment_idx];
+                const size_t index_mark = segment.index_mark_begin + (granule_num - segment_first_granule);
+                return MarkRange(
+                    std::max(ranges[segment.range_idx].begin, index_mark * skip_index_granularity),
+                    std::min(ranges[segment.range_idx].end, (index_mark + 1) * skip_index_granularity));
+            };
+
+            auto report_rejected = [&](size_t granule_num_begin, size_t granule_num_end)
+            {
+                if (!report_rejected_granules)
+                    return;
+                for (size_t granule_num = granule_num_begin; granule_num < granule_num_end; ++granule_num)
+                {
+                    const MarkRange data_range = data_range_of(granule_num);
+                    for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
+                        condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(mark));
+                }
+            };
+
+            /// `getPossibleGranules` returns granule numbers in ascending order.
+            size_t next_granule_num = 0;
+            for (size_t granule_num : condition->getPossibleGranules(batch_granules))
+            {
+                report_rejected(next_granule_num, granule_num);
+                next_granule_num = granule_num + 1;
+
+                const MarkRange data_range = data_range_of(granule_num);
+                if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
+                    res.push_back(data_range);
+                else
+                    res.back().end = data_range.end;
+            }
+            report_rejected(next_granule_num, num_granules_in_batch);
+
+            /// Release the memory of the batch before the next one starts.
+            batch_granules.reset();
+            batch_segments.clear();
+            num_granules_in_batch = 0;
         };
 
-        size_t current_granule_num = 0;
         for (size_t i = 0; i < ranges_size; ++i)
         {
             const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
+            size_t index_mark = index_range.begin;
+            while (index_mark < index_range.end)
             {
                 if (query_status)
                     query_status->throwIfKilled();
-                reader.read(index_mark, current_granule_num, granules);
-                ++current_granule_num;
-                /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
-                if (granules->numValues() >= DEFAULT_BLOCK_SIZE)
-                    filter_granules();
+
+                if (!batch_granules)
+                    batch_granules = index_helper->createIndexBulkGranules();
+
+                /// Not zero: a full batch is evaluated right after the read that filled it.
+                const size_t capacity = batch_granules->batchCapacity(max_granules_in_batch);
+                const size_t granules_read = reader.readRange(
+                    index_mark, std::min(index_range.end - index_mark, capacity), num_granules_in_batch, *batch_granules);
+
+                batch_segments.push_back({i, index_mark, granules_read});
+                num_granules_in_batch += granules_read;
+                index_mark += granules_read;
+
+                if (batch_granules->batchCapacity(max_granules_in_batch) == 0)
+                    filter_batch();
             }
         }
-        if (granules)
-            filter_granules();
-
-        if (filtered_granules.empty())
-            return {res, read_hints};
-
-        auto it = filtered_granules.begin();
-        current_granule_num = 0;
-        for (size_t i = 0; i < ranges_size; ++i)
-        {
-            const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
-            {
-                if (current_granule_num == *it)
-                {
-                    MarkRange data_range(
-                        std::max(ranges[i].begin, index_mark * skip_index_granularity),
-                        std::min(ranges[i].end, (index_mark + 1) * skip_index_granularity));
-
-                    if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
-                        res.push_back(data_range);
-                    else
-                        res.back().end = data_range.end;
-
-                    ++it;
-                    if (it == filtered_granules.end())
-                        break;
-                }
-
-                ++current_granule_num;
-            }
-
-            if (it == filtered_granules.end())
-                break;
-        }
+        if (num_granules_in_batch)
+            filter_batch();
     }
     else
     {
