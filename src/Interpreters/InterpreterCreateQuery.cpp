@@ -1704,8 +1704,7 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
 void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties)
 {
     /// This is not strict validation, just catches common errors that would make the view not work.
-    /// It's possible to circumvent these checks by ALTERing the view or target table after creation;
-    /// we should probably do some of these checks on ALTER as well.
+    /// ALTER TABLE ... MODIFY QUERY repeats the column check; altering the target table can still circumvent these checks.
 
     NamesAndTypesList all_output_columns;
     bool check_columns = false;
@@ -1756,37 +1755,41 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
     }
 
     if (check_columns)
+        checkMaterializedViewSelectColumns(*input_block, all_output_columns, create.refresh_strategy != nullptr, getContext());
+}
+
+void InterpreterCreateQuery::checkMaterializedViewSelectColumns(
+    const Block & select_header, const NamesAndTypesList & target_columns, bool is_refreshable, ContextPtr local_context)
+{
+    std::unordered_map<std::string_view, DataTypePtr> output_types;
+    for (const NameAndTypePair & nt : target_columns)
+        output_types[nt.name] = nt.type;
+
+    ColumnsWithTypeAndName input_columns;
+    ColumnsWithTypeAndName output_columns;
+    for (const auto & input_column : select_header)
     {
-        std::unordered_map<std::string_view, DataTypePtr> output_types;
-        for (const NameAndTypePair & nt : all_output_columns)
-            output_types[nt.name] = nt.type;
-
-        ColumnsWithTypeAndName input_columns;
-        ColumnsWithTypeAndName output_columns;
-        for (const auto & input_column : *input_block)
+        auto it = output_types.find(input_column.name);
+        if (it != output_types.end())
         {
-            auto it = output_types.find(input_column.name);
-            if (it != output_types.end())
-            {
-                input_columns.push_back(input_column.cloneEmpty());
-                output_columns.push_back(ColumnWithTypeAndName(it->second->createColumn(), it->second, input_column.name));
-            }
-            else if (create.refresh_strategy || !getContext()->getSettingsRef()[Setting::allow_materialized_view_with_bad_select])
-            {
-                throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "SELECT query outputs column with name '{}', which is not found in the target table. Use 'AS' to assign alias that matches a column name", input_column.name);
-            }
+            input_columns.push_back(input_column.cloneEmpty());
+            output_columns.push_back(ColumnWithTypeAndName(it->second->createColumn(), it->second, input_column.name));
         }
-
-        if (input_columns.empty())
-            throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "None of the columns produced by the SELECT query are present in the target table. Use 'AS' to assign aliases that match column names");
-
-        ActionsDAG::makeConvertingActions(
-            input_columns,
-            output_columns,
-            ActionsDAG::MatchColumnsMode::Position,
-            getContext()
-        );
+        else if (is_refreshable || !local_context->getSettingsRef()[Setting::allow_materialized_view_with_bad_select])
+        {
+            throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "SELECT query outputs column with name '{}', which is not found in the target table. Use 'AS' to assign alias that matches a column name", input_column.name);
+        }
     }
+
+    if (input_columns.empty())
+        throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "None of the columns produced by the SELECT query are present in the target table. Use 'AS' to assign aliases that match column names");
+
+    ActionsDAG::makeConvertingActions(
+        input_columns,
+        output_columns,
+        ActionsDAG::MatchColumnsMode::Position,
+        local_context
+    );
 }
 
 namespace

@@ -47,6 +47,8 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageAlias.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
@@ -988,6 +990,35 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        /// The new query is checked against the columns of the `TO` table, so the outcome reveals their names.
+        if (command.type == ASTAlterCommand::MODIFY_QUERY)
+        {
+            /// An `ALTER` through an `Alias` changes the last table of its chain.
+            std::vector<std::pair<String, String>> alias_chain;
+            StoragePtr altered_storage = storage;
+            if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+            {
+                alias_chain = alias->getTargetChain();
+                altered_storage = alias_chain.empty()
+                    ? nullptr
+                    : DatabaseCatalog::instance().tryGetTable(StorageID(alias_chain.back().first, alias_chain.back().second), getContext());
+            }
+
+            auto view = castStorage<StorageMaterializedView>(altered_storage, DeferredTable::Load);
+            if (view && !view->hasInnerTable())
+            {
+                /// Before `SHOW COLUMNS`, so a refusal never names the `TO` table of a view the user may not alter.
+                for (const auto & [database, table] : alias_chain)
+                    required_access.emplace_back(AccessType::ALTER, database, table);
+                const auto target_id = view->getTargetTableId();
+                required_access.emplace_back(AccessType::SHOW_COLUMNS, target_id.database_name, target_id.table_name);
+                /// An `Alias` reports the columns of its target, so seeing them takes the privilege on every table it resolves through.
+                if (auto target_alias = castStorage<StorageAlias>(view->tryGetTargetTable(), DeferredTable::Load))
+                    for (const auto & [database, table] : target_alias->getTargetChain())
+                        required_access.emplace_back(AccessType::SHOW_COLUMNS, database, table);
+            }
+        }
     }
 
     return required_access;

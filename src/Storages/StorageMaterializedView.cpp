@@ -21,6 +21,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
@@ -66,6 +67,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_materialized_view_with_bad_select;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
 }
@@ -1085,6 +1087,20 @@ void StorageMaterializedView::alter(
     }
     else
     {
+        /// The column check of `CREATE MATERIALIZED VIEW ... TO`. As there, a replica replaying the query does not repeat it.
+        if (modifies_query && !isSecondaryDDLReplay(local_context))
+        {
+            const bool allow_bad_select = local_context->getSettingsRef()[Setting::allow_materialized_view_with_bad_select];
+            if (auto target_table = allow_bad_select ? tryGetTargetTable() : getTargetTable())
+            {
+                auto target_table_metadata = target_table->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/true);
+                InterpreterCreateQuery::checkMaterializedViewSelectColumns(
+                    new_metadata.getSampleBlock(),
+                    target_table_metadata->getSampleBlockInsertable().getNamesAndTypesList(),
+                    new_metadata.refresh != nullptr,
+                    local_context);
+            }
+        }
         checkAllTypesAreAllowedInTable(new_metadata.getColumns().getAll());
     }
 
