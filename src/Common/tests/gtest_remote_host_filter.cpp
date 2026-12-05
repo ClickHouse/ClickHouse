@@ -184,3 +184,41 @@ TEST(RemoteHostFilter, CheckHostName)
     EXPECT_FALSE(filter.checkHostName("another-bucket.s3.example.com"));
     EXPECT_FALSE(filter.checkHostName("xmy-bucket.s3.example.com"));
 }
+
+TEST(RemoteHostFilter, CheckHostAndPortOrBucketEndpoint)
+{
+    DB::RemoteHostFilter filter;
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("anything.com", 80));
+
+    auto config = parseConfig(R"CONFIG(<clickhouse>
+    <remote_url_allow_hosts>
+        <host>plain.com</host>
+        <host>with-port.com:8443</host>
+        <host>[::1]:9000</host>
+        <host_regexp>^.*\.regexp\.org$</host_regexp>
+        <s3_bucket>s3.example.com/my-bucket</s3_bucket>
+        <s3_bucket>s3.port.com:9001/other-bucket</s3_bucket>
+    </remote_url_allow_hosts>
+</clickhouse>)CONFIG");
+    filter.setValuesFromConfig(*config);
+
+    /// Unlike `checkHostName`, the port of an entry is applied.
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("plain.com", 80));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("with-port.com", 8443));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("with-port.com", 8000));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("::1", 9000));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("::1", 9001));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("sub.regexp.org", 443));
+
+    /// The endpoints of the buckets, in both styles, with the port of the entry if it has one.
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("s3.example.com", 443));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("my-bucket.s3.example.com", 80));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("s3.port.com", 9001));
+    EXPECT_TRUE(filter.checkHostAndPortOrBucketEndpoint("other-bucket.s3.port.com", 9001));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("s3.port.com", 9002));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("other-bucket.s3.port.com", 443));
+
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("other.com", 80));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("my-bucket.s3.port.com", 9001));
+    EXPECT_FALSE(filter.checkHostAndPortOrBucketEndpoint("xmy-bucket.s3.example.com", 443));
+}

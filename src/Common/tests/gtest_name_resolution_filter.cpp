@@ -105,6 +105,21 @@ TEST_F(NameResolutionFilterTest, Check)
     EXPECT_THROW(DB::DNSResolver::instance().resolveAddress("[::1]", 9000), DB::Exception);
 }
 
+/// The check of a connection, made by the HTTP connection pool, applies the port of a `<host>` entry.
+TEST_F(NameResolutionFilterTest, CheckWithPort)
+{
+    configure(true);
+    EXPECT_NO_THROW(DB::NameResolutionFilter::check("127.0.0.1"));
+    EXPECT_NO_THROW(DB::NameResolutionFilter::check("127.0.0.1", 9000));
+    EXPECT_THROW(DB::NameResolutionFilter::check("127.0.0.1", 8000), DB::Exception);
+    EXPECT_NO_THROW(DB::NameResolutionFilter::check("allowed.test", 8000));
+    EXPECT_THROW(DB::NameResolutionFilter::check("127.0.0.2", 9000), DB::Exception);
+
+    /// An internal host is exempt on every port.
+    DB::NameResolutionFilter::addInternalHost("127.0.0.7");
+    EXPECT_NO_THROW(DB::NameResolutionFilter::check("127.0.0.7", 8000));
+}
+
 #if defined(OS_LINUX)
 TEST_F(NameResolutionFilterTest, CLibrary)
 {

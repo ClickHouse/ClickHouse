@@ -163,6 +163,41 @@ bool RemoteHostFilter::checkHostName(const std::string & host) const
     return false;
 }
 
+bool RemoteHostFilter::checkHostAndPortOrBucketEndpoint(const std::string & host, UInt16 port) const
+{
+    const std::string host_and_port = host + ":" + toString(port);
+    if (checkForDirectEntry(host) || checkForDirectEntry(host_and_port))
+        return true;
+
+    /// An IPv6 address is written in brackets in a `<host>` entry with a port.
+    if (host.contains(':') && !host.starts_with('[') && checkForDirectEntry("[" + host + "]:" + toString(port)))
+        return true;
+
+    std::lock_guard guard(hosts_mutex);
+
+    for (const auto & entry : s3_buckets)
+    {
+        /// The form `host[:port]/bucket` is validated in `setValuesFromConfig`.
+        const std::string_view entry_view = entry;
+        const auto slash = entry_view.find('/');
+        const auto endpoint = entry_view.substr(0, slash);
+        const auto bucket = entry_view.substr(slash + 1);
+
+        if (endpoint == host || endpoint == host_and_port)
+            return true;
+
+        /// The virtual-hosted style: `bucket.endpoint`.
+        if (host.size() > bucket.size() + 1 && host.starts_with(bucket) && host[bucket.size()] == '.')
+        {
+            const std::string endpoint_host = host.substr(bucket.size() + 1);
+            if (endpoint == endpoint_host || endpoint == endpoint_host + ":" + toString(port))
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool RemoteHostFilter::checkForDirectEntry(const std::string & str) const
 {
     if (!is_initialized)

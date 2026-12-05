@@ -18,6 +18,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <atomic>
+#include <optional>
 #include <charconv>
 #include <mutex>
 #include <unordered_set>
@@ -127,7 +128,8 @@ enum class Caller : uint8_t
     Library,
 };
 
-bool isAllowedImpl(std::string_view host, std::string_view service, Caller caller)
+/// With `port`, a connection to `host` on that port is checked, see `RemoteHostFilter::checkHostAndPortOrBucketEndpoint`.
+bool isAllowedImpl(std::string_view host, std::string_view service, Caller caller, std::optional<UInt16> port = {})
 {
     auto & s = state();
     if (!s.enabled.load(std::memory_order_relaxed) || internal_scope_depth || inside_filter)
@@ -148,6 +150,10 @@ bool isAllowedImpl(std::string_view host, std::string_view service, Caller calle
         if (!service.empty() && s.internal_endpoints.contains(endpointKey(normalized, service)))
             return true;
     }
+
+    if (port)
+        return s.allowed_hosts.checkHostAndPortOrBucketEndpoint(original, *port)
+            || s.allowed_hosts.checkHostAndPortOrBucketEndpoint(normalized, *port);
 
     return s.allowed_hosts.checkHostName(original) || s.allowed_hosts.checkHostName(normalized);
 }
@@ -267,6 +273,16 @@ void NameResolutionFilter::check(std::string_view host)
     ProfileEvents::increment(ProfileEvents::DNSRequestNotAllowed);
     throw Exception(ErrorCodes::UNACCEPTABLE_URL,
         "Resolution of the host name '{}' is not allowed in configuration file, see <remote_url_allow_hosts>", host);
+}
+
+void NameResolutionFilter::check(std::string_view host, UInt16 port)
+{
+    if (isAllowedImpl(host, {}, Caller::Server, port))
+        return;
+
+    ProfileEvents::increment(ProfileEvents::DNSRequestNotAllowed);
+    throw Exception(ErrorCodes::UNACCEPTABLE_URL,
+        "Connection to '{}:{}' is not allowed in configuration file, see <remote_url_allow_hosts>", host, port);
 }
 
 NameResolutionFilter::InternalScope::InternalScope()

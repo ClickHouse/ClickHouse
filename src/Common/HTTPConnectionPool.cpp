@@ -940,8 +940,10 @@ public:
         /// Checked on every checkout, before a stored connection is reused: the pool is shared by all requests to
         /// the endpoint, so a connection made for an internal request (inside `NameResolutionFilter::InternalScope`)
         /// must not be handed to a request that may not resolve the host. This is also the check of the target
-        /// host of a proxied connection, which the proxy resolves.
-        NameResolutionFilter::check(host);
+        /// host of a proxied connection, which the proxy resolves. The port is checked too: a stored connection is
+        /// reused without a new resolution, so it is the only check of the port after `remote_url_allow_hosts`
+        /// is changed, e.g. for the sink of a `URL` table.
+        NameResolutionFilter::check(host, port);
 
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 

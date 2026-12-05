@@ -23,7 +23,7 @@ namespace DB
 /// `DNSResolver` (its cache and literal IP addresses do not reach `getaddrinfo`). A rejected resolution fails as
 /// a host that does not exist (`EAI_NONAME`); `DNSResolver` throws `UNACCEPTABLE_URL` instead.
 ///
-/// The check knows only the host, not the port: see `RemoteHostFilter::checkHostName`. Literal IP addresses
+/// The check of a resolution knows only the host, not the port: see `RemoteHostFilter::checkHostName`. Literal IP addresses
 /// are checked as host names, as in `RemoteHostFilter`.
 ///
 /// The server's own connections are not subject to `remote_url_allow_hosts`. They are exempted by the code path
@@ -65,6 +65,11 @@ public:
     /// The check of the resolver of the server itself: throws `UNACCEPTABLE_URL` if `host` may not be resolved.
     /// Unlike `isAllowed`, it lets the hosts of `addInternalHost` through.
     static void check(std::string_view host);
+
+    /// The same, for a connection to `host` on `port`: the port of a `<host>` entry is applied, as in
+    /// `RemoteHostFilter::checkURL`. For the code that knows the port, such as the HTTP connection pool, which
+    /// reuses the connections without a new resolution.
+    static void check(std::string_view host, UInt16 port);
 
     /// Exempts the name resolutions made by the current thread while the scope exists.
     class InternalScope : private boost::noncopyable
