@@ -176,6 +176,29 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549
 SELECT count(), sum(id) FROM t_text_index_marks_map WHERE m['k'] IN ('needle', 'word77')
 SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_12_search';
 
+-- With positions, `hasPhrase` is a text search of its own kind. The 'beta alpha' rows have both tokens but not the phrase.
+DROP TABLE IF EXISTS t_text_index_marks_phrase;
+
+CREATE TABLE t_text_index_marks_phrase
+(
+    id UInt64,
+    s String,
+    INDEX idx_s (s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8, allow_experimental_text_index_phrase_search = 1;
+
+INSERT INTO t_text_index_marks_phrase
+SELECT number, concat('common word', toString(number), multiIf(number IN (10, 4096, 9990), ' alpha beta', number IN (20, 5000), ' beta alpha', ''))
+FROM numbers(10000);
+
+OPTIMIZE TABLE t_text_index_marks_phrase FINAL;
+
+SELECT count(), sum(id) FROM t_text_index_marks_phrase WHERE hasPhrase(s, 'alpha beta')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_13_postings';
+SELECT count(), sum(id) FROM t_text_index_marks_phrase WHERE hasPhrase(s, 'alpha beta')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_13_search';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -207,3 +230,4 @@ ORDER BY c, side;
 DROP TABLE t_text_index_exclusion_steps;
 DROP TABLE t_text_index_marks_array;
 DROP TABLE t_text_index_marks_map;
+DROP TABLE t_text_index_marks_phrase;
