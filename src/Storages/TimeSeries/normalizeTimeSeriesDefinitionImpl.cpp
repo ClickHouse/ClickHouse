@@ -2485,10 +2485,20 @@ namespace
         return data_type && !hasNullable(data_type);
     }
 
-    /// Reads the types of the inner columns of a stored definition as `getStoredDataType` does,
-    /// and a type made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
-    void rewriteStoredInnerColumnTypes(ASTCreateQuery & create_query)
+    /// Reads the types of a stored definition (its inner columns and the `id_type` setting) as `getStoredDataType` does,
+    /// and the type of an inner column made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
+    void rewriteStoredTypes(ASTCreateQuery & create_query)
     {
+        if (create_query.storage && create_query.storage->settings)
+        {
+            for (auto & change : create_query.storage->settings->changes)
+            {
+                if (change.name == "id_type" && change.value.getType() == Field::Types::String
+                    && isRewrittenStoredDataType(change.value.safeGet<String>()))
+                    change.value = getStoredDataType(change.value.safeGet<String>())->getName();
+            }
+        }
+
         for (auto kind : getTargetKinds())
         {
             auto * inner_columns = create_query.getTargetInnerColumns(kind);
@@ -2731,7 +2741,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
 
     if (can_convert)
-        rewriteStoredInnerColumnTypes(create_query);
+        rewriteStoredTypes(create_query);
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))

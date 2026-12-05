@@ -211,7 +211,15 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     )
     old.query("INSERT INTO ts (metric_name, tags, samples) VALUES ('m', {'a': 'b'}, [(1, 2.)])", settings=time_series)
     old.query("BACKUP TABLE ts TO File('/var/lib/clickhouse/backups/ts')")
+    # A table of version 9 or earlier keeps the type of `id` in the `id_type` setting.
+    old.query(
+        "CREATE TABLE ts_id ENGINE = TimeSeries SETTINGS id_type = 'LowCardinality(SimpleAggregateFunction(any, String))', "
+        "id_generator = 'toString(sipHash64(metric_name, all_tags))'",
+        settings=time_series,
+    )
+    old.query("INSERT INTO ts_id (metric_name, tags, samples) VALUES ('m', {'a': 'b'}, [(1, 2.)])", settings=time_series)
     old.restart_with_latest_version()
+    assert old.query("SELECT metric_name, samples[1].2 FROM ts_id") == "m\t2\n"
     assert (
         old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01')) AS x, toTypeName(x)")
         == "\\N\tSimpleAggregateFunction(sum, Nullable(UInt64))\n"
