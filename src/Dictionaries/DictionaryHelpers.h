@@ -301,7 +301,8 @@ public:
         column.forEachMutableSubcolumnRecursively(remove);
     }
 
-    static ColumnPtr getColumn(const DictionaryAttribute & dictionary_attribute, size_t size)
+    /// Not inline, for the same reason as the constructor of `DictionaryDefaultValueExtractor`.
+    static NO_INLINE ColumnPtr getColumn(const DictionaryAttribute & dictionary_attribute, size_t size)
     {
         if constexpr (std::is_same_v<DictionaryAttributeType, Array>)
         {
@@ -447,25 +448,19 @@ class DictionaryDefaultValueExtractor
 public:
     using DefaultValueType = DictionaryValueType<DictionaryAttributeType>;
 
-    explicit DictionaryDefaultValueExtractor(
-        Field attribute_default_value,
-        ColumnPtr default_values_column_)
+    /// Not inline: every dictionary creates it in a function that has the code for all types of attributes,
+    /// so inlined it would be repeated for every type in every dictionary.
+    NO_INLINE explicit DictionaryDefaultValueExtractor(
+        const Field & attribute_default_value,
+        const ColumnPtr & default_values_column_)
     {
-        if (default_values_column_ != nullptr &&
-            isColumnConst(*default_values_column_))
+        if (default_values_column_ != nullptr && isColumnConst(*default_values_column_))
         {
-            attribute_default_value = (*default_values_column_)[0];
-            default_values_column_ = nullptr;
+            setDefaultValue((*default_values_column_)[0]);
         }
-
-        if (default_values_column_ == nullptr)
+        else if (default_values_column_ == nullptr)
         {
-            use_attribute_default_value = true;
-
-            if (attribute_default_value.isNull())
-                default_value_is_null = true;
-            else
-                default_value = static_cast<DictionaryAttributeType>(attribute_default_value.safeGet<DictionaryAttributeType>());
+            setDefaultValue(attribute_default_value);
         }
         else
         {
@@ -527,6 +522,16 @@ public:
     }
 
 private:
+    void setDefaultValue(const Field & value)
+    {
+        use_attribute_default_value = true;
+
+        if (value.isNull())
+            default_value_is_null = true;
+        else
+            default_value = static_cast<DictionaryAttributeType>(value.safeGet<DictionaryAttributeType>());
+    }
+
     DictionaryAttributeType default_value {};
     const DefaultColumnType * default_values_column = nullptr;
     const ColumnUInt8 * is_null_map = nullptr;

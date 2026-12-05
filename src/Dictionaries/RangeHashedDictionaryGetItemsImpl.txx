@@ -3,7 +3,9 @@
 #define INSTANTIATE_GET_ITEMS_IMPL(DictionaryKeyType, IsNullable, AttributeType, ValueType) \
 template void RangeHashedDictionary<DictionaryKeyType>::getItemsImpl<ValueType, IsNullable, DictionaryDefaultValueExtractor<AttributeType>>( \
     const Attribute & attribute,\
-    const Columns & key_columns,\
+    const typename RangeHashedDictionary<DictionaryKeyType>::AttributeContainerType<ValueType> & attribute_container,\
+    const PaddedPODArray<UInt64> & value_indexes,\
+    size_t keys_found,\
     typename RangeHashedDictionary<DictionaryKeyType>::ValueSetterFunc<ValueType> && set_value,\
     DictionaryDefaultValueExtractor<AttributeType> & default_value_extractor) const;
 
@@ -20,14 +22,12 @@ template <DictionaryKeyType dictionary_key_type>
 template <typename ValueType, bool is_nullable, typename DefaultValueExtractor>
 void RangeHashedDictionary<dictionary_key_type>::getItemsImpl(
     const Attribute & attribute,
-    const Columns & key_columns,
+    const typename RangeHashedDictionary<dictionary_key_type>::AttributeContainerType<ValueType> & attribute_container,
+    const PaddedPODArray<UInt64> & value_indexes,
+    size_t keys_found,
     typename RangeHashedDictionary<dictionary_key_type>::ValueSetterFunc<ValueType> && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
-    const auto & attribute_container = std::get<AttributeContainerType<ValueType>>(attribute.container);
-
-    PaddedPODArray<UInt64> value_indexes;
-    const size_t keys_found = findValueIndexes(key_columns, value_indexes);
     const size_t keys_size = value_indexes.size();
 
     for (size_t key_index = 0; key_index < keys_size; ++key_index)

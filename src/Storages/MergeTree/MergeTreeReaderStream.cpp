@@ -10,6 +10,7 @@
 #include <utility>
 #include <filesystem>
 #include <IO/ByteRangeSet.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 namespace fs = std::filesystem;
 
@@ -163,6 +164,9 @@ void MergeTreeReaderStream::init()
         compressed_data_buffer = static_cast<CompressedReadBufferFromFile *>(read_buffer_holder.get());
     }
 
+    if (compressed_data_buffer)
+        compressed_data_buffer->setRangesReadSink(ranges_read);
+
     announceReadRequestMap();
 
     initialized = true;
@@ -199,7 +203,11 @@ void MergeTreeReaderStream::announceReadRequestMap()
 
 void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_position)
 {
-    init();
+    if (!initialized)
+    {
+        deferred_seek.emplace(row_index, column_position);
+        return;
+    }
 
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
@@ -232,6 +240,7 @@ void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_
 void MergeTreeReaderStream::seekToMark(const MarkInCompressedFile & mark)
 {
     init();
+    deferred_seek.reset();
 
     if (compressed_data_buffer)
     {
@@ -333,7 +342,88 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
 ReadBuffer * MergeTreeReaderStream::getDataBuffer()
 {
     init();
+    if (deferred_seek)
+    {
+        auto [row_index, column_position] = *deferred_seek;
+        deferred_seek.reset();
+        seekToMarkAndColumn(row_index, column_position);
+    }
     return data_buffer;
+}
+
+ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
+    : block(std::move(block_))
+    , duplicated(duplicated_)
+{
+}
+
+ReadRangesRegistry::ReadRanges & ReadRangesRegistry::getReadRanges(const String & path)
+{
+    std::lock_guard lock(mutex);
+    /// References to the elements of an unordered map stay valid when it grows.
+    return read_ranges_by_path[path];
+}
+
+size_t ReadRangesRegistry::ReadRanges::add(CompressedBlockRanges & ranges)
+{
+    std::lock_guard lock(mutex);
+    size_t bytes = 0;
+    for (const auto & [begin, end] : ranges)
+    {
+        chassert(begin <= end);
+        /// The first counted range that overlaps or touches the range.
+        auto it = united_ranges.upper_bound(begin);
+        if (it != united_ranges.begin() && std::prev(it)->second >= begin)
+            --it;
+        if (it == united_ranges.end() || it->first > end)
+        {
+            bytes += end - begin;
+            united_ranges.emplace_hint(it, begin, end);
+            continue;
+        }
+
+        /// Merge the range and the counted ranges it overlaps or touches into the first of them, which is extended in place,
+        /// as reading goes on from where the previous block ended.
+        const auto first = it;
+        size_t covered = 0;
+        size_t merged_end = end;
+        for (; it != united_ranges.end() && it->first <= end; ++it)
+        {
+            if (it->second > begin && it->first < end)
+                covered += std::min(end, it->second) - std::max(begin, it->first);
+            merged_end = std::max(merged_end, it->second);
+        }
+        bytes += end - begin - covered;
+        first->second = merged_end;
+        united_ranges.erase(std::next(first), it);
+        if (begin < first->first)
+        {
+            auto node = united_ranges.extract(first);
+            node.key() = begin;
+            united_ranges.insert(std::move(node));
+        }
+    }
+    ranges.clear();
+    return bytes;
+}
+
+void ReadRangesRegistry::registerRanges(ReadRanges & file_ranges, CompressedBlockRanges & ranges)
+{
+    if (ranges.empty())
+        return;
+
+    const size_t bytes = file_ranges.add(ranges);
+    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
+{
+    if (!settings.is_compressed)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot count the compressed blocks read from a stream of uncompressed data");
+    /// The buffer is created on the first read, see `init`.
+    ranges_read = ranges_read_;
+    if (compressed_data_buffer)
+        compressed_data_buffer->setRangesReadSink(ranges_read);
 }
 
 size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)

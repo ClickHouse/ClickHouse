@@ -95,6 +95,9 @@ struct IndexReadTask
 /// which leads to mismatched prewhere readers and actions.
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
+/// Returns the read task of the index, or nullptr if there is none.
+const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name);
+
 struct MergeTreeReadTaskColumns
 {
     /// Column names to read during WHERE
@@ -204,6 +207,8 @@ public:
         /// Superset of what addPrewhereUnmatchedMarks recorded with the old coarse approach,
         /// because it captures individual filtered-out granules even in partially-passing batches.
         MarkRanges unmatched_mark_ranges;
+        /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
+        MarkRanges prewhere_dropped_mark_ranges;
         size_t row_count = 0;
         size_t num_read_rows = 0;
         size_t num_read_bytes = 0;
@@ -228,11 +233,11 @@ public:
     void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
-    bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
+    [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
 
-    const MergeTreeReadTaskInfo & getInfo() const { return *info; }
-    const MergeTreeReadersChain & getReadersChain() const { return readers_chain; }
-    const IMergeTreeReader & getMainReader() const { return *readers.main; }
+    [[nodiscard]] const MergeTreeReadTaskInfo & getInfo() const { return *info; }
+    [[nodiscard]] const MergeTreeReadersChain & getReadersChain() const { return readers_chain; }
+    [[nodiscard]] const IMergeTreeReader & getMainReader() const { return *readers.main; }
 
     void addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_);
     const MarkRanges & getPrewhereUnmatchedMarks() { return prewhere_unmatched_marks; }
@@ -244,13 +249,13 @@ public:
     /// See Issue #104781.
     /// With `prewhere_filters_by_top_k_threshold`, the PREWHERE holds the `__topKFilter` of the read as a conjunct, and
     /// the marks skipped by the primary key against the same top-K threshold do not count.
-    bool readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const;
+    [[nodiscard]] bool readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const;
 
     /// Returns true if on-fly mutations or patch parts are applied earlier in the readers chain
     /// than PREWHERE (and therefore than the downstream WHERE filter too). When true, a mark may be
     /// fully filtered by the mutation rather than by the predicate, so it must not be attributed to
     /// the PREWHERE or WHERE predicate in the QueryConditionCache.
-    bool appliesMutationsBeforePrewhere() const;
+    [[nodiscard]] bool appliesMutationsBeforePrewhere() const;
 
     /// True if a PREWHERE reader evaluated a non-deterministic default, or, unless `prewhere_readers_only`,
     /// the main reader did for one of `main_reader_columns` (for any column if null).
@@ -258,7 +263,7 @@ public:
 
     Readers releaseReaders() { return std::move(readers); }
 
-    size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(
@@ -276,13 +281,7 @@ public:
         bool collect_predicate_statistics);
 
 private:
-    using DataflowCacheUpdateCallback = std::function<void(
-        const ColumnsWithTypeAndName & columns,
-        const NameSet & partially_read_columns,
-        size_t read_bytes,
-        std::optional<bool> & should_continue_sampling)>;
-
-    UInt64 estimateNumRows() const;
+    [[nodiscard]] UInt64 estimateNumRows() const;
 
     /// Shared information required for reading.
     MergeTreeReadTaskInfoPtr info;
@@ -309,7 +308,6 @@ private:
     MergeTreeBlockSizePredictorPtr size_predictor;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
-    DataflowCacheUpdateCallback dataflow_cache_update_cb;
 };
 
 using MergeTreeReadTaskPtr = std::unique_ptr<MergeTreeReadTask>;

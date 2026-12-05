@@ -1,4 +1,5 @@
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnArray.h>
@@ -24,12 +25,14 @@
 #include <pcg_random.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 
-/// hierarchicalKMeans(k [, branching] [, max_iter] [, sample_cap] [, seed] [, cosine_distance])(vec)
+/// hierarchicalKMeans(k [, branching] [, max_iter] [, sample_cap] [, seed] [, cosine_distance] [, sample_encoding])(vec)
 ///
 /// Trains k centroids from the aggregated vectors and returns them as Array(Array(Float32)) - the coarse
 /// quantizer for a SQL-side IVF index. Keeps a bounded reservoir of sample_cap vectors, so memory is
@@ -316,6 +319,112 @@ struct KMeansParams
     size_t num_threads = 1;
 };
 
+Float decodeLVQ8(Float bias, Float scale, UInt8 code)
+{
+    return bias + scale * static_cast<Float>(code);
+}
+
+/// Rows of an 'lvq8' sample: Int8/UInt8 input keeps its bytes; float input is `dim` codes, then bias, then scale.
+void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out)
+{
+    if (nested_type == TypeIndex::Int8)
+    {
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = static_cast<Float>(std::bit_cast<Int8>(row[coord]));
+    }
+    else if (nested_type == TypeIndex::UInt8)
+    {
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = static_cast<Float>(row[coord]);
+    }
+    else
+    {
+        const Float bias = unalignedLoad<Float>(row + dim);
+        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = decodeLVQ8(bias, scale, row[coord]);
+    }
+}
+
+/// Contiguous rows in the sample's encoding: `dim` floats ('f32') or `row_size` bytes ('lvq8').
+struct TrainingSample
+{
+    const Float * floats = nullptr;
+    const UInt8 * bytes = nullptr;
+    size_t rows = 0;
+    size_t dim = 0;
+    size_t row_size = 0;
+    TypeIndex nested_type{};
+
+    void readRow(size_t row, Float * out) const
+    {
+        if (floats)
+            memcpy(out, floats + row * dim, dim * sizeof(Float));
+        else
+            decodeRow(bytes + row * row_size, dim, nested_type, out);
+    }
+
+    /// Copies the rows `indices` into `float_rows` or `byte_rows`, keeping the encoding.
+    TrainingSample gather(
+        const VectorWithMemoryTracking<UInt32> & indices, VectorWithMemoryTracking<Float> & float_rows,
+        VectorWithMemoryTracking<UInt8> & byte_rows) const
+    {
+        auto copy = [&]<typename Element>(const Element * from, size_t stride, VectorWithMemoryTracking<Element> & to)
+        {
+            to.resize(indices.size() * stride);
+            for (size_t row = 0; row < indices.size(); ++row)
+                memcpy(&to[row * stride], from + static_cast<size_t>(indices[row]) * stride, stride * sizeof(Element));
+            return to.data();
+        };
+        TrainingSample result = *this;
+        result.rows = indices.size();
+        if (floats)
+            result.floats = copy(floats, dim, float_rows);
+        else
+            result.bytes = copy(bytes, row_size, byte_rows);
+        return result;
+    }
+};
+
+/// Float32 rows for the kernels: 'f32' rows in place, 'lvq8' rows decoded at most `CHUNK_ROWS` at a time per thread.
+class FloatRows
+{
+public:
+    FloatRows(const TrainingSample & sample_, size_t num_threads)
+        : sample(sample_)
+        , chunk_rows(std::clamp<size_t>((sample.rows + num_threads - 1) / num_threads, 1, CHUNK_ROWS))
+    {
+        if (!sample.floats)
+            buffers.resize(num_threads * chunk_rows * sample.dim);
+    }
+
+    /// Calls `body(first_row, num_rows, rows)` over the rows `[begin, end)`, using the buffer of `thread`.
+    template <typename Body>
+    void forEachChunk(size_t begin, size_t end, size_t thread, Body && body)
+    {
+        if (sample.floats)
+        {
+            body(begin, end - begin, sample.floats + begin * sample.dim);
+            return;
+        }
+        Float * buffer = buffers.data() + thread * chunk_rows * sample.dim;
+        for (size_t first_row = begin; first_row < end; first_row += chunk_rows)
+        {
+            const size_t num_rows = std::min(chunk_rows, end - first_row);
+            for (size_t row = 0; row < num_rows; ++row)
+                sample.readRow(first_row + row, buffer + row * sample.dim);
+            body(first_row, num_rows, buffer);
+        }
+    }
+
+private:
+    static constexpr size_t CHUNK_ROWS = 1024;
+
+    const TrainingSample & sample;
+    const size_t chunk_rows;
+    VectorWithMemoryTracking<Float> buffers;
+};
+
 /// Renormalize centroids to unit length, which turns the L2 argmin into an exact cosine argmin. The
 /// guarantee must be absolute or `assignCentroid` ends up ranking against a direction-less centroid.
 /// Zero-norm inputs are rejected at `add`, so a zero here is an exactly cancelling mean - substitute e0.
@@ -361,21 +470,24 @@ void transposeCentroids(const Float * row_major, size_t num_centroids, size_t di
 /// Flat Lloyd k-means: `num_points` points of dimension `dim` in, `num_centroids` row-major centroids out.
 /// k-means++ seeding, nearest-centroid assignment via `assignRows`, and reseeding of empty clusters.
 VectorWithMemoryTracking<Float> kMeansLloyd(
-    const Float * points, size_t num_points, size_t dim, size_t num_centroids, const KMeansParams & params, pcg64 & rng)
+    const TrainingSample & points, size_t num_centroids, const KMeansParams & params, pcg64 & rng)
 {
+    const size_t num_points = points.rows;
+    const size_t dim = points.dim;
     num_centroids = std::min(num_centroids, num_points);
     VectorWithMemoryTracking<Float> centroids(num_centroids * dim);
     if (num_centroids == 0)
         return centroids;
 
     const size_t num_threads = std::max<size_t>(params.num_threads, 1);
+    FloatRows float_rows(points, num_threads);
 
     /// --- k-means++ initialization ---
     VectorWithMemoryTracking<Float> best_sq_dist(num_points, std::numeric_limits<Float>::max());
     VectorWithMemoryTracking<double> partial_sums(num_threads, 0.0);
     {
         const size_t first_row = rng() % num_points;
-        std::copy(points + first_row * dim, points + (first_row + 1) * dim, centroids.begin());
+        points.readRow(first_row, centroids.data());
     }
     for (size_t cluster = 1; cluster < num_centroids; ++cluster)
     {
@@ -383,7 +495,15 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(partial_sums.begin(), partial_sums.end(), 0.0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            partial_sums[thread] = updateMinSqDist(points + begin * dim, end - begin, dim, previous_centroid, best_sq_dist.data() + begin);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                updateMinSqDist(rows, num_rows, dim, previous_centroid, best_sq_dist.data() + first_row);
+            });
+            /// Summed over the whole range, as the kernel sums it, so the threshold does not depend on the chunking.
+            double total = 0;
+            for (size_t row = begin; row < end; ++row)
+                total += static_cast<double>(best_sq_dist[row]);
+            partial_sums[thread] = total;
         });
 
         /// Reduced in thread order, not completion order, so the sampling threshold is bit-reproducible.
@@ -403,7 +523,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
                 break;
             }
         }
-        std::copy(points + picked_row * dim, points + (picked_row + 1) * dim, &centroids[cluster * dim]);
+        points.readRow(picked_row, &centroids[cluster * dim]);
     }
 
     if (params.spherical)
@@ -439,9 +559,12 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(changed_flags.begin(), changed_flags.end(), 0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            assignRows(
-                points + begin * dim, end - begin, dim, centroids_transposed.data(), centroid_sq_norms.data(), num_centroids,
-                next_assignment.data() + begin, best_score.data() + begin);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                assignRows(
+                    rows, num_rows, dim, centroids_transposed.data(), centroid_sq_norms.data(), num_centroids,
+                    next_assignment.data() + first_row, best_score.data() + first_row);
+            });
 
             for (size_t row = begin; row < end; ++row)
             {
@@ -462,9 +585,12 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(thread_counts.begin(), thread_counts.end(), 0);
         parallelRanges(num_points, accum_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            accumulateSums(
-                points + begin * dim, end - begin, dim, assignment.data() + begin,
-                thread_sums.data() + thread * num_centroids * dim, thread_counts.data() + thread * num_centroids);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                accumulateSums(
+                    rows, num_rows, dim, assignment.data() + first_row,
+                    thread_sums.data() + thread * num_centroids * dim, thread_counts.data() + thread * num_centroids);
+            });
         });
 
         /// Reduced in thread order for reproducibility.
@@ -485,7 +611,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
             if (counts[cluster] == 0)
             {
                 const size_t random_row = rng() % num_points; /// reseed an empty cluster with a random point
-                std::copy(points + random_row * dim, points + (random_row + 1) * dim, &centroids[cluster * dim]);
+                points.readRow(random_row, &centroids[cluster * dim]);
                 continue;
             }
             for (size_t coord = 0; coord < dim; ++coord)
@@ -600,42 +726,40 @@ UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW mixSeed(UInt64 seed, size_t child)
 
 /// Run one node: emit whatever leaf centroids it resolves directly, and hand back the children it spawns.
 void processTask(
-    const TrainTask & task, const Float * sample, size_t sample_rows, size_t dim, size_t branching,
+    const TrainTask & task, const TrainingSample & sample, size_t branching,
     const KMeansParams & params, VectorWithMemoryTracking<Float> & out_centroids, TaskList & out_children)
 {
-    const size_t num_points = task.all_rows ? sample_rows : task.rows.size();
+    const size_t dim = sample.dim;
+    const size_t num_points = task.all_rows ? sample.rows : task.rows.size();
     const size_t num_leaves = task.leaves;
     if (num_leaves == 0 || num_points == 0)
         return;
 
-    /// The kernels take a contiguous row-major buffer, so gather this node's rows into one. The root covers
-    /// the whole sample and can read it in place.
-    VectorWithMemoryTracking<Float> gathered;
-    const Float * points = sample;
-    if (!task.all_rows)
-    {
-        gathered.resize(num_points * dim);
-        for (size_t row = 0; row < num_points; ++row)
-            memcpy(&gathered[row * dim], sample + static_cast<size_t>(task.rows[row]) * dim, dim * sizeof(Float));
-        points = gathered.data();
-    }
+    /// The kernels take contiguous rows, so a child copies its rows into one block, in the sample's encoding.
+    /// The root covers the whole sample and reads it in place.
+    VectorWithMemoryTracking<Float> gathered_floats;
+    VectorWithMemoryTracking<UInt8> gathered_bytes;
+    const TrainingSample points = task.all_rows ? sample : sample.gather(task.rows, gathered_floats, gathered_bytes);
 
     pcg64 rng(task.seed);
 
     if (num_leaves >= num_points) /// fewer points than requested leaves: every point becomes a centroid
     {
-        out_centroids.insert(out_centroids.end(), points, points + num_points * dim);
+        const size_t offset = out_centroids.size();
+        out_centroids.resize(offset + num_points * dim);
+        for (size_t row = 0; row < num_points; ++row)
+            points.readRow(row, &out_centroids[offset + row * dim]);
         return;
     }
 
     if (num_leaves <= branching) /// base case: a single flat_centroids num_leaves-means with `num_leaves` clusters
     {
-        auto centroids = kMeansLloyd(points, num_points, dim, num_leaves, params, rng);
+        auto centroids = kMeansLloyd(points, num_leaves, params, rng);
         out_centroids.insert(out_centroids.end(), centroids.begin(), centroids.end());
         return;
     }
 
-    auto node_centroids = kMeansLloyd(points, num_points, dim, branching, params, rng);
+    auto node_centroids = kMeansLloyd(points, branching, params, rng);
 
     VectorWithMemoryTracking<Float> centroids_transposed(dim * branching);
     VectorWithMemoryTracking<Float> centroid_sq_norms(branching);
@@ -643,11 +767,16 @@ void processTask(
 
     VectorWithMemoryTracking<UInt32> assignment(num_points);
     VectorWithMemoryTracking<Float> best_score(num_points);
-    parallelRanges(num_points, std::max<size_t>(params.num_threads, 1), [&](size_t begin, size_t end, size_t)
+    const size_t num_threads = std::max<size_t>(params.num_threads, 1);
+    FloatRows float_rows(points, num_threads);
+    parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
     {
-        assignRows(
-            points + begin * dim, end - begin, dim, centroids_transposed.data(), centroid_sq_norms.data(), branching,
-            assignment.data() + begin, best_score.data() + begin);
+        float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+        {
+            assignRows(
+                rows, num_rows, dim, centroids_transposed.data(), centroid_sq_norms.data(), branching,
+                assignment.data() + first_row, best_score.data() + first_row);
+        });
     });
 
     VectorWithMemoryTracking<size_t> population(branching, 0);
@@ -662,7 +791,7 @@ void processTask(
         non_empty += (population[cluster] > 0);
     if (non_empty <= 1)
     {
-        auto flat_centroids = kMeansLloyd(points, num_points, dim, num_leaves, params, rng);
+        auto flat_centroids = kMeansLloyd(points, num_leaves, params, rng);
         out_centroids.insert(out_centroids.end(), flat_centroids.begin(), flat_centroids.end());
         return;
     }
@@ -696,10 +825,10 @@ void processTask(
 /// the root a few nodes hold most points so ROWS split across threads, deep down thousands of tiny NODES run
 /// concurrently, and nesting the two would deadlock the pool - so each level picks exactly one regime.
 void trainHierarchical(
-    const Float * sample, size_t sample_rows, size_t dim, size_t num_centroids, size_t branching,
+    const TrainingSample & sample, size_t num_centroids, size_t branching,
     size_t iters, bool spherical, UInt64 seed, PaddedPODArray<Float> & out)
 {
-    if (num_centroids == 0 || sample_rows == 0)
+    if (num_centroids == 0 || sample.rows == 0)
         return;
 
     const size_t max_threads = getMaxTrainingThreads();
@@ -729,7 +858,7 @@ void trainHierarchical(
                 runner.enqueueAndKeepTrack([&, index]
                 {
                     throwIfKilled();
-                    processTask(level[index], sample, sample_rows, dim, branching, params, level_centroids[index], children[index]);
+                    processTask(level[index], sample, branching, params, level_centroids[index], children[index]);
                 });
             }
             runner.waitForAllToFinishAndRethrowFirstError();
@@ -741,7 +870,7 @@ void trainHierarchical(
             for (size_t index = 0; index < num_tasks; ++index)
             {
                 throwIfKilled();
-                processTask(level[index], sample, sample_rows, dim, branching, params, level_centroids[index], children[index]);
+                processTask(level[index], sample, branching, params, level_centroids[index], children[index]);
             }
         }
 
@@ -759,7 +888,7 @@ void trainHierarchical(
     /// A node with fewer points than leaves emits raw sample points, which are not unit length. Normalize the
     /// final set so every centroid is a unit direction whichever path produced it.
     if (spherical && !out.empty())
-        normalizeCentroids(out.data(), out.size() / dim, dim);
+        normalizeCentroids(out.data(), out.size() / sample.dim, sample.dim);
 }
 
 /// Aggregate state: a bounded reservoir of training vectors (uniform sample of the input stream).
@@ -767,11 +896,15 @@ void trainHierarchical(
 /// The sampling is Vitter's Algorithm R, the textbook reservoir algorithm: keep the first `cap` vectors,
 /// then keep the `i`-th vector with probability `cap / i`, replacing a uniformly chosen slot. Every prefix
 /// of the stream therefore leaves a uniform sample of everything seen so far.
+template <typename T>
 struct HierarchicalKMeansData
 {
-    PaddedPODArray<Float> samples; /// flat, (samples.size() / dim) vectors
+    PaddedPODArray<T> samples; /// flat, (samples.size() / rowSize()) rows
     UInt64 seen = 0;
     UInt32 dim = 0;
+    UInt32 row_extra = 0; /// not serialized, set by create(); LVQ8 rows carry a bias and a scale after the codes
+
+    [[nodiscard]] size_t rowSize() const { return static_cast<size_t>(dim) + row_extra; }
 
     /// `pcg32_fast`, not `pcg64`, because this generator is serialized and `IO/Operators_pcg_random.h`
     /// only has operators for `pcg32_fast`. The training RNG, which is not serialized, is `pcg64`.
@@ -807,10 +940,10 @@ struct HierarchicalKMeansData
                 "hierarchicalKMeans: got a vector of size {} but expected {}", incoming_dim, dim);
 
         ++seen;
-        const UInt64 have = samples.size() / dim;
+        const UInt64 have = samples.size() / rowSize();
         if (have < cap)
         {
-            samples.resize(samples.size() + incoming_dim);
+            samples.resize(samples.size() + rowSize());
             return static_cast<size_t>(have);
         }
 
@@ -818,11 +951,11 @@ struct HierarchicalKMeansData
         return candidate_slot < cap ? static_cast<size_t>(candidate_slot) : no_slot;
     }
 
-    void addVector(const Float * vector, UInt32 incoming_dim, UInt64 cap)
+    void addVector(const T * row, UInt32 incoming_dim, UInt64 cap)
     {
         const size_t slot = reserveSlot(incoming_dim, cap);
         if (slot != no_slot)
-            memcpy(&samples[slot * dim], vector, incoming_dim * sizeof(Float));
+            memcpy(&samples[slot * rowSize()], row, rowSize() * sizeof(T));
     }
 
     /// Same, but pulling coordinates through `read`, so a Float64 or BFloat16 column converts directly into
@@ -853,8 +986,8 @@ struct HierarchicalKMeansData
         if (other.dim != dim)
             throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "hierarchicalKMeans: dim mismatch on merge");
 
-        const UInt64 have_ours = samples.size() / dim;
-        const UInt64 have_theirs = other.samples.size() / dim;
+        const UInt64 have_ours = samples.size() / rowSize();
+        const UInt64 have_theirs = other.samples.size() / rowSize();
 
         /// Neither side ever dropped a row, so keeping everything is already the uniform sample.
         if (have_ours + have_theirs <= cap)
@@ -869,7 +1002,7 @@ struct HierarchicalKMeansData
         if (other.seen <= cap)
         {
             for (UInt64 slot = 0; slot < have_theirs; ++slot)
-                addVector(&other.samples[slot * dim], dim, cap);
+                addVector(&other.samples[slot * rowSize()], dim, cap);
             return;
         }
 
@@ -877,13 +1010,13 @@ struct HierarchicalKMeansData
         /// our own rows into it.
         if (seen <= cap)
         {
-            PaddedPODArray<Float> ours;
+            PaddedPODArray<T> ours;
             ours.swap(samples);
             samples.insert(other.samples.begin(), other.samples.end());
             seen = other.seen;
             rng = other.rng;
             for (UInt64 slot = 0; slot < have_ours; ++slot)
-                addVector(&ours[slot * dim], dim, cap);
+                addVector(&ours[slot * rowSize()], dim, cap);
             return;
         }
 
@@ -915,10 +1048,10 @@ struct HierarchicalKMeansData
         {
             const UInt64 pick = slot + genRandom(have_ours - slot);
             if (pick != slot)
-                for (UInt64 coord = 0; coord < dim; ++coord)
-                    std::swap(samples[slot * dim + coord], samples[pick * dim + coord]);
+                for (UInt64 coord = 0; coord < rowSize(); ++coord)
+                    std::swap(samples[slot * rowSize() + coord], samples[pick * rowSize() + coord]);
         }
-        samples.resize(take_ours * dim);
+        samples.resize(take_ours * rowSize());
 
         /// Same for `other`, but it is const, so permute an index array instead of the rows.
         VectorWithMemoryTracking<UInt64> order(have_theirs);
@@ -927,16 +1060,20 @@ struct HierarchicalKMeansData
         {
             const UInt64 pick = slot + genRandom(have_theirs - slot);
             std::swap(order[slot], order[pick]);
-            samples.insert(&other.samples[order[slot] * dim], &other.samples[(order[slot] + 1) * dim]);
+            samples.insert(&other.samples[order[slot] * rowSize()], &other.samples[(order[slot] + 1) * rowSize()]);
         }
 
         seen += other.seen;
     }
 };
 
+template <typename T>
 class AggregateFunctionHierarchicalKMeans final
-    : public IAggregateFunctionDataHelper<HierarchicalKMeansData, AggregateFunctionHierarchicalKMeans>
+    : public IAggregateFunctionDataHelper<HierarchicalKMeansData<T>, AggregateFunctionHierarchicalKMeans<T>>
 {
+    using Base = IAggregateFunctionDataHelper<HierarchicalKMeansData<T>, AggregateFunctionHierarchicalKMeans<T>>;
+    using Base::data;
+
     size_t k;
     size_t branching;
     size_t max_iter;
@@ -944,19 +1081,20 @@ class AggregateFunctionHierarchicalKMeans final
     UInt64 seed;
     bool spherical;
     TypeIndex nested_type;
+    UInt32 row_extra;
 
 public:
     AggregateFunctionHierarchicalKMeans(const DataTypes & args, const Array & params)
-        : IAggregateFunctionDataHelper<HierarchicalKMeansData, AggregateFunctionHierarchicalKMeans>(args, params, createResultType())
+        : Base(args, params, createResultType())
     {
         if (params.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "Aggregate function hierarchicalKMeans requires at least the parameter k");
 
-        if (params.size() > 6)
+        if (params.size() > 7)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "Aggregate function hierarchicalKMeans accepts at most 6 parameters "
-                "(k, branching, max_iter, sample_cap, seed, cosine_distance), got {}", params.size());
+                "Aggregate function hierarchicalKMeans accepts at most 7 parameters "
+                "(k, branching, max_iter, sample_cap, seed, cosine_distance, sample_encoding), got {}", params.size());
 
         /// Read as a non-negative integer or fail with a message naming the parameter. Going through
         /// `safeGet<UInt64>` alone is not enough: a negative literal is an `Int64` field, so it either raises
@@ -1014,11 +1152,12 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Aggregate function hierarchicalKMeans requires an array of Float32, Float64, BFloat16, Int8 or UInt8");
         nested_type = WhichDataType(nested).idx;
+        row_extra = std::is_same_v<T, UInt8> && isFloat(nested) ? 2 * sizeof(Float) : 0;
     }
 
-    String getName() const override { return "hierarchicalKMeans"; }
+    [[nodiscard]] String getName() const override { return "hierarchicalKMeans"; }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     static DataTypePtr createResultType()
     {
@@ -1028,7 +1167,8 @@ public:
 
     void create(AggregateDataPtr __restrict place) const override
     {
-        new (place) HierarchicalKMeansData();
+        new (place) HierarchicalKMeansData<T>();
+        data(place).row_extra = row_extra;
         /// Hash the seed rather than feeding it in raw. pcg's `oneseq` engines set state directly, so nearby
         /// seeds stay correlated for the first few draws - seeds 1..40 all produced an even first output,
         /// which biased Algorithm R's very first keep/replace decision the same way every time.
@@ -1065,6 +1205,8 @@ public:
         /// Under `cosine_distance = 1` a zero-norm vector is rejected too, because cosine needs a direction.
         const Float limit = coordinateLimit(length);
         double sq_norm = 0;
+        Float min_value = std::numeric_limits<Float>::max();
+        Float max_value = std::numeric_limits<Float>::lowest();
         for (size_t coord = 0; coord < length; ++coord)
         {
             const Float value = read_coordinate(coord);
@@ -1076,18 +1218,66 @@ public:
                     "hierarchicalKMeans: coordinate {} exceeds the largest magnitude the Float32 training "
                     "math can represent for dimension {} ({})", value, length, limit);
             sq_norm += static_cast<double>(value) * static_cast<double>(value);
+            if constexpr (std::is_same_v<T, UInt8>)
+            {
+                if (row_extra)
+                {
+                    min_value = std::min(min_value, value);
+                    max_value = std::max(max_value, value);
+                }
+            }
         }
         if (spherical && sq_norm == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "hierarchicalKMeans: zero-norm vectors are not allowed with cosine_distance = 1 "
                 "(cosine is undefined for a vector with no direction)");
 
-        /// Float32 is copied as is; the other widths convert straight into the reservoir slot.
-        if (nested_type == TypeIndex::Float32)
-            data(place).addVector(
-                &assert_cast<const ColumnFloat32 &>(nested_col).getData()[start], static_cast<UInt32>(length), sample_cap);
+        auto & state = data(place);
+        if constexpr (std::is_same_v<T, Float>)
+        {
+            /// Float32 is copied as is; the other widths convert straight into the reservoir slot.
+            if (nested_type == TypeIndex::Float32)
+                state.addVector(
+                    &assert_cast<const ColumnFloat32 &>(nested_col).getData()[start], static_cast<UInt32>(length), sample_cap);
+            else
+                state.addVectorFrom(read_coordinate, static_cast<UInt32>(length), sample_cap);
+        }
+        else if (!row_extra)
+        {
+            const UInt8 * bytes = nested_type == TypeIndex::Int8
+                ? reinterpret_cast<const UInt8 *>(&assert_cast<const ColumnInt8 &>(nested_col).getData()[start])
+                : &assert_cast<const ColumnUInt8 &>(nested_col).getData()[start];
+            state.addVector(bytes, static_cast<UInt32>(length), sample_cap);
+        }
         else
-            data(place).addVectorFrom(read_coordinate, static_cast<UInt32>(length), sample_cap);
+        {
+            /// LVQ8: `x[i] ~= bias + scale * code[i]`, codes rounded to nearest over `[min, max]`.
+            const Float bias = min_value;
+            const Float scale = static_cast<Float>((static_cast<double>(max_value) - static_cast<double>(min_value)) / 255.0);
+            const Float top = decodeLVQ8(bias, scale, 255);
+            if (!(std::abs(top) <= limit))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "hierarchicalKMeans: coordinate {} exceeds the largest magnitude the Float32 training "
+                    "math can represent for dimension {} ({})", top, length, limit);
+            if (spherical && bias == 0 && scale == 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "hierarchicalKMeans: zero-norm vectors are not allowed with cosine_distance = 1 "
+                    "(cosine is undefined for a vector with no direction)");
+
+            const size_t slot = state.reserveSlot(static_cast<UInt32>(length), sample_cap);
+            if (slot == state.no_slot)
+                return;
+            UInt8 * row = &state.samples[slot * state.rowSize()];
+            for (size_t coord = 0; coord < length; ++coord)
+            {
+                const double offset = static_cast<double>(read_coordinate(coord)) - static_cast<double>(bias);
+                row[coord] = scale > 0
+                    ? static_cast<UInt8>(std::clamp(std::round(offset / static_cast<double>(scale)), 0.0, 255.0))
+                    : 0;
+            }
+            unalignedStore<Float>(row + length, bias);
+            unalignedStore<Float>(row + length + sizeof(Float), scale);
+        }
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
@@ -1101,7 +1291,7 @@ public:
         writeVarUInt(state.dim, buf);
         writeVarUInt(state.seen, buf);
         writeVarUInt(state.samples.size(), buf);
-        buf.write(reinterpret_cast<const char *>(state.samples.data()), state.samples.size() * sizeof(Float));
+        buf.write(reinterpret_cast<const char *>(state.samples.data()), state.samples.size() * sizeof(T));
 
         /// The RNG is part of the state. Without it a deserialized state would resume from a default-constructed
         /// generator, so every shard would replay the same draws and the reservoir would stop being uniform.
@@ -1119,14 +1309,14 @@ public:
         readVarUInt(num_values, buf);
 
         /// Every later division by `dim` assumes it is non-zero whenever there are rows.
-        if (num_values > 0 && (state.dim == 0 || num_values % state.dim != 0))
+        if (num_values > 0 && (state.dim == 0 || num_values % state.rowSize() != 0))
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "hierarchicalKMeans: corrupt aggregate state ({} values for dimension {})", num_values, state.dim);
 
         /// `hierarchicalKMeansState` hands states to the user, so everything read above is untrusted.
         /// `merge` treats `seen > cap` as proof that the side holds exactly `cap` rows and indexes on that
         /// basis, so the row count has to match `seen` exactly, not merely stay under it.
-        const UInt64 have = state.dim ? num_values / state.dim : 0;
+        const UInt64 have = state.dim ? num_values / state.rowSize() : 0;
         const UInt64 expected = std::min<UInt64>(state.seen, sample_cap);
         if (have != expected)
             throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -1134,16 +1324,16 @@ public:
                 "requires exactly {}", have, state.seen, sample_cap, expected);
 
         state.samples.resize(num_values);
-        buf.readStrict(reinterpret_cast<char *>(state.samples.data()), num_values * sizeof(Float));
+        buf.readStrict(reinterpret_cast<char *>(state.samples.data()), num_values * sizeof(T));
 
         /// `add` checks these on the way in, and a transported state never went through `add`.
         const Float limit = state.dim ? coordinateLimit(state.dim) : 0;
-        for (UInt64 row = 0; row < have; ++row)
+        auto check_row = [&](const Float * row)
         {
             double sq_norm = 0;
             for (UInt64 coord = 0; coord < state.dim; ++coord)
             {
-                const Float value = state.samples[row * state.dim + coord];
+                const Float value = row[coord];
                 if (!std::isfinite(value))
                     throw Exception(ErrorCodes::INCORRECT_DATA,
                         "hierarchicalKMeans: aggregate state contains non-finite values (NaN or Inf)");
@@ -1158,6 +1348,21 @@ public:
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "hierarchicalKMeans: aggregate state contains a zero-norm vector, which cosine_distance = 1 "
                     "does not allow");
+        };
+
+        if constexpr (std::is_same_v<T, Float>)
+        {
+            for (UInt64 row = 0; row < have; ++row)
+                check_row(&state.samples[row * state.dim]);
+        }
+        else if (have > 0)
+        {
+            VectorWithMemoryTracking<Float> decoded(state.dim);
+            for (UInt64 row = 0; row < have; ++row)
+            {
+                decodeRow(&state.samples[row * state.rowSize()], state.dim, nested_type, decoded.data());
+                check_row(decoded.data());
+            }
         }
 
         String rng_string;
@@ -1179,9 +1384,18 @@ public:
             return;
         }
 
+        TrainingSample sample;
+        if constexpr (std::is_same_v<T, Float>)
+            sample.floats = state.samples.data();
+        else
+            sample.bytes = state.samples.data();
+        sample.rows = state.samples.size() / state.rowSize();
+        sample.dim = state.dim;
+        sample.row_size = state.rowSize();
+        sample.nested_type = nested_type;
+
         PaddedPODArray<Float> centroids;
-        trainHierarchical(
-            state.samples.data(), state.samples.size() / state.dim, state.dim, k, branching, max_iter, spherical, seed, centroids);
+        trainHierarchical(sample, k, branching, max_iter, spherical, seed, centroids);
 
         size_t num_produced = centroids.size() / state.dim;
         for (size_t centroid_index = 0; centroid_index < num_produced; ++centroid_index)
@@ -1199,7 +1413,19 @@ AggregateFunctionPtr createAggregateFunctionHierarchicalKMeans(
     if (argument_types.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Aggregate function {} requires exactly one argument (the vector column)", name);
-    return std::make_shared<AggregateFunctionHierarchicalKMeans>(argument_types, parameters);
+
+    if (parameters.size() > 6)
+    {
+        const Field & encoding = parameters[6];
+        const bool is_known = encoding.getType() == Field::Types::String
+            && (encoding.safeGet<String>() == "f32" || encoding.safeGet<String>() == "lvq8");
+        if (!is_known)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "hierarchicalKMeans: parameter sample_encoding must be 'f32' or 'lvq8', got {}", encoding.dump());
+        if (encoding.safeGet<String>() == "lvq8")
+            return std::make_shared<AggregateFunctionHierarchicalKMeans<UInt8>>(argument_types, parameters);
+    }
+    return std::make_shared<AggregateFunctionHierarchicalKMeans<Float>>(argument_types, parameters);
 }
 
 }
@@ -1215,7 +1441,7 @@ void registerAggregateFunctionHierarchicalKMeans(AggregateFunctionFactory & fact
         "pass `cosine_distance = 1` to "
         "renormalize the centroids to unit length after each iteration, which makes the same centroids an exact "
         "cosine/inner-product quantizer.";
-    FunctionDocumentation::Syntax syntax = "hierarchicalKMeans(k[, branching[, max_iter[, sample_cap[, seed[, cosine_distance]]]]])(vec)";
+    FunctionDocumentation::Syntax syntax = "hierarchicalKMeans(k[, branching[, max_iter[, sample_cap[, seed[, cosine_distance[, sample_encoding]]]]]])(vec)";
     FunctionDocumentation::Arguments arguments = {
         {"vec", "Vectors to cluster. Every row must have the same dimension, and every coordinate must be finite. "
                 "Element types other than `Float32` are converted to `Float32`, which is what the training kernels use.",
@@ -1229,14 +1455,19 @@ void registerAggregateFunctionHierarchicalKMeans(AggregateFunctionFactory & fact
         {"max_iter", "Optional. Upper bound on the number of Lloyd iterations per node; a node stops early once no point "
                      "changes cluster. Must be greater than 0. Default value: 20.", {"UInt*"}},
         {"sample_cap", "Optional. Capacity of the reservoir the aggregate samples into, which bounds the state at "
-                       "`sample_cap * dim` floats however many rows are aggregated. Must be at least `k` and at most "
+                       "`sample_cap` vectors however many rows are aggregated. Must be at least `k` and at most "
                        "4294967295. Default value: 1000000.", {"UInt*"}},
         {"seed", "Optional. Seed of the reservoir sampling and of the k-means++ initialization. A given seed makes "
                  "training reproducible for a given input order. Default value: 0.", {"UInt*"}},
         {"cosine_distance", "Optional. Set to 1 to renormalize the centroids to unit length after every iteration, "
                             "which makes them an exact cosine/inner-product quantizer. A zero-norm input vector then "
                             "throws an exception rather than being clustered, because cosine is undefined for a vector "
-                            "with no direction. Default value: 0.", {"UInt*"}}
+                            "with no direction. Default value: 0.", {"UInt*"}},
+        {"sample_encoding", "Optional. How the sample stores vectors. `'f32'` stores every coordinate as `Float32`. "
+                            "`'lvq8'` stores one byte per coordinate: `Int8` and `UInt8` vectors keep their original "
+                            "bytes, so the centroids are the same as with `'f32'`; floating-point vectors are quantized "
+                            "with LVQ8 (8-bit codes with a per-vector bias and scale), which changes the centroids "
+                            "slightly. Default value: `'f32'`.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value =
         {"An array of up to k centroids, capped by the number of input rows.", {"Array(Array(Float32))"}};
@@ -1246,7 +1477,10 @@ void registerAggregateFunctionHierarchicalKMeans(AggregateFunctionFactory & fact
          "4"},
         {"Well-separated clusters",
          "SELECT arraySort(hierarchicalKMeans(4)(vec)) FROM (SELECT [toFloat32(intDiv(number, 25)) * 100, toFloat32(0)] AS vec FROM numbers(100))",
-         "[[0,0],[100,0],[200,0],[300,0]]"}
+         "[[0,0],[100,0],[200,0],[300,0]]"},
+        {"Byte vectors stored as bytes",
+         "SELECT arraySort(hierarchicalKMeans(4, 16, 20, 1000000, 0, 0, 'lvq8')(vec)) FROM (SELECT [toUInt8(intDiv(number, 25) * 80), toUInt8(0)] AS vec FROM numbers(100))",
+         "[[0,0],[80,0],[160,0],[240,0]]"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 8};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::MachineLearning;

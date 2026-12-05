@@ -11,6 +11,8 @@
 #include <limits>
 #include <string_view>
 
+class DateLUTImpl;
+
 namespace DB
 {
 
@@ -130,7 +132,21 @@ struct FormatSettings : FormatSettingsEnums
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
     bool is_writing_to_terminal = false;
+    /// The data that is written to the terminal is not trusted: what is selected was not chosen
+    /// by the user who looks at the terminal. The client sets it for the queries that its AI agent
+    /// runs without asking the user: the model chooses them, and the data that it reads can
+    /// prompt-inject it. A format that is marked with
+    /// `FormatFactory::markOutputFormatSanitizesDataForTerminal` then writes no byte of a value or
+    /// of a name that a terminal could take for a control (`ESC`, the other C0 controls except the
+    /// line feed and the tab, DEL, the C1 controls, the bytes that are not UTF-8) but its visible
+    /// replacement, and keeps the escape sequences of its own, such as the colors. The other
+    /// formats do not look at it: their output has to be sanitized as a whole.
+    bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
+
+    /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
+    /// settings built by hand, which then keep the zone of the parsed type.
+    const DateLUTImpl * session_time_zone = nullptr;
 
     bool seekable_read = true;
     UInt64 max_rows_to_read_for_schema_inference = 25000;
@@ -351,6 +367,7 @@ struct FormatSettings : FormatSettingsEnums
         bool skip_columns_with_unsupported_types_in_schema_inference = false;
         bool case_insensitive_column_matching = false;
         bool filter_push_down = true;
+        bool skip_prewhere_for_matching_row_groups = true;
         bool bloom_filter_push_down = true;
         size_t dictionary_filter_push_down = 1024 * 1024;
         size_t footer_read_size = 0;
@@ -553,6 +570,7 @@ struct FormatSettings : FormatSettingsEnums
     {
         bool filter_push_down = true;
         bool preserve_order = false;
+        size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
     } vortex{};
 
@@ -633,5 +651,12 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
 };
+
+/// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
+[[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
 
 }
