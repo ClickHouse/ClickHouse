@@ -34,6 +34,11 @@ struct Settings;
 /// `ClientBase::settingsWithoutCompatibilityDerived` does for ordinary queries.
 Settings networkCompressionSettings(const Settings & settings);
 
+/// Switches the distributed query plan off for a query that the client sends on its own behalf, so that
+/// it does not lease Stateless Workers. The worker settings are reset with it: a session or a settings
+/// profile that asks for workers would otherwise conflict with the switch and fail the query.
+void disableDistributedPlan(Settings & settings);
+
 /// Should we celebrate a bit?
 bool isNewYearMode();
 

@@ -17,6 +17,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <QueryPipeline/ProfileInfo.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -1108,8 +1109,12 @@ namespace
         query_context = session->makeQueryContext(std::move(client_info));
 
         auto settings_changes = settingsChangesFromMap(query_info.settings());
+        const bool make_distributed_plan_passed = settings_changes.tryGet("make_distributed_plan") != nullptr;
         query_context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
         query_context->applySettingsChanges(settings_changes);
+
+        if (make_distributed_plan_passed)
+            markMakeDistributedPlanAsSet(query_context);
 
         query_context->setCurrentQueryId(query_info.query_id());
         query_scope = QueryScope::create(query_context, /* fatal_error_callback */

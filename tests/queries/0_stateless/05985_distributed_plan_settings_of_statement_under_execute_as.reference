@@ -1,0 +1,4 @@
+the wrapped statement keeps the workers num of the session: plan
+true
+the wrapped statement clears the workers num of the session: no plan
+false

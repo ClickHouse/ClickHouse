@@ -174,6 +174,9 @@ struct Settings
     /// Whether any setting currently holds a value that was set by the `compatibility` setting.
     [[nodiscard]] bool hasSettingsChangedByCompatibility() const;
 
+    /// Whether `name` currently holds a value that the `compatibility` setting assigned.
+    [[nodiscard]] bool isChangedByCompatibility(std::string_view name) const;
+
     /// Reset settings whose value was set only by the `compatibility` setting back to their defaults (and forget
     /// they were compatibility-derived). Used before transmitting settings so the receiver re-derives them from
     /// `compatibility` itself instead of being forced to the sender's derived values.

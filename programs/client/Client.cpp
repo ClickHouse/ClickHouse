@@ -198,6 +198,7 @@ std::vector<String> Client::loadWarningMessages()
     /// profile that pins `dialect` as read-only to `clickhouse`.
     Settings probe_settings = settingsWithoutCompatibilityDerived().value_or(client_context->getSettingsRef());
     probe_settings.set("dialect", String("clickhouse"));
+    disableDistributedPlan(probe_settings);
 
     connection->sendQuery(connection_parameters.timeouts,
                           "SELECT * FROM viewIfPermitted(SELECT message FROM system.warnings ELSE null('message String'))",

@@ -37,6 +37,7 @@
 #include <Interpreters/Squashing.h>
 #include <Interpreters/TablesStatus.h>
 #include <Interpreters/executeQuery.h>
+#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -2997,6 +2998,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         state->query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
     }
     state->query_context->applySettingsChanges(settings_changes);
+
+    if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY && passed_settings.isChanged("make_distributed_plan"))
+        markMakeDistributedPlanAsSet(state->query_context);
 
     /// The clamp above may drop or change a value that the initiator passed for a setting that chooses the
     /// method of an aggregation key (see `markAggregationMethodSettingsChanged`). This server would then

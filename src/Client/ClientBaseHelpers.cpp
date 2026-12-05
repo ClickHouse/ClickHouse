@@ -33,6 +33,13 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
 }
 
+void disableDistributedPlan(Settings & settings)
+{
+    settings.set("make_distributed_plan", false);
+    settings.set("distributed_plan_workers_num", static_cast<UInt64>(0));
+    settings.set("distributed_plan_worker_cluster", String{});
+}
+
 Settings networkCompressionSettings(const Settings & settings)
 {
     static constexpr std::string_view compression_setting_names[]

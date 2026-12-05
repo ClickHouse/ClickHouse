@@ -33,6 +33,7 @@
 #include <Parsers/parseQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
 #include <Interpreters/executeQuery.h>
+#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Interpreters/Session.h>
 #include <Processors/Port.h>
 #include <Server/HTTPHandlerFactory.h>
@@ -617,8 +618,12 @@ void HTTPHandler::processQuery(
             connection_registration->handle.setIdle();
     });
 
+    const bool make_distributed_plan_passed = settings_changes.tryGet("make_distributed_plan") != nullptr;
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
+
+    if (make_distributed_plan_passed)
+        markMakeDistributedPlanAsSet(context);
 
     /// The query a SQL-defined handler executes is the server's own stored text, parsed and validated
     /// when the handler was created (possibly in a session with raised parser limits) and re-parsed

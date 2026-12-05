@@ -29,6 +29,17 @@ namespace DB
 /// cluster size. Returns 0 when no source is available, so the caller can reject distributed planning.
 size_t getCascadesPlanningNodeCount(ContextPtr context);
 
+/// Rejects explicit settings that both want and refuse a distributed query plan, and derives
+/// `make_distributed_plan` on the query context when a worker setting wants it and nothing set it
+/// explicitly.
+void applyDistributedPlanSettings(ContextMutablePtr context);
+
+/// A protocol handler checks the settings that a client passed against the constraints, and that check
+/// drops a setting equal to the current value. An explicit `make_distributed_plan` would then look
+/// unset to `applyDistributedPlanSettings`, so the handler marks it as set with this. The value stays
+/// the same, so the constraints still hold.
+void markMakeDistributedPlanAsSet(ContextMutablePtr context);
+
 /// Network endpoint of a worker, resolved on the initiator from the cluster config (and
 /// server-level defaults). Both ports may differ per node so several workers can share a host.
 struct WorkerAddress

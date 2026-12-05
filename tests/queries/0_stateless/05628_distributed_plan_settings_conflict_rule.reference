@@ -1,0 +1,14 @@
+neither wants nor refuses: the plan stays off
+false
+wants only, via the workers num: the plan turns on
+true
+wants only, via the worker cluster: the plan turns on and resolves the cluster
+refuses only, via an explicit off: the plan stays off, no error
+false
+a zero workers num alone neither wants nor refuses: the plan stays off
+false
+wants via the workers num, refuses via an explicit off: rejected
+make_distributed_plan = 1 with a zero workers num: the plan is on
+true
+a worker cluster conflicts with running the plan in-process: rejected
+wants via the workers num, refuses via a settings constraint: rejected
