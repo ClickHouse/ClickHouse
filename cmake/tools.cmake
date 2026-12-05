@@ -22,7 +22,7 @@ endif ()
 message (STATUS "Using compiler:\n${COMPILER_SELF_IDENTIFICATION}")
 
 # Require minimum compiler versions
-set (CLANG_MINIMUM_VERSION 21)
+set (CLANG_MINIMUM_VERSION 22)
 if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
     message (FATAL_ERROR "Compilation with Clang version ${CMAKE_CXX_COMPILER_VERSION} is unsupported, the minimum required version is ${CLANG_MINIMUM_VERSION}.")
 endif ()
@@ -74,6 +74,15 @@ if (LINKER_NAME)
         message (FATAL_ERROR "Using linker ${LINKER_NAME} but can't find its path.")
     endif ()
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --ld-path=${LLD_PATH}")
+endif ()
+
+# Ask the linker what it is: `LINKER_NAME` can be an alias such as `ld` for `lld`.
+set (LINKER_IS_LLD 0)
+if (LINKER_NAME AND NOT USING_DUMMY_LAUNCHERS)
+    execute_process (COMMAND "${LLD_PATH}" --version OUTPUT_VARIABLE LINKER_VERSION_OUTPUT ERROR_QUIET)
+    if (LINKER_VERSION_OUTPUT MATCHES "LLD [0-9]")
+        set (LINKER_IS_LLD 1)
+    endif ()
 endif ()
 
 if (LINKER_NAME)

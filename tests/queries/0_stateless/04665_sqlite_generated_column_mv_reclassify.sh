@@ -15,10 +15,12 @@ VIEW="mv_04665"
 
 function cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${VIEW}"
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${SOURCE}"
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TARGET}"
-    rm -rf "${BASE}"
+    # `DROP TABLE IF EXISTS` does not drop a detached table, so attach the target first.
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${VIEW}" \
+        && ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${SOURCE}" \
+        && ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE IF NOT EXISTS ${TARGET}" 2>/dev/null \
+        && ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TARGET}" \
+        && rm -rf "${BASE}"
 }
 trap cleanup EXIT
 
