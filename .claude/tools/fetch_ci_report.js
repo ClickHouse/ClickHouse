@@ -344,6 +344,10 @@ function isFailureStatus(status) {
          status === 'error' || status === 'ERROR';
 }
 
+function isUnfinishedStatus(status) {
+  return status === 'pending' || status === 'PENDING' || status === 'running' || status === 'RUNNING';
+}
+
 /**
  * Apply ext labels / CIDB links from a result node onto a test object.
  * Shared by the normal leaf path and the synthesized job-level entry.
@@ -788,7 +792,9 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const status = failed.length > 0 ? '❌' : '✅';
+    const unfinished = isUnfinishedStatus(result.jsonData && result.jsonData.status) ||
+      testResults.some(t => isUnfinishedStatus(t.status));
+    const status = failed.length > 0 ? '❌' : unfinished ? '⏳' : '✅';
     console.log(`[${result.index}] ${status} ${result.jobName}`);
     console.log(`    Total: ${testResults.length} | ✅ Passed: ${passed.length} | ❌ Failed: ${failed.length} | ⏭️  Skipped: ${skipped.length}`);
 
@@ -1010,7 +1016,15 @@ async function fetchReport(inputUrl, options = {}) {
           );
         }
         if (options.failedOnly && failedChildren.length === 0) {
-          console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
+          const unfinishedJobs = (topJson.results || []).filter(j => isUnfinishedStatus(j.status));
+          if (isUnfinishedStatus(topJson.status) || unfinishedJobs.length > 0) {
+            console.log(
+              `Top-level '${nameParams[0]}' index is not finished (status ${topJson.status}): ` +
+              `${unfinishedJobs.length} of ${displayList.length} job(s) pending or running, none failed so far.`
+            );
+          } else {
+            console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
+          }
           return { testResults: [], artifactLinks: [], jsonData: topJson };
         }
         const listDesc = failedChildren.length > 0 ? `${displayList.length} failed` : `all ${displayList.length}`;
