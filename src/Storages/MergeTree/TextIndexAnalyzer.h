@@ -105,6 +105,8 @@ public:
     [[nodiscard]] std::optional<std::vector<TokenKeyRange>> getPatternTokenKeyRanges() const;
     [[nodiscard]] bool canFilterTokensByLiterals() const;
     [[nodiscard]] bool canIntersectDictionary() const { return !pattern_cursors.empty(); }
+    /// The DFAs of all patterns if `canIntersectDictionary`, otherwise empty.
+    [[nodiscard]] const std::vector<const TextIndexDictionaryDFA *> & getPatternAutomata() const { return pattern_automata; }
     /// Like `TextIndexDictionaryDFA::Cursor::next`, but for the union of all pattern DFAs: `token` matches if any
     /// DFA accepts it, and `lower_bound` is the smallest lower bound of all DFAs.
     TextIndexDictionaryDFA::Cursor::Result nextPatternToken(std::string_view token, String & lower_bound);
@@ -146,6 +148,8 @@ private:
     absl::flat_hash_map<String, QueryHashes> queries_by_token;
     /// Pattern queries grouped by their compiled regex; static for the analyzer's lifetime.
     absl::flat_hash_map<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
+    /// Owned by the queries of the condition, which outlive the analyzer.
+    std::vector<const TextIndexDictionaryDFA *> pattern_automata;
     std::vector<TextIndexDictionaryDFA::Cursor> pattern_cursors;
 
     /* Fields updated dynamically during text index analysis. */
