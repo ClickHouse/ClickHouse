@@ -22,12 +22,16 @@ state keys	256
 dynamic	200000	58667968764004815
 dynamic	200000	58667968764004815
 dynamic	256
+map keys	200000	2462161152766069120
+map keys	200000	2462161152766069120
+map keys	1
 one thread	200000	17371400341328084350
 one thread	200000	17371400341328084350
 one thread	4	1
 aggregates	1
 arrays	1
 dynamic	1
+map keys	1
 one thread	1
 state keys	1
 states	1

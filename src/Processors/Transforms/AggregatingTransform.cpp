@@ -125,7 +125,7 @@ namespace
             && std::ranges::none_of(
                 params.getHeader(),
                 [](const ColumnWithTypeAndName & column)
-                { return hasAggregateFunctionType(column.type) || column.type->hasDynamicSubcolumns(); });
+                { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
     }
 
     const AggregatedChunkInfo * getInfoFromChunk(const Chunk & chunk)

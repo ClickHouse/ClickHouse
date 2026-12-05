@@ -4,7 +4,7 @@
 -- (37 to 45 when three 8-byte columns reach 128 KiB first) and 100000 groups of 2-element arrays 18 to 32, instead of
 -- one per bucket, while 40000 keys of 2 KB keep one chunk per bucket. One thread ends a chunk before it would exceed
 -- `max_block_size` rows: 4 chunks. A result of states, with states in its key, or with a `Dynamic` column, which can
--- hold states, keeps a chunk per bucket. Each cell compares its result with the ordinary aggregation (the `Dynamic` one
+-- hold states, keeps a chunk per bucket; a `Map` key, whose types are fixed, does not. Each cell compares its result with the ordinary aggregation (the `Dynamic` one
 -- with its rows computed directly: the ordinary aggregation of its states takes about 1 GB), and counts the chunks that
 -- reach the next step: every row adds the reciprocal of its block size.
 
@@ -98,6 +98,16 @@ FROM (SELECT number % 200000 AS k, any(number::Dynamic) AS d FROM numbers(200000
 WHERE isNotNull(d)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'dynamic';
 
+SELECT 'map keys', count(), sum(cityHash64(*))
+FROM (SELECT map(number, number) AS m FROM numbers(200000) GROUP BY m)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'map keys', count(), sum(cityHash64(*))
+FROM (SELECT map(number, number) AS m FROM numbers(200000) GROUP BY m)
+SETTINGS enable_adaptive_aggregator = 1;
+SELECT 'map keys', round(sum(1 / blockSize())) BETWEEN 32 AND 48
+FROM (SELECT map(number, number) AS m FROM numbers(200000) GROUP BY m)
+SETTINGS enable_adaptive_aggregator = 1, optimize_injective_functions_in_group_by = 0, log_comment = 'map keys';
+
 SELECT 'one thread', count(), sum(cityHash64(*))
 FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1;
@@ -114,5 +124,5 @@ SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froz
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'arrays', 'states', 'wide keys', 'state keys', 'dynamic',
-        'one thread')
+        'map keys', 'one thread')
 ORDER BY log_comment;
