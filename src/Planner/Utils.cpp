@@ -1,5 +1,6 @@
 #include <Planner/Utils.h>
 
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -179,7 +180,7 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     }
 }
 
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
+ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, ASTs * argument_name_aliases)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
@@ -187,7 +188,8 @@ ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subq
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
     auto result_ast = query_node_typed.toAST({
         .qualify_indentifiers_with_database = false,
-        .set_subquery_cte_name = set_subquery_cte_name
+        .set_subquery_cte_name = set_subquery_cte_name,
+        .argument_name_aliases = argument_name_aliases
     });
 
     while (true)
@@ -274,17 +276,100 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+void collectIdentifierNames(const IAST & ast, NameSet & names)
+{
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
+    {
+        names.insert(identifier->name());
+        if (identifier->compound())
+            names.insert(identifier->name_parts.front());
+    }
+
+    for (const auto & child : ast.children)
+        collectIdentifierNames(*child, names);
+}
+
+/// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
+void collectAliasedNodes(const ASTPtr & ast, std::unordered_map<String, std::vector<ASTWithAlias *>> & alias_to_nodes)
+{
+    if (ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get()); with_alias && !with_alias->alias.empty())
+        alias_to_nodes[with_alias->alias].push_back(with_alias);
+
+    for (const auto & child : ast->children)
+        collectAliasedNodes(child, alias_to_nodes);
+}
+
+/// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something
+/// else: an identifier of the query, or another expression of the same `SELECT` with that alias.
+void removeConflictingArgumentNameAliases(
+    ASTSelectQuery & select_query, const std::unordered_set<const IAST *> & injected, const NameSet & identifier_names)
+{
+    /// Removing an alias changes the hashes of the expressions that contain it, so repeat until nothing is removed.
+    while (true)
+    {
+        std::unordered_map<String, std::vector<ASTWithAlias *>> alias_to_nodes;
+        for (const auto & child : select_query.children)
+            collectAliasedNodes(child, alias_to_nodes);
+
+        std::vector<ASTWithAlias *> to_remove;
+        for (const auto & [alias, nodes] : alias_to_nodes)
+        {
+            auto is_injected = [&](const ASTWithAlias * node) { return injected.contains(node); };
+            if (!std::ranges::any_of(nodes, is_injected))
+                continue;
+
+            const auto hash = nodes.front()->getTreeHash(/*ignore_aliases=*/false);
+            bool conflict = identifier_names.contains(alias)
+                || std::ranges::any_of(nodes, [&](const ASTWithAlias * node) { return node->getTreeHash(/*ignore_aliases=*/false) != hash; });
+            if (conflict)
+                std::ranges::copy_if(nodes, std::back_inserter(to_remove), is_injected);
+        }
+
+        if (to_remove.empty())
+            break;
+
+        for (auto * node : to_remove)
+            node->setAlias(String());
+    }
+}
+
+void removeConflictingArgumentNameAliasesRecursive(
+    const ASTPtr & ast, const std::unordered_set<const IAST *> & injected, const NameSet & identifier_names)
+{
+    for (const auto & child : ast->children)
+        removeConflictingArgumentNameAliasesRecursive(child, injected, identifier_names);
+
+    if (auto * select_query = ast->as<ASTSelectQuery>())
+        removeConflictingArgumentNameAliases(*select_query, injected, identifier_names);
+}
+
 }
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
 {
+    ASTs argument_name_aliases;
+
     /// Remove CTEs information from distributed queries.
     /// Now, if cte_name is set for subquery node, AST -> String serialization will only print cte name.
     /// But CTE is defined only for top-level query part, so may not be sent.
     /// Removing cte_name forces subquery to be always printed.
-    auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
+    auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false, &argument_name_aliases);
 
     deduplicateProjectionAliasesRecursive(ast);
+
+    if (!argument_name_aliases.empty())
+    {
+        std::unordered_set<const IAST *> injected;
+        for (const auto & node : argument_name_aliases)
+            injected.insert(node.get());
+
+        NameSet identifier_names;
+        collectIdentifierNames(*ast, identifier_names);
+        removeConflictingArgumentNameAliasesRecursive(ast, injected, identifier_names);
+    }
 
     return ast;
 }

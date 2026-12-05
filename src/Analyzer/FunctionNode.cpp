@@ -4,16 +4,20 @@
 
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/typeid_cast.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeSet.h>
+#include <DataTypes/DataTypeTuple.h>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 
 #include <Functions/IFunction.h>
+#include <Functions/formatRow.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
@@ -248,6 +252,36 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     return result_function;
 }
 
+namespace
+{
+
+/// The names the function writes into its result for its arguments, index-aligned with them; an empty name is not written.
+Names getWrittenArgumentNames(const FunctionNode & function_node)
+{
+    auto function = function_node.getFunction();
+    if (!function)
+        return {};
+
+    if (const auto * format_row_names = tryGetFormatRowArgumentNames(*function))
+    {
+        Names names = *format_row_names;
+        if (!names.empty())
+            names[0].clear(); /// The format name.
+        return names;
+    }
+
+    if (function->getName() == "tuple")
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
+        if (tuple_type && tuple_type->hasExplicitNames())
+            return tuple_type->getElementNames();
+    }
+
+    return {};
+}
+
+}
+
 ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto function_ast = make_intrusive<ASTFunction>();
@@ -298,6 +332,29 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->children.push_back(arguments.toAST(new_options));
 
     function_ast->arguments = function_ast->children.back();
+
+    if (options.argument_name_aliases)
+    {
+        const auto argument_names = getWrittenArgumentNames(*this);
+        auto & argument_asts = function_ast->arguments->children;
+        if (argument_names.size() == argument_asts.size())
+        {
+            for (size_t i = 0; i < argument_asts.size(); ++i)
+            {
+                const auto & name = argument_names[i];
+                auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(argument_asts[i].get());
+                if (name.empty() || !argument_with_alias || !argument_with_alias->alias.empty())
+                    continue;
+
+                const auto * identifier = argument_asts[i]->as<ASTIdentifier>();
+                if (identifier && identifier->name() == name)
+                    continue;
+
+                argument_with_alias->setAlias(name);
+                options.argument_name_aliases->push_back(argument_asts[i]);
+            }
+        }
+    }
 
     auto window_node = getWindowNode();
     if (window_node)

@@ -1,0 +1,49 @@
+-- argument alias
+x=1
+x=1
+x=1
+1
+1
+1
+{"x":1,"y":1}
+{"x":1,"y":1}
+{"x":1,"y":1}
+x=1
+x=1
+x=1
+-- names without an alias
+2	y=2
+2	y=2
+a=5
+a=5
+x=1	1
+x=1	1
+b.n=1
+b.n=1
+1
+1
+-- parallel replicas
+1
+x=1
+-- named tuple
+{"v":1}
+{"v":1}
+1
+1
+{"v":0}
+{"v":0}
+1
+1
+{"v":1}
+{"v":2}
+{"v":1}
+{"v":2}
+{"v":2}
+{"v":2}
+-- conflicting names
+k=1\tb.n=2
+k=2\tb.n=1
+k=3\tb.n=3
+k=1\tb.n=2
+k=2\tb.n=1
+k=3\tb.n=3

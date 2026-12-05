@@ -188,7 +188,7 @@ public:
     }
 
     /// Convert join node to ASTTableJoin
-    [[nodiscard]] ASTPtr toASTTableJoin() const;
+    [[nodiscard]] ASTPtr toASTTableJoin(ASTs * argument_name_aliases = nullptr) const;
 
     [[nodiscard]] QueryTreeNodeType getNodeType() const override
     {

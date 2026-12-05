@@ -92,6 +92,10 @@ struct ConvertToASTOptions
 
     /// Set CTE name in ASTSubquery field.
     bool set_subquery_cte_name = true;
+
+    /// If set, an argument of a function that writes the names of its arguments into its result (`formatRow`, a named `tuple`)
+    /// is written with that name as an alias, and the argument's AST is added here.
+    ASTs * argument_name_aliases = nullptr;
 };
 
 class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
