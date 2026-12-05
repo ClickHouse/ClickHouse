@@ -1122,7 +1122,7 @@ def test_lance_s3_disallowed_disk_error(started_cluster):
         """
         CREATE TABLE lance_s3_non_s3_disk
         ENGINE = LanceS3('lance/basic.lance')
-        SETTINGS disk = 'default'
+        SETTINGS disk = 'lance_local_disk'
         """
     )
     assert "BAD_ARGUMENTS" in disk_error
@@ -1131,7 +1131,7 @@ def test_lance_s3_disallowed_disk_error(started_cluster):
     table_function_disk_error = node.query_and_get_error(
         """
         SELECT *
-        FROM lanceS3('lance/basic.lance', SETTINGS disk = 'default')
+        FROM lanceS3('lance/basic.lance', SETTINGS disk = 'lance_local_disk')
         """
     )
     assert "BAD_ARGUMENTS" in table_function_disk_error

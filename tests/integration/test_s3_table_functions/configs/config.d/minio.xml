@@ -25,7 +25,11 @@
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
             </lance_s3_disk>
+            <lance_local_disk>
+                <type>local</type>
+                <path>/var/lib/clickhouse/disks/lance_local_disk/</path>
+            </lance_local_disk>
         </disks>
     </storage_configuration>
-    <allowed_disks_for_table_engines>lance_s3_disk</allowed_disks_for_table_engines>
+    <allowed_disks_for_table_engines>lance_s3_disk,lance_local_disk</allowed_disks_for_table_engines>
 </clickhouse>
