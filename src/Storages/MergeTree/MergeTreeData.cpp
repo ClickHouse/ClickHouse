@@ -46,11 +46,14 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -1506,7 +1509,12 @@ void MergeTreeData::loadStatisticsOfPartsInParallel(
 }
 
 void MergeTreeData::addColumnSizesOfParts(
-    const DataPartsVector & parts, const Names & column_names, bool with_columns, size_t max_threads, ColumnSizeByName & result)
+    const DataPartsVector & parts,
+    const Names & column_names,
+    const ColumnsDescription & table_columns,
+    bool with_columns,
+    size_t max_threads,
+    ColumnSizeByName & result)
 {
     std::vector<std::vector<std::pair<String, ColumnSize>>> sizes_of_parts(parts.size());
     loadStatisticsOfPartsInParallel(
@@ -1514,7 +1522,7 @@ void MergeTreeData::addColumnSizesOfParts(
         max_threads,
         [&](size_t part_index)
         {
-            auto sizes = parts[part_index]->getColumnAndSubcolumnSizes(column_names, with_columns, /* only_from_memory = */ true);
+            auto sizes = parts[part_index]->getColumnAndSubcolumnSizes(column_names, table_columns, with_columns, /* only_from_memory = */ true);
             if (!sizes)
                 return false;
             sizes_of_parts[part_index] = std::move(*sizes);
@@ -1523,7 +1531,7 @@ void MergeTreeData::addColumnSizesOfParts(
         [&](size_t part_index)
         {
             sizes_of_parts[part_index]
-                = *parts[part_index]->getColumnAndSubcolumnSizes(column_names, with_columns, /* only_from_memory = */ false);
+                = *parts[part_index]->getColumnAndSubcolumnSizes(column_names, table_columns, with_columns, /* only_from_memory = */ false);
         },
         [&](size_t part_index)
         {
@@ -6937,6 +6945,243 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",
                         toString(column.default_desc.kind), backQuote(column.name));
             }
+
+            /// A stored column may not newly take the name of a subcolumn of another stored column (`a.size0` of an
+            /// `Array` column `a`, `t.x` of a `Tuple` column `t`, or any `j.x` of a `JSON` column `j`), nor the name of a
+            /// prefix of such a subcolumn (`a.x` next to a `Tuple` column `a` with an element `x.y`). The existing parts
+            /// do not hold one of the two columns, or hold the other column with a type that has no such subcolumn, so the
+            /// name, or the names under it, would be read from a different source, while their keys, skip indices,
+            /// projections, statistics and TTL infos were computed from the old one. Such a pair of columns may appear
+            /// from either side: by adding or renaming the column with the dotted name, by adding or renaming its prefix
+            /// column, or by changing the type of the prefix column. So every pair after the `ALTER` is checked, and a
+            /// pair is allowed only if both columns were stored before under the same names, and the names that could be
+            /// resolved through either of them stayed the same. An `ALIAS` column is not stored.
+            auto was_stored_as_is = [&](const String & name) -> std::optional<NameAndTypePair>
+            {
+                auto it = old_names.find(name);
+                if (it == old_names.end() || it->second != name)
+                    return std::nullopt;
+                return old_metadata.columns.tryGetPhysical(name);
+            };
+
+            /// The subcolumns of the prefix column that the name of the column with the dotted name and the names under
+            /// it can resolve to: the subcolumn `subcolumn` itself (also a dynamic path of `JSON`) and the subcolumns whose
+            /// names start with `subcolumn.` (an element `x.y` of a `Tuple`, a typed path `x.y` of `JSON`), with their types.
+            /// It is empty if the prefix column does not shadow anything of the column with the dotted name.
+            /// The names generated dynamically by the prefix type cannot be listed, and `subcolumn` may be a prefix of
+            /// such a name without being one itself: `key_127` is no key of a `Map(IPv4, ...)`, but `key_127.0.0.1` is.
+            /// So these names are bounded by where they can come from instead. A dynamic subcolumn is resolved either
+            /// by the prefix type itself or by one of its subcolumns `s` for the names starting with `s.` (the keys of
+            /// a `Map` element `m` of a `Tuple` are `m.key_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
+            /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, `Dynamic` resolves
+            /// only the names starting with a type name (`d.UInt64`), while `JSON` may resolve any name. If `or_under` is
+            /// set, the names under `name` are considered as well.
+            auto may_resolve_dynamically = [](const DataTypePtr & type, const String & name, bool or_under)
+            {
+                auto is_source_of = [or_under](const DataTypePtr & source, std::string_view rest)
+                {
+                    if (!source || !source->hasDynamicSubcolumnsData())
+                        return false;
+                    /// `Array` and `Nullable` resolve exactly the names their nested type resolves.
+                    const IDataType * unwrapped = source.get();
+                    while (true)
+                    {
+                        if (const auto * array = typeid_cast<const DataTypeArray *>(unwrapped))
+                            unwrapped = array->getNestedType().get();
+                        else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(unwrapped))
+                            unwrapped = nullable->getNestedType().get();
+                        else
+                            break;
+                    }
+                    if (typeid_cast<const DataTypeMap *>(unwrapped))
+                        return rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
+                    if (typeid_cast<const DataTypeDynamic *>(unwrapped))
+                        return DataTypeDynamic::mayHaveSubcolumn(rest, or_under);
+                    /// A nested type without dynamic subcolumn data of its own (a `Tuple` with a `Map` element) resolves
+                    /// dynamic names only through its subcolumns, which are enumerated separately.
+                    return unwrapped->hasDynamicSubcolumnsData();
+                };
+
+                if (is_source_of(type, name))
+                    return true;
+
+                bool found = false;
+                auto callback = [&](const ISerialization::SubstreamPath &, const String & subcolumn_name, const ISerialization::SubstreamData & data)
+                {
+                    if (found || !data.type || !data.type->hasDynamicSubcolumnsData())
+                        return;
+                    if (name.starts_with(subcolumn_name + "."))
+                        found = is_source_of(data.type, std::string_view(name).substr(subcolumn_name.size() + 1));
+                    else if (or_under && name == subcolumn_name)
+                        found = true;
+                };
+                IDataType::forEachSubcolumn(callback, ISerialization::SubstreamData(type->getDefaultSerialization()).withType(type));
+                return found;
+            };
+
+            auto get_shadowing_subcolumns = [&](const DataTypePtr & type, const String & subcolumn)
+            {
+                std::vector<String> result;
+                if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
+                    result.push_back(subcolumn + " " + subcolumn_type->getName());
+                String subcolumn_prefix = subcolumn + ".";
+                for (const auto & name : type->getSubcolumnNames())
+                    if (name.starts_with(subcolumn_prefix))
+                        result.push_back(name + " " + type->getSubcolumnType(name)->getName());
+                if (result.empty() && may_resolve_dynamically(type, subcolumn, /*or_under=*/ false))
+                    result.push_back(subcolumn_prefix + " dynamic");
+                std::ranges::sort(result);
+                return result;
+            };
+
+            /// Whether the prefix column can resolve names under the name of the column with the dotted name: `a.x.y`
+            /// through a `JSON` column `a`, a `Tuple` column `a` with an element `x.y`, or a `Map` column `a` for a
+            /// column `a.key_x` (`a.key_x.y` is the key `x.y`), but not through an `Array` column `a` for a column
+            /// `a.size0`. The names generated dynamically by the prefix type (paths of `JSON` and `Dynamic`, keys of
+            /// `Map`) cannot be listed, and no single probe name is valid for every key type (`a.key_1.5` is the key
+            /// `1.5` of a `Map(Float64, ...)`, but `a.key_1.y` is no key of it), so a prefix type with a source of
+            /// dynamic subcolumns that may resolve names under `subcolumn` is assumed to resolve such names.
+            auto resolves_deeper_names = [&](const DataTypePtr & type, const String & subcolumn)
+            {
+                if (may_resolve_dynamically(type, subcolumn, /*or_under=*/ true))
+                    return true;
+                if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
+                {
+                    if (subcolumn_type->hasDynamicSubcolumns() || !subcolumn_type->getSubcolumnNames().empty())
+                        return true;
+                }
+                String subcolumn_prefix = subcolumn + ".";
+                return std::ranges::any_of(type->getSubcolumnNames(), [&](const String & name) { return name.starts_with(subcolumn_prefix); });
+            };
+
+            /// The subcolumns of the column with the dotted name. If the prefix column can resolve names under it, a
+            /// regular subcolumn of it takes precedence over a dynamic path of the prefix column (`a.x.y` with `a.x` of
+            /// type `Tuple(y UInt64)` next to a `JSON` column `a`), so introducing or removing one moves the name from one
+            /// column to the other.
+            auto get_own_subcolumns = [](const DataTypePtr & type)
+            {
+                std::vector<String> result;
+                for (const auto & name : type->getSubcolumnNames())
+                    result.push_back(name + " " + type->getSubcolumnType(name)->getName());
+                std::ranges::sort(result);
+                result.push_back(type->hasDynamicSubcolumns() ? "dynamic" : "static");
+                return result;
+            };
+
+            const auto & new_columns = new_metadata.getColumns();
+            for (const auto & column : new_columns.getAllPhysical())
+            {
+                for (const auto & [prefix, subcolumn_view] : Nested::getAllColumnAndSubcolumnPairs(column.name))
+                {
+                    String subcolumn(subcolumn_view);
+                    auto other_column = new_columns.tryGetPhysical(String(prefix));
+                    if (!other_column)
+                        continue;
+
+                    auto shadowing_subcolumns = get_shadowing_subcolumns(other_column->type, subcolumn);
+                    if (shadowing_subcolumns.empty())
+                        continue;
+
+                    auto old_column = was_stored_as_is(column.name);
+                    auto old_other_column = was_stored_as_is(other_column->name);
+                    if (old_column && old_other_column)
+                    {
+                        auto old_shadowing_subcolumns = get_shadowing_subcolumns(old_other_column->type, subcolumn);
+                        if (!old_shadowing_subcolumns.empty())
+                        {
+                            /// The pair existed before, but the names of deeper subcolumns (`a.x.UInt64` of a column `a.x`
+                            /// next to a `Tuple(x ...)` column `a`) are resolved through one column or the other depending
+                            /// on the subcolumns of both. Changing them (`Tuple(x UInt64)` to `Tuple(x Dynamic)` for `a`,
+                            /// or `String` to `Tuple(y Dynamic)` for `a.x`) would move these names from one column to the
+                            /// other, so they must stay the same.
+                            if (old_shadowing_subcolumns == shadowing_subcolumns
+                                && (!resolves_deeper_names(other_column->type, subcolumn)
+                                    || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
+                                continue;
+
+                            throw Exception(
+                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "Cannot alter the table: the subcolumns of column {} or the subcolumns {} of column {} would "
+                                "change, so the names of the subcolumns of column {} could be read from a different column",
+                                backQuoteIfNeed(column.name),
+                                backQuoteIfNeed(subcolumn),
+                                backQuoteIfNeed(other_column->name),
+                                backQuoteIfNeed(column.name));
+                        }
+                    }
+
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot alter the table: the name of column {} would be the name of a subcolumn of column {}, "
+                        "or of a prefix of it. Use another name or an ALIAS column",
+                        backQuoteIfNeed(column.name),
+                        backQuoteIfNeed(other_column->name));
+                }
+            }
+
+            /// The same holds in the other direction: a pair that existed before may not disappear while the column with
+            /// the dotted name stays. The names of its subcolumns (`a.x.y` of a column `a.x` next to a `JSON` column `a`)
+            /// were resolved through the prefix column, and would be resolved through the column itself after the prefix
+            /// column is dropped, renamed or changed to a type without such subcolumns (`MODIFY COLUMN a String`). A pair
+            /// that stays is checked above.
+            for (const auto & old_column : old_metadata.columns.getAllPhysical())
+            {
+                auto it = old_names.find(old_column.name);
+                if (it == old_names.end() || it->second != old_column.name || !new_columns.hasPhysical(old_column.name))
+                    continue;
+
+                for (const auto & [prefix, subcolumn_view] : Nested::getAllColumnAndSubcolumnPairs(old_column.name))
+                {
+                    String subcolumn(subcolumn_view);
+                    auto old_other_column = old_metadata.columns.tryGetPhysical(String(prefix));
+                    if (!old_other_column || get_shadowing_subcolumns(old_other_column->type, subcolumn).empty())
+                        continue;
+
+                    auto other_column = was_stored_as_is(old_other_column->name) ? new_columns.tryGetPhysical(old_other_column->name) : std::nullopt;
+                    if (other_column && !get_shadowing_subcolumns(other_column->type, subcolumn).empty())
+                        continue;
+
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot alter the table: the name of column {} would no longer be the name of a subcolumn of column {}, "
+                        "or of a prefix of it, so the names of its subcolumns would be read from a different column",
+                        backQuoteIfNeed(old_column.name),
+                        backQuoteIfNeed(old_other_column->name));
+                }
+            }
+
+            /// And a pair that existed before may not disappear while the prefix column stays, if the prefix column can
+            /// resolve names under the name of the column with the dotted name. The name of that column and the names of
+            /// its subcolumns (`a.x.y` of a column `a.x` of type `Tuple(y Dynamic)` next to a `JSON` column `a`) were
+            /// resolved through the column itself, and would be resolved through the prefix column after the column is
+            /// dropped or renamed, while the projections, skip indices and statistics that use these names keep the values
+            /// computed from the old column. Dropping the marker column `a.size0` next to an `Array` column `a` is allowed,
+            /// as no names are resolved under it.
+            for (const auto & old_column : old_metadata.columns.getAllPhysical())
+            {
+                if (was_stored_as_is(old_column.name) && new_columns.hasPhysical(old_column.name))
+                    continue;
+
+                for (const auto & [prefix, subcolumn_view] : Nested::getAllColumnAndSubcolumnPairs(old_column.name))
+                {
+                    String subcolumn(subcolumn_view);
+                    auto old_other_column = old_metadata.columns.tryGetPhysical(String(prefix));
+                    if (!old_other_column || get_shadowing_subcolumns(old_other_column->type, subcolumn).empty())
+                        continue;
+
+                    auto other_column = was_stored_as_is(old_other_column->name) ? new_columns.tryGetPhysical(old_other_column->name) : std::nullopt;
+                    if (!other_column || get_shadowing_subcolumns(other_column->type, subcolumn).empty()
+                        || !resolves_deeper_names(other_column->type, subcolumn))
+                        continue;
+
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot alter the table: column {} would no longer exist, so its name and the names of its subcolumns "
+                        "would be read from column {}. Drop both columns in one ALTER",
+                        backQuoteIfNeed(old_column.name),
+                        backQuoteIfNeed(old_other_column->name));
+                }
+            }
         }
 
         bool changes_order_by = false;
@@ -10476,10 +10721,15 @@ IStorage::ColumnSizeByName MergeTreeData::getColumnSizes(const Names & columns, 
         parts.assign(committed_parts_range.begin(), committed_parts_range.end());
     }
 
+    /// A column of the table that shadows a subcolumn of another column (e.g. `a.size0` next to an
+    /// `Array` column `a`) is not taken for that subcolumn in the parts that do not hold it.
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+
     const auto query_context = CurrentThread::tryGetQueryContext();
     addColumnSizesOfParts(
         parts,
         subcolumn_names,
+        metadata_snapshot->getColumns(),
         /* with_columns = */ false,
         query_context ? static_cast<size_t>(query_context->getSettingsRef()[Setting::max_threads]) : 1,
         result);
@@ -16761,7 +17011,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     NamesAndTypesList columns = metadata_snapshot->getColumns().getAllPhysical().filter(block.getNames());
 
     auto minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-    minmax_idx->update(block, getMinMaxColumns(*metadata_snapshot, getSettings()));
+    minmax_idx->update(block, getMinMaxColumns(*metadata_snapshot, getSettings()), metadata_snapshot->getColumns());
 
     DB::IMergeTreeDataPart::TTLInfos move_ttl_infos;
     VolumePtr volume = getStoragePolicy()->getVolume(0);

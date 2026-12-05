@@ -1152,7 +1152,8 @@ static Block makeBlockFromStatistics(
             /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
             /// `Enum`) leaves the values, and so the statistics, valid. A part without the column
             /// (added after the part was written) is read, so that its `DEFAULT` is evaluated.
-            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part->tryGetColumnForTable(stats_aggregate.column_name, metadata->getColumns());
             const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
             if (!part_column || !metadata_column
                 || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))

@@ -174,6 +174,15 @@ protected:
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
     [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
 
+    /// Returns true if the table or the part has a column named like the shared offsets of the Nested column (`n.size0`).
+    [[nodiscard]] bool isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const;
+
+    /// The substreams read for a column are cached under this name, so that a substream shared by several columns is
+    /// read from its stream once. It is the name of the column in the storage, and the name of the Nested column for
+    /// the subcolumn with the offsets of its array (`n` for `n.x.size0`): the offsets are shared with the other arrays
+    /// of the Nested column, which are read as its subcolumns.
+    [[nodiscard]] String getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const;
+
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
@@ -332,7 +341,10 @@ private:
 
     /// Returns actual column name in part, which can differ from table metadata.
     [[nodiscard]] String getColumnNameInPart(const NameAndTypePair & required_column) const;
-    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(const NameAndTypePair & required_column) const;
+    /// @nested_leaf_in_part, when given, receives the name in the part of the flattened column (such as `n.x`) of the leaf of
+    /// a `Nested` column that @required_column is requested from as a subcolumn, or nothing if it is not such a column.
+    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(
+        const NameAndTypePair & required_column, std::optional<String> * nested_leaf_in_part = nullptr) const;
 
     /// The column and its serialization as they are in the part, both of which can differ from table metadata.
     struct ColumnAndSerializationInPart
@@ -353,7 +365,13 @@ private:
 
     /// The column of the part under the given (column name, subcolumn name), or nothing when it has no such
     /// column or subcolumn.
-    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(const String & name_in_storage, const String & subcolumn_name) const;
+    /// @requested_as_nested tells that the column is a subcolumn of a `Nested` column, whose leaf is stored in the part
+    /// as the flattened column @nested_leaf_in_part (if the requested name matches a leaf).
+    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(
+        const String & name_in_storage,
+        const String & subcolumn_name,
+        bool requested_as_nested,
+        const std::optional<String> & nested_leaf_in_part) const;
 
     /// The serialization of @column_in_part the part holds (composed for a subcolumn), or null when the part holds
     /// none for it or when it is not safe to share with the other readers.

@@ -1,5 +1,6 @@
 #include <Storages/ColumnSize.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
@@ -305,7 +306,7 @@ MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
     return written_files;
 }
 
-void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update)
+void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update, const ColumnsDescription & table_columns)
 {
     if (block.rows() == 0)
         return;
@@ -318,7 +319,11 @@ void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesLi
     {
         FieldRef min_value;
         FieldRef max_value;
-        const ColumnWithTypeAndName & column_and_type = block.getColumnOrSubcolumnByName(column_name);
+        /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
+        /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
+        const ColumnWithTypeAndName column_and_type = block.has(column_name)
+            ? block.getByName(column_name)
+            : table_columns.getSubcolumnFromBlock(block, column_name);
         const auto & src_column = column_and_type.column;
         /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
         /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
@@ -1004,6 +1009,51 @@ NameAndTypePair IMergeTreeDataPart::getColumn(const String & column_name) const
 std::optional<NameAndTypePair> IMergeTreeDataPart::tryGetColumn(const String & column_name) const
 {
     return getColumnsDescription().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+}
+
+std::optional<NameAndTypePair> tryGetColumnOfPartForTable(
+    const ColumnsDescription & part_columns, const String & column_name, const ColumnsDescription & table_columns)
+{
+    /// A name without a dot is not a subcolumn, neither in the table nor in the part, so it can only be answered by
+    /// the column that the part stores under that name. This is the common case, and it costs one lookup instead
+    /// of two (the lookups are noticeable for tables with thousands of columns).
+    if (!column_name.contains('.'))
+        return part_columns.tryGetPhysical(column_name);
+
+    if (table_columns.hasPhysical(column_name))
+        return part_columns.tryGetPhysical(column_name);
+
+    auto column_in_part = part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    if (!column_in_part)
+        return {};
+
+    /// The table can resolve the name through another column than the part only if it has a column, named like a
+    /// prefix of the name, other than the column that holds the name in the part. That is rare, so the lookup in the
+    /// table, which is as costly as the one in the part for a dynamic subcolumn, is done only in that case.
+    const auto & name_in_part_storage = column_in_part->getNameInStorage();
+    bool table_may_resolve_otherwise = false;
+    for (const auto & [prefix, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    {
+        if (prefix != name_in_part_storage && table_columns.hasPhysical(String(prefix)))
+        {
+            table_may_resolve_otherwise = true;
+            break;
+        }
+    }
+
+    if (!table_may_resolve_otherwise)
+        return column_in_part;
+
+    auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    if (column_in_table && column_in_table->isSubcolumn() && column_in_table->getNameInStorage() != name_in_part_storage)
+        return {};
+
+    return column_in_part;
+}
+
+std::optional<NameAndTypePair> IMergeTreeDataPart::tryGetColumnForTable(const String & column_name, const ColumnsDescription & table_columns) const
+{
+    return tryGetColumnOfPartForTable(getColumnsDescription(), column_name, table_columns);
 }
 
 SerializationPtr IMergeTreeDataPart::getSerialization(const String & column_name) const
@@ -3979,7 +4029,7 @@ std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndType
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
-    const Names & column_names, bool with_columns, bool only_from_memory) const
+    const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
 {
     std::vector<std::pair<String, ColumnSize>> sizes;
     sizes.reserve(column_names.size());
@@ -3989,7 +4039,8 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
     for (const auto & column_name : column_names)
     {
         /// Resolved before the cache lookup: a column may have the name of a subcolumn of another column.
-        auto column = tryGetColumn(column_name);
+        /// Such a column of the table is not taken for that subcolumn in a part that does not hold it.
+        auto column = tryGetColumnForTable(column_name, table_columns);
         if (!column)
             continue;
 
