@@ -273,7 +273,7 @@ private:
 
     const bool support_transaction;
 
-    std::unique_ptr<MergeTreeLeaderElection> leader_election_ptr;
+    std::shared_ptr<MergeTreeLeaderElection> leader_election_ptr;
 
     /// The state that only a table with `leader_election` has. It is allocated together with `leader_election_ptr`,
     /// so a table without `leader_election` pays one pointer for it: there is a `StorageMergeTree` for every

@@ -199,9 +199,9 @@ bool MetadataStorageFromCacheObjectStorage::isWriteOnce() const
     return underlying->isWriteOnce();
 }
 
-void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path)
+void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
 {
-    underlying->registerPathSharedWithOtherServers(path);
+    underlying->registerPathSharedWithOtherServers(path, std::move(writer));
 }
 
 std::optional<std::chrono::steady_clock::time_point> MetadataStorageFromCacheObjectStorage::getListedStateTime() const
@@ -461,6 +461,11 @@ StoredObjects MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForR
 BatchIds MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBatches()
 {
     return underlying->getSubmittedForRemovalBatches();
+}
+
+bool MetadataStorageFromCacheObjectStorageTransaction::hasAbandonedRollback() const
+{
+    return underlying->hasAbandonedRollback();
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::createMetadataFile(const std::string & path, const StoredObjects & objects)

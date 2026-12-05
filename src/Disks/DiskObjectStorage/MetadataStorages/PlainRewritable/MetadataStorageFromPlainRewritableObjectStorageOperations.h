@@ -108,6 +108,8 @@ private:
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
     /// See `setFileListsToWrite`.
     UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
+    /// See `setUndoFence`.
+    UndoFence * undo_fence = nullptr;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
@@ -126,6 +128,11 @@ public:
     /// memory is not affected, and `undo` writes the file lists that the directories have.
     /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
     void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
+
+    /// The fence of the transaction is told before the first request that gives a directory its new name
+    /// (see `UndoFence::onDirectoryRename`). Not for the move that a removal makes: it gives a reserved name, under
+    /// which no server takes a directory.
+    void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
 
     void execute() override;
     void undo() override;

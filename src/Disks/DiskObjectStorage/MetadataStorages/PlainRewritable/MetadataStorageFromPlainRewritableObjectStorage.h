@@ -7,6 +7,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/PathLocks.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/UncommittedState.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
@@ -285,6 +286,9 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     /// Whether one of the two paths is under a path declared with `registerPathSharedWithOtherServers` and the other
     /// one is not under the same declared path.
     bool crossesPathSharedWithOtherServers(const NormalizedPath & path_from, const NormalizedPath & path_to) const;
+    /// Adds to `fence` the writers of the paths declared with `registerPathSharedWithOtherServers` that contain the
+    /// given normalized paths, each of them once.
+    void addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const;
 
 public:
     MetadataStorageFromPlainRewritableObjectStorage(
@@ -309,7 +313,7 @@ public:
     /// For the storage as a whole: a hard link that crosses the border of a path declared with
     /// `registerPathSharedWithOtherServers` is a copy even when this is true.
     bool supportsHardLinks() const override { return hard_links_enabled; }
-    void registerPathSharedWithOtherServers(const std::string & path) override;
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
     std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override;
 
     MetadataTransactionPtr createTransaction() override;
@@ -380,8 +384,16 @@ private:
     std::atomic<std::chrono::steady_clock::time_point> listed_state_time{std::chrono::steady_clock::time_point{}};
 
     /// See `registerPathSharedWithOtherServers`. The paths are normalized, and are never removed.
+    struct SharedPath
+    {
+        std::string path;
+        /// Can be null.
+        SharedPathWriterPtr writer;
+    };
     mutable std::mutex shared_paths_mutex;
-    VectorWithMemoryTracking<std::string> shared_paths;
+    VectorWithMemoryTracking<SharedPath> shared_paths;
+    /// The innermost of the declared paths that contains the given normalized path, if any. Under `shared_paths_mutex`.
+    [[nodiscard]] const SharedPath * findInnermostSharedPath(const std::string & normalized_path) const;
     /// Whether other servers write to the storage: there are such paths, or the first load has found a snapshot file
     /// written by a server that had them. Set under `snapshot_write_mutex`, so that a snapshot write in progress finishes
     /// before the first conditional one starts.
@@ -443,6 +455,9 @@ protected:
     /// Normalized paths of the files and directories the operations modify; locked for the duration of the commit.
     std::vector<std::string> affected_paths;
 
+    /// Decides whether a commit that failed may still reverse what it changed (see `ISharedPathWriter`).
+    UndoFence undo_fence;
+
     void addAffectedPath(const std::string & path);
     /// The same for a file, and also for its directory if the operation may rewrite the `prefix.path` of the directory.
     void addAffectedFilePath(const std::string & path);
@@ -471,6 +486,7 @@ public:
 
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override { return undo_fence.hasRefused(); }
 };
 
 }

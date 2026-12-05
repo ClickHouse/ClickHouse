@@ -455,6 +455,10 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
                 ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
         });
 
+        /// After the fault above, which fails before anything is sent: see `setUndoFence`.
+        if (undo_fence)
+            undo_fence->onDirectoryRename();
+
         const auto file_list_to_write = file_lists_to_write.find(subdir);
         rewriteSingleDirectory(
             sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);

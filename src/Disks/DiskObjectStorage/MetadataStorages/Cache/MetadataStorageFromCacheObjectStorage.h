@@ -71,7 +71,7 @@ public:
     bool isTransactional() const override;
     bool isPlain() const override;
     bool isWriteOnce() const override;
-    void registerPathSharedWithOtherServers(const std::string & path) override;
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
     std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override;
     bool supportsHardLinks() const override;
     bool supportWritingWithAppend() const override;
@@ -142,6 +142,7 @@ public:
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
     BatchIds getSubmittedForRemovalBatches() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override;
 
     void createMetadataFile(const std::string & path, const StoredObjects & objects) override;
     void addBlobToMetadata(const std::string & path, const StoredObject & object) override;

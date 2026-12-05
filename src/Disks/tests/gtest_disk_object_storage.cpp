@@ -782,6 +782,77 @@ TEST_F(DiskObjectStorageTest, CopyEmptyFileToPlainRewritable)
     EXPECT_EQ(readAll(*to_disk->readFile(file_name, {})), "");
 }
 
+namespace
+{
+
+/// The writer of a path that the servers share, in the state that a test gives it.
+struct SharedPathWriterForTest final : public DB::ISharedPathWriter
+{
+    [[nodiscard]] UInt64 getEpoch() const override { return 1; }
+    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch) const override { return is_writer && epoch == 1; }
+    void onRollbackAbandoned(UInt64 epoch) const noexcept override { abandoned_epoch = epoch; }
+
+    bool is_writer = true;
+    mutable std::optional<UInt64> abandoned_epoch;
+};
+
+}
+
+/// A merge of a `MergeTree` table with `leader_election` writes its result in one transaction, which ends with the rename
+/// of the temporary directory to the name of the part. If the commit fails after the rename was sent to the object
+/// storage, another server may have loaded the part and removed the parts that it replaces: by the time when a request
+/// that takes the rename back reaches the storage, this server may be not the one that writes to the table anymore.
+/// So neither the changes of the metadata are reversed nor the blobs are removed.
+TEST_F(DiskObjectStorageTest, FailedCommitUnderPathSharedWithOtherServers)
+{
+    auto disk = getDiskObjectStorage("local_plain_rewritable_disk");
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    disk->getMetadataStorage()->registerPathSharedWithOtherServers("table", writer);
+    disk->createDirectories("table");
+
+    auto write_part_and_fail = [&](bool publish)
+    {
+        auto tx = disk->createTransaction();
+        tx->createDirectories("table/tmp_merge_part");
+        {
+            auto wb = tx->writeFile("table/tmp_merge_part/data.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, DB::WriteMode::Rewrite, DB::WriteSettings{});
+            DB::writeText("merged", *wb);
+            wb->finalize();
+        }
+        if (publish)
+            tx->moveDirectory("table/tmp_merge_part", "table/part");
+        /// Fails on its own.
+        tx->moveFile("table/non-existing", "table/other-place");
+        EXPECT_ANY_THROW(tx->commit());
+    };
+
+    /// Nothing is renamed yet and this server is the writer, so the transaction is reversed and its blobs are removed.
+    /// A full reload shows what another server finds.
+    write_part_and_fail(/*publish=*/ false);
+    EXPECT_FALSE(writer->abandoned_epoch);
+    disk->getMetadataStorage()->dropCache();
+    EXPECT_FALSE(disk->existsDirectory("table/tmp_merge_part"));
+
+    /// The part is renamed to its name.
+    write_part_and_fail(/*publish=*/ true);
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+
+    /// This server has in memory what it had before the transaction, and another server finds the part with its data.
+    EXPECT_FALSE(disk->existsDirectory("table/part"));
+    disk->getMetadataStorage()->dropCache();
+    EXPECT_FALSE(disk->existsDirectory("table/tmp_merge_part"));
+    EXPECT_TRUE(disk->existsFile("table/part/data.bin"));
+    EXPECT_EQ(readAll(*disk->readFile("table/part/data.bin", {})), "merged");
+
+    /// The same for a transaction that renames nothing, on a server that is not the writer anymore.
+    writer->is_writer = false;
+    writer->abandoned_epoch.reset();
+    write_part_and_fail(/*publish=*/ false);
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    disk->getMetadataStorage()->dropCache();
+    EXPECT_EQ(readAll(*disk->readFile("table/tmp_merge_part/data.bin", {})), "merged");
+}
+
 TEST_F(DiskObjectStorageTest, TruncateFileToZero)
 {
     auto disk = getDiskObjectStorage();

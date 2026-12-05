@@ -15409,6 +15409,13 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// replaces (with the mutation applied, if it is one), so leaving it published is correct, and this node reads
     /// it from the storage like any other leader would (see `abandonPublishedParts`).
     ///
+    /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
+    /// a part to its final name fails in the middle (the request may have reached the storage although it has
+    /// reported a failure), the disk neither takes the rename back nor removes the blobs of the part, whatever the
+    /// state of the lease is, and it ends the leadership of the epoch (see `UndoFence`, and
+    /// `LeaseHolderAsSharedPathWriter` in `StorageMergeTree.cpp`). So a publish that has failed may still be on the
+    /// storage, like a publish that was abandoned here.
+    ///
     /// For the other parts the lease is checked once more after the rename back has returned. If it was lost in
     /// the meantime, the rename may have reached the storage after an adoption, so the caller is told
     /// (`publishMayHaveBeenAdopted`): the other side of a two-table operation must then keep its publish,

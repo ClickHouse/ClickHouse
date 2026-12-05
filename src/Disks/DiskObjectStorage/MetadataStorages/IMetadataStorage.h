@@ -17,6 +17,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/Location.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
 #include <Disks/DiskCommitTransactionOptions.h>
 #include <Disks/DiskType.h>
 #include <Common/ErrorCodes.h>
@@ -127,6 +128,11 @@ public:
     }
     virtual StoredObjects getSubmittedForRemovalBlobs() = 0;
     virtual BatchIds getSubmittedForRemovalBatches() { return {}; }
+
+    /// Whether `commit` failed and did not reverse what it had changed under a path shared with other servers,
+    /// because another server may rely on it by now (see `ISharedPathWriter`). What is left in the storage may refer
+    /// to the blobs that were written for the transaction, so the caller must not remove these blobs either.
+    [[nodiscard]] virtual bool hasAbandonedRollback() const { return false; }
 
     /// Create metadata file on paths with content consisting of objects
     virtual void createMetadataFile(const std::string & path, const StoredObjects & objects) = 0;
@@ -337,6 +343,8 @@ public:
 
     /// Declares that other servers write under the directory `path` of this storage as well, and that the servers
     /// coordinate these writes among themselves (a `MergeTree` table with `leader_election` does it with a lease).
+    /// `writer` tells whether this server is the one that writes under `path` now; it replaces the one of an earlier
+    /// declaration of the same path, and it can be null if the storage is not going to be asked.
     /// The state that a storage keeps only in the memory of one server is not coordinated by that, so from this call
     /// and for the lifetime of the storage object:
     /// - a hard link between a file under `path` and a file outside of it is made as a copy (see `createHardLink`):
@@ -345,10 +353,13 @@ public:
     ///   link between two files under `path` stays a hard link: only one server at a time writes under `path`;
     /// - what a removal under `path` leaves behind when it is not finished can be deleted by any server without the
     ///   knowledge of the links;
+    /// - a transaction under `path` that failed is reversed only while this server is still the writer in the same
+    ///   epoch, and only if it has not renamed a directory (see `ISharedPathWriter`); otherwise it is left as it is
+    ///   (see `IMetadataTransaction::hasAbandonedRollback`);
     /// - the copy of the whole metadata that the storage publishes for its readers, if any, is published only when it
     ///   is known to be not older than the copy it replaces.
     /// A storage that cannot do this must not be used by several writers, so the default refuses.
-    virtual void registerPathSharedWithOtherServers(const std::string & /*path*/) { throwNotImplemented(); }
+    virtual void registerPathSharedWithOtherServers(const std::string & /*path*/, SharedPathWriterPtr /*writer*/) { throwNotImplemented(); }
 
     /// Whether a hard link created by `createHardLink` really shares the blob between the two files,
     /// instead of copying it. The write-once (`plain`) metadata cannot represent hard links at all,

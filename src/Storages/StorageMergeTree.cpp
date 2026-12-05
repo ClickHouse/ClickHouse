@@ -21,6 +21,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
@@ -346,6 +347,43 @@ LeaseLocation chooseLeaseLocation(const Disks & disks, const String & relative_d
     });
 }
 
+/// Answers the disks of a table with `leader_election` about the lease (see `ISharedPathWriter`). A disk keeps the
+/// object for as long as the server works, so it does not keep the election of the table: for a table that is gone
+/// this server is not a writer.
+class LeaseHolderAsSharedPathWriter final : public ISharedPathWriter
+{
+public:
+    explicit LeaseHolderAsSharedPathWriter(std::weak_ptr<MergeTreeLeaderElection> election_)
+        : election(std::move(election_))
+    {
+    }
+
+    [[nodiscard]] UInt64 getEpoch() const override
+    {
+        const auto locked = election.lock();
+        return locked ? locked->leadershipEpoch() : 0;
+    }
+
+    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch) const override
+    {
+        /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+        const auto locked = election.lock();
+        return locked && locked->isLeader() && locked->leadershipEpoch() == epoch;
+    }
+
+    void onRollbackAbandoned(UInt64 epoch) const noexcept override
+    {
+        /// The lease may be healthy again (`isLeader` also refuses while the last renewal is too old), and then this
+        /// server would go on with a disk whose memory lacks what the failed transaction left in the storage. The
+        /// takeover that follows the step-down reads the disk again, like after any other change of the leader.
+        if (const auto locked = election.lock())
+            locked->stepDownFromEpoch(epoch);
+    }
+
+private:
+    const std::weak_ptr<MergeTreeLeaderElection> election;
+};
+
 }
 
 StorageMergeTree::StorageMergeTree(
@@ -497,10 +535,17 @@ StorageMergeTree::StorageMergeTree(
         /// blobs that the removal deletes, because a node that starts deletes it by a listing that may miss a link.
         /// And the snapshot is replaced only by a state that is known to be not older.
         ///
+        /// What a disk does on its own after a failure is not coordinated by the lease either: it reverses a
+        /// transaction that failed in the middle by more writes, and repeats them until the object storage accepts
+        /// them. That can be after another node has taken over and has loaded what the transaction published, for
+        /// example the result of a merge whose source parts the new leader has removed since. So the disk is given
+        /// the lease to ask (`LeaseHolderAsSharedPathWriter`), and it reverses a transaction under the directory
+        /// of the table only while this node holds the lease in the epoch in which the transaction began to change
+        /// the storage. Otherwise what the transaction changed stays, as after a node that stopped in the middle
+        /// of it, and the blobs that it wrote stay too.
+        ///
         /// Only after every disk is validated: the declaration changes how the disk publishes the snapshot,
-        /// and it stays in effect for as long as the server works.
-        for (const auto & disk : getDisks())
-            disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease);
+        /// and it stays in effect for as long as the server works. It is made below, once the election exists.
 
         /// Create the election state before the storage is exposed: `CREATE` / `ATTACH` publish the
         /// table before calling `startup`, and a concurrent `INSERT` must already see a follower then.
@@ -515,7 +560,7 @@ StorageMergeTree::StorageMergeTree(
         auto heartbeat_ms = (*getSettings())[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
         auto session_timeout_ms = (*getSettings())[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
 
-        leader_election_ptr = std::make_unique<MergeTreeLeaderElection>(
+        leader_election_ptr = std::make_shared<MergeTreeLeaderElection>(
             getStorageID(),
             std::move(object_storage),
             std::move(lease_location.key),
@@ -524,6 +569,11 @@ StorageMergeTree::StorageMergeTree(
             session_timeout_ms);
         leader_election_state = std::make_unique<LeaderElectionState>();
         leader_election_state->lease_disk = std::move(lease_location.disk);
+
+        /// See the comment above. Nothing was written to the directory of the table so far.
+        const auto shared_path_writer = std::make_shared<LeaseHolderAsSharedPathWriter>(leader_election_ptr);
+        for (const auto & disk : getDisks())
+            disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease, shared_path_writer);
 
         /// Tell the leader that this server reads the table before the parts are listed below: the leader removes
         /// an outdated part only after every registered server has refreshed its parts past the replacement of
