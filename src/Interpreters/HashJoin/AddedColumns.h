@@ -221,7 +221,11 @@ public:
         lazy_output.emit_dictionary_bytes_per_row = plan.emit_dictionary_bytes_per_row;
 
         if (additional_filter_expression && !additional_filter_required_rhs_pos.empty())
+        {
             joined_data = join.getJoinedData().get();
+            if (joined_data->filter_columns_by_key)
+                filter_column_copies = joined_data->filter_columns_by_key->index->blocksData();
+        }
     }
 
     [[nodiscard]] size_t size() const { return columns.size(); }
@@ -269,6 +273,33 @@ public:
 
     /// Fills `additional_filter_gather` on the first call.
     void planAdditionalFilterGather();
+
+    /// The right column of `additional_filter_required_rhs_pos[rhs_idx]` of a ref from the hash table: its block and the
+    /// position of the column in it.
+    std::pair<const StoredBlock *, size_t> filterColumnOf(UInt64 ref_word, size_t rhs_idx) const
+    {
+        if (filter_column_copies)
+            return {filter_column_copies[refWordBlockNo(ref_word)], rhs_idx};
+        return {lazy_output.stored_columns[refWordBlockNo(ref_word)], additional_filter_required_rhs_pos[rhs_idx].second};
+    }
+
+    /// Whether the hash table refers to the rows of `RightTableData::filter_columns_by_key`, not to the stored rows.
+    bool refersToFilterColumnCopies() const { return filter_column_copies != nullptr; }
+
+    /// How many rows of the key of a match word no left row has used yet, when the hash table refers to the copies.
+    std::atomic<UInt32> & unusedRowsOf(UInt64 match_word) const
+    {
+        const UInt64 first_row = RowRefList::fromWord(match_word).firstWord();
+        return joined_data->filter_columns_by_key->unused_rows[refWordBlockNo(first_row)][refWordRowNo(first_row)];
+    }
+
+    /// The stored row of a ref from the hash table.
+    UInt64 storedRowOf(UInt64 ref_word) const
+    {
+        if (!filter_column_copies)
+            return ref_word;
+        return filter_column_copies[refWordBlockNo(ref_word)]->source_rows[refWordRowNo(ref_word)];
+    }
 
     size_t max_joined_block_rows = 0;
     size_t rows_to_add;
@@ -356,6 +387,8 @@ private:
 
     /// Set when the additional filter reads right columns.
     const HashJoin::RightTableData * joined_data = nullptr;
+    /// The blocks of `RightTableData::filter_columns_by_key` when the hash table refers to them, otherwise nullptr.
+    const StoredBlock * const * filter_column_copies = nullptr;
 };
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index);

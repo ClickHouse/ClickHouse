@@ -124,7 +124,7 @@ static ALWAYS_INLINE bool hasPassingPair(const PaddedPODArray<UInt8> & filter_fl
 /// `additional_filter_required_rhs_pos`.
 template <typename AddedColumns>
 static MutableColumns
-buildRightFilterColumns(const NamesAndTypesList & required_cols, const PODArray<UInt64> & selected_rows, AddedColumns & added_columns)
+buildRightFilterColumns(const NamesAndTypesList & required_cols, const RefWordSelection & pairs, AddedColumns & added_columns)
 {
     const auto & rhs_pos = added_columns.additional_filter_required_rhs_pos;
     MutableColumns rhs_columns;
@@ -143,46 +143,43 @@ buildRightFilterColumns(const NamesAndTypesList & required_cols, const PODArray<
 
     /// The batched copy has a fixed cost per call, so a small batch is copied one row at a time.
     static constexpr size_t min_pairs_for_batched_copy = 1024;
-    const bool batched = selected_rows.size() >= min_pairs_for_batched_copy;
+    const bool batched = pairs.rows >= min_pairs_for_batched_copy;
     if (batched)
     {
         added_columns.planAdditionalFilterGather();
-        const RefWordSelection selection{
-            .begin = selected_rows.data(),
-            .end = selected_rows.data() + selected_rows.size(),
-            .rows = selected_rows.size(),
-            .shape = RefWordShape::Flat};
-        gatherJoinOutputColumns(
-            rhs_columns, added_columns.additional_filter_gather, selection, /*row_store_row_length=*/std::nullopt);
+        gatherJoinOutputColumns(rhs_columns, added_columns.additional_filter_gather, pairs, /*row_store_row_length=*/std::nullopt);
     }
 
     for (size_t rhs_idx = 0; rhs_idx < rhs_columns.size(); ++rhs_idx)
     {
         if (batched && added_columns.additional_filter_gather[rhs_idx].node)
             continue;
-        const size_t saved_pos = rhs_pos[rhs_idx].second;
         IColumn & column = *rhs_columns[rhs_idx];
-        for (const UInt64 selected_row : selected_rows)
+        for (const UInt64 * word = pairs.begin; word != pairs.end; ++word)
         {
-            const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
-            const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), saved_pos);
-            column.insertFrom(*src_col, row_pos);
+            for (const UInt64 selected_row : refsOf(*word))
+            {
+                const auto [block, position] = added_columns.filterColumnOf(selected_row, rhs_idx);
+                const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), position);
+                column.insertFrom(*src_col, row_pos);
+            }
         }
     }
     return rhs_columns;
 }
 
+/// The result of the additional filter for each pair of `pairs`.
 template <typename AddedColumns>
 static ColumnPtr buildAdditionalFilter(
     size_t first_row,
-    const PODArray<UInt64> & selected_rows,
+    const RefWordSelection & pairs,
     const IColumn::Offsets & row_replicate_offset,
     AddedColumns & added_columns)
 {
     ColumnPtr result_column;
     do
     {
-        if (selected_rows.empty())
+        if (pairs.rows == 0)
         {
             result_column = ColumnUInt8::create();
             break;
@@ -191,7 +188,7 @@ static ColumnPtr buildAdditionalFilter(
         if (!added_columns.additional_filter_expression)
         {
             auto filter = ColumnUInt8::create();
-            filter->insertMany(1, selected_rows.size());
+            filter->insertMany(1, pairs.rows);
             result_column = std::move(filter);
             break;
         }
@@ -201,11 +198,11 @@ static ColumnPtr buildAdditionalFilter(
         {
             Block block;
             added_columns.additional_filter_expression->execute(block);
-            result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
+            result_column = block.getByPosition(0).column->cloneResized(pairs.rows);
             break;
         }
 
-        MutableColumns rhs_columns = buildRightFilterColumns(required_cols, selected_rows, added_columns);
+        MutableColumns rhs_columns = buildRightFilterColumns(required_cols, pairs, added_columns);
 
         ColumnsWithTypeAndName required_columns;
         required_columns.reserve(required_cols.size());
@@ -677,6 +674,32 @@ ALWAYS_INLINE void forEachGroupMember(const AddedColumns & added_columns, UInt64
         func(member);
 }
 
+/// Sets `selected_rows[pair]` to the stored row of each passing pair of `ranges`, which are ranges of copied rows. The other
+/// pairs keep any value.
+inline void setStoredRowsOfPassingPairs(
+    const AddedColumns & added_columns,
+    const PaddedPODArray<UInt64> & ranges,
+    const PaddedPODArray<UInt8> & filter_flags,
+    size_t total_pairs,
+    PODArray<UInt64> & selected_rows)
+{
+    selected_rows.resize(total_pairs);
+    size_t pair = 0;
+    for (const UInt64 range : ranges)
+    {
+        const UInt64 first_row = RowRefList::fromWord(range).firstWord();
+        const size_t rows = refWordRows(range);
+        if (hasPassingPair(filter_flags, pair, pair + rows))
+        {
+            for (size_t row = 0; row < rows; ++row)
+                if (filter_flags[pair + row])
+                    selected_rows[pair + row] = added_columns.storedRowOf(first_row + row);
+        }
+        pair += rows;
+    }
+    chassert(pair == total_pairs);
+}
+
 /// The fewest pairs of a left row for which the probe checks whether an earlier left row was equal, see
 /// `LeftBlockState::first_equal_rows`.
 static constexpr size_t min_pairs_to_skip_equal_left_rows = 64;
@@ -725,6 +748,12 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     selected_rows.clear();
     selected_rows.reserve(data.batch_rows);
 
+    /// The pairs of a left row are a range of copied rows, so the filter reads them as one range, and the refs of the pairs
+    /// are made only for the passing ones. Several disjuncts never have the copies.
+    const bool collect_ranges = added_columns.refersToFilterColumnCopies();
+    PaddedPODArray<UInt64> & selected_ranges = data.left_block_state.selected_ranges;
+    selected_ranges.clear();
+
     IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
     row_replicate_offset.clear();
     row_replicate_offset.reserve(data.batch_rows);
@@ -747,13 +776,24 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                     if (!first_equal_rows || pairs < min_pairs_to_skip_equal_left_rows
                         || first_equal_rows->isFirst(word, data.batch_first_row + i))
                     {
-                        for (const UInt64 ref_word : refsOf(word))
+                        if (collect_ranges)
                         {
-                            if constexpr (skip_used_right_rows)
-                                if (used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
-                                    continue;
-                            selected_rows.push_back(ref_word);
-                            ++current_added_rows;
+                            if (!skip_used_right_rows || added_columns.unusedRowsOf(word).load(std::memory_order_relaxed) != 0)
+                            {
+                                selected_ranges.push_back(word);
+                                current_added_rows += pairs;
+                            }
+                        }
+                        else
+                        {
+                            for (const UInt64 ref_word : refsOf(word))
+                            {
+                                if constexpr (skip_used_right_rows)
+                                    if (used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+                                        continue;
+                                selected_rows.push_back(ref_word);
+                                ++current_added_rows;
+                            }
                         }
                     }
                 }
@@ -775,7 +815,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             row_replicate_offset.push_back(current_added_rows);
         }
 
-        if (selected_rows.size() != current_added_rows)
+        if (!collect_ranges && selected_rows.size() != current_added_rows)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Sizes are mismatched. selected_rows.size:{}, current_added_rows:{}, row_replicate_offset.size:{}",
@@ -791,9 +831,25 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
         total_added_rows = batch_position ? added_columns.offsets_to_replicate[batch_position - 1] : 0;
 
     {
-        auto filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
+        const size_t total_pairs = row_replicate_offset.empty() ? 0 : row_replicate_offset.back();
+        const RefWordSelection pairs = collect_ranges
+            ? RefWordSelection{
+                  .begin = selected_ranges.data(),
+                  .end = selected_ranges.data() + selected_ranges.size(),
+                  .rows = total_pairs,
+                  .shape = RefWordShape::Ranges}
+            : RefWordSelection{
+                  .begin = selected_rows.data(),
+                  .end = selected_rows.data() + selected_rows.size(),
+                  .rows = selected_rows.size(),
+                  .shape = RefWordShape::Flat};
+        auto filter_col = buildAdditionalFilter(data.batch_first_row, pairs, row_replicate_offset, added_columns);
 
         const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+
+        /// The code below reads the stored row of each passing pair from `selected_rows`.
+        if (collect_ranges)
+            setStoredRowsOfPassingPairs(added_columns, selected_ranges, filter_flags, total_pairs, selected_rows);
 
         if (added_columns.match_stats) [[unlikely]]
             for (size_t row = 0; row < selected_rows.size(); ++row)
@@ -802,6 +858,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 
         [[maybe_unused]] UInt64 matched_left = 0;
         size_t prev_replicated_row = 0;
+        [[maybe_unused]] size_t next_range = 0;
         /// Locals, so that the stores of the loop do not make it reload the arrays of the state.
         const IColumn::Offset * const replicate_offsets = row_replicate_offset.data();
         [[maybe_unused]] const size_t * const key_offsets = data.key_offsets;
@@ -811,6 +868,17 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             bool any_matched = false;
             /// Skip the pairs of a left row at once when none of them passed the filter.
             const bool range_has_match = hasPassingPair(filter_flags, prev_replicated_row, replicate_offsets[i]);
+            /// A left row with pairs has the next range of `selected_ranges`.
+            [[maybe_unused]] std::atomic<UInt32> * unused_rows_of_key = nullptr;
+            if constexpr (skip_used_right_rows)
+                if (collect_ranges && replicate_offsets[i] != prev_replicated_row)
+                    unused_rows_of_key = &added_columns.unusedRowsOf(selected_ranges[next_range++]);
+            [[maybe_unused]] const auto on_right_row_used = [&]
+            {
+                if constexpr (skip_used_right_rows)
+                    if (unused_rows_of_key)
+                        unused_rows_of_key->fetch_sub(1, std::memory_order_relaxed);
+            };
             /// right/full join or multiple disjuncts, we need to mark used flags for each row.
             if (flag_per_row && range_has_match)
             {
@@ -843,6 +911,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                                     refWordBlockNo(selected_ref), refWordRowNo(selected_ref));
                                 if (used_once)
                                 {
+                                    on_right_row_used();
                                     any_matched = true;
                                     total_added_rows += 1;
                                     added_columns.appendFromBlock(selected_ref);
@@ -870,6 +939,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                             {
                                 if (used_flags.template setUsedOnce<true>(refWordBlockNo(selected_ref), refWordRowNo(selected_ref)))
                                 {
+                                    on_right_row_used();
                                     forEachGroupMember(
                                         added_columns,
                                         selected_ref,

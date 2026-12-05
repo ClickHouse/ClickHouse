@@ -58,6 +58,9 @@ struct LeftBlockState
     PaddedPODArray<UInt64> unmatched_rows;
     /// With an additional filter: the pairs that match on the keys, and the end offset of the pairs of each left row.
     PODArray<UInt64> selected_rows;
+    /// When the hash table refers to `RightTableData::filter_columns_by_key`: the match word of each left row with pairs, a
+    /// range of copied rows. The pairs of the range are in `selected_rows` only after the filter, and only the passing ones.
+    PaddedPODArray<UInt64> selected_ranges;
     IColumn::Offsets row_replicate_offset;
     /// With several disjuncts: the right rows that one disjunct of a left row added. `addFoundRowAll` empties it for each
     /// disjunct of each row, and the later disjuncts of the row skip these rows.

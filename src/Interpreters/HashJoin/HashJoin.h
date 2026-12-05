@@ -657,6 +657,20 @@ public:
         /// The groups of equal right rows when `HashJoin::join_equal_rows_once`, otherwise nullptr.
         std::unique_ptr<EqualRowGroups> equal_row_groups;
 
+        /// A copy of the right columns that the additional filter reads, with the rows of each key next to each other, so that
+        /// the filter reads the rows of a key in order. Column `i` of a block is the column of `additional_filter_required_rhs_pos[i]`.
+        struct FilterColumnsByKey
+        {
+            StoredBlocksList blocks;
+            StoredColumnsIndexPtr index = std::make_shared<StoredColumnsIndex>();
+            /// By block number, then by the first row of each key: how many rows of the key no left row has used yet. Only the
+            /// joins that use a right row once change it.
+            VectorWithMemoryTracking<std::unique_ptr<std::atomic<UInt32>[]>> unused_rows;
+        };
+        /// When set, the hash table refers to the rows of these blocks, not to the stored rows, see
+        /// `HashJoin::copyFilterColumnsByKey`.
+        std::unique_ptr<FilterColumnsByKey> filter_columns_by_key;
+
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
         /// Number of rows of right table to join
@@ -939,6 +953,10 @@ private:
 
     bool isRightTableRerangeEnabled() const;
     bool rightTableCanBeReranged() const;
+
+    /// Fills `RightTableData::filter_columns_by_key` when the keys have many rows on average.
+    bool canCopyFilterColumnsByKey() const;
+    void copyFilterColumnsByKey();
     void tryRerangeRightTableData();
 
     template <JoinKind KIND, typename Maps, JoinStrictness STRICTNESS>

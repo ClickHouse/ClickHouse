@@ -172,15 +172,31 @@ void AddedColumns::planAdditionalFilterGather()
     if (positions.empty())
         return;
 
-    EmitPlan plan = planJoinEmit(*joined_data, positions, type_name, /*with_gather=*/true);
+    std::vector<GatherColumn> gather;
+    if (auto * copies = joined_data->filter_columns_by_key.get())
+    {
+        /// Column `i` of a copy is the right column `i` of the filter.
+        std::vector<EmitColumnRequest> requests;
+        for (size_t i = 0; i < rhs_indexes.size(); ++i)
+            requests.push_back({rhs_indexes[i], ColumnAccessIndex{ColumnAccessIndex::Type::Columns, rhs_indexes[i]}, type_name[i].type});
+        std::vector<GatherColumn> gather_by_position;
+        copies->index->resolveEmitColumns(additional_filter_required_rhs_pos.size(), requests, gather_by_position);
+        for (const size_t rhs_idx : rhs_indexes)
+            gather.push_back(gather_by_position[rhs_idx]);
+    }
+    else
+    {
+        EmitPlan plan = planJoinEmit(*joined_data, positions, type_name, /*with_gather=*/true);
+        gather = std::move(plan.gather);
+        /// A join with an additional filter keeps no right column in the row store (`computeRowStoreCandidateColumns`).
+        chassert(!plan.row_store_row_length);
+    }
     for (size_t i = 0; i < rhs_indexes.size(); ++i)
     {
         /// The gather of a replicated column keeps an extra ref per pair.
-        if (!plan.gather[i].remap_by_block)
-            additional_filter_gather[rhs_indexes[i]] = plan.gather[i];
+        if (!gather[i].remap_by_block)
+            additional_filter_gather[rhs_indexes[i]] = gather[i];
     }
-    /// A join with an additional filter keeps no right column in the row store (`computeRowStoreCandidateColumns`).
-    chassert(!plan.row_store_row_length);
 }
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)

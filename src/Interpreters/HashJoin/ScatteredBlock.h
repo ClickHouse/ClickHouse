@@ -391,6 +391,10 @@ struct StoredBlock
     /// rows of the block are not grouped.
     PODArray<UInt64> next_group_member;
 
+    /// For a block of `HashJoin::RightTableData::FilterColumnsByKey`: the ref word of the stored row that each row copies.
+    /// Empty for a stored block.
+    PODArray<UInt64> source_rows;
+
     StoredBlock() = default;
     explicit StoredBlock(Columns columns_, RowDataStorePtr row_store_ = nullptr);
     StoredBlock(Columns columns_, detail::Selector selector_, RowDataStorePtr row_store_ = nullptr);
