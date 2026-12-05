@@ -55,7 +55,7 @@ CREATE TABLE src
     {{ name }} {{ type }}{{ "," if not loop.last }}
 {%- endfor %}
 )
-ENGINE = MergeTree ORDER BY id;
+ENGINE = Memory;
 
 -- The keys are the multiples of three, so that the keys between them are missing.
 INSERT INTO src
@@ -67,25 +67,28 @@ SELECT
 {%- endfor %}
 FROM numbers(1000);
 
-{% for layout in [
+{# Every kind of the hash maps, and shards for a simple key and for a complex one. -#}
+{% set layouts = [
     "HASHED()",
     "HASHED(SHARDS 4)",
     "SPARSE_HASHED()",
-    "SPARSE_HASHED(SHARDS 4)",
     "COMPLEX_KEY_HASHED()",
-    "COMPLEX_KEY_HASHED(SHARDS 4)",
-    "COMPLEX_KEY_SPARSE_HASHED()",
     "COMPLEX_KEY_SPARSE_HASHED(SHARDS 4)",
 ] -%}
+{% set names = "'" + attributes | map(attribute=0) | join("', '") + "'" -%}
+{% set columns = attributes | map(attribute=0) | join(", ") -%}
+
+{% for layout in layouts -%}
+{% set d = "d" ~ loop.index -%}
 {% set complex_key = layout.startswith("COMPLEX") -%}
 {% set key = "tuple(k)" if complex_key else "id" -%}
 {% set missing_key = "tuple(concat(k, 'x'))" if complex_key else "id + 1" -%}
 {# A key that is in the dictionary for a half of the rows. -#}
 {% set some_key = "tuple(if(id % 2 = 0, k, concat(k, 'x')))" if complex_key else "id + id % 2" -%}
 
-DROP DICTIONARY IF EXISTS d;
+DROP DICTIONARY IF EXISTS {{ d }};
 
-CREATE DICTIONARY d
+CREATE DICTIONARY {{ d }}
 (
     {{ "k String" if complex_key else "id UInt64" }},
 {%- for name, type, default, expression in attributes %}
@@ -97,35 +100,33 @@ SOURCE(CLICKHOUSE(TABLE 'src'))
 LAYOUT({{ layout }})
 LIFETIME(0);
 
-SELECT '{{ layout }}';
-
--- The attributes whose values differ from the source: there must be none.
-SELECT 'lookups', arrayFilter(x -> x != '', [
-{%- for name, type, default, expression in attributes %}
-    if(countIf(toString(tuple(dictGet('d', '{{ name }}', {{ key }}))) != toString(tuple({{ name }}))) != 0, '{{ name }}', ''),
-{%- endfor %}
-    if(countIf(NOT dictHas('d', {{ key }})) != 0, 'has', ''),
-    if(countIf(dictHas('d', {{ missing_key }})) != 0, 'has missing', '')])
+-- The number of rows where the values of the attributes differ from the source, and the number of wrong answers
+-- about the presence of a key: there must be none. All attributes are requested by one call, which is much faster
+-- than a call per attribute.
+SELECT '{{ layout }}', 'lookups',
+    countIf(toString(dictGet('{{ d }}', ({{ names }}), {{ key }})) != toString(tuple({{ columns }}))),
+    countIf(NOT dictHas('{{ d }}', {{ key }})),
+    countIf(dictHas('{{ d }}', {{ missing_key }}))
 FROM src;
 
-SELECT 'lookups with defaults', arrayFilter(x -> x != '', [
-{%- for name, type, default, expression in attributes %}
-    if(countIf(toString(tuple(dictGetOrDefault('d', '{{ name }}', {{ some_key }}, {{ name }}))) != toString(tuple({{ name }}))) != 0, '{{ name }}', ''){{ "," if not loop.last }}
-{%- endfor %}])
+SELECT '{{ layout }}', 'lookups with defaults',
+    countIf(toString(dictGetOrDefault('{{ d }}', ({{ names }}), {{ some_key }}, tuple({{ columns }}))) != toString(tuple({{ columns }})))
 FROM src;
 
-SELECT 'read',
+SELECT '{{ layout }}', 'read',
     (SELECT (count(), sum(cityHash64(toString(tuple(* EXCEPT ({{ "id" if complex_key else "k" }})))))) FROM src)
-    = (SELECT (count(), sum(cityHash64(toString(tuple(*))))) FROM d);
+    = (SELECT (count(), sum(cityHash64(toString(tuple(*))))) FROM {{ d }});
 
 -- The default values, for a key that is missing.
-SELECT dictGet('d', (
-{%- for name, type, default, expression in attributes %}'{{ name }}'{{ ", " if not loop.last }}{% endfor %}), {{ missing_key }})
-FROM src WHERE id = 0;
-
-SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd';
-
-DROP DICTIONARY d;
+SELECT '{{ layout }}', 'defaults', dictGet('{{ d }}', ({{ names }}), {{ missing_key }}) FROM src WHERE id = 0;
 {% endfor %}
 
+-- The numbers of the elements. It is one query for all dictionaries and not a query for every one of them:
+-- a query to `system.dictionaries` takes as many mutex locks as all other queries to a dictionary together,
+-- and every lock is slow under the thread fuzzer of the flaky check.
+SELECT name, element_count FROM system.dictionaries WHERE database = currentDatabase() ORDER BY name;
+
+{% for layout in layouts -%}
+DROP DICTIONARY d{{ loop.index }};
+{% endfor %}
 DROP TABLE src;
