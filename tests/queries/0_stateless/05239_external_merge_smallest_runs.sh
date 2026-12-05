@@ -74,5 +74,5 @@ for generic in (False, True):
             (SELECT DISTINCT {key} AS k FROM numbers(65536) {order})
             """, '8192\t8192\t33550336\t1', 2)
         assert len(groups) > 2, groups
-        assert f'restore input order: {str(ordered).lower()}' in log, log
+        assert f'restore input order: {"by arrival numbers" if ordered else "no"}' in log, log
 TEST

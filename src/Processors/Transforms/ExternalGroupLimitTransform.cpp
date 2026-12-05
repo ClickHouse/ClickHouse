@@ -9,6 +9,7 @@
 #include <Interpreters/Squashing.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
+#include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Transforms/ExternalDistinctTransform.h>
 #include <Processors/Transforms/ExternalLimitByTransform.h>
@@ -57,6 +58,12 @@ size_t estimateRunReadMemory(size_t max_block_bytes, size_t buffer_size)
     return 4 * max_block_bytes + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
 }
 
+size_t estimateRunWriteBuffersMemory(size_t buffer_size)
+{
+    /// A temporary-file writer holds file, compression-input, and compression-output buffers.
+    return 3 * buffer_size;
+}
+
 }
 
 template <typename Traits>
@@ -66,6 +73,7 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
     size_t max_bytes_before_external_,
     TemporaryDataOnDiskScopePtr tmp_data_,
     size_t min_free_disk_space_,
+    size_t max_external_merge_fan_in_,
     size_t max_block_size_rows_,
     size_t preferred_block_bytes_,
     bool preserve_input_order_,
@@ -83,11 +91,14 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
     , max_bytes_before_external(max_bytes_before_external_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
+    , max_external_merge_fan_in(max_external_merge_fan_in_)
     , max_block_size_rows(max_block_size_rows_)
     , preferred_block_bytes(preferred_block_bytes_)
     , preserve_input_order(preserve_input_order_)
+    /// The merges rank the rows of a group by this order, comparing its columns without collation.
     , input_order_description(
           preserve_input_order_ && GroupLimitSpillLayout::spillsSortColumns(*header_, input_sort_description_)
+                  && std::ranges::none_of(input_sort_description_, [](const auto & column) { return column.collator != nullptr; })
               ? std::move(input_sort_description_)
               : SortDescription{})
 {
@@ -143,7 +154,7 @@ ProcessorMemoryStats ExternalGroupLimitTransform<Traits>::getMemoryStats() const
         res.spillable_memory_bytes = hashing->filter.getTotalByteCount();
         /// Allow the bounded seen-group extraction/sorting workspace.
         res.need_reserved_memory_bytes = 2 * DEFAULT_BYTES_IN_RUN
-            + estimateSortingWorkspace(maxRowsInSortingUnit()) + 3 * tmp_data->getSettings().buffer_size;
+            + estimateSortingWorkspace(maxRowsInSortingUnit()) + estimateRunWriteBuffersMemory(tmp_data->getSettings().buffer_size);
     }
     else if (const auto * collecting = getCollectingInput())
     {
@@ -180,18 +191,17 @@ size_t ExternalGroupLimitTransform<Traits>::spill(size_t at_least_bytes)
         {
             auto run = std::move(connecting->run);
             auto extractor = std::move(connecting->extractor);
-            spillRun(std::move(run));
+            spillRun(std::move(run), seen_runs);
             auto & extracting = state.template emplace<ExtractingSeenGroups>(std::move(extractor));
             extractSeenRun(extracting);
         }
     }
     else
     {
-        /// A prepared tail prefix must be registered before any later suffix, so equal keys keep their
-        /// earliest rows. Finish its unconnected run before spilling more of the tail.
+        /// Finish the unconnected run of a prepared tail prefix before spilling more of the tail.
         if (auto * connecting = std::get_if<ConnectingTailRun>(&state))
         {
-            spillRun(std::move(connecting->run));
+            spillRun(std::move(connecting->run), input_runs);
             auto remaining = std::move(connecting->remaining);
             state.template emplace<PreparingTail>(std::move(remaining));
         }
@@ -199,7 +209,7 @@ size_t ExternalGroupLimitTransform<Traits>::spill(size_t at_least_bytes)
         auto * collecting = getCollectingInput();
         chassert(collecting);
         flushSortingUnit(*collecting);
-        /// Spill a prefix of whole chunks so earlier runs still win ties for the earliest rows.
+        /// Spill whole chunks from the front of the tail until the request is met.
         Chunks chunks;
         bytes = 0;
         size_t rows = 0;
@@ -219,16 +229,16 @@ size_t ExternalGroupLimitTransform<Traits>::spill(size_t at_least_bytes)
 
         auto run = prepareRun(spill_layout->getInputRunHeader(), std::move(chunks), bytes,
             spill_layout->getKeySortDescription(), MergeSorter::Mode::LimitGroupRows);
-        spillRun(std::move(run));
+        spillRun(std::move(run), input_runs);
     }
 
     return isCancelled() ? 0 : bytes;
 }
 
 template <typename Traits>
-void ExternalGroupLimitTransform<Traits>::spillRun(PreparedRun run)
+void ExternalGroupLimitTransform<Traits>::spillRun(PreparedRun run, ExternalMergeSource::Runs & runs)
 {
-    /// None of these processors have been connected yet, so writing does not depend on pipeline work.
+    /// The sink has not been connected yet, so writing does not depend on pipeline work.
     while (run.progress.chunk || run.progress.merger)
     {
         if (run.progress.chunk)
@@ -237,10 +247,7 @@ void ExternalGroupLimitTransform<Traits>::spillRun(PreparedRun run)
             readRun(run.progress);
     }
     run.sink->onFinish();
-    run.source = std::make_shared<BufferingFromFileSource>(
-        run.source->getPort().getSharedHeader(), std::move(run.sink->getHolder()), log);
-    run.sink.reset();
-    spilled_runs.emplace_back(std::move(run));
+    runs.emplace_back(run.sink->releaseFile());
 }
 
 template <typename Traits>
@@ -252,9 +259,6 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepare()
         /// owned by the pipeline until destruction, outside the executor's preparation lock.
         return finish();
     }
-
-    if (!spilled_runs.empty())
-        return Status::UpdatePipeline;
 
     return std::visit([this]<typename Phase>(Phase & phase) -> Status
     {
@@ -274,14 +278,11 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepare()
             return Status::Ready;
         else if constexpr (std::is_same_v<Phase, ConnectingSeenRun>
             || std::is_same_v<Phase, ConnectingInputRun> || std::is_same_v<Phase, ConnectingTailRun>
-            || std::is_same_v<Phase, ConnectingTail>)
+            || std::is_same_v<Phase, ConnectingMerge>)
             return Status::UpdatePipeline;
-        else if constexpr (std::is_same_v<Phase, WritingSeenRun>)
-            return prepareSeenRunWrite(phase);
-        else if constexpr (std::is_same_v<Phase, WritingInputRun>)
-            return prepareInputWrite(phase);
-        else if constexpr (std::is_same_v<Phase, WritingTailRun>)
-            return prepareTailWrite(phase);
+        else if constexpr (std::is_same_v<Phase, WritingSeenRun>
+            || std::is_same_v<Phase, WritingInputRun> || std::is_same_v<Phase, WritingTailRun>)
+            return prepareRunWrite(phase.progress, phase.output, phase.completion);
         else if constexpr (std::is_same_v<Phase, Merging>)
             return prepareMergedOutput(phase);
         else if constexpr (std::is_same_v<Phase, Finishing>)
@@ -345,7 +346,8 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareCollectingInput(C
 }
 
 template <typename Traits>
-IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareRunWrite(RunWriteProgress & progress, OutputPort & output)
+IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareRunWrite(
+    RunWriteProgress & progress, OutputPort & output, InputPort & completion)
 {
     if (!output.isFinished())
     {
@@ -363,64 +365,19 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareRunWrite(RunWrite
 
     chassert(!progress.merger);
     chassert(!progress.chunk);
-    return Status::Finished;
-}
-
-template <typename Traits>
-IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareSeenRunWrite(WritingSeenRun & writing)
-{
-    auto status = prepareRunWrite(writing.progress, writing.output);
-    if (status != Status::Finished)
-        return status;
-
-    if (writing.completion.hasData())
+    if (completion.hasData())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected data on the external {} run completion port", Traits::operator_name);
 
-    if (!writing.completion.isFinished())
+    /// A finished file joins the runs of its kind in `updatePipeline`. Waiting for it also lets the writer
+    /// release its compression buffers and final output block before the next run or the remaining tail is
+    /// budgeted.
+    if (!completion.isFinished())
     {
-        writing.completion.setNeeded();
+        completion.setNeeded();
         return Status::NeedData;
     }
 
-    writing.readiness.finish();
-    auto extractor = std::move(writing.extractor);
-    state.template emplace<ExtractingSeenGroups>(std::move(extractor));
-    return Status::Ready;
-}
-
-template <typename Traits>
-IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareInputWrite(WritingInputRun & writing)
-{
-    auto status = prepareRunWrite(writing.progress, writing.output);
-    if (status != Status::Finished)
-        return status;
-
-    auto & collecting = state.template emplace<CollectingInput>();
-    /// Producer completion is sufficient here; the file reader waits for the sink independently.
-    return prepareCollectingInput(collecting);
-}
-
-template <typename Traits>
-IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareTailWrite(WritingTailRun & writing)
-{
-    auto status = prepareRunWrite(writing.progress, writing.output);
-    if (status != Status::Finished)
-        return status;
-
-    chassert(!writing.completion.hasData());
-    if (!writing.completion.isFinished())
-    {
-        writing.completion.setNeeded();
-        return Status::NeedData;
-    }
-
-    /// The file must finish before budgeting the remaining tail, so its writer has released the
-    /// compression buffers and the prefix's final output block. Readers stay idle until final input
-    /// registration closes.
-    writing.readiness.finish();
-    auto remaining = std::move(writing.remaining);
-    state.template emplace<PreparingTail>(std::move(remaining));
-    return Status::Ready;
+    return Status::UpdatePipeline;
 }
 
 template <typename Traits>
@@ -465,13 +422,6 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareFinish()
 template <typename Traits>
 IProcessor::Status ExternalGroupLimitTransform<Traits>::finish()
 {
-    if (merge_registration)
-    {
-        /// An idle merger must leave registration before it can observe its closed output.
-        merge_registration->merger->setHaveAllInputs();
-        merge_registration.reset();
-    }
-
     for (auto & input : inputs)
         input.close();
     for (auto & output : outputs)
@@ -571,7 +521,7 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     /// Writing a temporary file can hold uncompressed input, compressed output, and a file buffer
     /// at the same time. The estimate allows three configured buffer sizes; oversized values and codec
     /// overhead can exceed it.
-    const size_t write_buffers_bytes = 3 * tmp_data->getSettings().buffer_size;
+    const size_t write_buffers_bytes = estimateRunWriteBuffersMemory(tmp_data->getSettings().buffer_size);
 
     /// A filtered output copy can remain pending while seen groups are extracted. The original input can
     /// still be shared upstream, so this output copy needs an additional `input_bytes`. Seen-key
@@ -950,17 +900,10 @@ typename ExternalGroupLimitTransform<Traits>::PreparedRun ExternalGroupLimitTran
         run_header, std::move(chunks), description, max_block_size_rows, /*limit=*/ 0, mode, preferred_block_bytes,
         params.group_limit_end);
     auto sink = std::make_shared<BufferingToFileSink>(run_header, std::move(tmp_stream), log);
-    auto source = std::make_shared<BufferingFromFileSource>(run_header, sink->getHolder(), log);
-    PreparedRun run{
+    return PreparedRun{
         .progress = {std::move(merger), {}},
         .sink = std::move(sink),
-        .source = std::move(source),
-        .initial_merge = {},
     };
-    if (!merge_registration && spilled_runs.empty())
-        run.initial_merge = prepareMerge();
-
-    return run;
 }
 
 template <typename Traits>
@@ -987,8 +930,9 @@ void ExternalGroupLimitTransform<Traits>::readRun(RunWriteProgress & progress)
         }
     }
 
-    estimated_file_read_memory += estimateRunReadMemory(
-        progress.max_block_bytes, tmp_data->getSettings().buffer_size);
+    const size_t read_memory = estimateRunReadMemory(progress.max_block_bytes, tmp_data->getSettings().buffer_size);
+    estimated_file_read_memory += read_memory;
+    max_file_read_memory = std::max(max_file_read_memory, read_memory);
     max_run_block_bytes = std::max(max_run_block_bytes, progress.max_block_bytes);
     progress.merger.reset();
 }
@@ -1004,8 +948,44 @@ size_t ExternalGroupLimitTransform<Traits>::estimateRunWriteMemory(size_t rows, 
     const size_t output_memory = 4 * max_average_row_bytes * block_rows;
 
     /// The temporary writer also needs file, compression-input, and compression-output buffers.
-    const size_t write_buffers_memory = 3 * tmp_data->getSettings().buffer_size;
+    const size_t write_buffers_memory = estimateRunWriteBuffersMemory(tmp_data->getSettings().buffer_size);
     return output_memory + write_buffers_memory;
+}
+
+template <typename Traits>
+size_t ExternalGroupLimitTransform<Traits>::estimateNewFileReadMemory(size_t block_rows) const
+{
+    /// Its blocks hold `block_rows` rows of the largest observed average row width, with twice that size
+    /// allowed for column capacity rounding.
+    return estimateRunReadMemory(2 * max_average_row_bytes * block_rows, tmp_data->getSettings().buffer_size);
+}
+
+template <typename Traits>
+size_t ExternalGroupLimitTransform<Traits>::maxRowsInIntermediateMergeBlock() const
+{
+    /// Intermediate merges write their files under the runs' byte target, sized for the widest observed
+    /// average row.
+    return MergeSorter::calculateMaxMergedBlockSize(max_block_size_rows, preferred_block_bytes, 1, max_average_row_bytes);
+}
+
+template <typename Traits>
+size_t ExternalGroupLimitTransform<Traits>::estimateMergeFileMemory(
+    size_t num_files, size_t files_read_memory, size_t max_read_memory) const
+{
+    /// The final merge reads every file at once unless there are more files than the fan-in limit.
+    if (!ExternalMergeSource::needsIntermediateMerges(num_files, max_external_merge_fan_in))
+        return files_read_memory;
+
+    /// Otherwise intermediate merges reduce the files first, and at most the limit are read at a time,
+    /// runs or intermediate outputs. The open readers are bounded both by the limit times the largest
+    /// reader and by all runs plus the limit times an output reader. An intermediate merge also needs its
+    /// writer's buffers; its output blocks are no larger than those of the final merge, which the caller
+    /// budgets.
+    const size_t intermediate_read_memory = estimateNewFileReadMemory(maxRowsInIntermediateMergeBlock());
+    const size_t open_files_memory = std::min(
+        max_external_merge_fan_in * std::max(max_read_memory, intermediate_read_memory),
+        files_read_memory + max_external_merge_fan_in * intermediate_read_memory);
+    return open_files_memory + estimateRunWriteBuffersMemory(tmp_data->getSettings().buffer_size);
 }
 
 template <typename Traits>
@@ -1029,12 +1009,16 @@ size_t ExternalGroupLimitTransform<Traits>::selectTailSpillPrefix(const Collecti
         merged_block_bytes = std::min(merged_block_bytes,
             std::max(preferred_block_bytes + max_average_row_bytes, MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS * max_average_row_bytes));
     const size_t output_memory = 4 * merged_block_bytes + max_run_block_bytes;
-    const size_t merge_memory = estimated_file_read_memory + output_memory;
+
+    /// Every written run is a file of the merge by now.
+    chassert(temporary_files_num == seen_runs.size() + input_runs.size());
+    const size_t merge_memory
+        = estimateMergeFileMemory(temporary_files_num, estimated_file_read_memory, max_file_read_memory) + output_memory;
     if (query_memory + merge_memory <= max_bytes_before_external)
         return 0;
 
-    /// Equal keys keep their earliest input rows. Spilling a prefix preserves that precedence when
-    /// the new file is registered before the retained suffix; arbitrary subsets would not.
+    /// Whole chunks are spilled in arrival order. Spilled and retained rows meet again in the final merge, which
+    /// ranks the rows of a group by the input order when it must be preserved.
     size_t prefix_bytes = 0;
     size_t prefix_rows = 0;
     for (size_t prefix = 0; prefix < chunks.size(); ++prefix)
@@ -1047,9 +1031,14 @@ size_t ExternalGroupLimitTransform<Traits>::selectTailSpillPrefix(const Collecti
         /// rounding, to budget that replacement.
         const size_t block_rows = MergeSorter::calculateMaxMergedBlockSize(
             max_block_size_rows, preferred_block_bytes, prefix_rows, prefix_bytes);
-        const size_t new_reader_memory = estimateRunReadMemory(
-            2 * max_average_row_bytes * block_rows, tmp_data->getSettings().buffer_size);
-        if (query_memory + merge_memory + new_reader_memory <= max_bytes_before_external + prefix_bytes)
+        const size_t new_reader_memory = estimateNewFileReadMemory(block_rows);
+
+        /// The spilled prefix becomes another file of the merge.
+        const size_t merge_memory_with_prefix = estimateMergeFileMemory(
+                temporary_files_num + 1, estimated_file_read_memory + new_reader_memory,
+                std::max(max_file_read_memory, new_reader_memory))
+            + output_memory;
+        if (query_memory + merge_memory_with_prefix <= max_bytes_before_external + prefix_bytes)
             return prefix + 1;
     }
 
@@ -1083,10 +1072,11 @@ void ExternalGroupLimitTransform<Traits>::prepareTail(PreparingTail & tail)
 
         LOG_TRACE(log, "Spilling a {} tail prefix before merging "
             "(chunks: {}, bytes: {}, remaining chunks: {}, remaining bytes: {}, "
-            "estimated file-reader memory: {}, query memory: {}, spill threshold: {})",
+            "estimated temporary-file memory: {}, query memory: {}, spill threshold: {})",
             Traits::operator_name, prefix_size, formatReadableSizeWithBinarySuffix(prefix_bytes), chunks.size(),
             formatReadableSizeWithBinarySuffix(tail.collecting.sorted_bytes),
-            formatReadableSizeWithBinarySuffix(estimated_file_read_memory),
+            formatReadableSizeWithBinarySuffix(
+                estimateMergeFileMemory(temporary_files_num, estimated_file_read_memory, max_file_read_memory)),
             formatReadableSizeWithBinarySuffix(getCurrentQueryMemoryUsage()),
             formatReadableSizeWithBinarySuffix(max_bytes_before_external));
 
@@ -1105,12 +1095,8 @@ void ExternalGroupLimitTransform<Traits>::prepareTail(PreparingTail & tail)
         Traits::operator_name, temporary_files_num, tail.collecting.sorted_chunks.size(),
         !preserve_input_order ? "no" : (attachesArrivalNumbers() ? "by arrival numbers" : "by sort columns"));
 
-    /// Register the final input even when the tail is empty, then close merge-input registration.
-    /// The tail is merged under the same group limit as input runs on disk.
-    auto source = std::make_shared<MergeSorterSource>(
-        spill_layout->getInputRunHeader(), std::move(tail.collecting.sorted_chunks), spill_layout->getKeySortDescription(),
-        max_block_size_rows, /*limit=*/ 0, MergeSorter::Mode::LimitGroupRows, preferred_block_bytes, params.group_limit_end);
-    state.template emplace<ConnectingTail>(std::move(source));
+    auto pipe = createMergePipe(std::move(tail.collecting.sorted_chunks));
+    state.template emplace<ConnectingMerge>(std::move(pipe));
 }
 
 template <typename Traits>
@@ -1162,35 +1148,81 @@ void ExternalGroupLimitTransform<Traits>::checkEstimatedKeys(UInt64 own_keys)
 }
 
 template <typename Traits>
-typename ExternalGroupLimitTransform<Traits>::PreparedMerge ExternalGroupLimitTransform<Traits>::prepareMerge()
+Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
 {
+    const auto & input_run_header = spill_layout->getInputRunHeader();
     const auto & merged_header = spill_layout->getMergedHeader();
+    const auto & key_description = spill_layout->getKeySortDescription();
 
-    /// The merger cannot consume its inputs until the final in-memory tail has been registered.
-    PreparedMerge prepared;
-    prepared.merger = std::make_shared<GroupLimitSortedTransform>(
-        String(Traits::merge_transform_name), SharedHeaders{}, merged_header, spill_layout->getKeySortDescription(),
-        spill_layout->getSeenRowsColumn(), params.group_offset, params.group_limit_end, max_block_size_rows,
-        preferred_block_bytes, /*have_all_inputs=*/ false);
+    /// The tail is merged under the same group limit as input runs on disk.
+    SourcePtr tail_source;
+    if (!tail.empty())
+        tail_source = std::make_shared<MergeSorterSource>(
+            input_run_header, std::move(tail), key_description, max_block_size_rows, /*limit=*/ 0,
+            MergeSorter::Mode::LimitGroupRows, preferred_block_bytes, params.group_limit_end);
+
+    /// The merges take the files in no particular order, so they rank the input rows of a group by the order that
+    /// restores the input order. Without the order requirement, a group keeps any rows of its window.
+    SortDescription row_order;
+    if (preserve_input_order)
+        row_order = attachesArrivalNumbers() ? spill_layout->getArrivalNumberSortDescription() : input_order_description;
+
+    /// Intermediate files use the runs' byte target, so their readers fit the budget of `selectTailSpillPrefix`.
+    const size_t intermediate_block_size = maxRowsInIntermediateMergeBlock();
+
+    /// A seen run holds every key at most once with its count, but keys that compare equal can come from
+    /// different groups of the filter. The final merge adds up their counts, so merging seen runs keeps every row.
+    auto seen_merge = [header = spill_layout->getSeenRunHeader(), description = spill_layout->getSeenRunSortDescription(),
+                       intermediate_block_size](const SharedHeaders & headers) -> ProcessorPtr
+    {
+        return std::make_shared<MergingSortedTransform>(
+            header, headers.size(), description, intermediate_block_size, /*max_block_size_bytes=*/ 0,
+            /*max_dynamic_subcolumns=*/ std::nullopt, SortingQueueStrategy::Batch);
+    };
+
+    /// The seen rows can only raise the rank of an input row, so a row past the window end of its group among
+    /// the input rows never reaches the window, and merging input runs keeps the first `group_limit_end` rows of
+    /// each group. Their files keep the layout of input runs, so later merges can read them as such.
+    auto input_merge = [input_run_header, key_description, row_order, group_limit_end = params.group_limit_end,
+                        intermediate_block_size](const SharedHeaders & headers) -> ProcessorPtr
+    {
+        return std::make_shared<GroupLimitSortedTransform>(
+            String(Traits::merge_transform_name), headers, input_run_header, key_description,
+            /*seen_rows_column=*/ std::nullopt, row_order, /*group_offset=*/ 0, group_limit_end, intermediate_block_size,
+            /*max_block_size_bytes=*/ 0);
+    };
+
+    auto final_merge = [merged_header, key_description, seen_rows_column = spill_layout->getSeenRowsColumn(), row_order,
+                        group_offset = params.group_offset, group_limit_end = params.group_limit_end,
+                        block_rows = max_block_size_rows,
+                        block_bytes = preferred_block_bytes](const SharedHeaders & headers) -> ProcessorPtr
+    {
+        return std::make_shared<GroupLimitSortedTransform>(
+            String(Traits::merge_transform_name), headers, merged_header, key_description, seen_rows_column, row_order,
+            group_offset, group_limit_end, block_rows, block_bytes);
+    };
+
+    std::vector<ExternalMergeSource::Group> groups;
+    groups.emplace_back(std::move(seen_runs), std::move(seen_merge));
+    groups.emplace_back(std::move(input_runs), std::move(input_merge));
+    Pipe pipe(std::make_shared<ExternalMergeSource>(
+        merged_header, std::move(groups), std::move(tail_source), std::move(final_merge), max_external_merge_fan_in,
+        tmp_data, min_free_disk_space, log));
 
     if (preserve_input_order)
     {
-        const auto & restoration_description
-            = attachesArrivalNumbers() ? spill_layout->getArrivalNumberSortDescription() : input_order_description;
-
         /// Restore the input order under the same spill policy as input runs. The group limit leaves only
         /// result rows, so the sort can safely retain a hinted prefix. Rows admitted during hashing already
         /// form the result's prefix and reduce the remaining hint.
         chassert(!params.limit_hint || result_rows < params.limit_hint);
         const UInt64 remaining_limit_hint = params.limit_hint ? params.limit_hint - result_rows : 0;
-        prepared.order_restoration.emplace_back(
-            std::make_shared<PartialSortingTransform>(merged_header, restoration_description, remaining_limit_hint));
+        pipe.addTransform(std::make_shared<PartialSortingTransform>(merged_header, row_order, remaining_limit_hint));
 
         /// Remerge at the run-size threshold before considering another spill. The sorter stops
         /// remerging when it cannot halve retained memory, avoiding repeated unproductive merges.
-        prepared.order_restoration.emplace_back(std::make_shared<MergeSortingTransform>(
+        pipe.addTransform(std::make_shared<MergeSortingTransform>(
             merged_header,
-            restoration_description,
+            row_order,
             max_block_size_rows,
             preferred_block_bytes,
             remaining_limit_hint,
@@ -1200,112 +1232,82 @@ typename ExternalGroupLimitTransform<Traits>::PreparedMerge ExternalGroupLimitTr
             max_bytes_before_external ? minBytesInRun() : 0,
             max_bytes_before_external,
             tmp_data,
-            min_free_disk_space));
+            min_free_disk_space,
+            max_external_merge_fan_in));
     }
 
-    return prepared;
+    return pipe;
 }
 
 template <typename Traits>
-void ExternalGroupLimitTransform<Traits>::connectMerge(PreparedMerge & prepared, Processors & processors)
+void ExternalGroupLimitTransform<Traits>::connectRun(PreparedRun & prepared, Processors & processors)
 {
-    chassert(!merge_registration);
-    auto * output = &prepared.merger->getOutputs().front();
-    processors.emplace_back(prepared.merger);
-    for (const auto & processor : prepared.order_restoration)
-    {
-        processors.emplace_back(processor);
-        connect(*output, processor->getInputs().front());
-        output = &processor->getOutputs().front();
-    }
-
-    inputs.emplace_back(*spill_layout->getMergedHeader(), this);
-    connect(*output, inputs.back());
-    merge_registration.emplace(std::move(prepared.merger), inputs.back());
-}
-
-template <typename Traits>
-void ExternalGroupLimitTransform<Traits>::connectRunSource(PreparedRun & prepared, Processors & processors)
-{
-    if (prepared.initial_merge)
-        connectMerge(*prepared.initial_merge, processors);
-
-    chassert(merge_registration);
-    auto & merger = *merge_registration->merger;
-    processors.emplace_back(prepared.source);
-    merger.addInput(prepared.source->getPort().getHeader());
-    connect(prepared.source->getPort(), merger.getInputs().back());
-}
-
-template <typename Traits>
-OutputPort & ExternalGroupLimitTransform<Traits>::connectRun(PreparedRun & prepared, Processors & processors)
-{
-    connectRunSource(prepared, processors);
     processors.emplace_back(prepared.sink);
     outputs.emplace_back(prepared.sink->getPort().getHeader(), this);
     connect(outputs.back(), prepared.sink->getPort());
-    return outputs.back();
+    inputs.emplace_back(Block(), this);
+    connect(prepared.sink->getCompletionPort(), inputs.back());
 }
 
 template <typename Traits>
 void ExternalGroupLimitTransform<Traits>::updatePipeline(PipelineUpdate & update)
 {
-    auto & processors = update.to_add;
-    if (!spilled_runs.empty())
+    std::visit([this, &update]<typename Phase>(Phase & phase)
     {
-        for (auto & run : spilled_runs)
-            connectRunSource(run, processors);
-        spilled_runs.clear();
-        return;
-    }
-
-    std::visit([this, &processors]<typename Phase>(Phase & phase)
-    {
-        if constexpr (std::is_same_v<Phase, ConnectingSeenRun> || std::is_same_v<Phase, ConnectingTailRun>)
+        if constexpr (std::is_same_v<Phase, ConnectingSeenRun>)
         {
             auto run = std::move(phase.run);
-            auto & output = connectRun(run, processors);
-
-            /// Seen-key extraction waits for file finalization before preparing another run;
-            /// a tail prefix waits before budgeting the suffix. Both relay the reader's completion
-            /// dependency only after that wait finishes.
-            inputs.emplace_back(Block(), this);
-            auto & completion = inputs.back();
-            connect(run.sink->getCompletionPort(), completion);
-            outputs.emplace_back(Block(), this);
-            auto & readiness = outputs.back();
-            connect(readiness, run.source->getCompletionPort());
-            if constexpr (std::is_same_v<Phase, ConnectingSeenRun>)
-            {
-                auto extractor = std::move(phase.extractor);
-                state.template emplace<WritingSeenRun>(std::move(run.progress), output, std::move(extractor), completion, readiness);
-            }
-            else
-            {
-                auto remaining = std::move(phase.remaining);
-                state.template emplace<WritingTailRun>(std::move(run.progress), output, std::move(remaining), completion, readiness);
-            }
+            auto extractor = std::move(phase.extractor);
+            connectRun(run, update.to_add);
+            state.template emplace<WritingSeenRun>(
+                std::move(run.progress), outputs.back(), std::move(extractor), inputs.back(), std::move(run.sink));
         }
         else if constexpr (std::is_same_v<Phase, ConnectingInputRun>)
         {
             auto run = std::move(phase.run);
-            auto & output = connectRun(run, processors);
-            /// Input resumes after handoff; the reader waits directly for file completion.
-            connect(run.sink->getCompletionPort(), run.source->getCompletionPort());
-            state.template emplace<WritingInputRun>(std::move(run.progress), output);
+            connectRun(run, update.to_add);
+            state.template emplace<WritingInputRun>(std::move(run.progress), outputs.back(), inputs.back(), std::move(run.sink));
         }
-        else if constexpr (std::is_same_v<Phase, ConnectingTail>)
+        else if constexpr (std::is_same_v<Phase, ConnectingTailRun>)
         {
-            chassert(merge_registration);
-            auto source = std::move(phase.source);
-            processors.emplace_back(source);
-            auto & merger = *merge_registration->merger;
-            merger.addInput(*spill_layout->getInputRunHeader());
-            connect(source->getPort(), merger.getInputs().back());
-            merger.setHaveAllInputs();
-            auto & input = merge_registration->input;
-            merge_registration.reset();
-            state.template emplace<Merging>(input, Chunk{});
+            auto run = std::move(phase.run);
+            auto remaining = std::move(phase.remaining);
+            connectRun(run, update.to_add);
+            state.template emplace<WritingTailRun>(
+                std::move(run.progress), outputs.back(), std::move(remaining), inputs.back(), std::move(run.sink));
+        }
+        else if constexpr (std::is_same_v<Phase, WritingSeenRun> || std::is_same_v<Phase, WritingInputRun>
+            || std::is_same_v<Phase, WritingTailRun>)
+        {
+            /// A tail prefix holds input rows, so its file joins the input runs.
+            auto & runs = std::is_same_v<Phase, WritingSeenRun> ? seen_runs : input_runs;
+            runs.emplace_back(phase.sink->releaseFile());
+            disconnect(outputs.back(), phase.sink->getPort());
+            disconnect(phase.sink->getCompletionPort(), inputs.back());
+            outputs.pop_back();
+            inputs.pop_back();
+            update.to_remove.push_back(std::move(phase.sink));
+            if constexpr (std::is_same_v<Phase, WritingSeenRun>)
+            {
+                auto extractor = std::move(phase.extractor);
+                state.template emplace<ExtractingSeenGroups>(std::move(extractor));
+            }
+            else if constexpr (std::is_same_v<Phase, WritingInputRun>)
+                state.template emplace<CollectingInput>();
+            else
+            {
+                /// Budget the remaining tail again now that the writer of the prefix has released its buffers.
+                auto remaining = std::move(phase.remaining);
+                state.template emplace<PreparingTail>(std::move(remaining));
+            }
+        }
+        else if constexpr (std::is_same_v<Phase, ConnectingMerge>)
+        {
+            auto & output = *phase.pipe.getOutputPort(0);
+            update.to_add = Pipe::detachProcessors(std::move(phase.pipe));
+            inputs.emplace_back(*spill_layout->getMergedHeader(), this);
+            connect(output, inputs.back());
+            state.template emplace<Merging>(inputs.back(), Chunk{});
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "External {} has no pipeline update in state {}", Traits::operator_name, state.index());

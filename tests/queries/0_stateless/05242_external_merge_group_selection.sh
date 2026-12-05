@@ -23,8 +23,8 @@ command = shlex.split(os.environ['CLICKHOUSE_LOCAL']) + [
     '--path', str(root / 'data'), '--logger.console', '--logger.level=trace', '--print-profile-events',
 ]
 
-# Poorly compressible keys fill the hash set before spilling, producing large suppression files.
-# Subsequent keys compress well, so the ordinary group can remove file readers with much less disk I/O.
+# Poorly compressible keys fill the hash set before spilling, producing large seen runs. Subsequent keys
+# compress well, so the group of input runs can remove file readers with much less disk I/O.
 query = """
     SELECT count()
     FROM
@@ -47,10 +47,10 @@ assert result.returncode == 0, log
 assert result.stdout.strip() == '1000000', result.stdout
 
 initial_end = log.index('Preparing external merge with')
-initial_sizes = {'suppression': [], 'ordinary': []}
+initial_sizes = {'seen': [], 'input': []}
 units = {'B': 1, 'KiB': 1024, 'MiB': 1024**2, 'GiB': 1024**3}
 for line in log[:initial_end].splitlines():
-    run = re.search(r'Will dump DISTINCT (suppression|ordinary) run', line)
+    run = re.search(r'Will dump DISTINCT (seen|input) run', line)
     if run:
         group = run.group(1)
     size = re.search(r'Done writing part of data into temporary file .*?, compressed ([\d.]+) (\w+),', line)
@@ -65,14 +65,14 @@ costs = {}
 for group, sizes in initial_sizes.items():
     inputs = min(4, num_files - 4 + 1, len(sizes))
     costs[group] = sum(sorted(sizes)[:inputs]) / (inputs - 1)
-assert costs['ordinary'] < costs['suppression'] / 2, (initial_sizes, costs)
+assert costs['input'] < costs['seen'] / 2, (initial_sizes, costs)
 merges = [(int(inputs), int(group)) for inputs, group in re.findall(
     r'Starting intermediate external merge with (\d+) inputs \(group: (\d+) of 2,', log)]
 assert merges[0][1] == 2, (merges, costs)
 assert any(group == 1 for _, group in merges[1:]), merges
 
 # Initial writes plus intermediate writes stay below twice the initial compressed size. Rewriting
-# the large suppression group repeatedly exceeds this budget. Rounded trace sizes leave ample margin.
+# the large group of seen runs repeatedly exceeds this budget. Rounded trace sizes leave ample margin.
 written_bytes = sum(int(value) for value in re.findall(
     r'ExternalProcessingCompressedBytesTotal: (\d+) \(increment\)', log))
 initial_bytes = sum(sum(sizes) for sizes in initial_sizes.values())

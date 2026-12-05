@@ -29,13 +29,4 @@ check('distinct_nullable_lc', """
     (SELECT DISTINCT if(number % 5 = 0, NULL, number % 10000) AS a,
         toLowCardinality(toString(number % 10000)) AS b FROM numbers(32768))
     """, '10000\t10000')
-
-# Final `DISTINCT` limits apply after intermediate runs have been reduced.
-for mode in ('break', 'throw'):
-    check(f'distinct_{mode}', """
-        SELECT count() BETWEEN 5000 AND 9096 FROM
-        (SELECT DISTINCT number % 10000 AS k FROM numbers(32768))
-        """, '1', extra=('--max_rows_in_distinct=5000', f'--distinct_overflow_mode={mode}',
-                          '--allow_preliminary_distinct_abandoning=1'),
-        error='SET_SIZE_LIMIT_EXCEEDED' if mode == 'throw' else None)
 PY

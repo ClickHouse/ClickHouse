@@ -11,6 +11,7 @@
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -23,6 +24,7 @@ namespace DB
 void registerDistinctStep(QueryPlanStepRegistry & registry);
 void registerSortingStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry);
+void registerLimitByStep(QueryPlanStepRegistry & registry);
 
 namespace Setting
 {
@@ -56,6 +58,7 @@ protected:
         registerDistinctStep(registry);
         registerSortingStep(registry);
         registerJoinStep(registry);
+        registerLimitByStep(registry);
     }
 
     QueryPlanStepPtr makeStep(size_t fan_in, bool preserve_input_order = false) const
@@ -69,6 +72,21 @@ protected:
                 header, settings, /*limit_hint_=*/ 0, Names{"k"}, GetParam() == "PreDistinct");
             if (preserve_input_order)
                 step->preserveInputOrder();
+            return step;
+        }
+
+        if (GetParam() == "LimitBy")
+        {
+            LimitByStep::Settings settings;
+            settings.max_external_merge_fan_in = fan_in;
+            auto step = std::make_unique<LimitByStep>(
+                header, settings, /*group_length_=*/ 1, /*group_offset_=*/ 0, Names{"k"});
+            if (preserve_input_order)
+            {
+                SortDescription input_order;
+                input_order.emplace_back("k", 1, 1);
+                step->preserveInputOrder(std::move(input_order));
+            }
             return step;
         }
 
@@ -187,7 +205,7 @@ TEST_P(ExternalMergeFanIn, OlderPlanVersionOmitsTheSetting)
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    Steps, ExternalMergeFanIn, testing::Values("Sorting", "Distinct", "PreDistinct", "Join"),
+    Steps, ExternalMergeFanIn, testing::Values("Sorting", "Distinct", "PreDistinct", "LimitBy", "Join"),
     [](const testing::TestParamInfo<String> & test_parameter) { return test_parameter.param; });
 
 TEST(ExternalMergeFanInSettings, InvalidSerializedValueIsRejected)
@@ -196,4 +214,5 @@ TEST(ExternalMergeFanInSettings, InvalidSerializedValueIsRejected)
     settings[QueryPlanSerializationSetting::max_external_merge_fan_in] = 1;
     EXPECT_THROW((void)SortingStep::Settings{settings}, Exception);
     EXPECT_THROW((void)DistinctStep::Settings{settings}, Exception);
+    EXPECT_THROW((void)LimitByStep::Settings{settings}, Exception);
 }

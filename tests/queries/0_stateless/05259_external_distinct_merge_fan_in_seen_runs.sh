@@ -17,11 +17,11 @@ import re
 from external_merge_fan_in import check
 
 
-# A larger threshold allows hashing to emit keys before spilling. Suppression files retain these keys
-# through intermediate merges so the final merge does not emit them again.
-_, log = check('distinct_suppression', '''
+# A larger threshold allows hashing to emit keys before spilling. Seen runs retain these keys through
+# intermediate merges so the final merge does not emit them again.
+_, log = check('distinct_seen_runs', '''
     SELECT count(), uniqExact(k) FROM
     (SELECT DISTINCT concat(repeat('x', 128), toString(number % 262144)) AS k FROM numbers(1048576))
     ''', '262144\t262144', extra=('--max_bytes_before_external_distinct=67108864',))
-assert re.search(r'Extracting [1-9]\d* DISTINCT suppression keys', log), log
+assert re.search(r'Extracting [1-9]\d* DISTINCT seen groups', log), log
 PY

@@ -298,6 +298,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     external_threshold,
                     tmp_data_on_disk,
                     settings.min_free_disk_space,
+                    settings.max_external_merge_fan_in,
                     settings.max_block_size,
                     settings.prefer_external_sort_block_bytes,
                     preserve_input_order,

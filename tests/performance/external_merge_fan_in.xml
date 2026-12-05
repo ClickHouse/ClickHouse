@@ -61,7 +61,7 @@
             optimize_distinct_in_order = 0
     </query>
 
-    <!-- Large suppression files and compressible ordinary files favor merging the ordinary group first.
+    <!-- Large seen runs and compressible input runs favor merging the input runs first.
          The explicit spill threshold produces more files than the default fan-in limit. -->
     <query>
         SELECT count()
