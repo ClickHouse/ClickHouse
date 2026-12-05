@@ -1655,7 +1655,7 @@ public:
             Roaring cin;
             cin.rb_or(negative_indexes);
 
-            for (size_t i = 0; i < total_bit_num - 1; ++i)
+            for (size_t i = 0; i < total_bit_num; ++i)
             {
                 Float64 bit_contribution = std::pow(2.0, int(i) - int(fraction_bit_num));
                 Roaring augend;
