@@ -5,6 +5,7 @@
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettingsEnums.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/unit.h>
 
@@ -514,6 +515,8 @@ struct FormatSettings : FormatSettingsEnums
         std::string format_schema_path;
         bool is_server = false;
         std::string output_format_schema;
+        /// Runs the schema query of `format_schema_source = 'query'` when the thread has no user.
+        ContextPtr definer_context;
     } schema{};
 
     struct
