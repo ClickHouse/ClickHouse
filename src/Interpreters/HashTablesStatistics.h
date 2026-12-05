@@ -116,9 +116,10 @@ struct HashJoinEntry
 
     [[nodiscard]] bool shouldBeUpdated(const HashJoinEntry & new_entry) const
     {
-        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size
-            || source_rows < new_entry.source_rows
-            || (new_entry.unfiltered_source_rows && !unfiltered_source_rows);
+        auto changed = [](size_t stored, size_t observed) { return observed < stored / MAX_OVERESTIMATION_FACTOR || stored < observed; };
+        return changed(ht_size, new_entry.ht_size) || source_rows < new_entry.source_rows
+            || (new_entry.unfiltered_source_rows
+                && (!unfiltered_source_rows || changed(*unfiltered_source_rows, *new_entry.unfiltered_source_rows)));
     }
 
     void keepFieldsMissingIn(HashJoinEntry & new_entry) const
