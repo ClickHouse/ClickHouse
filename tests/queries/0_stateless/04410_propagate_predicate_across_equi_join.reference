@@ -56,6 +56,10 @@ asof mutation not on fly	2
 asof mutation not applicable on fly	1	1
 asof stateful prewhere	1
 asof stateful row policy	1
+asof absolute sample	1
+asof absolute sample offset	1
+inner absolute sample	1
+asof relative sample	2	1
 asof float key	1
 asof float key rows	l_neg	r_neg9
 asof float key rows	l_pos	r_neg9

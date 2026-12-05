@@ -129,6 +129,11 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
             || (mutations && mutations->hasDataMutations())
             || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
             return {};
+        /// An absolute `SAMPLE` size or offset becomes a fraction of the rows the primary key keeps
+        const auto & query_info = merge_tree->getQueryInfo();
+        const auto is_absolute = [](const auto & ratio) { return ratio && ratio->numerator > ratio->denominator; };
+        if (is_absolute(query_info.getSampleSizeRatio()) || is_absolute(query_info.getSampleOffsetRatio()))
+            return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
     }

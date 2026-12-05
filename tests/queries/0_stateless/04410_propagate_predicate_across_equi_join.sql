@@ -665,6 +665,54 @@ DROP ROW POLICY prop_asof_policy ON prop_asof_str;
 DROP TABLE prop_asof_stl;
 DROP TABLE prop_asof_str;
 
+-- An absolute `SAMPLE` size or offset is turned into a fraction of the rows the primary key keeps
+DROP TABLE IF EXISTS prop_asof_sml;
+DROP TABLE IF EXISTS prop_asof_smr;
+CREATE TABLE prop_asof_sml (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts) SETTINGS index_granularity = 1;
+CREATE TABLE prop_asof_smr (k UInt64, h UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, h) SAMPLE BY h SETTINGS index_granularity = 1;
+INSERT INTO prop_asof_sml VALUES (7, 1000);
+INSERT INTO prop_asof_smr SELECT number % 10, number * 18446744073709551, number FROM numbers(1000);
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample', with_pass = without_pass;
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample offset', with_pass = without_pass;
+WITH
+    (SELECT sum(q.ts)
+     FROM (SELECT * FROM prop_asof_sml WHERE k = 7) AS t ALL INNER JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k
+     SETTINGS max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM (SELECT * FROM prop_asof_sml WHERE k = 7) AS t ALL INNER JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k
+     SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'inner absolute sample', with_pass = without_pass;
+-- A relative one does not depend on it
+SELECT 'asof relative sample',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+              WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+        WHERE t.k = 7 SETTINGS join_algorithm = 'hash', max_threads = 1)
+     = (SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+        WHERE t.k = 7 SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0);
+DROP TABLE prop_asof_sml;
+DROP TABLE prop_asof_smr;
+
 -- Float keys are not copied across ASOF: `IN` tells NaN payloads apart, a merge join does not
 CREATE TABLE prop_asof_fl (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
 CREATE TABLE prop_asof_fr (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
