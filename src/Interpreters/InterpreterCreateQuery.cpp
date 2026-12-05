@@ -143,6 +143,7 @@ namespace Setting
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
+    extern const SettingsBool allow_experimental_bloom_sliced_index;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_materialized_view_with_bad_select;
@@ -1219,10 +1220,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     TableLockHolder as_storage_lock;
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
-    auto check_text_index_allowed = [&](const IndexDescription & index_desc)
+    auto check_index_type_allowed = [&](const IndexDescription & index_desc)
     {
         if (isFreshDefinition(mode) && index_desc.type == TEXT_INDEX_NAME && !getContext()->getSettingsRef()[Setting::enable_full_text_index])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The text index feature is disabled. Enable the setting 'enable_full_text_index' to use it");
+        if (isFreshDefinition(mode) && index_desc.type == BLOOM_SLICED_INDEX_NAME
+            && !getContext()->getSettingsRef()[Setting::allow_experimental_bloom_sliced_index])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The bloom_sliced index feature is experimental. Enable the setting 'allow_experimental_bloom_sliced_index' to use it");
     };
 
     if (create.columns_list)
@@ -1257,7 +1261,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 if (properties.indices.has(index_desc.name))
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
 
-                check_text_index_allowed(index_desc);
+                check_index_type_allowed(index_desc);
 
                 properties.indices.push_back(index_desc);
             }
@@ -1322,7 +1326,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             {
                 if (index.isImplicitlyCreated())
                     continue;
-                check_text_index_allowed(index);
+                check_index_type_allowed(index);
                 properties.indices.push_back(index);
             }
 

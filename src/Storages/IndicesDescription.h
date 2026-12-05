@@ -2,6 +2,8 @@
 
 #include <base/types.h>
 
+#include <functional>
+#include <unordered_map>
 #include <vector>
 #include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
@@ -10,6 +12,7 @@
 
 constexpr auto IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX = "auto_minmax_index_";
 constexpr auto TEXT_INDEX_NAME = "text";
+constexpr auto BLOOM_SLICED_INDEX_NAME = "bloom_sliced";
 
 namespace DB
 {
@@ -87,7 +90,7 @@ struct IndexDescription
     [[nodiscard]] bool isSimpleSingleColumnIndex() const;
 };
 
-/// Checks that the functions referenced by the text index preprocessor and postprocessor expressions
+/// Checks that the functions referenced by the `text` or `bloom_sliced` index preprocessor and postprocessor expressions
 /// may run with the permissions of `context`, and that they read no table, set or dictionary. Call only
 /// where a user declares an index, on the node they submitted it to; elsewhere these resolve under the
 /// global context, and stored metadata is not re-checked.
@@ -97,7 +100,7 @@ void checkTextIndexPreAndPostProcessorPermissions(const IndexDescription & index
 void rejectTextIndexTransformWithoutInitiatorUser(const ASTIndexDeclaration & declaration);
 void rejectTextIndexTransformWithoutInitiatorUser(const IndexDescription & index);
 
-/// Whether the declaration is a text index with a `preprocessor` or a `postprocessor` argument.
+/// Whether the declaration is a `text` or `bloom_sliced` index with a `preprocessor` or a `postprocessor` argument.
 bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration);
 bool hasTextIndexPreOrPostProcessor(const IndexDescription & index);
 
@@ -134,6 +137,22 @@ Field getFieldFromIndexArgumentAST(const ASTPtr & ast);
 
 /// Convert all children of an index arguments AST (ASTExpressionList) to a FieldVector.
 FieldVector getFieldsFromIndexArgumentsAST(const ASTPtr & arguments);
+
+using NamedIndexArgumentsMap = std::unordered_map<String, ASTPtr>;
+using NamedIndexArgumentParseErrorHandler = std::function<void(const ASTPtr &)>;
+using DuplicateNamedIndexArgumentErrorHandler = std::function<void(std::string_view)>;
+
+/// Parse all children of an index arguments AST as `key = value` pairs.
+/// The callers provide error handlers because individual index types have user-facing
+/// diagnostics with different wording.
+NamedIndexArgumentsMap parseNamedIndexArguments(
+    const ASTPtr & arguments,
+    const NamedIndexArgumentParseErrorHandler & on_invalid_argument,
+    const NamedIndexArgumentParseErrorHandler & on_invalid_key,
+    const DuplicateNamedIndexArgumentErrorHandler & on_duplicate_argument);
+
+/// Extract a named option AST from a parsed named-arguments map, removing it if present.
+ASTPtr extractASTOption(NamedIndexArgumentsMap & options, std::string_view option_name);
 
 ASTPtr createImplicitMinMaxIndexAST(const String & column_name);
 IndexDescription createImplicitMinMaxIndexDescription(

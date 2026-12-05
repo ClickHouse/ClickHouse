@@ -706,7 +706,7 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     /// / `AggregatingStep` in the cloned fragment already committed to skipping the stream merge;
     /// a rebuilt read that forgets the flag could split one partition across several streams and
     /// silently emit duplicate `LIMIT BY` groups or partially aggregated results.
-    /// `index_read_tasks` matters because `processAndOptimizeTextIndexFunctions` rewrites the filter to
+    /// `index_read_tasks` matters because `processAndOptimizeIndexFunctions` rewrites the filter to
     /// synthetic `__text_index_*` columns and only these tasks tell `MergeTreeSelectProcessor` how to
     /// materialize them, so a rebuilt read without them keeps the rewritten filter but cannot produce
     /// its inputs (`optimizeLazyFinal` copies them for the same reason).
@@ -5563,7 +5563,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->top_k_filter_info = top_k_filter_info;
     if (top_k_filter_info && top_k_filter_info->threshold_tracker)
         top_k_filter_info->threshold_tracker->setSharedByPlanCopies();
-    /// Carry over the text-index read tasks for the same reason. `processAndOptimizeTextIndexFunctions`
+    /// Carry over the text-index read tasks for the same reason. `processAndOptimizeIndexFunctions`
     /// runs in the second optimization pass before `materializeQueryPlanReferences`, so a clone can
     /// already have a predicate rewritten to `__text_index_*` virtual columns; those columns are
     /// materialized only by this task map, and losing it makes the clone evaluate the rewritten filter
@@ -7376,11 +7376,9 @@ bool ReadFromMergeTree::announceEmptyReadRangesToCoordinatorIfInitiator(std::opt
     return true;
 }
 
-void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns)
+void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks new_index_read_tasks, const Names & removed_columns)
 {
-    index_read_tasks = std::move(text_index_read_tasks);
-
-    if (index_read_tasks.empty())
+    if (new_index_read_tasks.empty())
         return;
 
     for (const auto & column_name : removed_columns)
@@ -7392,7 +7390,7 @@ void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_re
     /// We have to recreate virtual columns and storage snapshot to add new virtual columns for reading from text index.
     auto new_metadata = StorageInMemoryMetadata::clone(storage_snapshot->metadata);
 
-    for (const auto & [index_name, index_task] : index_read_tasks)
+    for (const auto & [index_name, index_task] : new_index_read_tasks)
     {
         for (const auto & column : index_task.columns)
         {
@@ -7407,6 +7405,14 @@ void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_re
             all_column_names.push_back(column.name);
             new_metadata->virtuals.add(std::move(virtual_column));
         }
+    }
+
+    /// Several indexes (e.g. a text index and a `bloom_sliced` index over other columns) may add their tasks to the same read.
+    for (auto & [index_name, index_task] : new_index_read_tasks)
+    {
+        auto [it, inserted] = index_read_tasks.try_emplace(index_name, std::move(index_task));
+        if (!inserted)
+            std::ranges::move(index_task.columns, std::back_inserter(it->second.columns));
     }
 
     /// Keeps `data`: the read pool resolves delete bitmaps through it.

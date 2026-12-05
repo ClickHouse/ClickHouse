@@ -36,6 +36,13 @@ namespace ErrorCodes
 namespace
 {
 
+/// Index types whose `preprocessor` / `postprocessor` arguments are expressions evaluated over the indexed column:
+/// `text` and `bloom_sliced`, which reuses the `text` preprocessor. They need the same validation.
+bool indexTypeHasTransforms(std::string_view type)
+{
+    return type == TEXT_INDEX_NAME || type == BLOOM_SLICED_INDEX_NAME;
+}
+
 /// Calls `fn` with the value of each `preprocessor` / `postprocessor` argument of a text index.
 template <typename F>
 void forEachTransformArgument(const ASTPtr & arguments, F && fn)
@@ -116,13 +123,13 @@ void checkTransformPermissions(const ASTPtr & arguments, const ContextPtr & cont
 
 void checkTextIndexPreAndPostProcessorPermissions(const IndexDescription & index, const ContextPtr & context)
 {
-    if (index.type == TEXT_INDEX_NAME && index.arguments)
+    if (indexTypeHasTransforms(index.type) && index.arguments)
         checkTransformPermissions(index.arguments, context);
 }
 
 bool hasTextIndexPreOrPostProcessor(const IndexDescription & index)
 {
-    if (index.type != TEXT_INDEX_NAME || !index.arguments)
+    if (!indexTypeHasTransforms(index.type) || !index.arguments)
         return false;
 
     bool found = false;
@@ -156,7 +163,7 @@ void rejectTextIndexTransformWithoutInitiatorUser(const IndexDescription & index
 bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration)
 {
     const auto * type = declaration.getType() ? declaration.getType()->as<ASTFunction>() : nullptr;
-    if (!type || Poco::toLower(type->name) != TEXT_INDEX_NAME || !type->arguments)
+    if (!type || !indexTypeHasTransforms(Poco::toLower(type->name)) || !type->arguments)
         return false;
 
     bool found = false;
@@ -275,7 +282,7 @@ IndexDescription IndexDescription::getIndexFromAST(
     {
         result.arguments = index_type->arguments->clone();
 
-        if (result.type == TEXT_INDEX_NAME)
+        if (indexTypeHasTransforms(result.type))
             expandTextIndexTransformAliases(result.arguments, columns);
     }
 
@@ -333,6 +340,57 @@ FieldVector getFieldsFromIndexArgumentsAST(const ASTPtr & arguments)
     for (const auto & child : arguments->children)
         result.emplace_back(getFieldFromIndexArgumentAST(child));
     return result;
+}
+
+NamedIndexArgumentsMap parseNamedIndexArguments(
+    const ASTPtr & arguments,
+    const NamedIndexArgumentParseErrorHandler & on_invalid_argument,
+    const NamedIndexArgumentParseErrorHandler & on_invalid_key,
+    const DuplicateNamedIndexArgumentErrorHandler & on_duplicate_argument)
+{
+    NamedIndexArgumentsMap options;
+    if (!arguments)
+        return options;
+
+    for (const auto & child : arguments->children)
+    {
+        const auto * ast_equal_function = child->as<ASTFunction>();
+        if (!ast_equal_function
+            || ast_equal_function->name != "equals"
+            || ast_equal_function->arguments->children.size() != 2)
+        {
+            on_invalid_argument(child);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Index argument error handler returned without throwing");
+        }
+
+        const auto & equal_arguments = ast_equal_function->arguments;
+        const auto * key_identifier = equal_arguments->children[0]->as<ASTIdentifier>();
+        if (!key_identifier)
+        {
+            on_invalid_key(child);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Index argument error handler returned without throwing");
+        }
+
+        String key = key_identifier->name();
+        if (!options.emplace(key, equal_arguments->children[1]).second)
+        {
+            on_duplicate_argument(key);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Index argument error handler returned without throwing");
+        }
+    }
+
+    return options;
+}
+
+ASTPtr extractASTOption(NamedIndexArgumentsMap & options, std::string_view option_name)
+{
+    auto it = options.find(String(option_name));
+    if (it == options.end())
+        return nullptr;
+
+    ASTPtr ast = it->second;
+    options.erase(it);
+    return ast;
 }
 
 bool IndexDescription::isSimpleSingleColumnIndex() const

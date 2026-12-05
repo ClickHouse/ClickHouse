@@ -327,6 +327,7 @@ protected:
     std::vector<ColumnsCache::MappedPtr> pending_entries;
 
 private:
+    friend class MergeTreeReaderBloomSlicedIndex;
     friend class MergeTreeReaderIndex;
     friend class MergeTreeReaderTextIndex;
 

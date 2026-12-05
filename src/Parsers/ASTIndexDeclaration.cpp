@@ -228,9 +228,12 @@ UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<ASTFunction> & ty
     /// same default granularity as the lowercase spelling.
     const String type_name = type ? Poco::toLower(type->name) : String{};
 
-    /// Text index is always built for the whole part and granularity is ignored.
+    /// Text and bloom_sliced indexes are always built for the whole part and granularity is ignored.
     if (type_name == "text")
         return ASTIndexDeclaration::DEFAULT_TEXT_INDEX_GRANULARITY;
+
+    if (type_name == "bloom_sliced")
+        return ASTIndexDeclaration::DEFAULT_BLOOM_SLICED_INDEX_GRANULARITY;
 
     if (granularity)
         return granularity->as<ASTLiteral &>().value.safeGet<UInt64>();
