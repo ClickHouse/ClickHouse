@@ -278,9 +278,10 @@ std::vector<std::pair<ASTPtr, StoragePtr>>
 DatabaseMaterializedMySQL::getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & local_context) const
 {
     /// The tables which are taken are the ones which exist in ClickHouse at the moment. A table which is being read
-    /// from MySQL does not exist yet or has the data of the time before it was started to be read again, and a table
-    /// whose replication has stopped has the data of the time when it has stopped: a backup with them would look
-    /// like a backup of the database of MySQL while it is not one.
+    /// from MySQL does not exist yet or has the data of the time before it was started to be read again, a table
+    /// whose replication has stopped has the data of the time when it has stopped, and a table which cannot be
+    /// replicated does not exist: a backup with them, or without them, would look like a backup of the database of
+    /// MySQL while it is not one.
     const auto info = getReplicationInfo();
     if (!info.tables_are_known)
         throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
@@ -305,6 +306,15 @@ DatabaseMaterializedMySQL::getTablesForBackup(const FilterByNameFunction & filte
                 "has (the reason is in the `system.materialized_mysql_tables` table). `SYSTEM RESTART REPLICA {}.{}` reads "
                 "the table from MySQL again; to back up the database without the table, add `EXCEPT TABLES {}.{}` to the query",
                 backQuote(getDatabaseName()), backQuote(table.name),
+                backQuote(getDatabaseName()), backQuote(table.name), backQuote(getDatabaseName()), backQuote(table.name));
+
+        /// A table which cannot be replicated has no table in ClickHouse: the backup would be without it as if MySQL
+        /// did not have it.
+        if (table.status == "skipped")
+            throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+                "Cannot back up the table {}.{}: it is not replicated, so there is no table in ClickHouse with what the "
+                "table of MySQL has (the reason is in the `system.materialized_mysql_tables` table). To back up the "
+                "database without the table, add `EXCEPT TABLES {}.{}` to the query",
                 backQuote(getDatabaseName()), backQuote(table.name), backQuote(getDatabaseName()), backQuote(table.name));
     }
 

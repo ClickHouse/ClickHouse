@@ -97,6 +97,9 @@ def test_rows_and_queries(started_cluster, mysql):
         node.query(f"SELECT status FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 'no_key'")
         == "skipped\n"
     )
+    # A backup without the table which is not replicated would look complete: it is refused, unless it is without the table.
+    assert "CANNOT_BACKUP_TABLE" in node.query_and_get_error(f"BACKUP DATABASE {db} TO Null")
+    assert "BACKUP_CREATED" in node.query(f"BACKUP DATABASE {db} EXCEPT TABLES {db}.no_key TO Null")
 
     # The changes of the rows, with a change of a primary key, a rolled back transaction and a savepoint.
     mysql.query(
