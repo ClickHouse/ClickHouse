@@ -59,7 +59,6 @@ STYLE_AND_FAST_TESTS = [
 
 CODE_REVIEW_BLOCKING_JOBS = [
     JobNames.STYLE_CHECK,
-    JobNames.FAST_TEST,
 ]
 
 # The build jobs wait for the AI `Code Review` on top of the preliminary checks: while the PR
