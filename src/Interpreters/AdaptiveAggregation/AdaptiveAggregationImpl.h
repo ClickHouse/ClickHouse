@@ -476,6 +476,70 @@ public:
         replaced = {};
     }
 
+    /// Appends misses of a fixed-width key as `add` would, or `addCount` with multiplicities, through array
+    /// ends that the caller's loop keeps in registers. `add` and `addCount` store every end back after each
+    /// miss, and the key's bytes, stored as `char`, may alias the ends, so the next miss loads them all
+    /// again. The appender reserves room for `max_records` records, so its appends check nothing. The caller
+    /// guarantees that nothing else touches the batch until `commit` sets the sizes of the arrays.
+    template <typename RecordKey, bool with_multiplicities>
+    class FixedKeyAppender
+    {
+    public:
+        FixedKeyAppender(AdaptiveMissBatch & batch_, size_t max_records)
+            : batch(batch_)
+        {
+            static_assert(!adaptive_key_stages_bytes<RecordKey>);
+            const size_t records = batch.source_rows.size();
+            chassert(batch.hashes.size() == records && batch.keys.size() == records * sizeof(RecordKey));
+            chassert(with_multiplicities ? batch.multiplicities.size() == records : batch.multiplicities.empty());
+            batch.source_rows.reserve(records + max_records);
+            batch.hashes.reserve(records + max_records);
+            batch.keys.reserve((records + max_records) * sizeof(RecordKey));
+            if constexpr (with_multiplicities)
+                batch.multiplicities.reserve(records + max_records);
+            rows_end = batch.source_rows.data() + records;
+            hashes_end = batch.hashes.data() + records;
+            keys_end = batch.keys.data() + records * sizeof(RecordKey);
+            if constexpr (with_multiplicities)
+                multiplicities_end = batch.multiplicities.data() + records;
+        }
+
+        void ALWAYS_INLINE add(UInt32 row, UInt64 hash, const RecordKey & key)
+        {
+            *rows_end++ = row;
+            *hashes_end++ = hash;
+            unalignedStore<RecordKey>(keys_end, key);
+            keys_end += sizeof(RecordKey);
+            if constexpr (with_multiplicities)
+                *multiplicities_end++ = 1;
+        }
+
+        /// The multiplicity of the batch's last record, which an earlier appender may have added. The caller
+        /// guarantees that the batch has a record.
+        UInt32 & ALWAYS_INLINE lastMultiplicity()
+            requires with_multiplicities
+        {
+            return multiplicities_end[-1];
+        }
+
+        void commit()
+        {
+            const size_t records = rows_end - batch.source_rows.data();
+            batch.source_rows.resize_assume_reserved(records);
+            batch.hashes.resize_assume_reserved(records);
+            batch.keys.resize_assume_reserved(records * sizeof(RecordKey));
+            if constexpr (with_multiplicities)
+                batch.multiplicities.resize_assume_reserved(records);
+        }
+
+    private:
+        AdaptiveMissBatch & batch;
+        UInt32 * rows_end;
+        UInt64 * hashes_end;
+        char * keys_end;
+        [[maybe_unused]] UInt32 * multiplicities_end = nullptr;
+    };
+
 private:
     template <typename RecordKey, typename Key>
     ALWAYS_INLINE void addKey(const Key & key, [[maybe_unused]] bool keep_key_bytes)

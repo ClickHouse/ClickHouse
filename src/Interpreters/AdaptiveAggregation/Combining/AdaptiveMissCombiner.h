@@ -554,6 +554,8 @@ AdaptiveLocalProbes ALWAYS_INLINE combineRowMisses(
         if (!open)
             emptyClosedTails(tails);
     }
+    /// `Aggregator::executeFrozenBypassed` stages some blocks of closed tails outside the kernels, with the
+    /// records and the counters of this pass, so a change of this pass applies there too.
     if (row != row_end)
     {
         AdaptiveRunCombiner<RecordKey, kind, KeepKeyBytes> combiner(adaptive, keep_key_bytes, selection);
