@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/FieldToDataType.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -698,7 +699,12 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     Field & expression_value = value_raw.first;
 
     if (format_settings.null_as_default)
+    {
+        const Field expression_value_before = expression_value;
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+        if (type.hasDynamicStructure() && expression_value != expression_value_before)
+            value_raw.second = applyVisitor(FieldToDataType(), expression_value);
+    }
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
