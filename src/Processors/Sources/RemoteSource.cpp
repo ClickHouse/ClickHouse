@@ -101,7 +101,7 @@ ISource::Status RemoteSource::prepare()
 
     if (query_executor->isFinished())
     {
-        query_executor->getStreamBoundedness()->report(false);
+        query_executor->getStreamBoundedness()->reportEnd();
         getPort().finish();
         return Status::Finished;
     }
@@ -220,7 +220,7 @@ std::optional<Chunk> RemoteSource::tryGenerate()
 
     if (block.empty())
     {
-        query_executor->getStreamBoundedness()->report(false);
+        query_executor->getStreamBoundedness()->reportEnd();
         if (manually_add_rows_before_limit_counter)
             rows_before_limit->add(rows);
         query_executor->finish();
@@ -246,7 +246,7 @@ std::optional<Chunk> RemoteSource::tryGenerate()
 void RemoteSource::onCancel() noexcept
 {
     /// A cancelled source sends no more rows, e.g. an unused parallel replica that never sent any.
-    query_executor->getStreamBoundedness()->report(false);
+    query_executor->getStreamBoundedness()->reportEnd();
     try
     {
         query_executor->cancel();

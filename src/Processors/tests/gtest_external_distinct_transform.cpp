@@ -316,9 +316,15 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsTailAfterEOF)
 
 TEST_F(ExternalDistinctTransformTest, SchedulerSpillsOnlyOverRemoteStreamsThatEnd)
 {
-    for (const bool unbounded : {false, true})
+    enum class Report
     {
-        SCOPED_TRACE(::testing::Message() << "unbounded=" << unbounded);
+        Bounded,
+        Unbounded,
+        UnboundedThenEnded,
+    };
+    for (const auto report : {Report::Bounded, Report::Unbounded, Report::UnboundedThenEnded})
+    {
+        SCOPED_TRACE(::testing::Message() << "report=" << static_cast<int>(report));
         withQueryThread([&]
         {
             const auto stream = std::make_shared<RemoteStreamBoundedness>();
@@ -332,12 +338,15 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsOnlyOverRemoteStreamsThatEn
             EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, 0);
             EXPECT_EQ(spillable->spill(1), 0);
 
-            stream->report(unbounded);
-            if (unbounded)
+            stream->report(report != Report::Bounded);
+            if (report != Report::Bounded)
             {
                 EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, 0);
                 EXPECT_EQ(spillable->spill(1), 0);
-                return;
+                if (report == Report::Unbounded)
+                    return;
+                /// The end of the source overrides the earlier report that the stream may not end.
+                stream->reportEnd();
             }
             ASSERT_GT(spillable->spill(1), 0);
             ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
