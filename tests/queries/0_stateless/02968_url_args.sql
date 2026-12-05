@@ -42,7 +42,7 @@ create table m (x Int64) engine COSN('https://example.s3.amazonaws.com/a.csv', N
 detach table m;
 attach table m;
 show create m;
-create table n (x Int64) engine Hudi('https://example.s3.amazonaws.com/t/', NOSIGN, Parquet, compression_method = 'auto', headers('foo' = 'bar'));
+create table n (x Int64) engine Hudi('https://example.s3.amazonaws.com/t/', NOSIGN, Parquet, compression_method = 'none', headers('foo' = 'bar'));
 detach table n;
 attach table n;
 show create n;

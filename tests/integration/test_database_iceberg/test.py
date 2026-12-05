@@ -4795,10 +4795,11 @@ def test_compression_argument_in_database_definition(started_cluster):
         settings={"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
     )
 
-    # `none` is a compression method that works on the exempt path, which is what makes the
-    # replay half of the test meaningful: the reads below must actually succeed.
+    # An explicit `none` or `auto` is accepted, so the test uses a real codec. On the exempt
+    # (replay) path the definition is accepted, but the reads then fail to decompress the
+    # `Parquet` files, so the replay half only checks that the rejection is absent.
     create_query = f"""
-CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}', 'Parquet', 'none')
+CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}', 'Parquet', 'gzip')
 SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio1:9001/warehouse-rest'
 """
     node.query(f"DROP DATABASE IF EXISTS {db_name}")
@@ -4806,6 +4807,12 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://m
     node.query(create_query, settings={"allow_database_iceberg": 1})
 
     select_query = f"SELECT count() FROM {db_name}.`{root_namespace}.{table_name}`"
+
+    def assert_not_rejected():
+        try:
+            node.query(select_query)
+        except QueryRuntimeException as e:
+            assert "not supported by data lake engines" not in str(e), str(e)
 
     error = node.query_and_get_error(select_query)
     assert "not supported by data lake engines" in error, error
@@ -4841,10 +4848,10 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://m
     error = node.query_and_get_error(select_query)
     assert "not supported by data lake engines" in error, error
 
-    # A user `ATTACH DATABASE` replays the persisted definition: no rejection, and the reads work.
+    # A user `ATTACH DATABASE` replays the persisted definition: no rejection.
     node.query(f"DETACH DATABASE {db_name}")
     node.query(f"ATTACH DATABASE {db_name}")
-    assert int(node.query(select_query)) == num_rows
+    assert_not_rejected()
 
     # A full-definition `ATTACH DATABASE ... ENGINE = ...` is a fresh definition supplied by the user.
     node.query(f"DETACH DATABASE {db_name}")
@@ -4854,7 +4861,7 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://m
 
     # The server startup replays the persisted definition.
     node.restart_clickhouse()
-    assert int(node.query(select_query)) == num_rows
+    assert_not_rejected()
 
     node.query(f"DROP DATABASE {db_name}")
 

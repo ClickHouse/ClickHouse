@@ -5,7 +5,7 @@
 
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/105644
 # Data lake engines (`Iceberg`, `DeltaLake`, `Hudi`, `Paimon`) must reject the
-# `compression_method` argument (other than the default `auto`) at CREATE TIME because the data file format
+# `compression_method` argument (other than the default `auto` or `none`) at CREATE TIME because the data file format
 # (`Parquet`/`ORC`/`Avro`) already carries its own internal codec. Any
 # user-supplied wrapper is silently dropped on the Iceberg write path while
 # still applied on read, yielding files the engine cannot read back; for the
@@ -76,12 +76,15 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE_PREFIX}_default"
 
-# 4. Explicit `compression_method = 'none'` is also rejected: any user-supplied
-#    value is meaningless because the file format codec is the authority.
+# 4. Explicit `compression_method = 'none'` is accepted: it applies no outer
+#    codec, so the files are exactly what the lake format defines. Views and
+#    materialized views created before the check store such table function
+#    calls and parse them again with `CREATE` on every use.
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${TABLE_PREFIX}_none (c0 Int)
     ENGINE = IcebergLocal('${USER_FILES_PATH}/${TABLE_PREFIX}_none', 'Parquet', 'none')
-" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
+"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE_PREFIX}_none"
 
 # 5. Explicit `compression_method = 'auto'` is accepted: it is the default and
 #    means the same as omitting the argument. Users pass it explicitly, and the
@@ -108,11 +111,12 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE_PREFIX}_auto_empty"
 
-# 7. `None` (mixed case) is rejected for the same reason.
+# 7. `None` (mixed case) is accepted for the same reason.
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${TABLE_PREFIX}_none_mixed (c0 Int)
     ENGINE = IcebergLocal('${USER_FILES_PATH}/${TABLE_PREFIX}_none_mixed', 'Parquet', 'None')
-" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
+"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE_PREFIX}_none_mixed"
 
 # 9. Short `ATTACH TABLE name` of metadata that already carries the forbidden
 #    argument needs the server's on-disk metadata to be rewritten, which a

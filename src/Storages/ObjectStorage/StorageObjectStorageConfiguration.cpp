@@ -261,7 +261,15 @@ void StorageObjectStorageConfiguration::initialize(
         /// `addStructureAndFormatToArgsIfNeededAzure` inserts an `auto` placeholder before the
         /// structure argument when a `*AzureCluster` table function forwards the query to the
         /// other nodes of the cluster.
-        const auto is_codec = [](const String & method) { return !method.empty() && !boost::iequals(method, "auto"); };
+        /// An explicit `none` (in any case) is accepted as well: it applies no outer codec, so the
+        /// data files are read and written exactly as the lake format defines them. Rejecting it
+        /// would break views and materialized views created before this check, whose stored
+        /// queries call a data lake table function with `'none'`: their table functions are parsed
+        /// again as fresh ones (with `CREATE`) every time they are used.
+        const auto is_codec = [](const String & method)
+        {
+            return !method.empty() && !boost::iequals(method, "auto") && !boost::iequals(method, "none");
+        };
         /// On a disk, the engine arguments are the only source of `compression_method`.
         const bool explicit_compression_method = configuration_to_initialize.compression_method_user_provided || !disk_name.empty();
         if (mode == LoadingStrictnessLevel::CREATE

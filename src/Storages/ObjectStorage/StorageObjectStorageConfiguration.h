@@ -443,7 +443,7 @@ public:
     /// Set by the parsing paths when the user explicitly supplied a
     /// `compression_method` argument (positional, key-value, or a named-collection
     /// `compression_method`/`compression` key), even if the value is `auto`. Used by `initialize`
-    /// to reject a real codec (anything but `auto` or an empty string) on data lake
+    /// to reject a real codec (anything but `auto`, `none` or an empty string) on data lake
     /// engines at CREATE time while still letting ATTACH/RESTORE of existing tables succeed.
     bool compression_method_user_provided = false;
     /// See `StorageParsedArguments::ignored_compression_argument`.
