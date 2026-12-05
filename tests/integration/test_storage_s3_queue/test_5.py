@@ -3682,3 +3682,105 @@ def test_destinationless_commit_pointer_race(started_cluster):
         node.query(f"DROP TABLE IF EXISTS {dst} SYNC")
         node.query(f"DROP TABLE IF EXISTS {dst1} SYNC")
         node.query(f"DROP TABLE IF EXISTS {dst2} SYNC")
+
+
+def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cluster):
+    """
+    A file whose name yields no partition key (a REGEX that misses the basename, or a HIVE
+    file that sits outside any partition directory) still has to be tracked as processed.
+    Its processed node must BE the bucket's processed path: the max-file pointer commit
+    lands on the real /processed node, and after a metadata reload a keyless file hidden
+    behind that pointer stays hidden. A keyless file whose processed node was a phantom
+    child of the bucket path looked unread on a reload (its phantom node was empty) and a
+    max-file commit could rewrite the bucket pointer to a phantom trailing-slash node.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    def csv10(offset):
+        return ("\n".join(f"{i},{i + offset},{i + 2 * offset}" for i in range(10)) + "\n").encode()
+
+    def pointer_value(zk_path):
+        # The pointer's value lives on the /processed node ITSELF; system.zookeeper only
+        # returns the queried node's children, so read the node through its parent.
+        return node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'")
+
+    def partition_children(zk_path):
+        ans = node.query(f"SELECT name FROM system.zookeeper WHERE path = '{zk_path}/processed'")
+        return [name for name in ans.split() if name]
+
+    # --- REGEX variant: the keyless file (no _digits in the basename) is the batch max ---
+    table_name = f"test_keyless_regex_{generate_random_string()}"
+    zk_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data/data"
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_buckets": 1,
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            "deduplication_v2": 0,
+            "partitioning_mode": "regex",
+            "partition_regex": r"(?P<host>[^_]+)_(?P<seq>[0-9]+)",
+            "partition_component": "host",
+        },
+        hive_partitioning_path="*",
+    )
+    put_s3_file_content(started_cluster, f"{files_path}/nomatch.csv", csv10(0))
+    put_s3_file_content(started_cluster, f"{files_path}/a9_001.csv", csv10(100))
+
+    assert 20 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
+    # The bucket pointer sits at the keyless max, in the processed node itself.
+    assert "data/nomatch.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    # Only the keyed file has a partition child; no phantom child for the keyless file.
+    assert partition_children(zk_path) == ["a9"], partition_children(zk_path)
+
+    # A new keyed file beyond the keyless max: only it may be re-delivered.
+    put_s3_file_content(started_cluster, f"{files_path}/z9_001.csv", csv10(200))
+    assert 10 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
+    assert "data/z9_001.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    a9_value = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/processed' AND name = 'a9'")
+    assert a9_value.strip() == "data/a9_001.csv", a9_value
+
+    # A reload must treat the keyless file as hidden behind the pointer (pre-fix: unread).
+    node.query(f"DETACH TABLE {table_name} SYNC")
+    node.query(f"ATTACH TABLE {table_name}")
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
+    node.query(f"DROP TABLE {table_name} SYNC")
+
+    # --- HIVE variant: a file at the data root is keyless and the batch max ---
+    table_name = f"test_keyless_hive_{generate_random_string()}"
+    zk_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data/data"
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_buckets": 1,
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            "deduplication_v2": 0,
+            "partitioning_mode": "hive",
+        },
+        # `**` also matches the nested host=a/ level; a plain `*` would not list it.
+        hive_partitioning_path="**",
+    )
+    put_s3_file_content(started_cluster, f"{files_path}/z_root.csv", csv10(0))
+    put_s3_file_content(started_cluster, f"{files_path}/host=a/f1.csv", csv10(100))
+
+    assert 20 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
+    assert "z_root.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    assert partition_children(zk_path) == ["host=a"], partition_children(zk_path)
+
+    node.query(f"DETACH TABLE {table_name} SYNC")
+    node.query(f"ATTACH TABLE {table_name}")
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
+    node.query(f"DROP TABLE {table_name} SYNC")
