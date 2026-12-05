@@ -506,12 +506,7 @@ struct PartitionProducer::Impl
             if (batch_records.empty())
                 return;
             const Int64 first_timestamp = timestamps.front();
-            Int64 max_timestamp = first_timestamp;
-            for (size_t i = 0; i < batch_records.size(); ++i)
-            {
-                batch_records[i].timestamp_delta = timestamps[i] - first_timestamp;
-                max_timestamp = std::max(max_timestamp, timestamps[i]);
-            }
+            const Int64 max_timestamp = *std::max_element(timestamps.begin(), timestamps.end());
             const size_t count = batch_records.size();
             auto batch = Protocol::RecordBatch::make(0, std::move(batch_records));
             batch.first_timestamp = first_timestamp;
@@ -527,23 +522,31 @@ struct PartitionProducer::Impl
 
         for (const auto & record : records)
         {
+            const Int64 timestamp = record.timestamp_ms >= 0 ? record.timestamp_ms : now_ms;
             Protocol::BatchRecord wire;
-            wire.offset_delta = static_cast<Int32>(batch_records.size());
             wire.key = record.key;
             wire.value = record.value;
             wire.headers = record.headers;
-            /// Size estimate uses delta 0; the real deltas assigned later can
-            /// only change the varint width by a few bytes — covered by the
-            /// margin between max_batch_bytes and the broker limit.
-            const size_t wire_size = Protocol::recordWireSize(wire);
+            /// The record is sized as it is going to be written: its offset and its timestamp are written as
+            /// the differences from the first record of the batch, of a variable length (up to ten bytes for
+            /// the timestamp). There is no margin for them above `max_batch_bytes`: it is the limit of the
+            /// broker when `batch.size` or `message.max.bytes` are set to it. It is the size of the records
+            /// before the compression, and a batch with a codec is never larger than that: the records that
+            /// a codec makes larger are written without it, see `RecordBatch::encode`.
+            wire.offset_delta = static_cast<Int32>(batch_records.size());
+            wire.timestamp_delta = batch_records.empty() ? 0 : timestamp - timestamps.front();
+            size_t wire_size = Protocol::recordWireSize(wire);
             if (!batch_records.empty() && batch_bytes + wire_size > options.max_batch_bytes)
             {
                 finalize();
+                /// It is the first record of the next batch.
                 wire.offset_delta = 0;
+                wire.timestamp_delta = 0;
+                wire_size = Protocol::recordWireSize(wire);
             }
             batch_bytes += wire_size;
             batch_records.push_back(std::move(wire));
-            timestamps.push_back(record.timestamp_ms >= 0 ? record.timestamp_ms : now_ms);
+            timestamps.push_back(timestamp);
         }
         finalize();
         return blobs;

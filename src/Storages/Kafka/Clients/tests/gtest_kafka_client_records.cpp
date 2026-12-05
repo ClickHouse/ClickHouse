@@ -7,6 +7,8 @@
 
 #include <base/types.h>
 
+#include <pcg_random.hpp>
+
 #include <limits>
 
 using namespace DB::Kafka::Protocol;
@@ -274,7 +276,11 @@ TEST(KafkaClientRecords, CompressedBatchRoundTripsPerCodec)
 {
     BatchRecord first;
     first.key = Bytes{"k"};
-    first.value = Bytes{"the quick brown fox jumps over the lazy dog, repeatedly and compressibly: aaaaaaaaaaaaaaaaaaaaaaaa"};
+    /// What every codec makes smaller: records that a codec makes larger are written without it.
+    Bytes repetitive;
+    for (size_t i = 0; i < 20; ++i)
+        repetitive += "the quick brown fox jumps over the lazy dog, repeatedly and compressibly; ";
+    first.value = repetitive;
     BatchRecord second;
     second.offset_delta = 1;
     second.key = std::nullopt;
@@ -296,6 +302,44 @@ TEST(KafkaClientRecords, CompressedBatchRoundTripsPerCodec)
         EXPECT_EQ(got.records, batch.records) << compressionTypeName(codec);
         EXPECT_EQ(got.base_offset, batch.base_offset);
         EXPECT_EQ(got.last_offset_delta, batch.last_offset_delta);
+    }
+}
+
+TEST(KafkaClientRecords, RecordsThatACodecMakesLargerAreWrittenWithoutIt)
+{
+    /// Bytes that no codec makes smaller: each of them only adds its framing. The seed is fixed, so
+    /// the bytes are the same in every run.
+    pcg64 rng(42);
+    Bytes noise(500, '\0');
+    for (auto & byte : noise)
+        byte = static_cast<char>(rng() & 0xFF);
+    BatchRecord record;
+    record.value = noise;
+    const RecordBatch batch = RecordBatch::make(7, {record});
+
+    Writer without_codec;
+    batch.encode(without_codec);
+
+    std::vector<CompressionType> codecs{CompressionType::Gzip, CompressionType::Lz4, CompressionType::Zstd};
+    if (compressionSupported(CompressionType::Snappy))
+        codecs.push_back(CompressionType::Snappy);
+
+    for (const auto codec : codecs)
+    {
+        /// The codec does make them larger: otherwise the test is about nothing.
+        ASSERT_GT(compress(codec, noise).size(), noise.size()) << compressionTypeName(codec);
+
+        /// The batch is the one without a codec, byte for byte: its attributes are what tells a reader
+        /// how to read the records, and its size is what the producer has counted.
+        Writer w;
+        batch.encode(w, codec);
+        EXPECT_EQ(w.view(), without_codec.view()) << compressionTypeName(codec);
+
+        Reader r(w.view());
+        const RecordBatch got = RecordBatch::decode(r);
+        EXPECT_TRUE(r.empty()) << compressionTypeName(codec);
+        EXPECT_EQ(got.compressionType(), CompressionType::None) << compressionTypeName(codec);
+        EXPECT_EQ(got.records, batch.records) << compressionTypeName(codec);
     }
 }
 

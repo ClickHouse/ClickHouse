@@ -93,7 +93,8 @@ struct RecordBatch
 
     void encode(Writer & w) const { encode(w, CompressionType::None); }
     /// Encode with the records section compressed (attributes bits set
-    /// accordingly). level -1 = the codec's default.
+    /// accordingly). level -1 = the codec's default. Records that the codec
+    /// makes larger are written without it, and the attributes say so.
     void encode(Writer & w, CompressionType compression, int compression_level = -1) const;
     /// Decode one batch. Verifies CRC32C, rejects non-v2 magic, decompresses
     /// compressed record sections (NotSupported for codecs the build lacks).

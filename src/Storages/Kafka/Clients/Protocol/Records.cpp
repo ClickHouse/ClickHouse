@@ -201,6 +201,23 @@ RecordBatch RecordBatch::make(Int64 base_offset, std::vector<BatchRecord> record
 
 void RecordBatch::encode(Writer & w, CompressionType compression, int compression_level) const
 {
+    /// With a codec the records are encoded apart, to compress them. Records that the codec makes larger
+    /// (it adds its framing to what it cannot compress) are written as they are, as librdkafka does:
+    /// a batch is never larger than it is without the compression, and that size is what the one who
+    /// makes the batches limits (`max_batch_bytes` of the producer, which is the limit of the broker
+    /// when the user says so).
+    const bool with_codec = compression != CompressionType::None;
+    Writer plain;
+    Bytes compressed;
+    if (with_codec)
+    {
+        for (const auto & record : records)
+            encodeRecord(plain, record);
+        compressed = compress(compression, plain.view(), compression_level);
+        if (compressed.size() > plain.size())
+            compression = CompressionType::None;
+    }
+
     w.writeInt64(base_offset);
     const size_t batch_length_pos = w.size();
     w.writeInt32(0); /// batchLength placeholder
@@ -222,17 +239,18 @@ void RecordBatch::encode(Writer & w, CompressionType compression, int compressio
     /// The record count stays uncompressed; only the records themselves are
     /// compressed (DefaultRecordBatch layout).
     w.writeInt32(static_cast<Int32>(records.size()));
-    if (compression == CompressionType::None)
+    if (compression != CompressionType::None)
     {
-        for (const auto & record : records)
-            encodeRecord(w, record);
+        w.writeRaw(compressed);
+    }
+    else if (with_codec)
+    {
+        w.writeRaw(plain.view());
     }
     else
     {
-        Writer scratch;
         for (const auto & record : records)
-            encodeRecord(scratch, record);
-        w.writeRaw(compress(compression, scratch.view(), compression_level));
+            encodeRecord(w, record);
     }
 
     const size_t batch_end = w.size();

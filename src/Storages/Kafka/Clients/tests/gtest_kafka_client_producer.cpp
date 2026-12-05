@@ -3,6 +3,7 @@
 #include <Storages/Kafka/Clients/Cluster.h>
 #include <Storages/Kafka/Clients/PartitionProducer.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+#include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
@@ -10,6 +11,8 @@
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
 #include "ScriptedTransport.h"
+
+#include <pcg_random.hpp>
 
 #include <deque>
 #include <functional>
@@ -633,6 +636,118 @@ TEST(KafkaClientProducer, RecordsAreSplitIntoBatchesUnderMaxBatchBytes)
     for (const auto & ack : acks)
         acked_records += ack.record_count;
     EXPECT_EQ(acked_records, 8);
+}
+
+TEST(KafkaClientProducer, ABatchIsUnderMaxBatchBytesWithTheTimestampsOfItsRecords)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame(), produceAckFrame(2, 0), produceAckFrame(3, 100)},
+        },
+        /*leader_readable=*/false);
+
+    /// Every other record is a minute older than the first one of its batch: the difference is three bytes
+    /// on the wire, and a difference of zero is one byte. Sized without the differences, the first batch
+    /// would get 111 records, which are 1106 bytes.
+    constexpr size_t max_batch_bytes = 1'000;
+    constexpr Int64 timestamp = 1'000'000;
+    std::vector<Record> records(200);
+    for (size_t i = 0; i < records.size(); ++i)
+    {
+        records[i].value = "x";
+        records[i].timestamp_ms = timestamp - (i % 2 == 1 ? 60'000 : 0);
+    }
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.max_in_flight = 8, .max_batch_bytes = max_batch_bytes});
+    producer.send(records, short_timeout);
+
+    const auto frames = rig.transports[1]->writtenFrames();
+    ASSERT_EQ(frames.size(), 3);
+    size_t total_records = 0;
+    for (size_t i = 1; i < frames.size(); ++i)
+    {
+        Reader r(frames[i]);
+        RequestHeader::decode(r, true);
+        const auto request = ProduceRequest::decode(r, 9);
+        const auto & blob = *request.topic_data[0].partition_data[0].records;
+        EXPECT_LE(blob.size(), max_batch_bytes);
+        /// And the limit is used: a batch is not cut much earlier than it has to be.
+        EXPECT_GT(blob.size(), max_batch_bytes - 20);
+
+        const auto decoded = decodeBatches(blob);
+        ASSERT_EQ(decoded.batches.size(), 1);
+        const auto & batch = decoded.batches[0];
+        EXPECT_EQ(batch.first_timestamp, timestamp);
+        EXPECT_EQ(batch.max_timestamp, timestamp);
+        for (const auto & record : batch.records)
+        {
+            EXPECT_EQ(batch.first_timestamp + record.timestamp_delta, records[total_records].timestamp_ms);
+            ++total_records;
+        }
+    }
+    EXPECT_EQ(total_records, records.size());
+
+    const auto acks = producer.flush(short_timeout);
+    ASSERT_EQ(acks.size(), 2);
+}
+
+TEST(KafkaClientProducer, ABatchOfRecordsThatACodecMakesLargerIsUnderMaxBatchBytes)
+{
+    /// A record of bytes that no codec makes smaller (the seed is fixed, so they are the same in every
+    /// run), of such a size that it is a batch of exactly the limit.
+    constexpr size_t max_batch_bytes = 1'000;
+    pcg64 rng(42);
+    Record record;
+    record.value = String(930, '\0');
+    for (auto & byte : *record.value)
+        byte = static_cast<char>(rng() & 0xFF);
+    record.timestamp_ms = 1'000;
+    {
+        BatchRecord wire;
+        wire.value = record.value;
+        ASSERT_EQ(record_batch_header_size + recordWireSize(wire), max_batch_bytes);
+    }
+
+    std::vector<Compression> codecs{Compression::Gzip, Compression::Lz4, Compression::Zstd};
+    if (compressionSupported(CompressionType::Snappy))
+        codecs.push_back(Compression::Snappy);
+
+    for (const auto codec : codecs)
+    {
+        SCOPED_TRACE(compressionTypeName(static_cast<CompressionType>(codec)));
+        Rig rig(
+            {
+                {apiVersionsFrame(), metadataFrame(2)},
+                {apiVersionsFrame(), produceAckFrame(2, 0), produceAckFrame(3, 1)},
+            },
+            /*leader_readable=*/false);
+
+        PartitionProducer producer(
+            rig.cluster, {"t", 0}, {.max_in_flight = 8, .max_batch_bytes = max_batch_bytes, .compression = codec});
+        producer.send({record, record}, short_timeout);
+
+        const auto frames = rig.transports[1]->writtenFrames();
+        ASSERT_EQ(frames.size(), 3);
+        for (size_t i = 1; i < frames.size(); ++i)
+        {
+            Reader r(frames[i]);
+            RequestHeader::decode(r, true);
+            const auto request = ProduceRequest::decode(r, 9);
+            const auto & blob = *request.topic_data[0].partition_data[0].records;
+            /// The limit is the one of the broker when the user says so, and the codec would add its
+            /// framing on top of it: the broker would refuse the batch as too large.
+            EXPECT_LE(blob.size(), max_batch_bytes);
+
+            const auto decoded = decodeBatches(blob);
+            ASSERT_EQ(decoded.batches.size(), 1);
+            EXPECT_EQ(decoded.batches[0].compressionType(), CompressionType::None);
+            ASSERT_EQ(decoded.batches[0].records.size(), 1);
+            EXPECT_EQ(decoded.batches[0].records[0].value, record.value);
+        }
+
+        const auto acks = producer.flush(short_timeout);
+        ASSERT_EQ(acks.size(), 2);
+    }
 }
 
 TEST(KafkaClientProducer, AcksZeroTracksNothing)
