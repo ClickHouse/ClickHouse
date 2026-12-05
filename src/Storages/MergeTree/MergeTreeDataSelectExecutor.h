@@ -193,6 +193,7 @@ private:
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
+        const std::unordered_map<UInt32, ReadFromMergeTree::Indexes::KeyConditionForSortingKeyVersion> & key_conditions_for_previous_sorting_keys,
         const Settings & settings,
         LoggerPtr log);
 

@@ -354,6 +354,7 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const RangesInDataParts & parts,
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
+    const std::unordered_map<UInt32, ReadFromMergeTree::Indexes::KeyConditionForSortingKeyVersion> & key_conditions_for_previous_sorting_keys,
     const Settings & settings,
     LoggerPtr log)
 {
@@ -367,10 +368,29 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
         pk_to_minmax_slot = buildPrimaryKeyToMinMaxSlotMapping(metadata_snapshot, parts.front().data_part->storage.getSettings());
     const auto * pk_to_minmax_slot_ptr = pk_to_minmax_slot.empty() ? nullptr : &pk_to_minmax_slot;
 
+    /// A part written with a previous version of the sorting key has the primary index for the primary key of that version,
+    /// so it is estimated with the key condition and the metadata of that version, as in `analyzeSinglePart`.
     for (const auto & part : parts)
     {
+        const StorageMetadataPtr * metadata_for_primary_key = &metadata_snapshot;
+        const KeyCondition * part_key_condition = &key_condition;
+        const auto * part_pk_to_minmax_slot = pk_to_minmax_slot_ptr;
+
+        const UInt32 part_version = part.data_part->getSortingKeyVersion();
+        if (part_version != metadata_snapshot->getSortingKeyVersion())
+        {
+            /// The positions of the columns of the partition key in the primary key are those of the key of the table.
+            part_pk_to_minmax_slot = nullptr;
+            auto it = key_conditions_for_previous_sorting_keys.find(part_version);
+            if (it != key_conditions_for_previous_sorting_keys.end())
+            {
+                metadata_for_primary_key = &it->second.metadata;
+                part_key_condition = &it->second.key_condition->generateUnsubstituted();
+            }
+        }
+
         MarkRanges part_ranges = markRangesFromPKRange(
-            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log);
+            part, *metadata_for_primary_key, *part_key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, part_pk_to_minmax_slot, settings, log);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -572,7 +592,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         /// read) into the relative `SAMPLE 0.1` (how much data to read).
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
-            approx_total_rows = getApproximateTotalRowsToRead(parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log);
+            approx_total_rows = getApproximateTotalRowsToRead(
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), key_conditions_for_previous_sorting_keys, settings, log);
 
         if (relative_sample_size > 1)
         {
