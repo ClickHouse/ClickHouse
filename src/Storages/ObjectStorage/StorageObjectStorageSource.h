@@ -144,7 +144,8 @@ public:
         bool ignore_archive_globs = false,
         bool skip_object_metadata = false,
         bool with_tags = false,
-        const std::optional<FormatSettings> & format_settings = std::nullopt);
+        const std::optional<FormatSettings> & format_settings = std::nullopt,
+        StorageObjectStorage::ReadTaskAccessCheck read_task_access_check = {});
 
     /// For a data lake configuration, returns the metadata with `datalake_table_state` set: the given
     /// one if it already has the state, otherwise a copy with the current snapshot of the table.
@@ -297,13 +298,19 @@ public:
         size_t max_threads_count,
         bool is_archive_,
         ObjectStoragePtr object_storage_,
-        ContextPtr context_);
+        ContextPtr context_,
+        StorageObjectStorageConfigurationPtr configuration_,
+        StorageObjectStorage::ReadTaskAccessCheck access_check_);
 
     ObjectInfoPtr next(size_t) override;
 
     size_t estimatedKeysCount() override { return buffer.size(); }
 
 private:
+    /// Any native client can declare a secondary query and answer the read task request itself,
+    /// so the source grant is checked for the object of the task, not only for the URI of the query.
+    void checkAccess(const std::string & path) const;
+
     ObjectInfoPtr createObjectInfoInArchive(
         const std::string & path_to_archive,
         const std::string & path_in_archive,
@@ -315,6 +322,8 @@ private:
     std::atomic_size_t index = 0;
     bool is_archive;
     ObjectStoragePtr object_storage;
+    StorageObjectStorageConfigurationPtr configuration;
+    StorageObjectStorage::ReadTaskAccessCheck access_check;
     /// path_to_archive -> archive reader.
     std::unordered_map<std::string, std::shared_ptr<IArchiveReader>> archive_readers;
     std::mutex archive_readers_mutex;

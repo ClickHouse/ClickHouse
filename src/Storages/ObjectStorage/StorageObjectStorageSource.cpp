@@ -1127,7 +1127,8 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
     bool ignore_archive_globs,
     bool skip_object_metadata,
     bool with_tags,
-    const std::optional<FormatSettings> & format_settings)
+    const std::optional<FormatSettings> & format_settings,
+    StorageObjectStorage::ReadTaskAccessCheck read_task_access_check)
 {
     const bool is_archive = configuration->isArchive();
     const bool match_web_paths_only = configuration->getType() == ObjectStorageType::Web;
@@ -1141,7 +1142,9 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
             local_context->getSettingsRef()[Setting::max_threads],
             /*is_archive_=*/is_archive && !expect_whole_archive,
             object_storage,
-            local_context);
+            local_context,
+            configuration,
+            std::move(read_task_access_check));
 
         if (is_archive && expect_whole_archive)
         {
@@ -3814,11 +3817,15 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
     size_t max_threads_count,
     bool is_archive_,
     ObjectStoragePtr object_storage_,
-    ContextPtr context_)
+    ContextPtr context_,
+    StorageObjectStorageConfigurationPtr configuration_,
+    StorageObjectStorage::ReadTaskAccessCheck access_check_)
     : WithContext(context_)
     , callback(callback_)
     , is_archive(is_archive_)
     , object_storage(object_storage_)
+    , configuration(std::move(configuration_))
+    , access_check(std::move(access_check_))
 {
     ThreadPool pool(
         CurrentMetrics::StorageObjectStorageThreads,
@@ -3904,7 +3911,10 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     }
 
     if (!is_archive)
+    {
+        checkAccess(object_info->getPath());
         return object_info;
+    }
 
     const auto path = object_info->getPath();
     auto [path_to_archive, path_in_archive] = getURIAndArchivePattern(path);
@@ -3912,16 +3922,27 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     {
         /// `ObjectInfoInArchive::getPath` gives `<archive>::` for an archive entry without a name.
         if (!path.ends_with("::"))
+        {
+            checkAccess(path);
             return object_info;
+        }
         path_to_archive = path.substr(0, path.size() - 2);
         path_in_archive.emplace();
     }
+
+    checkAccess(path_to_archive);
 
     return createObjectInfoInArchive(
         path_to_archive,
         path_in_archive.value(),
         object_info->relative_path_with_metadata.read_source_index,
         object_info->archive_entry_index);
+}
+
+void StorageObjectStorageSource::ReadTaskIterator::checkAccess(const std::string & path) const
+{
+    if (access_check)
+        access_check(getContext(), configuration->getURIForAccessCheck(path));
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInArchive(

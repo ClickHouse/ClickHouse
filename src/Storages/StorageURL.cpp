@@ -2286,14 +2286,18 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
     if (storage->distributed_processing)
     {
         iterator_wrapper = std::make_shared<StorageURLSource::IteratorWrapper>(
-            [callback = context->getClusterFunctionReadTaskCallback(), max_addresses, caller = storage->glob_caller]()
+            [callback = context->getClusterFunctionReadTaskCallback(), max_addresses, caller = storage->glob_caller, access_context = context]()
             {
                 auto task = callback();
                 if (!task || task->isEmpty())
                     return StorageURLSource::FailoverOptions{};
                 /// The worker only knows its task, not the pattern of the initiator, which counts the
                 /// failover options of every task against the limit before handing it out.
-                return parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                auto options = parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                /// We cannot trust SECONDARY_QUERY
+                for (const auto & option : options)
+                    ITableFunction::checkSourceAccessForURI(access_context, AccessType::READ, AccessTypeObjects::Source::URL, option);
+                return options;
             });
     }
     else

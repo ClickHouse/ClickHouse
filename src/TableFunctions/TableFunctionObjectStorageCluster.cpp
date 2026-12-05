@@ -14,6 +14,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Common/CurrentThread.h>
 #include <Core/Settings.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 
 
@@ -68,7 +69,7 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
         /// legitimate top-level and INSERT-SELECT dispatch) and rejects it otherwise (the nested
         /// cluster-function shapes), so every *Cluster function behaves the same way.
         /// On worker node this filename won't contains globs
-        storage = std::make_shared<StorageObjectStorage>(
+        auto worker_storage = std::make_shared<StorageObjectStorage>(
             configuration,
             object_storage,
             context,
@@ -86,6 +87,18 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
             /* order_by_ */nullptr,
             /* is_table_function */true,
             /* lazy_init */ true);
+
+        /// The source access check covered only the URI as typed, but the worker reads the objects of the read tasks.
+        /// An unfiltered grant allows every object.
+        const auto source = this->getSourceAccessObject().value();
+        if (!context->getAccess()->isGranted(AccessType::READ, toStringSource(source)))
+        {
+            worker_storage->setReadTaskAccessCheck(
+                [source](const ContextPtr & read_context, const String & uri)
+                { ITableFunction::checkSourceAccessForURI(read_context, AccessType::READ, source, uri); });
+        }
+
+        storage = std::move(worker_storage);
     }
     else if (is_delta_lake_change_data_feed && !is_insert_query)
     {
