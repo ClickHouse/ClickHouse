@@ -206,7 +206,7 @@ struct IdentifierResolveScope
       * converted to Nullable (with ancestor types recomputed), and the key converted to Nullable itself.
       * This way the lookup uses exact comparison, including types.
       */
-    QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
 
     /** The shapes in `nullable_group_by_keys` with their keys, grouped by a shallow hash, which covers the names of the
       * columns and the functions, the constants and the structure of the expression, but not the sources of the columns.
@@ -225,7 +225,7 @@ struct IdentifierResolveScope
     [[nodiscard]] const QueryTreeNodePtr * findNullableGroupByKey(const QueryTreeNodePtr & node) const;
 
     /// With `group_by_use_nulls`, the columns that `if`/`multiIf` GROUP BY keys may collapse to; used only for correlated references.
-    QueryTreeNodePtrWithHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
 
     /** It's possible that after a JOIN, a column in the projection has a type different from the column in the source table.
       * (For example, after join_use_nulls or USING column cast to supertype)

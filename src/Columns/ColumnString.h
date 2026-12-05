@@ -318,7 +318,7 @@ public:
 
     bool structureEquals(const IColumn & rhs) const override
     {
-        return typeid(rhs) == typeid(ColumnString);
+        return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
     Chars & getChars() { return chars; }

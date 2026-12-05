@@ -365,7 +365,7 @@ const QueryTreeNodePtr * IdentifierResolveScope::findNullableGroupByKey(const Qu
         return nullptr;
 
     for (const auto & [key_shape, key] : it->second)
-        if (node->isEqual(*key_shape, {.compare_aliases = false}))
+        if (node->isEqualLocal(*key_shape, {.compare_aliases = false}))
             return &key;
 
     return nullptr;
