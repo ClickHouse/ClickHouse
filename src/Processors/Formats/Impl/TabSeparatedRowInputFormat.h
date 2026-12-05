@@ -58,6 +58,8 @@ public:
     void skipFieldDelimiter() override { assertChar('\t', *buf); }
     void skipRowEndDelimiter() override;
     void skipPrefixBeforeHeader() override;
+    void skipRowBetweenDelimiter() override;
+    void skipComments();
 
     VectorWithMemoryTracking<String> readRow() { return readRowImpl<false>(); }
     VectorWithMemoryTracking<String> readNames() override { return readHeaderRow(); }
