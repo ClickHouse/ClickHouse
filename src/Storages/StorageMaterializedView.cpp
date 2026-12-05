@@ -32,6 +32,7 @@
 #include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
@@ -55,6 +56,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/quoteString.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -68,6 +70,19 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
+    extern const SettingsDouble limit;
+    extern const SettingsDouble offset;
+    extern const SettingsOverflowMode distinct_overflow_mode;
+    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
+    extern const SettingsOverflowMode join_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode_leaf;
+    extern const SettingsOverflowMode result_overflow_mode;
+    extern const SettingsOverflowMode set_overflow_mode;
+    extern const SettingsOverflowMode sort_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode_leaf;
+    extern const SettingsOverflowMode transfer_overflow_mode;
 }
 
 namespace ServerSetting
@@ -202,6 +217,97 @@ namespace
         return count;
     }
 
+    void collectAliases(const IAST & ast, NameSet & aliases)
+    {
+        if (auto alias = ast.tryGetAlias(); !alias.empty())
+            aliases.insert(alias);
+        for (const auto & child : ast.children)
+            collectAliases(*child, aliases);
+    }
+
+    /// The names that the right side of `IN` may refer to without naming another table: the columns of the source
+    /// (also qualified with the name or the alias of the source) and the aliases of the query. The analyzer resolves
+    /// the identifier as an expression first, and only then as a table.
+    struct InOperandScope
+    {
+        NameSet aliases;
+        NameSet source_qualifiers;
+        ColumnsDescription source_columns;
+    };
+
+    /// Whether the identifier on the right side of `IN` names a table and not a column or an alias of the query.
+    bool isTableOperand(const ASTIdentifier & identifier, const InOperandScope & scope, const ContextPtr & context)
+    {
+        const auto & parts = identifier.name_parts;
+        if (parts.empty() || parts.size() > 2)
+            return false;
+
+        /// Whether the name resolves to a column or a subcolumn of the source, e.g. `allowed`, `tuple.x` or `json.ids`.
+        auto is_source_column = [&](const String & name)
+        {
+            if (scope.source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))
+                return true;
+            /// Any path of a type with dynamic subcolumns (e.g. `JSON`) is its subcolumn.
+            const auto dot = name.find('.');
+            if (dot == String::npos)
+                return false;
+            const auto column = scope.source_columns.tryGetColumn(GetColumnsOptions::All, name.substr(0, dot));
+            return column && column->type->hasDynamicSubcolumns();
+        };
+
+        if (parts.size() == 1)
+        {
+            /// An alias of the query or a column of the source.
+            if (scope.aliases.contains(parts[0]) || is_source_column(parts[0]))
+                return false;
+        }
+        else
+        {
+            /// A subcolumn of the source, or a column of the source qualified with its name or alias, e.g. `src.allowed`.
+            /// Only the whole name tells it from a table: the analyzer reads the table `d.lookup` also when the source
+            /// has the column `d` (without the subcolumn `lookup`), or when the database `d` has the name of the source.
+            /// The first part of the name that is an alias of the query is not enough either: if the table exists,
+            /// it is considered to be read, because a refresh that silently loses rows is worse than a rejected definition.
+            if (is_source_column(identifier.name()))
+                return false;
+            if (scope.source_qualifiers.contains(parts[0]) && is_source_column(parts[1]))
+                return false;
+        }
+
+        StorageID table_id = parts.size() == 2 ? StorageID(parts[0], parts[1]) : StorageID("", parts[0]);
+        table_id = context->tryResolveStorageID(table_id);
+        return !table_id.database_name.empty() && DatabaseCatalog::instance().isTableExist(table_id, context);
+    }
+
+    /// Finds a table that the query reads not through a table expression: `x IN table` (also `GLOBAL IN` and the other
+    /// variants of `IN`) and `joinGet`. Returns its name for the error message.
+    std::optional<String> findTableOperand(const IAST & ast, const InOperandScope & scope, const ContextPtr & context)
+    {
+        if (const auto * function = ast.as<ASTFunction>())
+        {
+            const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+            if (functionIsJoinGet(function->name))
+                return function->name;
+
+            if (functionIsInOrGlobalInOperator(function->name) && arguments && arguments->children.size() > 1)
+            {
+                const auto & operand = arguments->children[1];
+                /// `AddDefaultDatabaseVisitor` turns the identifier into `ASTTableIdentifier` (qualified with the database if
+                /// it is short) unless it is an alias of the query, so the form of the AST does not tell a table from a column.
+                const ASTIdentifier * identifier = operand->as<ASTTableIdentifier>();
+                if (!identifier)
+                    identifier = operand->as<ASTIdentifier>();
+                if (identifier && isTableOperand(*identifier, scope, context))
+                    return identifier->name();
+            }
+        }
+
+        for (const auto & child : ast.children)
+            if (auto table = findTableOperand(*child, scope, context))
+                return table;
+        return {};
+    }
+
     void validateIncrementalDefinition(const ASTPtr & select_with_union, const ContextPtr & context)
     {
         auto & source_table_expr = getIncrementalSourceTableExpression(select_with_union);
@@ -210,6 +316,96 @@ namespace
         if (countTableExpressions(*select_with_union) != 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
+
+        /// The same for a table read by `IN table` or `joinGet`: the rows that the first refresh filtered out with
+        /// the old contents of the table would never be reconsidered after the table changes.
+        InOperandScope in_operand_scope;
+        collectAliases(*select_with_union, in_operand_scope.aliases);
+        if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
+        {
+            const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
+            in_operand_scope.source_qualifiers.insert(source_id.table_name);
+            if (auto alias = source_table_expr.database_and_table_name->tryGetAlias(); !alias.empty())
+                in_operand_scope.source_qualifiers.insert(alias);
+            if (auto source_table = DatabaseCatalog::instance().tryGetTable(source_id, context))
+            {
+                const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
+                in_operand_scope.source_columns = source_metadata->getColumns();
+            }
+        }
+        if (auto table = findTableOperand(*select_with_union, in_operand_scope, context))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Incremental refresh requires exactly one source table, but the query references another table ({}) in `IN` or `joinGet`",
+                *table);
+
+        /// An `ALIAS` column of the source is expanded into its expression only by the analyzer, after this check,
+        /// so a `joinGet` or `IN table` in it is not visible in the query. Reject a source with such a column, also
+        /// when the query does not seem to use it: the analyzer can reach it through other `ALIAS` columns, and a refresh
+        /// that silently loses rows is worse than a rejected definition.
+        if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
+        {
+            const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
+            auto alias_context = Context::createCopy(context);
+            if (!source_id.database_name.empty())
+                alias_context->setCurrentDatabase(source_id.database_name);
+            InOperandScope alias_scope;
+            alias_scope.source_qualifiers.insert(source_id.table_name);
+            alias_scope.source_columns = in_operand_scope.source_columns;
+            for (const auto & column : in_operand_scope.source_columns)
+            {
+                if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression)
+                    continue;
+                if (auto table = findTableOperand(*column.default_desc.expression, alias_scope, alias_context))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Incremental refresh requires exactly one source table, but the `ALIAS` column {} of the source "
+                        "references another table ({}) in `IN` or `joinGet`",
+                        backQuoteIfNeed(column.name), *table);
+            }
+        }
+
+        /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
+        /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
+        /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
+        /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
+        /// cannot change the result, so they are allowed.
+        const auto & select = *select_with_union->as<ASTSelectWithUnionQuery &>().list_of_selects->children[0]->as<ASTSelectQuery>();
+        if (select.limitLength() || select.limitOffset() || select.limitAfter() || select.limitUntil())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LIMIT and OFFSET are not supported in the query of an incremental refresh");
+        /// The `SETTINGS` clause of the query is not applied to the context when the view is created. Apply it to
+        /// a copy of the context in the same way as the refresh does, so that a `profile` in the clause is resolved
+        /// to the settings of the profile, and a setting that the clause resets with `= DEFAULT` (e.g. after a profile)
+        /// has its default value: the query runs with them, and not with the changes as they are written.
+        auto settings_context = Context::createCopy(context);
+        if (const auto & select_settings = select.settings())
+            InterpreterSetQuery(select_settings, settings_context).executeForCurrentContext(/* ignore_setting_constraints= */ true);
+        const Settings & query_settings = settings_context->getSettingsRef();
+
+        if (query_settings[Setting::limit] != 0 || query_settings[Setting::offset] != 0)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
+
+        /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
+        /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
+        /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
+        /// and the cursor stays in place.
+        auto check_overflow_mode = [](const char * name, OverflowMode mode)
+        {
+            if (mode == OverflowMode::BREAK)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
+                    "because a partial result would lose the rows of the source", name);
+        };
+        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+        check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
+        check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
+        check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
+        check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
+        check_overflow_mode("timeout_overflow_mode_leaf", query_settings[Setting::timeout_overflow_mode_leaf]);
+        check_overflow_mode("set_overflow_mode", query_settings[Setting::set_overflow_mode]);
+        check_overflow_mode("join_overflow_mode", query_settings[Setting::join_overflow_mode]);
+        check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
+        check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
 
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
@@ -224,16 +420,17 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
-        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
-        /// read from the beginning on every refresh, appending the same rows again.
-        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
-        if (!merge_tree)
+        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`. A source
+        /// that supports STREAM but does not report the cursor would be read from the beginning on every refresh,
+        /// appending the same rows again.
+        if (!source->reportsStreamingCursor())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",
+                "Incremental refresh source table {} has engine {}, which does not report the cursor of a streaming read",
                 source->getStorageID().getNameForLogs(), source->getName());
 
         /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
+        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+        if (merge_tree)
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
