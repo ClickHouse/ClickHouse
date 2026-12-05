@@ -10,6 +10,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <boost/noncopyable.hpp>
@@ -24,7 +25,7 @@ namespace DeltaLake
  * A class representing DeltaLake table snapshot -
  * a snapshot of table state, its schema, data files, etc.
  */
-class TableSnapshot : public std::enable_shared_from_this<TableSnapshot>
+class TableSnapshot final : public ITableSnapshot, public std::enable_shared_from_this<TableSnapshot>
 {
 public:
     static constexpr auto LATEST_SNAPSHOT_VERSION = -1;
@@ -36,33 +37,33 @@ public:
         LoggerPtr log_);
 
     /// Get snapshot version.
-    size_t getVersion() const;
+    size_t getVersion() const override;
 
-    std::optional<size_t> getTotalRows() const;
-    std::optional<size_t> getTotalBytes() const;
+    std::optional<size_t> getTotalRows(DB::ContextPtr context) const override;
+    std::optional<size_t> getTotalBytes(DB::ContextPtr context) const override;
 
     /// Iterate over DeltaLake data files.
     DB::ObjectIterator iterate(
         const DB::ActionsDAG * filter_dag,
         DB::IDataLakeMetadata::FileProgressCallback callback,
         size_t list_batch_size,
-        DB::ContextPtr context);
+        DB::ContextPtr context) override;
 
     /// Get schema from DeltaLake table metadata.
-    const DB::NamesAndTypesList & getTableSchema() const;
+    const DB::NamesAndTypesList & getTableSchema() const override;
     /// Raw Delta `StructType.fields` JSON of this snapshot, preserving exact Delta types (`binary`,
     /// `timestamp_ntz`, ...) that `getTableSchema` collapses. Used for catalog registration.
-    Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const;
+    Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const override;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
-    const DB::NamesAndTypesList & getReadSchema() const;
+    const DB::NamesAndTypesList & getReadSchema() const override;
     /// DeltaLake stores partition columns values not in the data files,
     /// but in data file path directory names.
     /// Therefore "table schema" would contain partition columns,
     /// but "read schema" would not.
-    const DB::Names & getPartitionColumns() const;
-    const DB::NameToNameMap & getPhysicalNamesMap() const;
-    const std::unordered_set<String> & getTimestampNtzPaths() const;
+    const DB::Names & getPartitionColumns() const override;
+    const DB::NameToNameMap & getPhysicalNamesMap() const override;
+    const std::unordered_set<String> & getTimestampNtzPaths() const override;
 
     DB::ObjectStoragePtr getObjectStorage() const { return object_storage; }
 private:
