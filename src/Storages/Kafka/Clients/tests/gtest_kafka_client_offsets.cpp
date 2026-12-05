@@ -185,6 +185,30 @@ TEST(KafkaClientOffsets, CommitReResolvesTheCoordinatorThatDidNotAnswer)
     EXPECT_TRUE(rig.pending->empty());
 }
 
+/// Nobody gives a connection in time for the lookup of the coordinator, and the commit has time left: it goes
+/// on looking. The engines try a commit a few times in a row with no pause, and an attempt that ends before
+/// its time makes them give up before theirs.
+TEST(KafkaClientOffsets, CommitGoesOnLookingForTheCoordinatorWhileItHasTime)
+{
+    Rig rig({
+        /// the only broker of the list does not answer the handshake
+        {},
+        /// and it answers the next one: handshake + FindCoordinator
+        {apiVersionsFrame(), findCoordinatorFrame(2, "g", 7, "coord-a")},
+        /// the coordinator: success
+        {apiVersionsFrame(), commitFrame(2, 0)},
+    });
+
+    TopicPartitionOffset offset;
+    offset.topic = "t";
+    offset.partition = 0;
+    offset.offset = 1;
+    Ops::commitOffsets(rig.cluster, "g", {offset}, forever);
+    EXPECT_EQ(rig.transports[1]->connected_host, "bootstrap");
+    EXPECT_EQ(rig.transports[2]->connected_host, "coord-a");
+    EXPECT_TRUE(rig.pending->empty());
+}
+
 TEST(KafkaClientOffsets, CoordinatorLookupErrorsRetryFreshGroupBootstrapping)
 {
     Rig rig({

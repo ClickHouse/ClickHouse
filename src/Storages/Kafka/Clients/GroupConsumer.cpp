@@ -30,6 +30,8 @@ constexpr std::chrono::milliseconds max_join_backoff{10'000};
 constexpr std::chrono::milliseconds missing_topics_check_interval{5'000};
 constexpr std::chrono::milliseconds close_timeout{5'000};
 constexpr int max_commit_attempts = 3;
+/// For a commit that looks for its coordinator while nobody gives it a connection: its time is what ends it.
+constexpr int max_commit_coordinator_lookups = 50;
 
 /// Errors of joining the group that are not going to go away by themselves.
 bool isFatalForMembership(Int16 code)
@@ -552,9 +554,14 @@ void GroupConsumer::leaveGroup(const String & member_id_, const Deadline & deadl
         if (code == BrokerError::NONE)
             code = member.error_code;
     if (code == BrokerError::NONE)
+    {
         LOG_DEBUG(log, "Group '{}': {} left the group", config.group_id, member_id_);
-    else
-        LOG_DEBUG(log, "Group '{}': {} could not leave the group: {} ({})", config.group_id, member_id_, brokerErrorName(code), code);
+        return;
+    }
+    LOG_DEBUG(log, "Group '{}': {} could not leave the group: {} ({})", config.group_id, member_id_, brokerErrorName(code), code);
+    /// The broker is not the coordinator anymore: whoever joins next looks the coordinator up.
+    if (BrokerError::isCoordinatorStale(code))
+        cluster.invalidateCoordinator(config.group_id);
 }
 
 void GroupConsumer::close(std::chrono::milliseconds timeout)
@@ -593,6 +600,10 @@ void GroupConsumer::close(std::chrono::milliseconds timeout)
         {
             /// The coordinator removes the member by itself when its session times out.
             LOG_DEBUG(log, "Group '{}': {} could not leave the group: {}", config.group_id, leaving, e.message());
+            /// A coordinator that gave no answer may be gone: whoever joins next looks it up, and does not wait
+            /// for a connection to its address first.
+            if (e.getKind() == ErrorKind::Timeout || e.getKind() == ErrorKind::Connection)
+                cluster.invalidateCoordinator(config.group_id);
         }
     }
     publishSnapshot();
@@ -847,9 +858,12 @@ void GroupConsumer::commit(const std::vector<TopicPartitionOffset> & offsets, st
 
     for (int attempt = 1;; ++attempt)
     {
+        /// Whether the commit has got as far as to the request to the coordinator.
+        bool connected = false;
         try
         {
             auto lease = cluster.acquireCoordinator(config.group_id, deadline);
+            connected = true;
             const auto response = lease->call(request, deadline);
             for (const auto & topic : response.topics)
                 for (const auto & partition : topic.partitions)
@@ -875,7 +889,15 @@ void GroupConsumer::commit(const std::vector<TopicPartitionOffset> & offsets, st
             /// as after a heartbeat that was not answered.
             if (e.getKind() == ErrorKind::Timeout)
                 cluster.invalidateCoordinator(config.group_id);
-            if (!coordinator_moved || attempt >= max_commit_attempts || deadline.expired())
+            /// Nobody has given a connection in time, and the commit can have time left (see
+            /// `Cluster::acquireControl`). It goes on to look for the coordinator while it has time, as it did
+            /// when a broker that does not answer took all of it: whoever commits tries a few times in a row
+            /// with no pause between the attempts, so an attempt that ends early makes them give up early.
+            const bool no_connection_in_time = e.getKind() == ErrorKind::Timeout && !connected;
+            const bool try_again = no_connection_in_time
+                ? attempt < max_commit_coordinator_lookups
+                : coordinator_moved && attempt < max_commit_attempts;
+            if (!try_again || deadline.expired())
                 throw;
             LOG_DEBUG(log, "Group '{}': commit attempt {} failed ({}), retrying", config.group_id, attempt, e.message());
             cluster.invalidateCoordinator(config.group_id);

@@ -269,9 +269,12 @@ auto withCoordinatorRetries(Cluster & cluster, const String & group, const Deadl
 {
     for (int attempt = 1;; ++attempt)
     {
+        /// Whether the call has got as far as to the request to the coordinator.
+        bool connected = false;
         try
         {
             auto lease = cluster.acquireCoordinator(group, deadline);
+            connected = true;
             return op(lease);
         }
         catch (const Exception & e)
@@ -280,16 +283,22 @@ auto withCoordinatorRetries(Cluster & cluster, const String & group, const Deadl
                 && (BrokerError::isCoordinatorStale(e.getBrokerCode())
                     || e.getBrokerCode() == BrokerError::COORDINATOR_LOAD_IN_PROGRESS);
             const bool connection_lost = e.getKind() == ErrorKind::Connection;
-            /// A coordinator that did not answer in time is not asked again by this call, whose time is over.
-            /// Its broker may be gone, with another one as the coordinator: the next call looks it up instead
-            /// of going to the same address, and nothing else would make it do so (as in `withLeaderRetries`).
+            /// A coordinator that did not answer in time is not asked again at the same address. Its broker
+            /// may be gone, with another one as the coordinator: whoever asks next looks it up, and nothing
+            /// else would make it do so (as in `withLeaderRetries`).
             if (e.getKind() == ErrorKind::Timeout)
                 cluster.invalidateCoordinator(group);
+            /// Nobody has given a connection in time, and the call can have time left: `Cluster::acquireControl`
+            /// waits for a broker that does not answer for the time of the setup of a connection, not for
+            /// the time of the call. The call goes on to look for the coordinator while it has time, as it did
+            /// when such a broker took all of it: the engines try a commit a few times in a row with no pause
+            /// between the attempts, so an attempt that ends early makes them give up early.
+            const bool no_connection_in_time = e.getKind() == ErrorKind::Timeout && !connected;
             /// Coordinator bootstrap (a fresh group creating its
             /// __consumer_offsets partition) can take a while — retry those
             /// until the deadline; cap only connection-loss retries.
-            const int attempt_budget = coordinator_stale ? 50 : max_attempts;
-            if ((!coordinator_stale && !connection_lost) || attempt >= attempt_budget || deadline.expired())
+            const int attempt_budget = (coordinator_stale || no_connection_in_time) ? 50 : max_attempts;
+            if ((!coordinator_stale && !connection_lost && !no_connection_in_time) || attempt >= attempt_budget || deadline.expired())
                 throw;
             LOG_DEBUG(cluster.getLogger(), "Group '{}': attempt {} failed ({}), retrying", group, attempt, e.message());
             cluster.invalidateCoordinator(group);

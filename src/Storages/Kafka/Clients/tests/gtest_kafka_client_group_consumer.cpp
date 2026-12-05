@@ -1420,6 +1420,66 @@ TEST(KafkaClientGroupConsumer, CommitThatTheCoordinatorDoesNotAnswerLooksTheCoor
     EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
 }
 
+/// Nobody gives the commit a connection in time, and the commit has time left: it goes on looking for
+/// the coordinator. Whoever commits tries a few times in a row with no pause, and an attempt that ends
+/// before its time makes them give up before theirs.
+TEST(KafkaClientGroupConsumer, CommitGoesOnLookingForTheCoordinatorWhileItHasTime)
+{
+    /// No connection is kept: the commit needs a new one.
+    auto client_config = clientConfig();
+    client_config.max_connections_per_broker = 0;
+    Rig rig(consumerConfig(), modernBrokers(), client_config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    /// The brokers do not answer until the commit has waited for one of them.
+    rig.brokers.silent_hosts = {"bootstrap", "broker-1", "broker-2"};
+    rig.brokers.whileARequestWaits([&] { rig.brokers.silent_hosts.clear(); });
+    rig.consumer.commit({offsetOf("t", 0, 10)}, 10s);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
+}
+
+/// The coordinator does not answer the consumer that leaves the group. Whoever joins next looks
+/// the coordinator up: its broker can be gone, and a connection to its address would be waited for first.
+TEST(KafkaClientGroupConsumer, LeavingThatTheCoordinatorDoesNotAnswerLooksTheCoordinatorUpAgain)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    rig.brokers.neverByDefault<LeaveGroupRequest>();
+    rig.consumer.close(1s);
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 1);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+}
+
+/// The broker answers the consumer that leaves that it is not the coordinator of the group anymore.
+TEST(KafkaClientGroupConsumer, LeavingThatIsRefusedByABrokerThatIsNotTheCoordinatorLooksTheCoordinatorUpAgain)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    LeaveGroupResponse not_the_coordinator;
+    not_the_coordinator.error_code = BrokerError::NOT_COORDINATOR;
+    rig.brokers.reply<LeaveGroupRequest>(not_the_coordinator);
+    rig.consumer.close(1s);
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 1);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+}
+
 TEST(KafkaClientGroupConsumer, HeartbeatIsNotSentBeforeItIsDue)
 {
     /// Long enough for the slowest machine to get from the join to the check below.
