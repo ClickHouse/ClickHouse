@@ -645,11 +645,11 @@ struct SettingFieldTimezone final
     explicit SettingFieldTimezone(const char * str) { validateTimezone(str); value = str; }
     explicit SettingFieldTimezone(const Field & f) { const String & str = f.safeGet<String>(); validateTimezone(str); value = str; }
     SettingFieldTimezone(const SettingFieldTimezone &) = default;
-    SettingFieldTimezone & operator=(const SettingFieldTimezone &) = default;
+    SettingFieldTimezone & operator=(const SettingFieldTimezone & other);
 
-    SettingFieldTimezone & operator =(std::string_view str) { validateTimezone(std::string(str)); value = str; changed = true; return *this; }
+    SettingFieldTimezone & operator =(std::string_view str) { validateTimezone(std::string(str)); assignValue(str); changed = true; return *this; }
     SettingFieldTimezone & operator =(const String & str) { *this = std::string_view{str}; return *this; }
-    SettingFieldTimezone & operator =(String && str) { validateTimezone(str); value = std::move(str); changed = true; return *this; }
+    SettingFieldTimezone & operator =(String && str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const char * str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
 
@@ -665,7 +665,11 @@ struct SettingFieldTimezone final
     void writeBinary(WriteBuffer & out) const;
     void readBinary(ReadBuffer & in);
 
+    /// Incremented after the value of any `SettingFieldTimezone` changes.
+    static UInt64 getValueVersion();
+
 private:
+    void assignValue(std::string_view new_value);
     void validateTimezone(const std::string & tz_str);
 };
 

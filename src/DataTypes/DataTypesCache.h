@@ -138,6 +138,9 @@ private:
     /// long-lived client context for the whole session and mutates the setting
     /// in place between queries (see `ClientBase::onTimezoneUpdate`).
     String session_timezone;
+
+    /// `SettingFieldTimezone::getValueVersion` at the last full check of `query_context` and `session_timezone`.
+    UInt64 timezone_value_version = 0;
 };
 
 /// Return instance of a thread local cache.
