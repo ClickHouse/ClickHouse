@@ -1327,15 +1327,17 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
     /// that, so the rule of the other parts of a pass is the rule of this one too (see `PassWaits`): when
     /// a response did not come whole in time and the time of the poll is over, the pass waits for no other
     /// response. What it has not read stays in its connection for the next poll, which starts with
-    /// the broker after the one that was read last: in the same order every time, the brokers that stop
-    /// in the middle would be waited for again and again, and the ones after them never.
+    /// the broker after the one whose response did not come whole last: in the same order every time,
+    /// the brokers that stop in the middle would be waited for again and again, and the ones after them
+    /// never. A response that was read does not move the turn: after it, a broker that stops in the middle
+    /// could be the next one, ahead of the brokers whose responses have come whole.
     VectorWithMemoryTracking<Int32> order;
     order.reserve(waiting.size());
     for (auto & [node_id, fetcher] : fetchers)
         if (fetcher.pending && (*fetcher.lease)->responseAvailable())
             order.push_back(node_id);
-    if (last_receive_attempt)
-        std::rotate(order.begin(), std::upper_bound(order.begin(), order.end(), *last_receive_attempt), order.end());
+    if (last_receive_timeout)
+        std::rotate(order.begin(), std::upper_bound(order.begin(), order.end(), *last_receive_timeout), order.end());
 
     PassWaits waits{deadline};
     for (const Int32 node_id : order)
@@ -1344,7 +1346,6 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
             break;
 
         auto & fetcher = fetchers.at(node_id);
-        last_receive_attempt = node_id;
         try
         {
             const auto pending = *fetcher.pending;
@@ -1367,6 +1368,8 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
                 throw;
             }
             waits.onFailure(e);
+            if (e.getKind() == ErrorKind::Timeout)
+                last_receive_timeout = node_id;
             failFetcher(node_id, fetcher, e);
         }
     }

@@ -212,6 +212,8 @@ public:
     std::map<Int32, String> moved_brokers;
     /// The hosts that take a connection and answer nothing, the handshake included.
     std::set<String> silent_hosts;
+    /// The hosts that close the connection after a response that they have cut (see `cutResponsesOf`).
+    std::set<String> closing_hosts;
     /// The committed offsets of the group; `OffsetCommit` writes here.
     std::map<TopicPartition, Int64> committed;
     /// What `ListOffsets` answers; zero when there is no entry.
@@ -552,6 +554,8 @@ private:
         if (const auto cut = cut_responses_of.find({seen.host, seen.api_key}); cut != cut_responses_of.end())
             cut_after = cut->second;
         script(seen.connection, seen.correlation_id, api.response_header_flexible(seen.version), body, cut_after);
+        if (cut_after != SIZE_MAX && closing_hosts.contains(seen.host))
+            transports[seen.connection]->scriptEof();
         seen.answered = true;
         return true;
     }
@@ -2189,21 +2193,11 @@ GroupConsumerConfig consumerConfigWithRetryBackoff(std::chrono::milliseconds ret
     return config;
 }
 
-/// Three partitions of `t`, each with its own leader: the brokers 2, 3 and 4. A leader answers every fetch
-/// with one record, at the offset that the fetch asks for. The leaders of `stopping` send the first bytes of
-/// every response and not the rest of it. The bootstrap broker and the coordinator of the group work, and
-/// the offsets of the group are committed, so the leaders are needed only for the fetches.
-void makeTheLeadersStopInTheMiddleOfAResponse(Rig & rig, const std::vector<Int32> & stopping)
+/// The answer to a fetch: one record for every partition of it, at the offset that the fetch asks for.
+/// A response refers to the records, so the closure owns them.
+auto oneRecordAtTheOffsetOfTheFetch()
 {
-    rig.brokers.broker_ids = {1, 2, 3, 4};
-    rig.brokers.topics["t"] = {2, 3, 4};
-    for (Int32 partition = 0; partition < 3; ++partition)
-        rig.brokers.committed[{"t", partition}] = 0;
-    for (const Int32 node_id : stopping)
-        rig.brokers.cutResponsesOf<FetchRequest>(fmt::format("broker-{}", node_id), 10);
-
-    /// A response refers to the records, so the closure owns them.
-    rig.brokers.always<FetchRequest>([blobs = std::make_shared<std::deque<String>>()](const FetchRequest & request)
+    return [blobs = std::make_shared<std::deque<String>>()](const FetchRequest & request)
     {
         FetchResponse response;
         for (const auto & topic : request.topics)
@@ -2225,7 +2219,23 @@ void makeTheLeadersStopInTheMiddleOfAResponse(Rig & rig, const std::vector<Int32
             response.responses.push_back(std::move(topic_response));
         }
         return response;
-    });
+    };
+}
+
+/// Three partitions of `t`, each with its own leader: the brokers 2, 3 and 4. A leader answers every fetch
+/// with one record, at the offset that the fetch asks for. The leaders of `stopping` send the first bytes of
+/// every response and not the rest of it. The bootstrap broker and the coordinator of the group work, and
+/// the offsets of the group are committed, so the leaders are needed only for the fetches.
+void makeTheLeadersStopInTheMiddleOfAResponse(Rig & rig, const std::vector<Int32> & stopping)
+{
+    rig.brokers.broker_ids = {1, 2, 3, 4};
+    rig.brokers.topics["t"] = {2, 3, 4};
+    for (Int32 partition = 0; partition < 3; ++partition)
+        rig.brokers.committed[{"t", partition}] = 0;
+    for (const Int32 node_id : stopping)
+        rig.brokers.cutResponsesOf<FetchRequest>(fmt::format("broker-{}", node_id), 10);
+
+    rig.brokers.always<FetchRequest>(oneRecordAtTheOffsetOfTheFetch());
     rig.expectJoin(1, {{"t", {0, 1, 2}}});
 }
 
@@ -2431,6 +2441,55 @@ TEST(KafkaClientGroupConsumer, ALeaderAfterOnesWhoseResponsesStopInTheMiddleIsRe
         letAMillisecondPass();
     }
     EXPECT_EQ(records, (Strings{"t[2]@0=a"}));
+}
+
+TEST(KafkaClientGroupConsumer, AResponseThatHasComeWholeIsReadBeforeTheOneOfALeaderThatStopped)
+{
+    /// Two partitions of `t` with the leaders 2 and 3. The broker 2 sends the first bytes of every response
+    /// and not the rest of it. Without a pause after a failure it is fetched from again at once.
+    Rig rig(consumerConfigWithRetryBackoff(0ms));
+    rig.brokers.broker_ids = {1, 2, 3};
+    rig.brokers.topics["t"] = {2, 3};
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.brokers.committed[{"t", 1}] = 0;
+    rig.brokers.cutResponsesOf<FetchRequest>("broker-2", 10);
+    rig.expectJoin(1, {{"t", {0, 1}}});
+
+    /// The fetches are answered one by one, the one that has waited longer first. The first answer is
+    /// the one of the broker 2: it stops in the middle, and the poll waits for the rest of it.
+    rig.brokers.replyWith<FetchRequest>(oneRecordAtTheOffsetOfTheFetch());
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+    letAMillisecondPass();
+
+    /// The response of the broker 3 comes, and the next poll reads it. The broker 2 has not answered
+    /// the fetch that was sent to it again.
+    rig.brokers.replyWith<FetchRequest>(oneRecordAtTheOffsetOfTheFetch());
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@0=a"}));
+    EXPECT_EQ(rig.errors.size(), 1);
+
+    /// Now the responses of both brokers have started to come. The response that was read last is the one
+    /// of the broker 3. If it made the broker 2 the next one, the poll would wait for the response that
+    /// stops in the middle and would not read the one that has come whole: the turn moves only after
+    /// a response that did not come whole, and the broker 2 was the last such one.
+    rig.brokers.replyWith<FetchRequest>(oneRecordAtTheOffsetOfTheFetch());
+    rig.brokers.replyWith<FetchRequest>(oneRecordAtTheOffsetOfTheFetch());
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@1=a"}));
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}, {ErrorKind::Timeout, BrokerError::NONE}}));
+}
+
+TEST(KafkaClientGroupConsumer, ALeaderThatClosesTheConnectionInTheMiddleOfAResponseDoesNotCutThePass)
+{
+    Rig rig(consumerConfigWithRetryBackoff(1h));
+    makeTheLeadersStopInTheMiddleOfAResponse(rig, {2, 3});
+    rig.brokers.closing_hosts = {"broker-2", "broker-3"};
+
+    /// The poll has no time to wait, and two leaders have closed their connections in the middle of
+    /// the responses. It is an answer: it takes no time, and it is not what a pass is cut after. The third
+    /// leader is read in the same poll. If every failure cut the pass, a poll without time would get to it
+    /// only after a poll for each of the others.
+    EXPECT_EQ(rig.poll(), (Strings{"t[2]@0=a"}));
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Connection, BrokerError::NONE}, {ErrorKind::Connection, BrokerError::NONE}}));
 }
 
 TEST(KafkaClientGroupConsumer, APollInterruptedInTheMiddleOfAResponseDoesNotLeaveItsConnectionToTheNextOne)

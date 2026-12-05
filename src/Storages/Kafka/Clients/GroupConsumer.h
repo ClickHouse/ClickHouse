@@ -317,12 +317,14 @@ private:
     /// take many times longer than the poll. So when a broker has not answered a step of a part in time
     /// and the time of the poll is over, the part starts no other step that waits: what is left is done by
     /// the next poll, which starts after the offset, after the connection and after the response that were
-    /// tried last, so each of them has its turn. A poll lasts for its own time and one timeout of
-    /// the client for each of the parts at most.
+    /// tried last, so each of them has its turn. With brokers that do not answer, a poll lasts for its own
+    /// time and one timeout of the client for each of the parts at most.
     /// A part does not cut the other one: the offset of a partition whose leader does not answer fails in
     /// every pass, and it would leave the other partitions without their fetches.
     /// A failure that is an answer cuts nothing: an error of a broker (a partition without a leader)
     /// and a refused connection (a broker that is down) take no time, and they can last for hours.
+    /// An answer that comes slowly and within its timeout cuts nothing either: each of them is waited for,
+    /// so a poll of brokers that answer slowly lasts longer than that.
     /// While the brokers answer nothing is cut, whatever the time of the poll is: a poll with no time to
     /// wait does as much as a long one.
     struct PassWaits
@@ -409,8 +411,8 @@ private:
     MapWithMemoryTracking<Int32, Fetcher> fetchers;
     /// The broker that a pass tried to connect to last, see `sendFetches`.
     std::optional<Int32> last_connect_attempt;
-    /// The broker whose response a pass read last, see `receiveFetches`.
-    std::optional<Int32> last_receive_attempt;
+    /// The broker whose response a pass waited for last and did not get whole, see `receiveFetches`.
+    std::optional<Int32> last_receive_timeout;
     /// The partition whose leader a pass asked for the offset to start from last, see `resolveFetchOffsets`.
     std::optional<TopicPartition> last_offset_reset;
     /// Do not ask the coordinator for the committed offsets before this time (after an error).
