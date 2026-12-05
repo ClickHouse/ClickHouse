@@ -1014,6 +1014,31 @@ SELECT 'asof mutation not applicable on the fly rhs where',
        (SELECT count() FROM prop_asof_pl AS t ALL INNER JOIN (SELECT * FROM prop_asof_pr WHERE k >= 10) AS q
         ON t.k = q.k WHERE q.k = 17 SETTINGS apply_mutations_on_fly = 1);
 
+-- An absolute `SAMPLE` size or offset is turned into a fraction of the rows the primary key keeps
+DROP TABLE IF EXISTS prop_asof_smp;
+CREATE TABLE prop_asof_smp (k UInt64, h UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, h) SAMPLE BY h SETTINGS index_granularity = 1;
+INSERT INTO prop_asof_smp SELECT number % 10, number * 18446744073709551, number FROM numbers(1000);
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_smp AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_smp AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample rhs where', with_pass = without_pass;
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_smp AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_smp AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample offset rhs where', with_pass = without_pass;
+
 DROP TABLE prop_asof_trades;
 DROP TABLE prop_asof_quotes;
 DROP TABLE prop_asof_fl;
@@ -1025,3 +1050,4 @@ DROP TABLE prop_asof_sr;
 DROP TABLE prop_asof_mr;
 DROP TABLE prop_asof_pl;
 DROP TABLE prop_asof_pr;
+DROP TABLE prop_asof_smp;

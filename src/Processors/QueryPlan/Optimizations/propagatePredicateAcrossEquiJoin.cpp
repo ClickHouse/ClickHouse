@@ -133,6 +133,9 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
             || (mutations && mutations->hasDataMutations())
             || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
             return {};
+        /// An absolute `SAMPLE` size or offset becomes a fraction of the rows the primary key keeps
+        if (merge_tree->isQueryWithSampling())
+            return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
     }
