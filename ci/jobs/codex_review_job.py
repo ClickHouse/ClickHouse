@@ -596,14 +596,19 @@ def _review_completed_for_commit(info):
     the summary and approval) would leave them behind and make a rerun wrongly skip
     the model. The marker is the summary comment's last write, after the model pass
     and the approval reconciliation, so it is present only for a finished review.
-    Only a marker authored by the review app counts, so a planted comment cannot
-    skip the review.
+
+    Only a marker in a comment authored by the review app itself counts, so a
+    planted comment cannot skip the review and bypass the gate. The author is
+    matched exactly - a `Bot` whose login is the app's `<slug>[bot]` - not by
+    prefix: `startswith` would also accept an ordinary account such as
+    `clickhouse-gh-reviewer`. The `[bot]` login cannot belong to a user (GitHub
+    forbids the brackets), and `type == "Bot"` excludes user accounts entirely.
     """
     repo = _pr_repository(info)
     marker = f"{REVIEWED_COMMIT_MARKER} {info.sha}"
     out = GH.get_output_with_retries(
         f"gh api repos/{repo}/issues/{info.pr_number}/comments --paginate "
-        f"--jq '.[] | select(.user.login | startswith(\"{AI_REVIEW_BOT_LOGIN}\")) | .body'",
+        f"--jq '.[] | select(.user.type == \"Bot\" and .user.login == \"{AI_REVIEW_BOT_LOGIN}[bot]\") | .body'",
         verbose=True,
         strict=True,
     )
@@ -623,7 +628,6 @@ def _review_threads_gate(info, bypass):
     if review_threads_gate_bypassed(fetch_live_labels(info)):
         return False, "review threads gate bypassed by CI label"
     count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
-    assert count < 5, "unexpectedly many unresolved review threads"
     if count == 0:
         return False, "all review threads resolved"
     if bypass:
