@@ -1,0 +1,194 @@
+-- definition of the tags table
+id	Tuple(UInt64, LowCardinality(UUID))
+metric_name	LowCardinality(String)
+tags	Map(LowCardinality(String), String)
+bucket	DateTime64(3)
+ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
+ts_1d	version = 13	tags_bucket_step_seconds = 86400	1
+ts_6h	version = 13	tags_bucket_step_seconds = 21600	1
+-- definition of the tags table with the setting tags_partition_by: it overrides the partition key of the engine declaration
+ReplacingMergeTree PARTITION BY toYYYYMMDD(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
+-- time ranges tables: version 12, version 13
+1
+0
+-- rejected: the time ranges table, the settings of the buckets of the tags table for an earlier version, a zero step
+INVALID_SETTING_VALUE
+INCORRECT_QUERY
+INVALID_SETTING_VALUE
+INVALID_SETTING_VALUE
+INVALID_SETTING_VALUE
+-- rows of the tags table: one row per time series and bucket of one day
+cpu	1	0	1
+cpu	1	86400	1
+cpu	2	0	1
+cpu	3	86400	1
+cpu	3	345600	1
+hist_only	1	0	1
+hist_only	1	86400	1
+mem		0	1
+mem		86400	1
+mixed_hist	2	0	1
+mixed_hist	2	345600	1
+-- rows of the tags table: one row per time series and bucket of six hours
+cpu	1	0	1
+cpu	1	86400	1
+cpu	2	0	1
+cpu	3	86400	1
+cpu	3	388800	1
+hist_only	1	0	1
+hist_only	1	86400	1
+mem		0	1
+mem		86400	1
+mixed_hist	2	0	1
+mixed_hist	2	388800	1
+-- partitions of the tags table: the buckets of one month, the buckets of two months
+197001
+0
+2678400
+197001
+197002
+-- partitions of the tags table with the setting tags_partition_by: buckets of four days, one partition per day
+0
+345600
+19700101
+19700105
+[('__name__','cpu'),('job','a')]	3
+-- instant query in the first bucket
+[('__name__','cpu'),('instance','1'),('job','a')]	1
+[('__name__','cpu'),('instance','2'),('job','a')]	10
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- instant query in the second bucket
+[('__name__','cpu'),('instance','1'),('job','a')]	3
+[('__name__','cpu'),('instance','3'),('job','b')]	200
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- instant query in the last bucket
+[('__name__','cpu'),('instance','3'),('job','b')]	300
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- aggregation in the second bucket
+[('job','a')]	3
+[('job','b')]	200
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- matchers
+[('__name__','cpu'),('instance','1'),('job','a')]	3
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- window over two buckets
+[('instance','1'),('job','a')]	3
+[('instance','2'),('job','a')]	10
+[('instance','3'),('job','b')]	200
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- window over two buckets by job
+[('instance','1'),('job','a')]	3
+[('instance','2'),('job','a')]	1
+[('job','a')]	2
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- window over all buckets
+[('instance','1'),('job','a')]	3
+[('instance','2'),('job','a')]	1
+[('instance','3'),('job','b')]	3
+[('job','a')]	2
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- range query over two buckets
+[('job','a')]	[('1970-01-01 00:16:40.000',2),('1970-01-02 00:16:40.000',1)]
+[('job','b')]	[('1970-01-02 00:16:40.000',1)]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- window without samples
+0
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- selector for float samples
+4	4
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- selector for histogram-only series across buckets
+[('1970-01-01 00:16:40.000',5,2.5)]
+[('1970-01-02 00:16:40.000',8,4)]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- selector for histogram-only series in second bucket
+[('1970-01-02 00:16:40.000',8)]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- selector for mixed series across buckets
+[]	[('1970-01-05 15:06:40.000',11)]
+[('1970-01-01 00:16:40.000',7)]	[]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- selector for mixed series in histogram-only bucket
+[]	[('1970-01-05 15:06:40.000',11)]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- read of the table
+cpu	{'__name__':'cpu','instance':'1','job':'a'}	[('1970-01-01 00:16:40.000',1)]	[]
+cpu	{'__name__':'cpu','instance':'1','job':'a'}	[('1970-01-02 00:16:40.000',2)]	[]
+cpu	{'__name__':'cpu','instance':'1','job':'a'}	[('1970-01-02 00:17:40.000',3)]	[]
+cpu	{'__name__':'cpu','instance':'2','job':'a'}	[('1970-01-01 00:16:40.000',10)]	[]
+cpu	{'__name__':'cpu','instance':'3','job':'b'}	[('1970-01-02 00:16:40.000',100)]	[]
+cpu	{'__name__':'cpu','instance':'3','job':'b'}	[('1970-01-02 00:17:40.000',200)]	[]
+cpu	{'__name__':'cpu','instance':'3','job':'b'}	[('1970-01-05 15:06:40.000',300)]	[]
+hist_only	{'__name__':'hist_only','instance':'1','job':'h'}	[]	[('1970-01-01 00:16:40.000',5,2.5)]
+hist_only	{'__name__':'hist_only','instance':'1','job':'h'}	[]	[('1970-01-02 00:16:40.000',8,4)]
+mem	{'__name__':'mem','job':'a'}	[('1970-01-01 00:16:40.000',5)]	[]
+mem	{'__name__':'mem','job':'a'}	[('1970-01-02 00:16:40.000',6)]	[]
+mixed_hist	{'__name__':'mixed_hist','instance':'2','job':'h'}	[]	[('1970-01-05 15:06:40.000',11,6)]
+mixed_hist	{'__name__':'mixed_hist','instance':'2','job':'h'}	[('1970-01-01 00:16:40.000',7)]	[]
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- read of the tags of the table: a time series is returned once
+cpu	{'__name__':'cpu','instance':'1','job':'a'}
+cpu	{'__name__':'cpu','instance':'2','job':'a'}
+cpu	{'__name__':'cpu','instance':'3','job':'b'}
+hist_only	{'__name__':'hist_only','instance':'1','job':'h'}
+mem	{'__name__':'mem','job':'a'}
+mixed_hist	{'__name__':'mixed_hist','instance':'2','job':'h'}
+ts_1d: equal to version 12
+ts_6h: equal to version 12
+ts_no_cache: equal to version 12
+-- rows of a time series in one bucket: without the deduplication cache, with it
+cpu	1	86400	2
+cpu	3	86400	2
+hist_only	1	86400	1
+mem		86400	1
+cpu	1	86400	1
+cpu	3	86400	1
+hist_only	1	86400	1
+mem		86400	1
+-- after a merge: one row per time series and bucket
+cpu	1	0	1
+cpu	1	86400	1
+cpu	2	0	1
+cpu	3	86400	1
+cpu	3	345600	1
+hist_only	1	0	1
+hist_only	1	86400	1
+mem		0	1
+mem		86400	1
+mixed_hist	2	0	1
+mixed_hist	2	345600	1
+-- the same queries after the merge
+51
+0

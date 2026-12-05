@@ -7,6 +7,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
@@ -60,6 +61,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction id_generator;
     extern const TimeSeriesSettingsUInt64 recent_samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
+    extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsMap tags_to_columns;
 }
 
@@ -892,6 +894,103 @@ namespace
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", ts_timestamps.getName());
     }
 
+    /// Splits the rows of the tags block by time buckets of `bucket_step` (with the scale of the timestamp type):
+    /// a time series gets a row for each bucket containing samples of the series (of any kind in `timestamps_arrays`),
+    /// and no rows if it has no samples. The `bucket` column with the starts of the buckets is added at the end of the block.
+    template <typename TimestampColumn>
+    Block splitTagsBlockByBucketsForTimestampType(
+        const Block & tags_block,
+        const PaddedPODArray<UInt8> & filter,
+        std::span<const TimestampsArray> timestamps_arrays,
+        const DataTypePtr & timestamp_type,
+        Decimal64 bucket_step)
+    {
+        struct TypedTimestampsArray
+        {
+            const ColumnArray::Offsets & offsets;
+            const typename TimestampColumn::Container & timestamps;
+        };
+
+        std::array<std::optional<TypedTimestampsArray>, 2> typed_arrays_storage;
+        chassert(timestamps_arrays.size() <= typed_arrays_storage.size());
+        for (size_t k = 0; k != timestamps_arrays.size(); ++k)
+        {
+            const auto * typed = typeid_cast<const TimestampColumn *>(&timestamps_arrays[k].timestamps);
+            if (!typed)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps", timestamps_arrays[k].timestamps.getName());
+            typed_arrays_storage[k].emplace(TypedTimestampsArray{timestamps_arrays[k].offsets, typed->getData()});
+        }
+
+        auto bucket_column = timestamp_type->createColumn();
+        auto & buckets = assert_cast<TimestampColumn &>(*bucket_column).getData();
+        buckets.reserve(tags_block.rows());
+
+        IColumn::Offsets replicate_offsets;
+        replicate_offsets.reserve(tags_block.rows());
+
+        VectorWithMemoryTracking<Int64> buckets_of_series;
+        size_t num_rows = 0;
+        for (size_t i = 0; i < filter.size(); ++i)
+        {
+            if (!filter[i])
+                continue;
+
+            buckets_of_series.clear();
+            for (size_t k = 0; k != timestamps_arrays.size(); ++k)
+            {
+                const auto & array = *typed_arrays_storage[k];
+                const size_t ts_start = (i == 0) ? 0 : array.offsets[static_cast<ssize_t>(i) - 1];
+                const size_t ts_end = array.offsets[i];
+                for (size_t j = ts_start; j != ts_end; ++j)
+                {
+                    const Int64 bucket = getBucket(toDecimal64(array.timestamps[j]), bucket_step).value;
+                    if (buckets_of_series.empty() || (buckets_of_series.back() != bucket))
+                        buckets_of_series.push_back(bucket);
+                }
+            }
+
+            /// The samples of a series are usually sorted, then the buckets of one kind are distinct already.
+            if (buckets_of_series.size() > 1)
+            {
+                ::sort(buckets_of_series.begin(), buckets_of_series.end());
+                buckets_of_series.erase(std::unique(buckets_of_series.begin(), buckets_of_series.end()), buckets_of_series.end());
+            }
+
+            for (Int64 bucket : buckets_of_series)
+                buckets.push_back(toTimestamp<TimestampColumn>(Decimal64(bucket)));
+            num_rows += buckets_of_series.size();
+            replicate_offsets.push_back(num_rows);
+        }
+        chassert(replicate_offsets.size() == tags_block.rows());
+
+        Block res;
+        for (const auto & column : tags_block)
+            res.insert(ColumnWithTypeAndName{column.column->replicate(replicate_offsets), column.type, column.name});
+        res.insert(ColumnWithTypeAndName{std::move(bucket_column), timestamp_type, TimeSeriesColumnNames::Bucket});
+        return res;
+    }
+
+    Block splitTagsBlockByBuckets(
+        const Block & tags_block,
+        const PaddedPODArray<UInt8> & filter,
+        std::span<const TimestampsArray> timestamps_arrays,
+        const DataTypePtr & timestamp_type,
+        Decimal64 bucket_step)
+    {
+        chassert(!timestamps_arrays.empty());
+        const IColumn & first_timestamps = timestamps_arrays[0].timestamps;
+
+        if (typeid_cast<const ColumnDecimal<DateTime64> *>(&first_timestamps))
+            return splitTagsBlockByBucketsForTimestampType<ColumnDecimal<DateTime64>>(
+                tags_block, filter, timestamps_arrays, timestamp_type, bucket_step);
+
+        if (typeid_cast<const ColumnUInt32 *>(&first_timestamps))
+            return splitTagsBlockByBucketsForTimestampType<ColumnUInt32>(
+                tags_block, filter, timestamps_arrays, timestamp_type, bucket_step);
+
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", first_timestamps.getName());
+    }
+
     /// Returns the total number of samples in the outer column with samples across all rows.
     size_t getTotalSamples(const ColumnArray::Offsets & ts_offsets)
     {
@@ -1249,6 +1348,14 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
             tags_header.insert(column);
     }
 
+    if (settings.hasBucketedTags())
+    {
+        /// A row contains the tags of one series which has samples in one time bucket.
+        tags_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::Bucket});
+        Int64 timestamp_scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(tryGetDecimalScale(*timestamp_type).value_or(0));
+        tags_bucket_step = Decimal64(static_cast<Int64>(settings[TimeSeriesSetting::tags_bucket_step_seconds].value) * timestamp_scale_multiplier);
+    }
+
     tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_header);
     tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
 
@@ -1483,10 +1590,32 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// The identifiers are also used for the time ranges and the samples blocks below.
     ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
 
+    /// The timestamps of both kinds of samples: used to split a bucketed tags block and to build the time ranges block.
+    VectorWithMemoryTracking<TimestampsArray> timestamps_arrays;
+    timestamps_arrays.reserve(2);
+    timestamps_arrays.push_back({ts_offsets, ts_timestamps});
+    if (histograms)
+        timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
+
     /// Step 3. Push the tags block without the time series already written to the "tags" table.
+    const bool has_bucketed_tags = (tags_bucket_step.value != 0);
+    if (has_bucketed_tags)
+        tags_block = splitTagsBlockByBuckets(tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step);
+
     if (tags_deduplication_cache)
-        tags_block = tags_deduplication_cache->filterOutWrittenRows(
-            tags_block, /* key_column_index = */ tags_block.getPositionByName(TimeSeriesColumnNames::ID), pending_tags);
+    {
+        const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
+        if (has_bucketed_tags)
+        {
+            /// A table with a row per time bucket identifies a row by the time series and the bucket.
+            const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+        }
+        else
+        {
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+        }
+    }
 
     /// Tags are pushed first so that if the samples insert fails,
     /// we don't end up with sample rows referencing IDs that were never written to the tags table.
@@ -1498,15 +1627,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// are filtered by their timestamps anyway), while samples outside of the stored time range of their
     /// time series would be invisible to queries filtering time series by time.
     if (time_ranges_pipeline && total_samples)
-    {
-        /// The time range of a series covers its samples of both kinds.
-        std::vector<TimestampsArray> timestamps_arrays;
-        timestamps_arrays.push_back({ts_offsets, ts_timestamps});
-        if (histograms)
-            timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
-
         time_ranges_pipeline->push(makeTimeRangesBlock(filter, *id_column, id_type, timestamps_arrays, timestamp_type, num_time_series));
-    }
 
     /// Step 5. Assemble and push the samples blocks.
     /// The samples table is written before the recent samples table: if the insert fails between

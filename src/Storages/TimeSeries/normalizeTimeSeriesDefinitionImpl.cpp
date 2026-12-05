@@ -66,6 +66,8 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction samples_partition_by;
     extern const TimeSeriesSettingsBool store_min_time_and_max_time;
     extern const TimeSeriesSettingsBool store_time_ranges;
+    extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
+    extern const TimeSeriesSettingsASTFunction tags_partition_by;
     extern const TimeSeriesSettingsUInt64 tags_index_granularity;
     extern const TimeSeriesSettingsMap tags_to_columns;
     extern const TimeSeriesSettingsUInt64 version;
@@ -696,6 +698,12 @@ namespace
             makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})));
     }
 
+    /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
+    ASTPtr getDefaultTagsPartitionKey()
+    {
+        return getDefaultSamplesPartitionKey();
+    }
+
     /// The generated partition key of an inner recent samples table, as the given version spells it: 5-hour intervals
     /// of the start of the bucket (with buckets of samples) or of the timestamp (earlier versions).
     /// `toDateTime` makes the key work for any type of the timestamps (e.g. a raw `UInt32`).
@@ -824,6 +832,12 @@ namespace
             old_settings.removeSettings({"store_min_time_and_max_time", "aggregate_min_time_and_max_time", "filter_by_min_time_and_max_time"});
         else
             old_settings.removeSetting("store_time_ranges");
+
+        /// The tags table with a row per time bucket replaces the "time ranges" table (see TimeSeriesVersion.h).
+        if (new_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)
+            old_settings.removeSetting("store_time_ranges");
+        else
+            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_partition_by"});
 
         /// The settings of the buckets of samples exist from version MIN_WITH_BUCKETED_SAMPLES (see TimeSeriesVersion.h),
         /// so they aren't copied into a table pinned to an earlier version.
@@ -1148,6 +1162,9 @@ namespace
                 if (name == TimeSeriesColumnNames::Tags)
                     return type_name == "Map(LowCardinality(String), String)";
 
+                if (settings.hasBucketedTags() && (name == TimeSeriesColumnNames::Bucket))
+                    return is_timestamp_type(*type);
+
                 if ((name == TimeSeriesColumnNames::MinTime) || (name == TimeSeriesColumnNames::MaxTime))
                 {
                     /// `Nullable(<timestamp type>)`, or `SimpleAggregateFunction(min|max, Nullable(<timestamp type>))` when aggregated.
@@ -1274,6 +1291,8 @@ namespace
             /// the keys over them can't be kept by a table which doesn't store them there.
             if (old_settings.hasMinTimeAndMaxTimeInTagsTable() && !new_settings.hasMinTimeAndMaxTimeInTagsTable())
                 missing_columns = {TimeSeriesColumnNames::MinTime, TimeSeriesColumnNames::MaxTime};
+            else if (old_settings.hasBucketedTags() && !new_settings.hasBucketedTags())
+                missing_columns = {TimeSeriesColumnNames::Bucket};
         }
 
         if (missing_columns.empty())
@@ -1308,15 +1327,17 @@ namespace
     {
         const bool is_version_0 = (settings[TimeSeriesSetting::version] == 0);
 
-        /// Whether the sorting key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
+        /// Whether a key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
         /// by some older versions, and a single column is written without a tuple.
-        auto sorting_key_equals = [&](std::string_view columns)
+        auto key_equals = [](const IAST * key, std::string_view columns)
         {
-            if (!inner_engine.order_by)
+            if (!key)
                 return false;
-            auto key_str = inner_engine.order_by->formatWithSecretsOneLine();
+            auto key_str = key->formatWithSecretsOneLine();
             return (key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns));
         };
+
+        auto sorting_key_equals = [&](std::string_view columns) { return key_equals(inner_engine.order_by, columns); };
 
         auto partitioning_equals = [&](std::string_view expression)
         {
@@ -1417,13 +1438,19 @@ namespace
             case ViewTarget::Tags:
             {
                 /// The primary key and the sorting key are connected, so they are considered together.
+                /// A table with a row per time bucket has `bucket` as the first column of both keys.
+                const bool bucketed = settings.hasBucketedTags();
                 bool primary_key_is_generated = !inner_engine.primary_key
-                    || (inner_engine.primary_key->formatWithSecretsOneLine() == "metric_name");
+                    || key_equals(inner_engine.primary_key, bucketed ? "bucket, metric_name" : "metric_name");
 
                 /// The generated sorting key contains `min_time` and `max_time` if they are stored in the tags table but not aggregated.
                 /// Version 0 tables were also generated with the short key regardless of these settings.
-                bool sorting_key_is_generated = sorting_key_equals(
-                    settings.hasMinTimeAndMaxTimeInTagsSortingKey() ? "metric_name, id, min_time, max_time" : "metric_name, id");
+                bool sorting_key_is_generated;
+                if (bucketed)
+                    sorting_key_is_generated = sorting_key_equals("bucket, metric_name, id");
+                else
+                    sorting_key_is_generated = sorting_key_equals(
+                        settings.hasMinTimeAndMaxTimeInTagsSortingKey() ? "metric_name, id, min_time, max_time" : "metric_name, id");
                 if (!sorting_key_is_generated && is_version_0)
                     sorting_key_is_generated = sorting_key_equals("metric_name, id");
 
@@ -1441,6 +1468,18 @@ namespace
                 remove_settings({
                     {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
                     {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
+
+                /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
+                /// The tables of earlier versions were generated without a partition key.
+                if (bucketed)
+                {
+                    const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value;
+                    String expected_partition_by = partition_by
+                        ? partition_by->formatWithSecretsOneLine()
+                        : getDefaultTagsPartitionKey()->formatWithSecretsOneLine();
+                    if (partitioning_equals(expected_partition_by))
+                        inner_engine.reset(inner_engine.partition_by);
+                }
                 break;
             }
 
@@ -1616,6 +1655,10 @@ namespace
 
                 add_column_if_missing(TimeSeriesColumnNames::Tags,
                     makeASTDataType("Map", makeASTDataType("LowCardinality", makeASTDataType("String")), makeASTDataType("String")));
+
+                /// `bucket` is computed on insertion from the `tags_bucket_step_seconds` setting of the table.
+                if (time_series_settings.hasBucketedTags())
+                    add_column_if_missing(TimeSeriesColumnNames::Bucket, dataTypeToAST(resolved_types.timestamp_type));
 
                 /// Columns "min_time" and "max_time" (tables of earlier versions kept them in the tags table).
                 if (time_series_settings.hasMinTimeAndMaxTimeInTagsTable())
@@ -2108,9 +2151,22 @@ namespace
             {
                 if (needs_sorting_key())
                 {
-                    set_primary_key(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
-
+                    /// A table with a row per time bucket is ordered by `bucket` first: a query reads the buckets of its time range only,
+                    /// whatever its matchers are, and the rows of a time series in different buckets are not merged into one row.
                     ASTs key_columns;
+                    if (settings.hasBucketedTags())
+                    {
+                        auto primary_key = makeASTOperator("tuple");
+                        primary_key->arguments->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+                        primary_key->arguments->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
+                        set_primary_key(primary_key);
+                        key_columns.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+                    }
+                    else
+                    {
+                        set_primary_key(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
+                    }
+
                     key_columns.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
                     key_columns.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
                     if (settings.hasMinTimeAndMaxTimeInTagsSortingKey())
@@ -2137,6 +2193,19 @@ namespace
                     && !has_engine_setting("allow_dimensions_outside_sorting_key"))
                 {
                     set_engine_setting("allow_dimensions_outside_sorting_key", 1);
+                }
+
+                if (const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value)
+                {
+                    /// An explicitly set `tags_partition_by` overrides the partition key from the engine declaration.
+                    require_merge_tree("The setting `tags_partition_by`");
+                    set_partition_by(partition_by->clone());
+                }
+                else if (settings.hasBucketedTags() && is_merge_tree() && !has_partition_by())
+                {
+                    /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
+                    /// as for the samples table: the tags of a month can be dropped together with its samples.
+                    set_partition_by(getDefaultTagsPartitionKey());
                 }
                 break;
             }
@@ -2436,6 +2505,9 @@ namespace
 
                 check_column_is_string_map(TimeSeriesColumnNames::Tags);
                 check_column_is_string_map(TimeSeriesColumnNames::AllTags, /*if_exists=*/ true);
+
+                if (time_series_settings.hasBucketedTags())
+                    check_column_type(TimeSeriesColumnNames::Bucket, resolved_types.timestamp_type);
 
                 if (time_series_settings.hasMinTimeAndMaxTimeInTagsTable())
                 {
@@ -2810,6 +2882,14 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
             }
         }
 
+        /// Pin the step of the buckets of the tags table too: the time series are filtered by time with the assumption
+        /// that the buckets are aligned to the step.
+        if (settings.hasBucketedTags() && create_query.storage && !settings[TimeSeriesSetting::tags_bucket_step_seconds].isChanged())
+        {
+            setEngineSettings(*create_query.storage, "tags_bucket_step_seconds",
+                Field(settings[TimeSeriesSetting::tags_bucket_step_seconds].value));
+        }
+
         /// A RECENT SAMPLES declaration can't be used with `recent_samples_ttl_seconds = 0`
         if (!recent_samples_enabled)
         {
@@ -2833,6 +2913,11 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                     throw Exception(ErrorCodes::INCORRECT_QUERY,
                         "The TIME RANGES target requires `version` to be at least {}, but the table has version {}",
                         TimeSeriesVersion::MIN_WITH_TIME_RANGES_TARGET, settings[TimeSeriesSetting::version].value);
+                if (settings.hasBucketedTags())
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The TIME RANGES target applies to tables of version {} or earlier only, but the table has version {}: "
+                        "the tags table stores a row per time bucket instead of the time ranges table",
+                        TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1, settings[TimeSeriesSetting::version].value);
                 throw Exception(ErrorCodes::INCORRECT_QUERY,
                     "The TIME RANGES target requires the setting `store_time_ranges` to be enabled");
             }
