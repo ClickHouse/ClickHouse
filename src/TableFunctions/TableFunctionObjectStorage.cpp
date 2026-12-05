@@ -2594,7 +2594,7 @@ The `compression_method` / `compression` argument is not supported by data lake 
 
 ## Arguments {#arguments}
 
-The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, `HDFS` and `file` table functions respectively.
+The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, and `file` table functions respectively.
 The `format` argument stands for the format of data files in the Delta lake table.
 
 An optional `extra_credentials` parameter can be used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.
