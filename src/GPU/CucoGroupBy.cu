@@ -269,6 +269,68 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     return &*slot - slots;
 }
 
+/// The lanes of a warp of one key, and the first of them, which does for all of them what is done once per key.
+struct Peers
+{
+    unsigned mask;
+    unsigned leader;
+
+    __device__ static unsigned lane() { return threadIdx.x % 32; }
+    __device__ bool leads() const { return lane() == leader; }
+    __device__ unsigned count() const { return __popc(mask); }
+    /// Of the lanes before this one.
+    __device__ unsigned rank() const { return __popc(mask & ((1u << lane()) - 1)); }
+
+    /// The value of the leader, for each of them.
+    template <typename T>
+    __device__ T broadcast(T value) const
+    {
+        return __shfl_sync(mask, value, leader);
+    }
+
+    /// The values of all of them, as `op` combines them, for each of them.
+    __device__ unsigned long long reduce(Op op, unsigned long long value) const
+    {
+        unsigned long long combined = identityOf(op);
+        for (unsigned rest = mask; rest; rest &= rest - 1)
+            combined = combine(op, combined, __shfl_sync(mask, value, __ffs(rest) - 1));
+        return combined;
+    }
+};
+
+/// Of every lane of a warp at once: the lanes of the same key, of a row it keeps; those of no row are peers of each other.
+__device__ Peers uniteWarp(bool kept, Key key)
+{
+    const unsigned kept_lanes = __ballot_sync(full_warp, kept);
+    const unsigned mask = __match_any_sync(full_warp, key) & (kept ? kept_lanes : ~kept_lanes);
+    return {.mask = mask, .leader = static_cast<unsigned>(__ffs(mask) - 1)};
+}
+
+/// The rows of the peers, which find no place in the table, after those kept aside before.
+__device__ void keepAside(const Peers & peers, size_t row, uint32_t * kept_aside, unsigned long long * num_kept_aside)
+{
+    unsigned long long first = 0;
+    if (peers.leads())
+        first = atomicAdd(num_kept_aside, static_cast<unsigned long long>(peers.count()));
+    kept_aside[peers.broadcast(first) + peers.rank()] = static_cast<uint32_t>(row);
+}
+
+/// The rows of the peers, one per lane, into the words of their slot: by one atomic of the leader per word.
+__device__ void addToSlot(const Peers & peers, const Batch & batch, size_t row, unsigned long long * slot_words)
+{
+    if (peers.leads())
+        atomicAdd(slot_words, static_cast<unsigned long long>(peers.count()));
+    for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
+    {
+        const Aggregate & aggregate = batch.aggregates[a];
+        if (aggregate.op == Op::Count)
+            continue;
+        const unsigned long long combined = peers.reduce(aggregate.op, valueOf(aggregate.column, aggregate.op, row));
+        if (peers.leads())
+            combineAtomically(aggregate.op, slot_words + 1 + a, combined);
+    }
+}
+
 /// Adds the rows, or those of `indices`. The rows whose key finds no place go to `kept_aside`.
 template <typename Ref>
 __global__ void addRowsKernel(
@@ -285,51 +347,27 @@ __global__ void addRowsKernel(
     unsigned long long * num_kept_aside)
 {
     const uint32_t words_per_slot = 1 + batch.aggregates.size();
-    const unsigned lane = threadIdx.x % 32;
     /// Whole warps go round, since the lanes of a warp work together.
-    for (size_t first = blockIdx.x * size_t(blockDim.x) + threadIdx.x - lane; first < rows; first += size_t(gridDim.x) * blockDim.x)
+    for (size_t first = blockIdx.x * size_t(blockDim.x) + threadIdx.x - Peers::lane(); first < rows;
+         first += size_t(gridDim.x) * blockDim.x)
     {
-        const size_t i = first + lane;
+        const size_t i = first + Peers::lane();
         const size_t row = i < rows ? (indices ? indices[i] : i) : 0;
         const bool kept = i < rows && (!batch.kept || ((batch.kept[row / 32] >> (row % 32)) & 1));
         const Key key = kept ? keyOf(batch, row) : 0;
 
-        /// The lanes of the same key, or those of no row, and the first of them, which finds the slot and adds their states.
-        const unsigned kept_lanes = __ballot_sync(full_warp, kept);
-        const unsigned peers = __match_any_sync(full_warp, key) & (kept ? kept_lanes : ~kept_lanes);
-        const unsigned leader = __ffs(peers) - 1;
+        const Peers peers = uniteWarp(kept, key);
         long long slot = -1;
-        if (kept && lane == leader)
+        if (kept && peers.leads())
             slot = slotOf(set, slots, capacity, limit, size, key);
-        slot = __shfl_sync(peers, slot, leader);
+        slot = peers.broadcast(slot);
         if (!kept)
             continue;
 
         if (slot < 0)
-        {
-            unsigned long long position = 0;
-            if (lane == leader)
-                position = atomicAdd(num_kept_aside, static_cast<unsigned long long>(__popc(peers)));
-            position = __shfl_sync(peers, position, leader);
-            kept_aside[position + __popc(peers & ((1u << lane) - 1))] = static_cast<uint32_t>(row);
-            continue;
-        }
-
-        unsigned long long * slot_words = words + static_cast<size_t>(slot) * words_per_slot;
-        if (lane == leader)
-            atomicAdd(slot_words, static_cast<unsigned long long>(__popc(peers)));
-        for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
-        {
-            const Aggregate & aggregate = batch.aggregates[a];
-            if (aggregate.op == Op::Count)
-                continue;
-            const unsigned long long value = valueOf(aggregate.column, aggregate.op, row);
-            unsigned long long combined = identityOf(aggregate.op);
-            for (unsigned rest = peers; rest; rest &= rest - 1)
-                combined = combine(aggregate.op, combined, __shfl_sync(peers, value, __ffs(rest) - 1));
-            if (lane == leader)
-                combineAtomically(aggregate.op, slot_words + 1 + a, combined);
-        }
+            keepAside(peers, row, kept_aside, num_kept_aside);
+        else
+            addToSlot(peers, batch, row, words + static_cast<size_t>(slot) * words_per_slot);
     }
 }
 
