@@ -1599,10 +1599,14 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
               * nested `$filter` exponentially.
               */
             auto element = [] { return make_intrusive<ASTIdentifier>(ELEMENT_PARAMETER); };
+            /// A value that is not a number, such as a boolean, is refused as well; `None` is the type
+            /// of a `null`, which is no limit.
             auto is_invalid = makeASTFunction(
                 "ifNull",
                 makeASTFunction(
                     "or",
+                    makeASTFunction(
+                        "not", makeASTFunction("match", makeRowType(element()), makeLiteral(Field(String("^(U?Int|Float|Decimal|None)"))))),
                     makeASTFunction("less", element(), makeLiteral(Field(UInt64(1)))),
                     makeASTFunction("notEquals", element(), makeASTFunction("floor", element()))),
                 makeLiteral(Field(UInt64(0))));
@@ -1754,9 +1758,28 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
                 = {"ROOT", "CURRENT", "REMOVE", "DESCEND", "PRUNE", "KEEP", "CLUSTER_TIME", "SEARCH_META", "USER_ROLES"};
             if (variable.empty() || system_variables.contains(variable))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The aggregation system variable '{}' is not supported", text);
-            if (std::find(bound_variables.begin(), bound_variables.end(), variable) == bound_variables.end())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Use of undefined variable: '{}'", variable);
-            return make_intrusive<ASTIdentifier>(variableIdentifier(variable));
+            /// `$$<name>.<field>` reads a field of the document the variable holds: the name is the
+            /// part before the first dot, and the rest is a path into the value, as in a field path.
+            std::vector<std::string_view> parts;
+            for (size_t begin = 0;;)
+            {
+                size_t end = variable.find('.', begin);
+                parts.push_back(variable.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin));
+                if (end == std::string_view::npos)
+                    break;
+                begin = end + 1;
+            }
+            for (const auto & part : parts)
+                if (part.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' is not a valid variable path", text);
+            if (std::find(bound_variables.begin(), bound_variables.end(), parts.front()) == bound_variables.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Use of undefined variable: '{}'", parts.front());
+            std::vector<String> name_parts;
+            name_parts.reserve(parts.size());
+            name_parts.push_back(variableIdentifier(parts.front()));
+            for (size_t i = 1; i < parts.size(); ++i)
+                name_parts.emplace_back(parts[i]);
+            return make_intrusive<ASTIdentifier>(std::move(name_parts));
         }
         if (text.starts_with("$"))
         {
