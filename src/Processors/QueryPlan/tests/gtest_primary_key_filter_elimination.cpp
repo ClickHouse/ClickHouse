@@ -83,7 +83,7 @@ protected:
         metadata.partition_key = KeyDescription::getKeyFromAST(nullptr, metadata.columns, {}, context);
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, metadata.getColumnsRequiredForPartitionKey(), metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, metadata.getColumnsRequiredForPartitionKey(), metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         auto storage_settings = std::make_unique<MergeTreeSettings>(context->getMergeTreeSettings());
         storage_settings->set("index_granularity", Field(UInt64(8)));
