@@ -34,6 +34,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/hasSubqueryInTree.h>
 #include <Parsers/parseQuery.h>
 
 
@@ -388,6 +389,16 @@ ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
         parser, default_expression.data(), default_expression.data() + default_expression.size(),
         "frozen default expression", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
+    /// The expression was read from the part or from a mutation, where only its syntax is checked. The server records
+    /// an expression that was the default expression of a column, so what such an expression cannot contain (see
+    /// `validateColumnsDefaults`) is refused here as well. A subquery would be executed on every read of the part,
+    /// by a merge too.
+    if (hasSubqueryInTree(expression))
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "The frozen default expression of column {} contains a subquery, which a default expression cannot contain: {} "
+            "(while reading from part {})",
+            column_name, default_expression, data_part_info_for_read->getDataPartStorage()->getFullPath());
+
     /// Evaluated as the default expression of a column of the frozen type, so the result is converted to the frozen
     /// type as it is for any default expression.
     ColumnDescription column(column_name, type);
@@ -407,9 +418,8 @@ ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
     if (!dag)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No actions to evaluate the frozen default expression of column {}", column_name);
 
-    /// The expression was read from the part or from a mutation, where only its syntax is checked. The server records
-    /// an expression that was the default expression of a column, which cannot contain `arrayJoin`, and the code that
-    /// takes the result relies on the one row that a constant gives for the one row of the block.
+    /// A default expression cannot contain `arrayJoin` either, and the code that takes the result relies on the one
+    /// row that a constant gives for the one row of the block.
     if (dag->hasArrayJoin())
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "The frozen default expression of column {} requires ARRAY JOIN, which a default expression cannot contain: {} "

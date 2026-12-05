@@ -46,6 +46,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/hasSubqueryInTree.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
@@ -1361,22 +1362,6 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 
 namespace
 {
-
-/// Recursively check if an AST tree contains any subquery nodes at any depth.
-/// Used during DDL validation to reject subqueries nested inside function arguments
-/// in DEFAULT/ALIAS/MATERIALIZED expressions (e.g. `ALIAS toString((SELECT ...))`)
-/// that the previous shallow check on direct children would miss.
-bool hasSubqueryInTree(const ASTPtr & ast)
-{
-    if (!ast)
-        return false;
-    if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
-        return true;
-    for (const auto & child : ast->children)
-        if (hasSubqueryInTree(child))
-            return true;
-    return false;
-}
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
