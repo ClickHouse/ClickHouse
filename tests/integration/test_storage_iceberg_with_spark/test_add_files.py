@@ -717,3 +717,24 @@ def test_add_files_truncate_of_the_smallest_integer(started_cluster_iceberg_with
         "data/import", "min.parquet", pa.table({"x": pa.array([-(2 ** 63)], type=pa.int64())}))
     counts = env.add_files(env.table_path("data/import", "min.parquet"))
     assert counts["files_registered"] == 1, f"got {counts}"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_relative_paths(started_cluster_iceberg_with_spark, storage_type):
+    """A path without a scheme or a leading slash is relative to the table location, for a file and for a directory."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_relative")
+    env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x")
+    env.write_parquet("data/more", "f2.parquet", "SELECT toInt32(2) AS x")
+    assert env.add_files("data/import/f1.parquet")["files_registered"] == 1
+    assert env.add_files("data/more/")["files_registered"] == 1
+    assert env.query(f"SELECT * FROM {env.table_name} ORDER BY x") == "1\n2\n"
+    error = env.add_files_error("../outside.parquet")
+    assert "'..' component" in error, f"got {error}"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_row_lineage_columns(started_cluster_iceberg_with_spark, storage_type):
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_lineage")
+    env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x, toInt64(0) AS _row_id")
+    error = env.add_files_error(env.table_path("data/import", "f1.parquet"))
+    assert "row lineage column" in error, f"got {error}"

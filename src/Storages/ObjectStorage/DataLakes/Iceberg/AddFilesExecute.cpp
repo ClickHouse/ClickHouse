@@ -371,8 +371,15 @@ std::vector<String> expandPaths(
     LoggerPtr log)
 {
     std::vector<String> result;
-    for (const auto & raw : raw_paths)
+    for (const auto & argument : raw_paths)
     {
+        /// A path without a scheme that does not start with a slash is relative to the table location.
+        String raw = argument;
+        if (!raw.starts_with('/') && !raw.contains("://") && !resolver.getTableLocation().empty())
+        {
+            const String & location = resolver.getTableLocation();
+            raw = location.ends_with('/') ? location + raw : location + '/' + raw;
+        }
         checkPathUnderTableLocation(raw, resolver.getTableLocation());
         if (!raw.ends_with('/'))
         {
@@ -394,7 +401,7 @@ std::vector<String> expandPaths(
         }
         /// Registering nothing would commit an empty snapshot; a mistyped directory is the likely cause.
         if (result.size() == files_before)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: directory '{}' contains no parquet files", raw);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: directory '{}' contains no parquet files", argument);
         LOG_DEBUG(log, "add_files: path {} expanded to {} parquet file(s)", raw, result.size() - files_before);
     }
     return result;
@@ -490,6 +497,8 @@ struct AnalyzedFile
     std::unordered_set<Int32> non_nullable_field_ids;
     /// The top-level columns of the file, and whether each is a group (a struct, list or map) rather than a leaf.
     std::unordered_map<String, bool> top_level_is_group;
+    /// A column of the table has no field id in the file, so that a reader needs the name mapping to find it.
+    bool lacks_field_ids = false;
 };
 
 /// The parts of the parquet schema that `Parquet::FooterMetadata` does not expose.
@@ -709,6 +718,12 @@ AnalyzedFile analyzeFile(
     for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
         const auto & descriptor = leaf_columns[leaf];
+        /// The row lineage of the file would take precedence over the row ids that the new snapshot assigns, and a row
+        /// id copied from another table would repeat in this one.
+        if (descriptor.path == "_row_id" || descriptor.path == "_last_updated_sequence_number")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: file {} has the row lineage column '{}', which cannot be registered: its values come from another table",
+                registration_path, descriptor.path);
         auto field_it = column_path_to_field_id.find(descriptor.path);
         if (field_it == column_path_to_field_id.end())
             continue;
@@ -720,6 +735,8 @@ AnalyzedFile analyzeFile(
                 "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that name has the "
                 "Iceberg field id {}",
                 descriptor.path, registration_path, *parquet_field_id, static_cast<Int64>(field_it->second));
+        if (!schema_info.leaf_field_ids[leaf])
+            result.lacks_field_ids = true;
         auto type_it = iceberg_type_by_field_id.find(field_it->second);
         if (type_it == iceberg_type_by_field_id.end())
             continue;
@@ -851,7 +868,8 @@ PartitionFieldValue derivePartitionField(
     if (transform == "void")
     {
         result.value = Null();
-        result.type = source_column.type;
+        /// The value is always null, so the partition field must be able to hold it even if the source column cannot.
+        result.type = makeNullable(source_column.type);
         return result;
     }
 
@@ -879,6 +897,14 @@ PartitionFieldValue derivePartitionField(
             "file statistics alone (two different values may share a bucket with a third outside it). "
             "Files for bucket-partitioned tables are not supported yet", field_name);
 
+    if (auto type_it = iceberg_type_by_field_id.find(source_id);
+        type_it != iceberg_type_by_field_id.end()
+        && (type_it->second == "boolean" || type_it->second == "float" || type_it->second == "double"))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "add_files: partition field '{}' uses the {} transform on the {} column '{}', whose partition value cannot be "
+            "derived from file statistics yet. Only integer, date, timestamp and string source columns are supported",
+            field_name, transform, type_it->second, source_column.name);
+
     auto bounds_it = file.bounds_by_field_id.find(static_cast<Int32>(source_id));
     if (bounds_it == file.bounds_by_field_id.end() || !bounds_it->second.has_bounds)
     {
@@ -895,7 +921,8 @@ PartitionFieldValue derivePartitionField(
                     file.registration_path, source_column.name);
         }
         result.value = Null();
-        result.type = transform_name == "identity" || transform_name == "truncate" ? source_column.type : DataTypePtr(std::make_shared<DataTypeInt32>());
+        result.type = makeNullable(
+            transform_name == "identity" || transform_name == "truncate" ? source_column.type : DataTypePtr(std::make_shared<DataTypeInt32>()));
         return result;
     }
     const ColumnBounds & bounds = bounds_it->second;
@@ -1334,6 +1361,98 @@ AddFilesResult addFiles(
                     "add_files: column '{}' of file {} is a scalar in the file, but a {} in the table schema",
                     name, file.registration_path, kind);
             }
+        }
+    }
+
+    /// A column that is absent from a file reads as its `initial-default`, but an identity partition value written for the
+    /// file wins over it and would read as NULL, so such a file cannot be registered without the column.
+    std::unordered_set<Int64> identity_sources_with_default;
+    for (const auto & spec_field_var : *spec_fields)
+    {
+        const auto & spec_field = spec_field_var.extract<Poco::JSON::Object::Ptr>();
+        if (spec_field->getValue<String>(Iceberg::f_transform) != "identity")
+            continue;
+        const Int64 source_id = spec_field->getValue<Int64>(Iceberg::f_source_id);
+        for (const auto & field_var : *schema_fields)
+        {
+            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+            if (field->getValue<Int64>(Iceberg::f_id) == source_id && field->has("initial-default") && !field->isNull("initial-default"))
+                identity_sources_with_default.insert(source_id);
+        }
+    }
+    for (const auto & file : analyzed_files)
+    {
+        for (const auto source_id : identity_sources_with_default)
+        {
+            if (!file.bounds_by_field_id.contains(static_cast<Int32>(source_id)))
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "add_files: file {} lacks the identity partition column '{}', which has an `initial-default`: the partition "
+                    "value of the file would read as NULL instead of the default",
+                    file.registration_path, field_id_to_column_path.at(source_id));
+        }
+    }
+
+    /// The default name mapping lets readers find the columns of files without field ids. A catalog publishes the metadata
+    /// itself and does not take the mapping from here, so the table must have it already.
+    if (catalog)
+    {
+        const bool has_name_mapping = metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties)
+            && metadata->getObject(Iceberg::f_properties)->has(name_mapping_property);
+        if (!has_name_mapping)
+        {
+            for (const auto & file : analyzed_files)
+            {
+                if (file.lacks_field_ids)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "add_files: file {} has columns without parquet field ids, and the table, which is managed by a catalog, has no "
+                        "`schema.name-mapping.default` property to read them by name. Set the property first or write the files with "
+                        "field ids",
+                        file.registration_path);
+            }
+        }
+    }
+
+    /// Keep only the metrics that the table properties ask for.
+    {
+        Poco::JSON::Object::Ptr properties;
+        if (metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties))
+            properties = metadata->getObject(Iceberg::f_properties);
+        auto metrics_mode = [&](Int64 field_id) -> String
+        {
+            if (!properties)
+                return "truncate(16)";
+            auto column = field_id_to_column_path.find(field_id);
+            if (column != field_id_to_column_path.end())
+            {
+                const String key = "write.metadata.metrics.column." + column->second;
+                if (properties->has(key))
+                    return Poco::toLower(properties->getValue<String>(key));
+            }
+            if (properties->has("write.metadata.metrics.default"))
+                return Poco::toLower(properties->getValue<String>("write.metadata.metrics.default"));
+            return "truncate(16)";
+        };
+        auto filter_counts = [&](std::vector<std::pair<Int32, Int64>> & values)
+        {
+            std::erase_if(values, [&](const auto & entry) { return metrics_mode(entry.first) == "none"; });
+        };
+        auto filter_bounds = [&](std::vector<std::pair<Int32, String>> & values)
+        {
+            std::erase_if(values, [&](const auto & entry)
+            {
+                const String mode = metrics_mode(entry.first);
+                return mode == "none" || mode == "counts";
+            });
+        };
+        for (auto & file : analyzed_files)
+        {
+            auto & columns = file.stats.columns;
+            filter_counts(columns.column_sizes);
+            filter_counts(columns.value_counts);
+            filter_counts(columns.null_value_counts);
+            filter_counts(columns.nan_value_counts);
+            filter_bounds(columns.lower_bounds);
+            filter_bounds(columns.upper_bounds);
         }
     }
 
