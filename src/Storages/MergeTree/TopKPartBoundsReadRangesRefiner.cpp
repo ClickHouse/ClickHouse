@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/TopKPartBoundsReadRangesRefiner.h>
 
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
@@ -89,6 +90,44 @@ TopKPartBoundsReadRangesRefiner::TopKPartBoundsReadRangesRefiner(
     chassert(part_bounds);
 }
 
+TopKPartBoundsReadRangesRefiner::~TopKPartBoundsReadRangesRefiner()
+{
+    /// The threshold only tightens, so a part whose bound lies beyond it at the end has no row of the result, like a dropped part.
+    try
+    {
+        const auto & threshold_tracker = *part_bounds->threshold_tracker;
+        if (!threshold_tracker.isSet())
+            return;
+
+        for (const auto & read : read_ranges)
+            if (!threshold_tracker.isValueInsideThreshold(read.bound))
+                recordInQueryConditionCache(read.data_part_info, read.ranges);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+}
+
+void TopKPartBoundsReadRangesRefiner::recordInQueryConditionCache(
+    const MergeTreeDataPartInfoForReaderPtr & data_part_info, const MarkRanges & ranges) const
+{
+    auto data_part = data_part_info->getDataPart();
+    auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+    if (!part_bounds->query_condition_cache_condition || !data_part || !query_condition_cache)
+        return;
+
+    const auto & index_granularity = data_part_info->getIndexGranularity();
+    query_condition_cache->write(
+        data_part->storage.getStorageID().uuid,
+        data_part_info->getPartName(),
+        part_bounds->query_condition_cache_condition->first,
+        part_bounds->query_condition_cache_condition->second,
+        ranges,
+        index_granularity.getMarksCount(),
+        index_granularity.hasFinalMark());
+}
+
 MarkRanges TopKPartBoundsReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, MarkRanges ranges) const
 {
     /// A part whose statistics were not in memory at planning loads them here, which also lets the next reads order it.
@@ -105,20 +144,8 @@ MarkRanges TopKPartBoundsReadRangesRefiner::refine(const MergeTreeReadTaskInfo &
         ProfileEvents::increment(ProfileEvents::TopKGranulesSkippedByStatistics, dropped_marks);
 
         /// Recorded as a read would record them, so that the next read with the same plan does not plan the part at all.
-        auto data_part = info.data_part_info->getDataPart();
-        auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
-        if (part_bounds->query_condition_cache_condition && data_part && query_condition_cache && dropped_marks != 0)
-        {
-            const auto & index_granularity = info.data_part_info->getIndexGranularity();
-            query_condition_cache->write(
-                data_part->storage.getStorageID().uuid,
-                info.data_part_info->getPartName(),
-                part_bounds->query_condition_cache_condition->first,
-                part_bounds->query_condition_cache_condition->second,
-                ranges,
-                index_granularity.getMarksCount(),
-                index_granularity.hasFinalMark());
-        }
+        if (dropped_marks != 0)
+            recordInQueryConditionCache(info.data_part_info, ranges);
 
         /// Dropped marks never reach `MergeTreeIndexBuildContext::getPreparedIndexReadResult`, which releases the part's index read result.
         if (index_build_context && dropped_marks != 0)
@@ -128,6 +155,13 @@ MarkRanges TopKPartBoundsReadRangesRefiner::refine(const MergeTreeReadTaskInfo &
                 index_build_context->index_reader_pool->clear(info.part_index_in_query);
         }
         return {};
+    }
+
+    /// A part let through before the threshold passed its bound is recorded when the read ends, see the destructor.
+    if (bound && part_bounds->query_condition_cache_condition && !ranges.empty())
+    {
+        std::lock_guard lock(read_ranges_mutex);
+        read_ranges.push_back({info.data_part_info, std::move(*bound), ranges});
     }
 
     if (inner && !ranges.empty())

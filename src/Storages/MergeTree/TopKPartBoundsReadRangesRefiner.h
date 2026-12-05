@@ -2,9 +2,11 @@
 
 #include <Core/Field.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeReadRangesRefiner.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 
+#include <mutex>
 #include <optional>
 
 namespace DB
@@ -12,6 +14,9 @@ namespace DB
 
 class IDataType;
 using DataTypePtr = std::shared_ptr<const IDataType>;
+
+class IMergeTreeDataPartInfoForReader;
+using MergeTreeDataPartInfoForReaderPtr = std::shared_ptr<IMergeTreeDataPartInfoForReader>;
 
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
@@ -58,12 +63,29 @@ public:
     TopKPartBoundsReadRangesRefiner(
         TopKPartBoundsPtr part_bounds_, MergeTreeIndexBuildContextPtr index_build_context_, MergeTreeReadRangesRefinerPtr inner_);
 
+    /// Records the ranges it let through whose bound lies beyond the final threshold, as if they had been dropped.
+    ~TopKPartBoundsReadRangesRefiner() override;
+
     [[nodiscard]] MarkRanges refine(const MergeTreeReadTaskInfo & info, MarkRanges ranges) const override;
 
 private:
+    /// Writes the ranges to the query condition cache under the PREWHERE condition of the read.
+    void recordInQueryConditionCache(const MergeTreeDataPartInfoForReaderPtr & data_part_info, const MarkRanges & ranges) const;
+
     const TopKPartBoundsPtr part_bounds;
     const MergeTreeIndexBuildContextPtr index_build_context;
     const MergeTreeReadRangesRefinerPtr inner;
+
+    struct ReadRanges
+    {
+        MergeTreeDataPartInfoForReaderPtr data_part_info;
+        Field bound;
+        MarkRanges ranges;
+    };
+
+    /// The ranges let through for parts with a bound, while the threshold did not yet pass it.
+    mutable std::mutex read_ranges_mutex;
+    mutable VectorWithMemoryTracking<ReadRanges> read_ranges;
 };
 
 }
