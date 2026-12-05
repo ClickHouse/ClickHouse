@@ -117,6 +117,23 @@ public:
 
     void merge(const DDSketchDenseLogarithmic & other)
     {
+        /// An empty sketch holds no values, so its mapping must not affect the result. Check it before comparing the
+        /// mappings, otherwise an empty sketch of a lower accuracy coarsens a non-empty one, and an empty accumulator
+        /// coarsens the sketch merged into it, only to be replaced by the remapped copy
+
+        // If the other sketch is empty, do nothing
+        if (other.count == 0)
+        {
+            return;
+        }
+
+        // If this sketch is empty, copy the other sketch together with its mapping
+        if (count == 0)
+        {
+            copy(other);
+            return;
+        }
+
         if (*mapping != *other.mapping)
         {
             // modify the one with higher precision to match the one with lower precision
@@ -129,19 +146,6 @@ public:
 
             DDSketchDenseLogarithmic new_sketch = changeMapping(other.mapping->getGamma());
             copy(new_sketch);
-        }
-
-        // If the other sketch is empty, do nothing
-        if (other.count == 0)
-        {
-            return;
-        }
-
-        // If this sketch is empty, copy the other sketch
-        if (count == 0)
-        {
-            copy(other);
-            return;
         }
 
         count += other.count;
