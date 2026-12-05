@@ -1,4 +1,5 @@
 #include <Common/DateLUT.h>
+#include <Common/ScopedDateLUTOverride.h>
 #include <Common/ServerOwnedMemory.h>
 
 #include <Interpreters/Context.h>
@@ -201,8 +202,31 @@ std::string determineDefaultTimeZone()
 
 }
 
+namespace
+{
+thread_local const DateLUTImpl * thread_override_date_lut = nullptr;
+}
+
+namespace DB
+{
+ScopedDateLUTOverride::ScopedDateLUTOverride(std::string_view time_zone)
+    : prev_override(thread_override_date_lut)
+{
+    if (!time_zone.empty())
+        thread_override_date_lut = &DateLUT::instance(time_zone);
+}
+
+ScopedDateLUTOverride::~ScopedDateLUTOverride()
+{
+    thread_override_date_lut = prev_override;
+}
+}
+
 const DateLUTImpl & DateLUT::instance()
 {
+    if (thread_override_date_lut)
+        return *thread_override_date_lut;
+
     std::optional<std::string> timezone_from_context;
     if (DB::CurrentThread::isInitialized())
     {

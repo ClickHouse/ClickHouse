@@ -11,12 +11,15 @@
 
 #include <QueryPipeline/RemoteQueryExecutor.h>
 
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 
@@ -37,6 +40,8 @@
 #include <Columns/ColumnSet.h>
 
 #include <Common/CurrentMetrics.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/escapeForFileName.h>
@@ -61,6 +66,7 @@
 #include <Parsers/parseQuery.h>
 
 #include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -182,6 +188,7 @@ namespace Setting
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsUInt64 distributed_push_down_limit;
     extern const SettingsBool extremes;
+    extern const SettingsBool fallback_to_stale_replicas_for_distributed_queries;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
@@ -189,12 +196,15 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
+    extern const SettingsBool optimize_global_join_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -211,6 +221,7 @@ namespace DistributedSetting
     extern const DistributedSettingsBool flush_on_detach;
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
+    extern const DistributedSettingsBool skip_unavailable_shards;
 }
 
 namespace ErrorCodes
@@ -1067,6 +1078,190 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+class CollectReferencedTableColumnsVisitor : public InDepthQueryTreeVisitor<CollectReferencedTableColumnsVisitor>
+{
+public:
+    explicit CollectReferencedTableColumnsVisitor(const IQueryTreeNode * target_table_)
+        : target_table(target_table_)
+    {
+    }
+
+    void visitImpl(QueryTreeNodePtr & node)
+    {
+        auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        if (column_node->getColumnSourceOrNull().get() != target_table)
+            return;
+
+        if (column_node->hasExpression())
+            has_expression_column = true;
+
+        const auto & col = column_node->getColumn();
+        if (seen.insert(col.name).second)
+            columns.push_back(col);
+    }
+
+    [[nodiscard]] const NamesAndTypes & getColumns() const { return columns; }
+    [[nodiscard]] bool hasExpressionColumn() const { return has_expression_column; }
+
+private:
+    const IQueryTreeNode * target_table;
+    NameSet seen;
+    NamesAndTypes columns;
+    bool has_expression_column = false;
+};
+
+QueryTreeNodePtr optimizeColocatedGlobalJoin(
+    QueryTreeNodePtr query_tree, const QueryTreeNodePtr & source_table, const ClusterPtr & cluster, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::optimize_global_join_by_sharding_key]
+        || settings[Setting::prefer_global_in_and_join]
+        || !settings[Setting::additional_table_filters].value.empty())
+        return query_tree;
+
+    const auto * source = source_table->as<TableNode>();
+    const auto * source_storage = source ? typeid_cast<const StorageDistributed *>(source->getStorage().get()) : nullptr;
+    auto * query = query_tree->as<QueryNode>();
+    auto * join = query ? query->getJoinTreeNode()->as<JoinNode>() : nullptr;
+    if (!source_storage || !join || query->hasPrewhere()
+        || join->getLocality() != JoinLocality::Global
+        || join->getKind() != JoinKind::Inner || join->getStrictness() != JoinStrictness::All
+        || !join->isOnJoinExpression() || join->isLateral())
+        return query_tree;
+
+    const auto * left = join->getLeftTableExpressionNode()->as<TableNode>();
+    const auto * right = join->getRightTableExpressionNode()->as<TableNode>();
+    const auto * right_storage = right ? typeid_cast<const StorageDistributed *>(right->getStorage().get()) : nullptr;
+    /// The left table has already been replaced with the remote table by the caller.
+    if (!left || !typeid_cast<const StorageDummy *>(left->getStorage().get()) || !right_storage
+        || source->hasTableExpressionModifiers() || right->hasTableExpressionModifiers()
+        || source->isMaterializedCTE() || right->isMaterializedCTE())
+        return query_tree;
+
+    const auto * equality = join->getJoinExpression()->as<FunctionNode>();
+    if (!equality || equality->getFunctionName() != "equals" || equality->getArguments().getNodes().size() != 2)
+        return query_tree;
+
+    const auto * left_key = equality->getArguments().getNodes()[0]->as<ColumnNode>();
+    const auto * right_key = equality->getArguments().getNodes()[1]->as<ColumnNode>();
+    if (!left_key || !right_key || left_key->hasExpression() || right_key->hasExpression())
+        return query_tree;
+    if (left_key->getColumnSource().get() == right)
+        std::swap(left_key, right_key);
+    if (left_key->getColumnSource().get() != left || right_key->getColumnSource().get() != right)
+        return query_tree;
+
+    const auto & left_declared_columns = source->getStorageSnapshot()->metadata->getColumns();
+    const auto & right_declared_columns = right->getStorageSnapshot()->metadata->getColumns();
+    const auto * left_description = left_declared_columns.tryGet(left_key->getColumnName());
+    const auto * right_description = right_declared_columns.tryGet(right_key->getColumnName());
+    if (!left_description || !right_description
+        || left_description->default_desc.expression || right_description->default_desc.expression
+        || !left_declared_columns.hasPhysical(left_key->getColumnName())
+        || !right_declared_columns.hasPhysical(right_key->getColumnName()))
+        return query_tree;
+
+    /// Replacing the distributed right table must not bypass its access checks or filters.
+    const auto & right_id = right->getStorageID();
+    if (!right_id.hasDatabase()
+        || !context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
+        || getEffectiveRowPolicyFilter(*source_storage, context) || getEffectiveRowPolicyFilter(*right_storage, context))
+        return query_tree;
+
+    if (!source_storage->hasSameShardingKeyForJoin(
+            *right_storage, cluster, settings,
+            {left_key->getColumnName(), left_key->getColumnType()},
+            {right_key->getColumnName(), right_key->getColumnType()}))
+        return query_tree;
+
+    CollectReferencedTableColumnsVisitor right_cols_visitor(right);
+    right_cols_visitor.visit(query_tree);
+    if (right_cols_visitor.hasExpressionColumn())
+        return query_tree;
+
+    /// Keep the raw remote StorageID (empty database resolves on the receiving shard, just like the left table).
+    auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+    auto right_all_columns = right->getStorageSnapshot()->getColumns(column_options);
+    StorageID remote_id{right_storage->getRemoteDatabaseName(), right_storage->getRemoteTableName()};
+    auto dummy_storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_all_columns});
+    auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), context);
+
+    /// Wrap the right local table in a subquery that converts every referenced column with `__castColumn`
+    /// (context-independent cast matching `RemoteQueryExecutor::adaptBlockStructure` / `castColumn`).
+    /// This preserves declared Distributed types on non-key columns while ignoring session cast settings
+    /// such as `cast_ipv4_ipv6_default_on_conversion_error` that remote block adaptation does not apply.
+    const auto & referenced_columns = right_cols_visitor.getColumns();
+    QueryTreeNodes projection_nodes;
+    NamesAndTypes projection_columns;
+    projection_nodes.reserve(referenced_columns.size());
+    projection_columns.reserve(referenced_columns.size());
+
+    /// Skip when a referenced right-side column's declared type contains an implicit-timezone
+    /// `DateTime` / `DateTime64` or a dynamic structure (`Dynamic`, `JSON`/`Object`, or containers
+    /// thereof):
+    /// - For implicit-timezone `DateTime` / `DateTime64`, serializing via `col.type->getName()` drops
+    ///   the captured timezone so the shard's `DataTypeFactory::get` would reconstruct it under
+    ///   `session_timezone` instead of matching `RemoteQueryExecutor::adaptBlockStructure`.
+    /// - For declared dynamic types (`hasDynamicStructure`), the unoptimized `GLOBAL JOIN` sends
+    ///   the materialized column across a second network boundary (initiator -> shard), reconstructing
+    ///   runtime `DateTime` alternatives under the receiving shard's timezone; localizing would skip
+    ///   that second boundary and could diverge for downstream consumers such as `toDate`/`toString`.
+    auto has_implicit_timezone = [](const IDataType & type)
+    {
+        return anyInTypeTree(type, [](const IDataType & node)
+        {
+            if (const auto * dt = typeid_cast<const DataTypeDateTime *>(&node))
+                return !dt->hasExplicitTimeZone();
+            if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(&node))
+                return !dt64->hasExplicitTimeZone();
+            return false;
+        });
+    };
+
+    /// Capture the initiator's effective timezone (respecting `session_timezone`, or the initiator's
+    /// server timezone when empty) so `__castColumn` on remote shards reconstructs implicit-timezone
+    /// source `DateTime` / `DateTime64` types identically to `NativeReader::getTypeByName` on the initiator.
+    const String initiator_timezone = DateLUT::instance().getTimeZone();
+
+    for (const auto & col : referenced_columns)
+    {
+        const auto * col_desc = right_declared_columns.tryGet(col.name);
+        if (!col_desc || col_desc->default_desc.expression || !right_declared_columns.hasPhysical(col.name)
+            || has_implicit_timezone(*col.type) || col.type->hasDynamicStructure())
+            return query_tree;
+        auto col_node = std::make_shared<ColumnNode>(col, local_table);
+        auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());
+        auto tz_node = std::make_shared<ConstantNode>(initiator_timezone, std::make_shared<DataTypeString>());
+        auto cast_node = createResolvedFunction(
+            context, "__castColumn", {std::move(col_node), std::move(type_name_node), std::move(tz_node)});
+        cast_node->setAlias(col.name);
+        projection_nodes.push_back(std::move(cast_node));
+        projection_columns.push_back(col);
+    }
+
+    if (projection_nodes.empty())
+    {
+        auto const_type = std::make_shared<DataTypeUInt64>();
+        projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, const_type));
+        projection_columns.push_back({"1", std::move(const_type)});
+    }
+
+    auto subquery_context = Context::createCopy(context);
+    updateContextForSubqueryExecution(subquery_context);
+    auto right_subquery = std::make_shared<QueryNode>(std::move(subquery_context));
+    right_subquery->setIsSubquery(true);
+    right_subquery->getProjection().getNodes() = std::move(projection_nodes);
+    right_subquery->resolveProjectionColumns(std::move(projection_columns));
+    right_subquery->getJoinTreeNode() = std::move(local_table);
+    right_subquery->setAlias(right->getAlias());
+
+    join->setLocality(JoinLocality::Local);
+    return query_tree->cloneAndReplace(join->getRightTableExpressionNodeTyped(), std::move(right_subquery));
+}
+
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
     const StorageSnapshotPtr & distributed_storage_snapshot,
     const StorageID & remote_storage_id,
@@ -1154,6 +1349,8 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         rewriteJoinToGlobalJoinIfNeeded(query_node.getJoinTreeNode());
     }
 
+    query_tree_to_modify = optimizeColocatedGlobalJoin(
+        std::move(query_tree_to_modify), query_info.table_expression, query_info.cluster, query_context);
     return buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
 }
 
@@ -2183,6 +2380,97 @@ size_t StorageDistributed::getShardCount() const
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
+}
+
+bool StorageDistributed::hasSameShardingKeyForJoin(
+    const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
+    const NameAndTypePair & key, const NameAndTypePair & other_key) const
+{
+    if (!cluster || cluster->getShardCount() < 2
+        || !hasShardingKeyForReads() || !other.hasShardingKeyForReads()
+        || remote_table_function_ptr || other.remote_table_function_ptr
+        || !sharding_key_is_deterministic || !other.sharding_key_is_deterministic
+        || sharding_key_has_unbuilt_set || other.sharding_key_has_unbuilt_set)
+        return false;
+
+    /// Require the exact same Cluster instance so inter-server secret, credentials, and shard layout match.
+    const auto other_cluster = other.tryGetCluster();
+    if (!other_cluster || cluster != other_cluster)
+        return false;
+
+    /// When `prefer_localhost_replica = 1` with a local shard, or `serialize_query_plan = 1` (without
+    /// `distributed_group_by_no_merge`), the original `GLOBAL JOIN` builds shard plans through
+    /// `createLocalPlan` -> `addConvertingActions`, whose conversions use the query context (unlike
+    /// remote reads' context-independent `castColumn`). Skip localization to keep identical semantics.
+    if ((query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+        || (query_settings[Setting::serialize_query_plan] && !query_settings[Setting::distributed_group_by_no_merge]))
+        return false;
+
+    /// Replica freshness checks only inspect the left `main_table`:
+    /// - on multi-replica shards, replica selection could pick a replica where the right table is stale;
+    /// - even on single-replica shards, strict staleness rejection (`fallback_to_stale_replicas_for_distributed_queries = 0`
+    ///   with `max_replica_delay_for_distributed_queries > 0`) would fail to reject a stale right `ReplicatedMergeTree`.
+    if (!query_settings[Setting::fallback_to_stale_replicas_for_distributed_queries]
+        && query_settings[Setting::max_replica_delay_for_distributed_queries] > 0)
+        return false;
+
+    for (const auto & shard_info : cluster->getShardsInfo())
+    {
+        if (shard_info.getAllNodeCount() > 1)
+            return false;
+    }
+
+    /// When `skip_unavailable_shards` is effective on either table, the original `GLOBAL JOIN` runs two
+    /// separate distributed reads with independent unavailable-shard counters (`max_skip_unavailable_shards_num` /
+    /// `max_skip_unavailable_shards_ratio`). Merging them into one distributed read shares a single counter
+    /// and can change error vs partial-result behavior, so keep `GLOBAL JOIN`.
+    const auto & left_ds = getDistributedSettingsRef();
+    const auto & right_ds = other.getDistributedSettingsRef();
+    const bool left_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : left_ds[DistributedSetting::skip_unavailable_shards].value;
+    const bool right_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : right_ds[DistributedSetting::skip_unavailable_shards].value;
+    if (left_skip_unavailable || right_skip_unavailable)
+        return false;
+
+    /// Equality of these types implies equality of their hash input, unlike floating-point signed zero.
+    if (!key.type->equals(*other_key.type) || !(isInteger(*key.type) || isString(*key.type)))
+        return false;
+
+    const auto & left_dag = sharding_key_expr->getActionsDAG();
+    const auto & right_dag = other.sharding_key_expr->getActionsDAG();
+    const auto left_inputs = left_dag.getRequiredColumnsNames();
+    const auto right_inputs = right_dag.getRequiredColumnsNames();
+    if (left_inputs.size() != 1 || right_inputs.size() != 1 || left_inputs.front() != key.name || right_inputs.front() != other_key.name)
+        return false;
+
+    auto unwrap_alias = [](const ActionsDAG::Node * node)
+    {
+        while (node && node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+        return node;
+    };
+    const auto * left = unwrap_alias(left_dag.tryFindInOutputs(sharding_key_column_name));
+    const auto * right = unwrap_alias(right_dag.tryFindInOutputs(other.sharding_key_column_name));
+    if (!left || !right || !left->result_type->equals(*right->result_type))
+        return false;
+
+    if (left->type == ActionsDAG::ActionType::FUNCTION && right->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        const auto & name = left->function_base->getName();
+        /// Only unary hashes without captured settings are supported.
+        if ((name != "cityHash64" && name != "sipHash64" && name != "intHash32" && name != "intHash64" && name != "xxHash64")
+            || name != right->function_base->getName() || left->children.size() != 1 || right->children.size() != 1)
+            return false;
+        left = unwrap_alias(left->children.front());
+        right = unwrap_alias(right->children.front());
+    }
+
+    return left && right && left->type == ActionsDAG::ActionType::INPUT && right->type == ActionsDAG::ActionType::INPUT
+        && left->result_name == key.name && right->result_name == other_key.name
+        && left->result_type->equals(*key.type) && right->result_type->equals(*other_key.type);
 }
 
 ClusterPtr StorageDistributed::tryGetCluster() const
