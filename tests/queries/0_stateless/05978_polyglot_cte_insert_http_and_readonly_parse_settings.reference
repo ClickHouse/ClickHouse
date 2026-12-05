@@ -1,0 +1,4 @@
+--- native CTE-wrapped INSERT SELECT split between URL and body (expect: 11) ---
+11
+--- polyglot query of a user with a read-only max_query_size (expect: 256) ---
+256

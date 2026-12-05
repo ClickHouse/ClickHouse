@@ -93,6 +93,7 @@ namespace Setting
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsDialect dialect;
     extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 max_query_size;
@@ -1610,28 +1611,136 @@ void HTTPHandler::processQuery(
     QueryFlags query_flags;
     /// Streaming `INSERT` needs the parser to stop at the end of the URL-provided query so the
     /// request body stays intact for the input format. Only enable this when the URL query
-    /// alone already begins with an `INSERT` statement, otherwise we would break the legacy
-    /// behavior of splitting SQL text between the `query` parameter and the request body.
+    /// alone contains an `INSERT` statement at its top level, otherwise we would break the legacy
+    /// behavior of splitting SQL text between the `query` parameter and the request body. A CTE
+    /// before the `INSERT` is part of the same statement and has to use the streaming-safe path too.
     /// Leading whitespace and SQL comments are skipped so that forms like `/*trace*/ INSERT ...`
-    /// also take the streaming-safe parse path.
-    auto url_query_starts_with_insert = [&query]()
+    /// also take the streaming-safe parse path. The bareword `INSERT` alone is not enough: it is
+    /// also a legal identifier (a function or alias name), so an actual `INSERT INTO` at the start
+    /// of the statement is required - otherwise a query such as
+    /// `WITH cte AS (SELECT 1) SELECT 1 AS insert, 2 AS into` would stop concatenating the request
+    /// body to the URL query.
+    /// The CTE list is skipped only for the `polyglot` dialect. In the native dialect, a `WITH ... INSERT` statement
+    /// keeps the legacy behavior of continuing the URL query with the request body, because its `INSERT ... SELECT`
+    /// form can be legitimately split between the two (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
+    /// `+ 1`), and parsing the URL query alone would silently drop the rest of the statement.
+    const bool skip_leading_cte = settings[Setting::dialect] == Dialect::polyglot;
+    auto url_query_starts_with_insert = [&query, skip_leading_cte]()
     {
         Lexer lexer(query.data(), query.data() + query.size());
-        Token token = lexer.nextToken();
-        while (!token.isSignificant() && !token.isEnd() && !token.isError())
-            token = lexer.nextToken();
-        if (token.type != TokenType::BareWord)
-            return false;
-        static constexpr std::string_view kw = "INSERT";
-        if (static_cast<size_t>(token.end - token.begin) != kw.size())
-            return false;
-        for (size_t j = 0; j < kw.size(); ++j)
-            if (toUpperIfAlphaASCII(token.begin[j]) != kw[j])
+        const auto is_keyword = [](const Token & candidate, std::string_view keyword)
+        {
+            if (candidate.type != TokenType::BareWord || static_cast<size_t>(candidate.end - candidate.begin) != keyword.size())
                 return false;
-        return true;
+
+            for (size_t j = 0; j < keyword.size(); ++j)
+                if (toUpperIfAlphaASCII(candidate.begin[j]) != keyword[j])
+                    return false;
+
+            return true;
+        };
+
+        const auto next_significant_token = [&lexer]()
+        {
+            Token token = lexer.nextToken();
+            while (!token.isEnd() && !token.isError() && !token.isSignificant())
+                token = lexer.nextToken();
+            return token;
+        };
+
+        /// The text of a CTE list in a foreign dialect is not necessarily ClickHouse SQL, so the ClickHouse lexer
+        /// can produce error tokens for valid input, e.g. for a non-ASCII identifier `é` or for the operator `#>`
+        /// of PostgreSQL. Such an error token covers a single unrecognized lexeme and the lexer continues after it,
+        /// so it is skipped as an ordinary token. Only an unclosed quote or comment, which swallows the rest of the
+        /// text, makes the end of the CTE list impossible to find.
+        const auto ends_scan = [](const Token & candidate)
+        {
+            switch (candidate.type)
+            {
+                case TokenType::EndOfStream:
+                case TokenType::ErrorMultilineCommentIsNotClosed:
+                case TokenType::ErrorSingleQuoteIsNotClosed:
+                case TokenType::ErrorDoubleQuoteIsNotClosed:
+                case TokenType::ErrorBackQuoteIsNotClosed:
+                case TokenType::ErrorMaxQuerySizeExceeded:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
+        Token token = next_significant_token();
+
+        /// Skip a leading CTE list `WITH <item> (, <item>)*`, where an item is either
+        /// `<name> AS (<subquery>)` or `<expression> AS <name>`. Everything after the list is the
+        /// statement itself, and only its first tokens decide which parse path to take.
+        if (skip_leading_cte && is_keyword(token, "WITH"))
+        {
+            while (true)
+            {
+                /// Find the `AS` separating the name of the CTE from its body. It is at the top
+                /// level of the list: an `AS` inside a subquery or a function call does not count.
+                size_t parentheses_depth = 0;
+                while (true)
+                {
+                    token = next_significant_token();
+                    if (ends_scan(token))
+                        return false;
+                    if (parentheses_depth == 0 && is_keyword(token, "AS"))
+                        break;
+                    if (token.type == TokenType::OpeningRoundBracket)
+                        ++parentheses_depth;
+                    else if (token.type == TokenType::ClosingRoundBracket && parentheses_depth)
+                        --parentheses_depth;
+                }
+
+                /// Skip the body of the CTE: a parenthesized subquery, optionally prefixed with
+                /// `MATERIALIZED` (see `ParserWithElement`), or a single name.
+                token = next_significant_token();
+                if (ends_scan(token))
+                    return false;
+                bool token_is_past_the_body = false;
+                if (is_keyword(token, "MATERIALIZED"))
+                {
+                    /// `MATERIALIZED` acts as the keyword only when a subquery follows; a bare
+                    /// `MATERIALIZED` is an ordinary alias name, and then the token just read is
+                    /// already the one after the body.
+                    token = next_significant_token();
+                    token_is_past_the_body = token.type != TokenType::OpeningRoundBracket;
+                }
+                if (!token_is_past_the_body)
+                {
+                    if (token.type == TokenType::OpeningRoundBracket)
+                    {
+                        for (size_t depth = 1; depth != 0;)
+                        {
+                            token = next_significant_token();
+                            if (ends_scan(token))
+                                return false;
+                            if (token.type == TokenType::OpeningRoundBracket)
+                                ++depth;
+                            else if (token.type == TokenType::ClosingRoundBracket)
+                                --depth;
+                        }
+                    }
+
+                    token = next_significant_token();
+                }
+                if (token.type != TokenType::Comma)
+                    break;
+            }
+        }
+
+        return is_keyword(token, "INSERT") && is_keyword(next_significant_token(), "INTO");
     };
     query_flags.parse_query_from_initial_buffer
         = settings[Setting::input_format_max_block_wait_ms] != 0 && url_query_starts_with_insert();
+    /// Whether the client announced a request body with a non-zero Content-Length. A chunked body is recorded
+    /// separately: it can legally be empty, and its actual presence is determined after a deferred HTTP 100 Continue
+    /// response lets the client send the terminating chunk.
+    query_flags.http_request_has_body
+        = request.hasContentLength() && request.getContentLength() > 0;
+    query_flags.http_request_body_is_chunked = request.getChunkedTransferEncoding();
     /// A SQL-defined handler appends the request body to the text of its query only as the data of an `INSERT` (see
     /// `SQLDefinedHandler::feeds_request_body_to_query`). Parse the query from the stored text alone, so that the body
     /// is never parsed as SQL: otherwise a query without a literal data boundary, such as `INSERT INTO t SELECT x FROM
