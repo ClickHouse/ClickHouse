@@ -5,7 +5,7 @@
 #include <utility>
 
 #include <Processors/Transforms/BufferingFileTransforms.h>
-#include <Processors/Merges/DistinctSortedTransform.h>
+#include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -53,24 +53,27 @@ MergeSortingTransform::MergeSortingTransform(
     chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
 }
 
-IProcessor::PipelineUpdate MergeSortingTransform::updatePipeline()
+void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
 {
+    auto & processors_to_add = update.to_add;
+    processors_to_add = std::move(processors);
+
     if (inputs.size() == 1)
     {
         /// Add external_merging_sorted.
+        processors_to_add.emplace_back(external_merging_sorted);
         inputs.emplace_back(header_without_constants, this);
         connect(external_merging_sorted->getOutputs().front(), inputs.back());
-        processors.emplace_back(external_merging_sorted);
     }
 
-    auto & source = processors.front();
+    auto & source = processors_to_add.front();
 
     external_merging_sorted->addInput(header_without_constants);
     connect(source->getOutputs().back(), external_merging_sorted->getInputs().back());
 
     if (stage == Stage::Serialize)
     {
-        auto & sink = *std::next(processors.begin());
+        auto & sink = *std::next(processors_to_add.begin());
         /// Serialize
         outputs.emplace_back(header_without_constants, this);
         connect(sink->getOutputs().front(), source->getInputs().front());
@@ -79,16 +82,14 @@ IProcessor::PipelineUpdate MergeSortingTransform::updatePipeline()
 
     for (auto & spilled_source : spilled_sources)
     {
+        processors_to_add.emplace_back(spilled_source);
         external_merging_sorted->addInput(header_without_constants);
         connect(spilled_source->getOutputs().front(), external_merging_sorted->getInputs().back());
-        processors.emplace_back(std::move(spilled_source));
     }
     spilled_sources.clear();
 
     if (stage == Stage::Generate)
         external_merging_sorted->setHaveAllInputs();
-
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 void MergeSortingTransform::consume(Chunk chunk)
@@ -214,12 +215,13 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     {
         bool have_all_inputs = false;
 
-        if (merge_mode == MergeSorter::Mode::MergeUniqueChunks)
+        if (merge_mode == MergeSorter::Mode::LimitGroupRows)
         {
-            /// The merges in memory make each input unique, as `DistinctSortedTransform` requires.
-            external_merging_sorted = std::make_shared<DistinctSortedTransform>(
-                SharedHeaders{}, shared_header_without_constants, description,
-                /*already_emitted_flag_column=*/ std::nullopt, merge_sorter->getMaxMergedBlockSize(), have_all_inputs);
+            /// The merges in memory keep one row per key in each input, which the window `[0, 1)` requires.
+            external_merging_sorted = std::make_shared<GroupLimitSortedTransform>(
+                "DistinctSortedTransform", SharedHeaders{}, shared_header_without_constants, description,
+                /*seen_rows_column=*/ std::nullopt, /*group_offset=*/ 0, /*group_limit_end=*/ 1,
+                merge_sorter->getMaxMergedBlockSize(), /*max_block_size_bytes=*/ 0, have_all_inputs);
         }
         else
         {
@@ -262,7 +264,7 @@ void MergeSortingTransform::serialize()
     current_chunk = merge_sorter->read();
     if (!current_chunk)
         merge_sorter.reset();
-    /// A read of `MergeSorter::Mode::MergeUniqueChunks` that consumes only duplicates returns no rows. The
+    /// A read of `MergeSorter::Mode::LimitGroupRows` that consumes only duplicates returns no rows. The
     /// run gets no block for it, and the next call reads on.
     else if (!current_chunk.hasRows())
         current_chunk.clear();

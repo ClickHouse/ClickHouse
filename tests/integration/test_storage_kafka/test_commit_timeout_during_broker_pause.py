@@ -95,10 +95,19 @@ def test_kafka_commit_deadline_returns_during_broker_pause(
             WHERE NOT sleepEachRow(0.25);
     """)
 
-    instance.wait_for_log_line(f"{table}.*Polled batch of 20 messages", timeout=60)
+    # Polled over HTTP: `wait_for_log_line` runs `docker exec`, whose latency on a loaded host can
+    # outlast the 5s window and let every commit succeed before the pause.
+    deadline = time.monotonic() + 60
+    while int(instance.http_query(
+        f"SELECT sum(num_messages_read) FROM system.kafka_consumers WHERE database = 'test' AND table = '{table}'"
+    )) < 20:
+        assert time.monotonic() < deadline, "the first 20 messages were not polled within 60s"
+        time.sleep(0.1)
 
     start_time = time.monotonic()
     with kafka_cluster.pause_container("kafka1"):
+        # Rows reach the view right before the commit, so an empty view means the commit is still ahead.
+        assert int(instance.http_query(f"SELECT count() FROM test.{table}_view")) == 0, "the pause landed after the first commit"
         # wait_for_log_line raises once 48s pass without the line, so it is the upper bound:
         # past the 30s+window deadline firing, and short of the 60s at which librdkafka's own
         # request timeout would surface on an unbounded commit.

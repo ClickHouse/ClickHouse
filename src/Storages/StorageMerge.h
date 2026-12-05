@@ -252,6 +252,7 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     /// A nested `Merge` read hands the sets of an outer one on to its own children.
     void setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets) override { default_expressions_sets = std::move(sets); }

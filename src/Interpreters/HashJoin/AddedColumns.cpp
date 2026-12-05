@@ -57,19 +57,19 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * buildRowSkipData(
-    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, size_t range_begin, size_t range_size)
+const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
 {
+    const size_t rows = mask.getSize();
     return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
     {
-        for (size_t i = range_begin; i < range_begin + range_size; ++i)
+        for (size_t i = 0; i < rows; ++i)
             set_at(i);
     });
 }
 
-const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const
+const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
 {
-    return DB::buildRowSkipData(null_map, join_mask_column, buffer, range_begin, range_size);
+    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)
@@ -278,8 +278,21 @@ planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> posi
     data.stored_columns_index->resolveEmitColumns(data.sample_block.columns(), requests, gather_by_position);
 
     plan.gather.assign(positions.size(), {});
+    size_t emit_bytes = 0;
+    size_t emit_rows = 0;
+    size_t emit_dictionary_values_bytes = 0;
     for (size_t dst_idx = 0; dst_idx < positions.size(); ++dst_idx)
-        plan.gather[dst_idx] = gather_by_position[positions[dst_idx]];
+    {
+        const GatherColumn & gather = gather_by_position[positions[dst_idx]];
+        plan.gather[dst_idx] = gather;
+        chassert(dst_idx == 0 || gather.emit_rows == emit_rows);
+        emit_bytes += gather.emit_bytes;
+        emit_rows = gather.emit_rows;
+        plan.emit_dictionary_bytes += gather.emit_dictionary_bytes;
+        emit_dictionary_values_bytes += gather.emit_dictionary_values_bytes;
+    }
+    plan.emit_bytes_per_row = emit_rows ? (emit_bytes + emit_rows - 1) / emit_rows : 0;
+    plan.emit_dictionary_bytes_per_row = emit_rows ? (emit_dictionary_values_bytes + emit_rows - 1) / emit_rows : 0;
     return plan;
 }
 

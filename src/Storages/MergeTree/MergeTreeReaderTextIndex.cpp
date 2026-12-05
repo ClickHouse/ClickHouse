@@ -80,6 +80,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     , condition_text(std::dynamic_pointer_cast<MergeTreeIndexConditionText>(index_read_task.index.condition_template->generateUnsubstituted()))
     , resolved_searches(columns_.size())
     , phrase_streams(columns_.size())
+    , phrase_chunks(columns_.size())
 {
     search_queries.reserve(columns_.size());
 
@@ -287,10 +288,9 @@ void MergeTreeReaderTextIndex::readGranule()
     LOG_TRACE(getLogger("MergeTreeReaderTextIndex"), "Reading text index granule for data part '{}'", data_part->getDataPartStorage().getFullPath());
 
     auto sparse_index_stream = makeTextIndexInputStream(*data_part_info_for_read, index_read_task.index.index->getFileName(), substreams[0], settings, /*expected_buffer_size=*/ std::nullopt);
-    sparse_index_stream->seekToStart();
     resetCursors();
 
-    /// The analysis opens the dictionary and postings streams itself.
+    /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself.
     MergeTreeIndexInputStreams streams;
     streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
 
@@ -452,6 +452,7 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index_read_task.index.index->index.name);
 
     /// use_page_cache_lookahead: positions are read in token order, not in file order.
+    /// The file is opened by the first read, so a reader without a phrase search does not open it.
     positions_stream = makeTextIndexInputStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
@@ -459,8 +460,6 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         settings,
         /*expected_buffer_size=*/ std::nullopt,
         /*use_page_cache_lookahead=*/ false);
-
-    positions_stream->seekToStart();
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -819,6 +818,7 @@ void MergeTreeReaderTextIndex::resetCursors()
     resolved_searches.assign(resolved_searches.size(), {});
     for (auto & stream : phrase_streams)
         stream.reset();
+    phrase_chunks.assign(phrase_chunks.size(), {});
 }
 
 void MergeTreeReaderTextIndex::cleanupPostingsBlocks(const RowsRange & range)
@@ -1402,18 +1402,24 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
     const size_t end = row_offset + num_rows;
     for (size_t chunk_begin = row_offset - row_offset % chunk_rows; chunk_begin < end; chunk_begin += chunk_rows)
     {
-        auto key = TextIndexPostingsCache::hash(
-            granule->getIndexIdForCaches(), search_query.getHash(), UInt64{chunk_begin}, static_cast<UInt8>(TextIndexPostingsCacheKind::Phrase));
-
-        auto cell = condition_text->postingsCache()->getOrSet(key, [&]
+        auto & chunk = phrase_chunks[column_idx];
+        if (!chunk.matching || chunk.begin != chunk_begin)
         {
-            auto matching = std::make_shared<PaddedPODArray<UInt32>>();
-            getPhraseStream(column_idx, chunk_begin).match(chunk_begin, chunk_begin + chunk_rows, *matching);
-            matching->shrink_to_fit();
-            return std::make_shared<TextIndexPostingsCacheCell>(PaddedPODArrayPtr(std::move(matching)));
-        });
+            auto key = TextIndexPostingsCache::hash(
+                granule->getIndexIdForCaches(), search_query.getHash(), UInt64{chunk_begin}, static_cast<UInt8>(TextIndexPostingsCacheKind::Phrase));
 
-        const auto & matching = *std::get<PaddedPODArrayPtr>(cell->value);
+            auto cell = condition_text->postingsCache()->getOrSet(key, [&]
+            {
+                auto matching = std::make_shared<PaddedPODArray<UInt32>>();
+                getPhraseStream(column_idx, chunk_begin).match(chunk_begin, chunk_begin + chunk_rows, *matching);
+                matching->shrink_to_fit();
+                return std::make_shared<TextIndexPostingsCacheCell>(PaddedPODArrayPtr(std::move(matching)));
+            });
+
+            chunk = {chunk_begin, std::get<PaddedPODArrayPtr>(cell->value)};
+        }
+
+        const auto & matching = *chunk.matching;
         for (const auto * it = std::lower_bound(matching.begin(), matching.end(), row_offset); it != matching.end() && *it < end; ++it)
             out[*it - row_offset] = 1;
     }
