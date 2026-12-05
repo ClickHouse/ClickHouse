@@ -1153,6 +1153,14 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       https://github.com/ClickHouse/ClickHouse/pull/133703; remove the entry when the previous release has it. The
 #       lines carry the UUID of the table instead of its name, so the entry requires the task of that part and mutation
 #       version, the code and the predicate of the fixture together, and any other failed mutation still fails this job.
+# `ReplicatedMergeTreeAttachThread` + `DUPLICATE_INTERSERVER_IO_ENDPOINT` on `already_exists_1` / `already_exists_2` is the
+#       fixture of `03167_attach_as_replicated_errors`: its `ATTACH TABLE already_exists_1 AS REPLICATED` fails on purpose on
+#       the replica path of `already_exists_2` but rewrites the stored definition first, and the last statement of the file
+#       converts it back. A client stopped by the fault injection of the stress worker skips that statement, and then every
+#       restart, of the previous release too, loads both tables on one replica and one of them stays readonly
+#       (https://github.com/ClickHouse/ClickHouse/issues/137252; remove the entry when the previous release has the fix).
+#       Requires the fixture tables, the code and the fixture's replica path together, so a duplicate endpoint of any other
+#       table still fails this job.
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Code: 236. DB::Exception: Cancelled mutating parts" \
@@ -1256,6 +1264,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
