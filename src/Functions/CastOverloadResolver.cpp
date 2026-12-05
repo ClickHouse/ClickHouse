@@ -291,7 +291,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         auto refreshed_nested = refreshDynamicColumnTimeZones(col_nullable->getNestedColumnPtr(), type_nullable->getNestedType(), target_tz);
         if (refreshed_nested.get() == col_nullable->getNestedColumnPtr().get())
             return column;
-        return ColumnNullable::create(std::move(refreshed_nested), col_nullable->getNullMapColumnPtr());
+        return ColumnNullable::create(refreshed_nested, col_nullable->getNullMapColumnPtr());
     }
 
     if (const auto * col_array = typeid_cast<const ColumnArray *>(column.get()))
@@ -302,7 +302,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         auto refreshed_data = refreshDynamicColumnTimeZones(col_array->getDataPtr(), type_array->getNestedType(), target_tz);
         if (refreshed_data.get() == col_array->getDataPtr().get())
             return column;
-        return ColumnArray::create(std::move(refreshed_data), col_array->getOffsetsPtr());
+        return ColumnArray::create(refreshed_data, col_array->getOffsetsPtr());
     }
 
     if (const auto * col_map = typeid_cast<const ColumnMap *>(column.get()))
@@ -477,7 +477,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
                 {
                     changed = true;
                     auto new_tuple = ColumnTuple::create(Columns{shared_tuple->getColumnPtr(0), std::move(refreshed_vals)});
-                    new_shared_data = ColumnArray::create(std::move(new_tuple), shared_arr->getOffsetsPtr());
+                    new_shared_data = ColumnArray::create(new_tuple, shared_arr->getOffsetsPtr());
                 }
             }
         }
