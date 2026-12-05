@@ -572,6 +572,12 @@ namespace DB
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
+    ONCE(materialized_postgresql_fail_after_snapshot_on_attach) \
+    PAUSEABLE_ONCE(materialized_postgresql_pause_before_attach_table_snapshot) \
+    PAUSEABLE_ONCE(materialized_postgresql_pause_after_attach_table_nested_created) \
+    PAUSEABLE_ONCE(materialized_postgresql_pause_before_detach_table_drop) \
+    PAUSEABLE_ONCE(materialized_postgresql_pause_before_snapshot_copy) \
+    PAUSEABLE_ONCE(materialized_postgresql_pause_before_tables_list_persisted) \
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \

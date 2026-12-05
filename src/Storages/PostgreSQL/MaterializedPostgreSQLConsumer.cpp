@@ -23,6 +23,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/Pipe.h>
 #include <Common/SettingsChanges.h>
+#include <base/scope_guard.h>
 
 #include <map>
 #include <set>
@@ -84,6 +85,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
 
     for (const auto & [table_name, storage_info] : storages_info_)
     {
+        setSourceRelation(table_name, storage_info.relation_id);
         try
         {
             storages.emplace(table_name, StorageData(storage_info, log));
@@ -791,7 +793,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
     {
         case 'B': // Begin
         {
-            readInt64(replication_message, pos, size); /// Int64 transaction end lsn
+            transaction_commit_lsn = readInt64(replication_message, pos, size); /// Int64 lsn of the commit record
             readInt64(replication_message, pos, size); /// Int64 transaction commit timestamp
             break;
         }
@@ -941,12 +943,73 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             else
                 table_name = relation_name;
 
-            if (!relation_id_to_name.contains(relation_id))
-                relation_id_to_name[relation_id] = table_name;
+            /// A relation is matched to a replicated table by its identifier, see `table_to_relation_id`.
+            if (const auto owner_it = relation_id_to_table.find(relation_id); owner_it == relation_id_to_table.end())
+            {
+                const auto named_it = table_to_relation_id.find(table_name);
+                if (named_it != table_to_relation_id.end() && named_it->second != relation_id)
+                {
+                    relation_id_to_name[relation_id] = table_name;
+                    if (foreign_relation_ids.insert(relation_id).second)
+                        LOG_WARNING(
+                            log,
+                            "Relation {} (relation id: {}) is not the source of the replicated table {} (relation id: {}), "
+                            "although it has its name in the replication stream: its changes are ignored. If the source "
+                            "table was recreated, detach this table and reattach it to resume the replication",
+                            relation_namespace.empty() ? relation_name : relation_namespace + '.' + relation_name,
+                            relation_id, table_name, named_it->second);
+                    return;
+                }
+                foreign_relation_ids.erase(relation_id);
+            }
+            else if (owner_it->second != table_name && owner_it->second == replayed_relation_table_name)
+            {
+                /// The layout saved below for a historical name, replayed at the start position of the table.
+                table_name = owner_it->second;
+            }
+            else if (owner_it->second != table_name)
+            {
+                const String replicated_table_name = owner_it->second;
+                relation_id_to_name[relation_id] = replicated_table_name;
+
+                /// A name the relation had before the snapshot of the table. The snapshot contains the changes made under
+                /// it, and they are skipped by `waiting_list`. But the column layout of this message stays current: for
+                /// example, a rename of the schema of the relation does not make `pgoutput` send another `Relation`
+                /// message before the changes after the start position. So it is saved as the layout of the table,
+                /// replacing an older one, see `pending_relation_messages`.
+                if (auto waiting_it = waiting_list.find(replicated_table_name);
+                    waiting_it != waiting_list.end() && transaction_commit_lsn < getLSNValue(waiting_it->second))
+                {
+                    pending_relation_messages[replicated_table_name] = String(replication_message, size);
+                    return;
+                }
+
+                /// A layout stored under the name of the table is older than this message.
+                pending_relation_messages.erase(replicated_table_name);
+                waiting_list.erase(replicated_table_name);
+                /// Not for each `Relation` message of the renamed relation.
+                if (!skip_list.contains(relation_id))
+                    markTableAsSkipped(
+                        relation_id,
+                        replicated_table_name,
+                        fmt::format("because its source table was renamed to {} in PostgreSQL", table_name));
+                return;
+            }
+
+            relation_id_to_name[relation_id] = table_name;
+
+            /// See `pending_relation_messages`.
+            if (auto waiting_it = waiting_list.find(table_name);
+                waiting_it != waiting_list.end() && transaction_commit_lsn < getLSNValue(waiting_it->second))
+            {
+                pending_relation_messages[table_name] = String(replication_message, size);
+                return;
+            }
+            pending_relation_messages.erase(table_name);
 
             /// `deleted_tables` and `waiting_list` are keyed by the ClickHouse table name, which includes
             /// the PostgreSQL schema in the multi-schema modes, as for the other message types.
-            if (!isSyncAllowed(relation_id, table_name))
+            if (!isSyncAllowed(relation_id, table_name, /* is_relation_message */ true))
                 return;
 
             auto storage_iter = storages.find(table_name);
@@ -1223,9 +1286,14 @@ String MaterializedPostgreSQLConsumer::advanceLSN(std::shared_ptr<pqxx::nontrans
 /// 2. There is no storage for this table. (As a result of some exception or incorrect pg_publication)
 /// 3. A new table was added to replication, it was loaded via snapshot, but consumer has not yet
 ///    read wal up to the lsn position of snapshot, from which table was loaded.
-bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const String & relation_name)
+/// A snapshot contains the transactions that committed before its position, so the decision is made by the commit
+/// position of the transaction (see `transaction_commit_lsn`), not by the position of the change.
+bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const String & relation_name, bool is_relation_message)
 {
     if (deleted_tables.contains(relation_name))
+        return false;
+
+    if (foreign_relation_ids.contains(relation_id))
         return false;
 
     auto new_table_with_lsn = waiting_list.find(relation_name);
@@ -1235,12 +1303,36 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
         auto table_start_lsn = new_table_with_lsn->second;
         chassert(!table_start_lsn.empty());
 
-        if (getLSNValue(current_lsn) >= getLSNValue(table_start_lsn))
+        if (transaction_commit_lsn >= getLSNValue(table_start_lsn))
         {
             LOG_TRACE(log, "Synchronization is started for table: {} (start_lsn: {})", relation_name, table_start_lsn);
             waiting_list.erase(new_table_with_lsn);
-            return true;
+
+            /// A `Relation` message at or after the start position supersedes the pending one, and the processing
+            /// of the message itself checks the storage.
+            if (is_relation_message)
+                return true;
+
+            /// Install the column layout of the changes after the start position, validating it against the nested
+            /// table. It may mark the table as skipped, which removes its storage.
+            if (auto pending_it = pending_relation_messages.find(relation_name); pending_it != pending_relation_messages.end())
+            {
+                const String relation_message = std::move(pending_it->second);
+                pending_relation_messages.erase(pending_it);
+                /// The message may name the relation by a historical name, see the processing of `Relation` messages.
+                chassert(replayed_relation_table_name.empty());
+                replayed_relation_table_name = relation_name;
+                SCOPE_EXIT({ replayed_relation_table_name.clear(); });
+                processReplicationMessage(relation_message.data(), relation_message.size());
+            }
+            return storages.contains(relation_name);
         }
+
+        /// The snapshot of the table already contains the transactions committed before its start position. Applying
+        /// them again would be wrong: for example, an update of a row deleted later cannot restore its unchanged TOAST
+        /// values from the snapshot, and the table would be skipped. (A `Relation` message of such a transaction
+        /// does not reach here, see `pending_relation_messages`.)
+        return false;
     }
 
     auto skipped_table_with_lsn = skip_list.find(relation_id);
@@ -1260,7 +1352,7 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
     /// Table has received a valid lsn, but it is not yet at a position, from which synchronization is
     /// allowed. It is allowed only after lsn position, returned with snapshot, from which
     /// table was reloaded.
-    if (getLSNValue(current_lsn) >= getLSNValue(table_start_lsn))
+    if (transaction_commit_lsn >= getLSNValue(table_start_lsn))
     {
         LOG_TRACE(log, "Synchronization is resumed for table: {} (start_lsn: {})",
                 relation_id_to_name[relation_id], table_start_lsn);
@@ -1288,15 +1380,32 @@ void MaterializedPostgreSQLConsumer::markTableAsSkipped(
         relation_name, skip_reason, relation_id);
 }
 
+void MaterializedPostgreSQLConsumer::setSourceRelation(const String & table_name, Int32 relation_id)
+{
+    if (auto it = table_to_relation_id.find(table_name); it != table_to_relation_id.end())
+        relation_id_to_table.erase(it->second);
+    if (auto it = relation_id_to_table.find(relation_id); it != relation_id_to_table.end())
+        table_to_relation_id.erase(it->second);
+
+    table_to_relation_id[table_name] = relation_id;
+    relation_id_to_table[relation_id] = table_name;
+    /// The relation might have been seen under this name while another relation was the source of the table.
+    foreign_relation_ids.erase(relation_id);
+}
+
 void MaterializedPostgreSQLConsumer::addNested(
     const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn)
 {
     chassert(!storages.contains(postgres_table_name));
     storages.emplace(postgres_table_name, StorageData(nested_storage_info, log));
+    setSourceRelation(postgres_table_name, nested_storage_info.relation_id);
 
     auto it = deleted_tables.find(postgres_table_name);
     if (it != deleted_tables.end())
         deleted_tables.erase(it);
+
+    /// A layout received before an earlier snapshot of this table is superseded by the new snapshot.
+    pending_relation_messages.erase(postgres_table_name);
 
     /// The table might already be in the skip list - for example, it was skipped at startup because
     /// its structure did not match the nested table and then received WAL (the `Relation` message
@@ -1322,6 +1431,7 @@ void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, Sto
 {
     chassert(!storages.contains(table_name));
     storages.emplace(table_name, StorageData(nested_storage_info, log));
+    setSourceRelation(table_name, nested_storage_info.relation_id);
 
     /// Set start position to valid lsn. Before it was an empty string. Further read for table allowed, if it has a valid lsn.
     skip_list[table_id] = table_start_lsn;
@@ -1336,6 +1446,7 @@ void MaterializedPostgreSQLConsumer::removeNested(const String & postgres_table_
     /// this table must be dropped so `syncTables` does not look up (and dereference) a missing storage
     /// (https://github.com/ClickHouse/ClickHouse/issues/68032).
     tables_to_sync.erase(postgres_table_name);
+    pending_relation_messages.erase(postgres_table_name);
     deleted_tables.insert(postgres_table_name);
 }
 

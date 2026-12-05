@@ -20,12 +20,15 @@ struct StorageInfo
 {
     StoragePtr storage;
     PostgreSQLTableStructure::Attributes attributes;
+    /// The identifier (`pg_class.oid`) of the PostgreSQL relation the table replicates. The replication stream
+    /// identifies relations by it, see `MaterializedPostgreSQLConsumer::table_to_relation_id`.
+    Int32 relation_id;
 
-    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_)
-        : storage(storage_), attributes(attributes_) {}
+    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_, Int32 relation_id_)
+        : storage(storage_), attributes(attributes_), relation_id(relation_id_) {}
 
-    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_)
-        : storage(storage_), attributes(std::move(attributes_)) {}
+    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_, Int32 relation_id_)
+        : storage(storage_), attributes(std::move(attributes_)), relation_id(relation_id_) {}
 };
 using StorageInfos = std::unordered_map<String, StorageInfo>;
 
@@ -114,6 +117,15 @@ public:
 
     void setSetting(const SettingChange & setting);
 
+    /// lsn - log sequence number, like wal offset (64 bit).
+    static Int64 getLSNValue(const std::string & lsn)
+    {
+        UInt32 upper_half = 0;
+        UInt32 lower_half = 0;
+        std::sscanf(lsn.data(), "%X/%X", &upper_half, &lower_half); /// NOLINT
+        return (static_cast<Int64>(upper_half) << 32) + lower_half;
+    }
+
 private:
     void syncTables();
 
@@ -123,7 +135,7 @@ private:
 
     void processReplicationMessage(const char * replication_message, size_t size);
 
-    bool isSyncAllowed(Int32 relation_id, const String & relation_name);
+    bool isSyncAllowed(Int32 relation_id, const String & relation_name, bool is_relation_message = false);
 
     static void insertDefaultValue(StorageData & storage_data, size_t column_idx);
     /// Returns true if a source-value conversion failure was replaced with the column default.
@@ -154,19 +166,13 @@ private:
     static Int16 readInt16(const char * message, size_t & pos, size_t size);
     static Int8 readInt8(const char * message, size_t & pos, size_t size);
 
+    /// See `table_to_relation_id`.
+    void setSourceRelation(const String & table_name, Int32 relation_id);
+
     void markTableAsSkipped(
         Int32 relation_id,
         const String & relation_name,
         const String & skip_reason = "because its structure has changes");
-
-    /// lsn - log sequence number, like wal offset (64 bit).
-    static Int64 getLSNValue(const std::string & lsn)
-    {
-        UInt32 upper_half = 0;
-        UInt32 lower_half = 0;
-        std::sscanf(lsn.data(), "%X/%X", &upper_half, &lower_half); /// NOLINT
-        return (static_cast<Int64>(upper_half) << 32) + lower_half;
-    }
 
     LoggerPtr log;
     ContextPtr context;
@@ -180,6 +186,12 @@ private:
 
     /// current_lsn converted from String to Int64 via getLSNValue().
     UInt64 lsn_value;
+
+    /// The position of the commit record of the current transaction, from its `Begin` message. A snapshot exported at
+    /// a position contains exactly the transactions that committed before it, so this position, and not the position
+    /// of a change, decides whether the change is already in the snapshot of a table: a change can be written to WAL
+    /// before the snapshot position by a transaction that commits after it.
+    Int64 transaction_commit_lsn = 0;
 
     size_t max_block_size;
 
@@ -202,7 +214,7 @@ private:
     /// After it is finished, a temporary replication slot is created with 'export snapshot' option, and start_lsn is returned.
     /// Skipped tables are reloaded from snapshot (nested tables are also updated). Afterwards, if a replication message is
     /// related to a table in a skip_list, we compare current lsn with start_lsn, which was returned with according snapshot.
-    /// If current_lsn >= table_start_lsn, we can safely remove table from skip list and continue its synchronization.
+    /// If transaction_commit_lsn >= table_start_lsn, we can safely remove table from skip list and continue its synchronization.
     /// No needed message, related to reloaded table will be missed, because messages are not consumed in the meantime,
     /// i.e. we will not miss the first start_lsn position for reloaded table.
     std::unordered_map<Int32, String> skip_list;
@@ -214,6 +226,36 @@ private:
     /// while the process of adding a table to replication is not finished,
     /// because we might go beyond this start lsn position before consumer knows that a new table was added.
     std::unordered_map<String, String> waiting_list;
+
+    /// `postgres_table_name` -> the latest `Relation` message received for a table of `waiting_list` in a transaction that
+    /// committed before its start lsn.
+    /// It is not checked against the nested table on arrival: the snapshot may have been taken after a schema change, so an
+    /// earlier column layout is expected to differ. `pgoutput` sends a `Relation` message only before the first change after
+    /// a schema change, so the changes after the start lsn may come without one and need this layout. It is processed when
+    /// the table reaches its start lsn, unless a newer `Relation` message arrives by then.
+    std::unordered_map<String, String> pending_relation_messages;
+
+    /// The table whose message of `pending_relation_messages` is being processed at its start lsn. The message may name
+    /// the source relation of the table by a name it had before the snapshot of the table.
+    String replayed_relation_table_name;
+
+    /// `postgres_table_name` -> the identifier (`pg_class.oid`) of the PostgreSQL relation the table replicates, and the
+    /// reverse mapping. An entry outlives the storage of the table (a skipped or detached table), and is replaced when the
+    /// table is added again.
+    /// A `Relation` message carries the name the relation had at that position of WAL, which is not necessarily the name
+    /// it had when the table was loaded: a relation can be renamed and renamed back, and another published relation can
+    /// carry the name of a replicated table for a while (or permanently, in another schema, as the schema is not a part of
+    /// the table name in the single-schema modes). So a relation is matched to a table by its identifier, not by its name:
+    /// - a message of the relation of a table under another name belongs to that table. Before the start lsn of the table
+    ///   (see `waiting_list`) it is a historical name, and the snapshot already contains its changes. Otherwise the relation
+    ///   was renamed, and the table is skipped, as its changes cannot be told from the ones of the table that has its name now;
+    /// - a message of another relation under the name of a table is foreign to it (see `foreign_relation_ids`).
+    std::unordered_map<String, Int32> table_to_relation_id;
+    std::unordered_map<Int32, String> relation_id_to_table;
+
+    /// The relations whose latest `Relation` message had the name of a replicated table, but not its identifier.
+    /// Their changes are ignored: applying them to the table would add rows that its source never had.
+    std::unordered_set<Int32> foreign_relation_ids;
 
     /// Since replication may be some time behind, we need to ensure that replication messages for deleted tables are ignored.
     std::unordered_set<String> deleted_tables;
