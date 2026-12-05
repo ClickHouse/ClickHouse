@@ -1,0 +1,5 @@
+log_comment	stats_collected	pr_used
+06046_ordered_remote_big_tasks_0	1	0
+06046_ordered_remote_big_tasks_1	0	0
+06046_ordered_remote_small_tasks_0	1	0
+06046_ordered_remote_small_tasks_1	0	1

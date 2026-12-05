@@ -1464,7 +1464,7 @@ static bool decideAtBoundary(
             /// premise; which reads are too small to be worth distributing is decided by
             /// `automatic_parallel_replicas_min_bytes_per_replica`.
             const size_t min_marks_per_task = std::max<size_t>(
-                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
+                source_reading_step->getMinMarksPerTaskForParallelReplicas(*analysis, max_threads, num_replicas), 1);
             const size_t tasks = analysis->selected_marks / min_marks_per_task;
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
                 || !optimization_settings.automatic_parallel_replicas_require_read_task_per_thread

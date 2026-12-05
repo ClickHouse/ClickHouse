@@ -1606,13 +1606,41 @@ struct PartRangesReadInfo
 
 }
 
-size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
-    const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const
+size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(const AnalysisResult & analysis, size_t threads, size_t replicas) const
 {
     const auto & settings = context->getSettingsRef();
+    const auto & parts_with_ranges = analysis.parts_with_ranges;
     const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
-    /// A read in order has a pool of its own, whose tasks are not bounded.
-    if (replicas <= 1 || query_info.input_order_info || !settings[Setting::parallel_replicas_bound_read_task_size])
+    if (replicas <= 1)
+        return info.min_marks_for_concurrent_read;
+
+    if (query_info.input_order_info)
+    {
+        /// A read in order is split between the streams, and each split is read through a pool of its own with one
+        /// thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). Such a pool makes
+        /// its tasks as big as a part on a remote disk allows, which is up to half of what a replica would read of
+        /// everything: more than a split has, unless the marks are heavy.
+        const MergeTreeReadPoolBase::PoolSettings pool_settings{
+            .threads = 1,
+            .sum_marks = info.sum_marks,
+            .min_marks_for_concurrent_read = info.min_marks_for_concurrent_read,
+            .total_query_nodes = replicas,
+        };
+        /// A pool sizes a task by the heaviest step of `PREWHERE`, which is no lighter than its heaviest column.
+        NamesAndTypesLists prewhere_columns;
+        if (query_info.prewhere_info)
+            for (const auto & column : query_info.prewhere_info->prewhere_actions.getRequiredColumns())
+                prewhere_columns.push_back({column});
+
+        size_t min_marks_per_task = info.min_marks_for_concurrent_read;
+        for (const auto & part : parts_with_ranges)
+            min_marks_per_task = std::max(
+                min_marks_per_task,
+                MergeTreeReadPoolBase::getMinMarksPerTaskOfPart(part, analysis.column_names_to_read, prewhere_columns, pool_settings, settings));
+        return min_marks_per_task;
+    }
+
+    if (!settings[Setting::parallel_replicas_bound_read_task_size])
         return info.min_marks_for_concurrent_read;
     return std::min(
         info.min_marks_for_concurrent_read,
