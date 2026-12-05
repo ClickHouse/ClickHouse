@@ -1224,10 +1224,17 @@ bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) 
     return prefetched.contains(stream_name);
 }
 
-void MergeTreeReaderWide::FileStreams::markPrefetched(const String & stream_name)
+bool MergeTreeReaderWide::FileStreams::isPositionedByPrefetch(const String & stream_name) const
 {
     std::lock_guard lock(mutex);
-    prefetched.insert(stream_name);
+    const auto it = prefetched.find(stream_name);
+    return it != prefetched.end() && it->second;
+}
+
+void MergeTreeReaderWide::FileStreams::markPrefetched(const String & stream_name, bool positioned)
+{
+    std::lock_guard lock(mutex);
+    prefetched.emplace(stream_name, positioned);
 }
 
 void MergeTreeReaderWide::FileStreams::unmarkPrefetched(const String & stream_name)
@@ -1524,7 +1531,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))
             {
                 buf->prefetch(priority);
-                streams.markPrefetched(*stream_name);
+                streams.markPrefetched(*stream_name, /*positioned=*/ true);
             }
         };
     };
@@ -1576,7 +1583,7 @@ void MergeTreeReaderWide::prefetchForColumn(
             if (ReadBuffer * buf = getStream(false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved))
             {
                 buf->prefetch(priority);
-                streams.markPrefetched(*stream_name);
+                streams.markPrefetched(*stream_name, /*positioned=*/ seek_to_mark);
             }
         }
     };
@@ -1628,8 +1635,8 @@ void MergeTreeReaderWide::readData(
         ResolvedSubstream computed;
         const auto & resolved = resolve(substream_path, computed);
         const auto & stream_name = resolved.stream_name;
-        bool was_prefetched = stream_name && streams.isPrefetched(*stream_name);
-        bool seek_to_mark = !was_prefetched && !continue_reading && !read_without_marks;
+        bool positioned_by_prefetch = stream_name && streams.isPositionedByPrefetch(*stream_name);
+        bool seek_to_mark = !positioned_by_prefetch && !continue_reading && !read_without_marks;
 
         return getStream(/* seek_to_start = */false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved);
     };
