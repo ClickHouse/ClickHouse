@@ -1,0 +1,6 @@
+-- First login resolves and publishes the cached profile snapshot
+cached_profile_probe
+1
+-- A new connection reuses the same immutable profile generation
+cached_profile_probe
+1
