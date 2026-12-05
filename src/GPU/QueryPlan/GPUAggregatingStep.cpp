@@ -15,7 +15,6 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/CacheBase.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -25,7 +24,6 @@
 #include <atomic>
 #include <array>
 #include <memory>
-#include <mutex>
 #include <unordered_map>
 
 namespace ProfileEvents
@@ -53,69 +51,14 @@ constexpr size_t max_aggregating_streams = 8;
 
 using Layout = GPUAggregatingStep::Layout;
 
-/** Of a `GROUP BY` on the GPU: the groups it had, by the key of the aggregation it replaces, for its strategy to expect that
-  * many at once rather than grow to them, see `GPU::GroupByOptions::expected_groups`. Kept as
-  * `HashTablesStatistics` keeps those of the CPU, apart from them, as those are of the hash tables of the threads.
-  */
-class GPUGroupsStatistics
-{
-public:
-    static GPUGroupsStatistics & instance()
-    {
-        static GPUGroupsStatistics statistics;
-        return statistics;
-    }
-
-    std::optional<size_t> get(const StatsCollectingParams & params)
-    {
-        const auto cache = getCache(params);
-        if (!cache)
-            return std::nullopt;
-        if (const auto groups = cache->get(params.key))
-            return *groups;
-        return std::nullopt;
-    }
-
-    /// Keeps the most groups seen, until there are far fewer.
-    void update(size_t groups, const StatsCollectingParams & params)
-    {
-        const auto cache = getCache(params);
-        if (!cache)
-            return;
-        const auto known = cache->get(params.key);
-        if (!known || *known < groups || groups < *known / 2)
-            cache->set(params.key, std::make_shared<size_t>(groups));
-    }
-
-private:
-    using Cache = CacheBase<UInt64, size_t>;
-
-    /// As in `HashTablesStatistics`, the first query that makes the cache fixes how many entries it keeps, so a query that
-    /// keeps none does not make it.
-    std::shared_ptr<Cache> getCache(const StatsCollectingParams & params)
-    {
-        std::lock_guard lock(mutex);
-        if (!groups_by_key)
-        {
-            if (params.max_entries_for_hash_table_stats == 0)
-                return nullptr;
-            groups_by_key = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
-        }
-        return groups_by_key;
-    }
-
-    std::mutex mutex;
-    std::shared_ptr<Cache> groups_by_key TSA_GUARDED_BY(mutex);
-};
-
 /** What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of all of them, the
   * streams that they and the merges of the buckets run on, and how many of them are done.
   */
 struct GPUManyAggregatedData
 {
-    GPUManyAggregatedData(size_t num_streams, size_t num_buckets_, StatsCollectingParams stats_collecting_params_)
+    GPUManyAggregatedData(size_t num_streams, size_t num_buckets_, GPUGroupsStatistics statistics_)
         : num_buckets(num_buckets_)
-        , stats_collecting_params(std::move(stats_collecting_params_))
+        , statistics(std::move(statistics_))
         , own_stream(GPU::GPUDevice::instance().nextStream())
     {
         for (size_t i = 0; i < num_streams; ++i)
@@ -128,12 +71,12 @@ struct GPUManyAggregatedData
     void bucketMerged(size_t groups)
     {
         const size_t all_groups = num_groups.fetch_add(groups) + groups;
-        if (num_merged.fetch_add(1) + 1 == num_buckets && stats_collecting_params.isCollectionAndUseEnabled())
-            GPUGroupsStatistics::instance().update(all_groups, stats_collecting_params);
+        if (num_merged.fetch_add(1) + 1 == num_buckets)
+            statistics.update(all_groups);
     }
 
     const size_t num_buckets;
-    const StatsCollectingParams stats_collecting_params;
+    const GPUGroupsStatistics statistics;
 
     /// Of the pool of the device, which may give one of them to several lanes, buckets and queries. Every stream that
     /// `group_by` takes outlives it.
@@ -340,13 +283,13 @@ GPUAggregatingStep::GPUAggregatingStep(
     Names keys_,
     std::vector<Aggregate> aggregates_,
     std::optional<Columns> result_over_no_rows_,
-    StatsCollectingParams stats_collecting_params_)
+    GPUGroupsStatistics statistics_)
     : ITransformingStep(
           std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
     , aggregates(std::move(aggregates_))
     , result_over_no_rows(std::move(result_over_no_rows_))
-    , stats_collecting_params(std::move(stats_collecting_params_))
+    , statistics(std::move(statistics_))
 {
     const Block & input = *input_headers.front();
     if (aggregates.empty())
@@ -425,17 +368,13 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
     /// With keys, the groups are split into as many buckets as there are streams at most; without, the one group is one bucket.
     const size_t num_buckets = keys.empty() ? 1 : num_streams;
 
-    auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_buckets, stats_collecting_params);
+    auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_buckets, statistics);
     GPU::GroupByOptions options{
         .num_lanes = num_streams,
         .num_buckets = num_buckets,
+        .expected_groups = statistics.expectedGroups(),
         .stream = cuda::stream_ref{data->own_stream->get()},
     };
-    if (stats_collecting_params.isCollectionAndUseEnabled())
-    {
-        if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
-            options.expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
-    }
     data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);
 
     pipeline.resize(num_streams);
