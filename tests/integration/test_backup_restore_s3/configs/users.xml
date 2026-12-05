@@ -1,4 +1,9 @@
 <clickhouse>
+    <profiles>
+        <default>
+            <allow_alias_table_engine>1</allow_alias_table_engine>
+        </default>
+    </profiles>
     <users>
         <default>
             <show_named_collections_secrets>1</show_named_collections_secrets>
