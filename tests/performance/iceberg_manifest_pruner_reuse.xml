@@ -2,6 +2,8 @@
     <settings>
         <max_threads>4</max_threads>
         <max_insert_threads>1</max_insert_threads>
+        <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+        <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
         <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
 
         <query_plan_optimize_join_order_randomize>0</query_plan_optimize_join_order_randomize>
@@ -82,13 +84,20 @@
             join_key Int64,
             payload Int64
         )
-        ENGINE = MergeTree
-        ORDER BY (filter_key, join_key)
+        ENGINE = IcebergLocal(
+            concat(
+                getServerSetting('user_files_path'),
+                '/iceberg_manifest_pruner_reuse_',
+                toString(toUnixTimestamp64Micro(now64(6))),
+                '/'
+            )
+        )
     </create_query>
 
-    <!-- Forty separate inserts, each intended to create one manifest with five
-         10,000-row data files. Each manifest has one file whose min-max range
-         overlaps the query predicate. The other four should be pruned. -->
+    <!-- Forty separate Iceberg INSERT commits. Manifest merging is disabled
+         above so each commit retains its own manifest. Each insert is capped
+         at five 10,000-row data files. The query range overlaps one file's
+         min-max range; the other files should be pruned. -->
     <fill_query>
         INSERT INTO manifest_pruner_reuse
         SELECT
