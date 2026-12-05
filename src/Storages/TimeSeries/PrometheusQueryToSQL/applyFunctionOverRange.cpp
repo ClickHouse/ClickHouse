@@ -10,6 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -277,24 +278,36 @@ SQLQueryPiece applyFunctionOverRange(
         aggregate_values = repeatFixedAtResultOverGrid(
             std::move(aggregate_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
 
-    builder.select_list.push_back(std::move(aggregate_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (argument.select_query)
+    ASTPtr select_query;
+    const auto * shard_selector = getShardSelector(argument);
+    if (shard_selector && context.distributed->series_on_one_shard)
     {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
+        /// Each shard has all samples of its series, so it sends one grid per series instead of the samples.
+        select_query = selectGridsOnShards(*shard_selector, std::move(aggregate_values), context);
+    }
+    else
+    {
+        builder.select_list.push_back(std::move(aggregate_values));
+        builder.select_list.back()->setAlias(ColumnNames::Values);
+
+        if (!from_scalar)
+            builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+        if (argument.select_query)
+        {
+            auto & subqueries = context.subqueries;
+            subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
+            builder.from_table = subqueries.back().name;
+        }
+
+        select_query = builder.getSelectQuery();
     }
 
     SQLQueryPiece res = argument;
     res.node = node;
     res.scalar_value = {};
 
-    res.select_query = builder.getSelectQuery();
+    res.select_query = std::move(select_query);
     res.type = ResultType::INSTANT_VECTOR;
     res.store_method = StoreMethod::VECTOR_GRID;
     res.start_time = start_time;

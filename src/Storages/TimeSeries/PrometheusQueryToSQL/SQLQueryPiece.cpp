@@ -26,4 +26,12 @@ String getPromQLText(const SQLQueryPiece & query_piece, const ConverterContext &
                     getPromQLText(query_piece, context), query_piece.type, query_piece.store_method);
 }
 
+const ShardSelector * getShardSelector(const SQLQueryPiece & query_piece)
+{
+    const auto & shard_selector = query_piece.shard_selector;
+    if (!shard_selector || !query_piece.select_query || (shard_selector->select_query != query_piece.select_query))
+        return nullptr;
+    return shard_selector.get();
+}
+
 }
