@@ -5,6 +5,9 @@ DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_tuple_both;
 DROP TABLE IF EXISTS t_array;
 DROP TABLE IF EXISTS t_json;
+DROP TABLE IF EXISTS t_nullable;
+DROP TABLE IF EXISTS t_nullable_both;
+DROP TABLE IF EXISTS t_array_nullable;
 
 CREATE TABLE t_tuple (id UInt64, a Tuple(m Map(String, UInt64))) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
 INSERT INTO t_tuple VALUES (1, tuple(map('x', 2)));
@@ -31,7 +34,29 @@ ALTER TABLE t_json ADD COLUMN `a.j.x` UInt64; -- { serverError ALTER_OF_COLUMN_I
 ALTER TABLE t_json ADD COLUMN `a.k` UInt64;
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_json' ORDER BY position;
 
+-- `Nullable` and `Array` around the `Tuple` resolve the same names as the `Tuple` itself.
+CREATE TABLE t_nullable (id UInt64, a Nullable(Tuple(m Map(String, UInt64)))) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+INSERT INTO t_nullable VALUES (1, tuple(map('x', 2)));
+ALTER TABLE t_nullable ADD COLUMN `a.other` UInt64 DEFAULT 7;
+SELECT id, a, `a.other` FROM t_nullable;
+ALTER TABLE t_nullable DROP COLUMN `a.other`;
+ALTER TABLE t_nullable ADD COLUMN `a.m.key_y` UInt64 DEFAULT 7; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_nullable_both (id UInt64, a Nullable(Tuple(m Map(String, UInt64))), `a.other` UInt64) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+INSERT INTO t_nullable_both VALUES (1, tuple(map('x', 2)), 3);
+ALTER TABLE t_nullable_both DROP COLUMN `a.other`;
+SELECT * FROM t_nullable_both;
+
+CREATE TABLE t_array_nullable (id UInt64, a Array(Nullable(Tuple(m Map(String, UInt64))))) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+INSERT INTO t_array_nullable VALUES (1, [tuple(map('x', 2))]);
+ALTER TABLE t_array_nullable ADD COLUMN `a.other` UInt64 DEFAULT 7;
+SELECT * FROM t_array_nullable;
+ALTER TABLE t_array_nullable ADD COLUMN `a.m.key_y` UInt64 DEFAULT 7; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 DROP TABLE t_tuple;
 DROP TABLE t_tuple_both;
 DROP TABLE t_array;
 DROP TABLE t_json;
+DROP TABLE t_nullable;
+DROP TABLE t_nullable_both;
+DROP TABLE t_array_nullable;

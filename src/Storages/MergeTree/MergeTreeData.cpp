@@ -6978,18 +6978,30 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// So these names are bounded by where they can come from instead. A dynamic subcolumn is resolved either
             /// by the prefix type itself or by one of its subcolumns `s` for the names starting with `s.` (the keys of
             /// a `Map` element `m` of a `Tuple` are `m.key_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
-            /// the element of an `Array`, resolves only the keys, all named `key_...`, while `JSON` or `Dynamic` may
-            /// resolve any name. If `or_under` is set, the names under `name` are considered as well.
+            /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, while `JSON` or
+            /// `Dynamic` may resolve any name. If `or_under` is set, the names under `name` are considered as well.
             auto may_resolve_dynamically = [](const DataTypePtr & type, const String & name, bool or_under)
             {
                 auto is_source_of = [](const DataTypePtr & source, std::string_view rest)
                 {
                     if (!source || !source->hasDynamicSubcolumnsData())
                         return false;
+                    /// `Array` and `Nullable` resolve exactly the names their nested type resolves.
                     const IDataType * unwrapped = source.get();
-                    while (const auto * array = typeid_cast<const DataTypeArray *>(unwrapped))
-                        unwrapped = array->getNestedType().get();
-                    return !typeid_cast<const DataTypeMap *>(unwrapped) || rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
+                    while (true)
+                    {
+                        if (const auto * array = typeid_cast<const DataTypeArray *>(unwrapped))
+                            unwrapped = array->getNestedType().get();
+                        else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(unwrapped))
+                            unwrapped = nullable->getNestedType().get();
+                        else
+                            break;
+                    }
+                    if (typeid_cast<const DataTypeMap *>(unwrapped))
+                        return rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
+                    /// A nested type without dynamic subcolumn data of its own (a `Tuple` with a `Map` element) resolves
+                    /// dynamic names only through its subcolumns, which are enumerated separately.
+                    return unwrapped->hasDynamicSubcolumnsData();
                 };
 
                 if (is_source_of(type, name))
