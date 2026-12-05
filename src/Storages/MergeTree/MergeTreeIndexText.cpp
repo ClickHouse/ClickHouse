@@ -934,14 +934,19 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     /// As for the cap below, a dictionary of up to `max_matched_tokens` tokens is read. The last block may be short.
     const bool reads_whole_dictionary = block_ranges.size() == 1 && block_ranges.front().first == 0
         && block_ranges.front().second == sparse_index.size();
-    const size_t min_num_tokens = (sparse_index.size() - 1) * params.dictionary_block_size;
     /// A DFA seeks over the tokens it cannot match, so it does not read the whole dictionary.
-    if (!intersect_dictionary && reads_whole_dictionary && analyzer->hasPerTokenPatterns() && max_matched_tokens
-        && min_num_tokens > std::max<size_t>(max_matched_tokens, state.part_info.getRowCount() / 2))
+    if (!intersect_dictionary && reads_whole_dictionary && analyzer->hasPerTokenPatterns() && max_matched_tokens)
     {
-        analyzer->bypassPatternQueries();
-        ProfileEvents::increment(ProfileEvents::TextIndexDiscardPatternScan);
-        return;
+        /// The block size may be a much larger table setting than the part was written with, so the product may overflow.
+        size_t min_num_tokens;
+        if (common::mulOverflow(sparse_index.size() - 1, params.dictionary_block_size, min_num_tokens))
+            min_num_tokens = std::numeric_limits<size_t>::max();
+        if (min_num_tokens > std::max<size_t>(max_matched_tokens, state.part_info.getRowCount() / 2))
+        {
+            analyzer->bypassPatternQueries();
+            ProfileEvents::increment(ProfileEvents::TextIndexDiscardPatternScan);
+            return;
+        }
     }
 
     size_t postings_to_read = 0;
