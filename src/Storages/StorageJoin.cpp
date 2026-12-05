@@ -1021,7 +1021,9 @@ Block StorageJoin::getBlockByKeys(const ColumnsWithTypeAndName & keys, const Nam
         /// `LowCardinality(T)` cannot be wrapped into `Nullable`, it has to become
         /// `LowCardinality(Nullable(T))`, so make it nullable here rather than in `joinGetCheckAndGetReturnType`.
         const bool is_low_cardinality = cur_sample_block.getByName(name).type->lowCardinality();
-        auto return_type = joinGetCheckAndGetReturnType(key_types, name, /*or_null=*/ !is_low_cardinality);
+        /// The read lock is already held, so check `join` directly instead of `joinGetCheckAndGetReturnType`
+        /// of the storage, which takes the lock again.
+        auto return_type = join->joinGetCheckAndGetReturnType(key_types, name, /*or_null=*/ !is_low_cardinality);
         if (is_low_cardinality)
             return_type = makeNullableOrLowCardinalityNullableSafe(return_type);
 
