@@ -871,6 +871,10 @@ void GroupConsumer::commit(const std::vector<TopicPartitionOffset> & offsets, st
             }
             const bool coordinator_moved = BrokerError::isCoordinatorStale(code) || code == BrokerError::COORDINATOR_LOAD_IN_PROGRESS
                 || e.getKind() == ErrorKind::Connection;
+            /// A coordinator that did not answer in time is looked up again by whoever asks for it next,
+            /// as after a heartbeat that was not answered.
+            if (e.getKind() == ErrorKind::Timeout)
+                cluster.invalidateCoordinator(config.group_id);
             if (!coordinator_moved || attempt >= max_commit_attempts || deadline.expired())
                 throw;
             LOG_DEBUG(log, "Group '{}': commit attempt {} failed ({}), retrying", config.group_id, attempt, e.message());

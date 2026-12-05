@@ -280,6 +280,11 @@ auto withCoordinatorRetries(Cluster & cluster, const String & group, const Deadl
                 && (BrokerError::isCoordinatorStale(e.getBrokerCode())
                     || e.getBrokerCode() == BrokerError::COORDINATOR_LOAD_IN_PROGRESS);
             const bool connection_lost = e.getKind() == ErrorKind::Connection;
+            /// A coordinator that did not answer in time is not asked again by this call, whose time is over.
+            /// Its broker may be gone, with another one as the coordinator: the next call looks it up instead
+            /// of going to the same address, and nothing else would make it do so (as in `withLeaderRetries`).
+            if (e.getKind() == ErrorKind::Timeout)
+                cluster.invalidateCoordinator(group);
             /// Coordinator bootstrap (a fresh group creating its
             /// __consumer_offsets partition) can take a while — retry those
             /// until the deadline; cap only connection-loss retries.

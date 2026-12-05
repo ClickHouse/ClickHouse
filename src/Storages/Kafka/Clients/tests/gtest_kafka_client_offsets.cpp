@@ -151,6 +151,40 @@ TEST(KafkaClientOffsets, CommitReResolvesTheCoordinatorOnNotCoordinator)
     EXPECT_EQ(rig.transports[2]->connected_host, "coord-b");
 }
 
+/// The broker of the coordinator is gone, and nothing answers at its address. The commit that waited for it
+/// fails when its time is over, and the next one looks the coordinator up again: another broker is
+/// the coordinator by then. The engine with the offsets in Keeper has no heartbeat that would find it out.
+TEST(KafkaClientOffsets, CommitReResolvesTheCoordinatorThatDidNotAnswer)
+{
+    Rig rig({
+        /// bootstrap control: handshake + two FindCoordinator responses
+        {apiVersionsFrame(), findCoordinatorFrame(2, "g", 7, "coord-a"), findCoordinatorFrame(3, "g", 8, "coord-b")},
+        /// first coordinator: no answer to the commit
+        {apiVersionsFrame()},
+        /// second coordinator: success
+        {apiVersionsFrame(), commitFrame(2, 0)},
+    });
+
+    TopicPartitionOffset offset;
+    offset.topic = "t";
+    offset.partition = 0;
+    offset.offset = 1;
+    try
+    {
+        Ops::commitOffsets(rig.cluster, "g", {offset}, forever);
+        FAIL() << "The offset was committed";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+    }
+    EXPECT_EQ(rig.transports[1]->connected_host, "coord-a");
+
+    Ops::commitOffsets(rig.cluster, "g", {offset}, forever);
+    EXPECT_EQ(rig.transports[2]->connected_host, "coord-b");
+    EXPECT_TRUE(rig.pending->empty());
+}
+
 TEST(KafkaClientOffsets, CoordinatorLookupErrorsRetryFreshGroupBootstrapping)
 {
     Rig rig({

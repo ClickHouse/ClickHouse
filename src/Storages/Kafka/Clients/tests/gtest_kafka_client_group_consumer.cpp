@@ -1400,6 +1400,26 @@ TEST(KafkaClientGroupConsumer, CommitIsRetriedWhenTheCoordinatorMoved)
     EXPECT_EQ(rig.consumer.getStatistics().commits, 1);
 }
 
+/// The coordinator takes the commit and says nothing. The commit fails when its time is over, and whoever
+/// asks for the coordinator next looks it up again: its broker can be gone, with another one as the coordinator.
+TEST(KafkaClientGroupConsumer, CommitThatTheCoordinatorDoesNotAnswerLooksTheCoordinatorUpAgain)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    rig.brokers.neverByDefault<OffsetCommitRequest>();
+    const std::optional timeout{std::pair{ErrorKind::Timeout, Int16{0}}};
+    EXPECT_EQ(thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 10)}, 10s); }), timeout);
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    EXPECT_EQ(thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 10)}, 10s); }), timeout);
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 2);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+}
+
 TEST(KafkaClientGroupConsumer, HeartbeatIsNotSentBeforeItIsDue)
 {
     /// Long enough for the slowest machine to get from the join to the check below.
