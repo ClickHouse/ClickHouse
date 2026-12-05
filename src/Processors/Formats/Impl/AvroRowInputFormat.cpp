@@ -1147,8 +1147,17 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
         total += n;
         for (size_t i = 0; i < n; ++i)
         {
-            for (size_t j = 0; j != nested_deserializers.size(); ++j)
-                ext.read_columns[nested_column_indexes[j]] = nested_deserializers[j](*nested_columns[j], decoder);
+            size_t read_index = 0;
+            for (const auto & field_action : nested_field_actions)
+            {
+                if (const auto * deserialize = std::get_if<DeserializeFn>(&field_action))
+                {
+                    ext.read_columns[nested_column_indexes[read_index]] = (*deserialize)(*nested_columns[read_index], decoder);
+                    ++read_index;
+                }
+                else
+                    std::get<SkipFn>(field_action)(decoder);
+            }
         }
     }
 
@@ -1254,23 +1263,30 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
             nested_types[Nested::splitName(name).second] = assert_cast<const DataTypeArray *>(type.get())->getNestedType();
         }
 
-        /// Create nested deserializer for each nested column.
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        /// Read or skip every field in Avro schema order to keep the decoder at the next record boundary.
+        VectorWithMemoryTracking<Action::NestedFieldAction> nested_field_actions;
+        nested_field_actions.reserve(nested_avro_node->leaves());
         VectorWithMemoryTracking<size_t> nested_indexes;
+        nested_indexes.reserve(nested_types.size());
         for (int i = 0; i != static_cast<int>(nested_avro_node->leaves()); ++i)
         {
             const auto & name = nested_avro_node->nameAt(i);
-            if (!nested_types.contains(name))
-                return AvroDeserializer::Action(createSkipFn(node));
-            size_t nested_column_index = header.getPositionByName(Nested::concatenateName(current_path, name));
-            column_found[nested_column_index] = true;
+            const auto & field = nested_avro_node->leafAt(i);
+            const auto type = nested_types.find(name);
+            if (type == nested_types.end())
+            {
+                nested_field_actions.emplace_back(createSkipFn(field));
+                continue;
+            }
+
             current_column_name = Nested::concatenateName(current_path, name);
-            auto nested_deserializer = createDeserializeFn(nested_avro_node->leafAt(i), nested_types[name]);
-            nested_deserializers.emplace_back(nested_deserializer);
+            const size_t nested_column_index = header.getPositionByName(current_column_name);
+            nested_field_actions.emplace_back(createDeserializeFn(field, type->second));
             nested_indexes.push_back(nested_column_index);
+            column_found[nested_column_index] = true;
         }
 
-        return AvroDeserializer::Action(nested_indexes, nested_deserializers);
+        return AvroDeserializer::Action(std::move(nested_indexes), std::move(nested_field_actions));
     }
     else
     {
