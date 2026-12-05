@@ -64,6 +64,7 @@ const size_t DEFAULT_DELAYED_STREAMS_FOR_PARALLEL_WRITE = 100;
 struct AlterCommand;
 class AlterCommands;
 class ASTFunction;
+class ASTPartition;
 class InterpreterSelectQuery;
 class MergeTreePartsMover;
 class MergeTreeDataMergerMutator;
@@ -1361,7 +1362,11 @@ public:
     /// Checks that Partition could be dropped right now
     /// Otherwise - throws an exception with detailed information.
     /// We do not use mutex because it is not very important that the size could change during the operation.
-    void checkPartitionCanBeDropped(const ASTPtr & partition, ContextPtr local_context);
+    /// Returns the size of the partition that was checked.
+    UInt64 checkPartitionCanBeDropped(const ASTPtr & partition, ContextPtr local_context);
+
+    /// The size on disk of the visible parts of the partition, as checked by `checkPartitionCanBeDropped`.
+    UInt64 getPartitionSizeToDrop(const ASTPtr & partition, ContextPtr local_context) const;
 
     void checkPartCanBeDropped(const String & part_name, ContextPtr local_context);
 
@@ -1412,6 +1417,9 @@ public:
     /// For ATTACH/DETACH/DROP/FORGET PARTITION.
     String getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr context, const DataPartsLock * acquired_lock = nullptr) const;
     std::unordered_set<String> getPartitionIDsFromQuery(const ASTs & asts, ContextPtr context) const;
+    /// For `DROP PARTITION WHERE` and `DETACH PARTITION WHERE`: the IDs of the partitions with visible parts for
+    /// which the predicate of `partition_ast` over the `_partition_id` and `_partition_value` virtual columns is true.
+    Strings getPartitionIDsByPredicate(const ASTPartition & partition_ast, const StorageMetadataPtr & metadata_snapshot, ContextPtr context) const;
     /// Returns the set of partition IDs affected by mutation commands.
     /// nullopt means all partitions are affected. An empty set means zero partitions are affected.
     /// `commands_run_in_background` tells how the commands will be interpreted: an ALTER mutation
