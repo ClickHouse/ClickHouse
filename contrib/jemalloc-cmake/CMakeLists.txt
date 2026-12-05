@@ -107,6 +107,12 @@ if (ENABLE_CPP_ALLOCATOR)
     message (STATUS "Using the C++ allocator from base/allocator")
     add_subdirectory ("${ClickHouse_SOURCE_DIR}/base/allocator" "${CMAKE_CURRENT_BINARY_DIR}/allocator")
     target_compile_definitions (_allocator INTERFACE -DJEMALLOC_NO_RENAME)
+    # Bypass the `ThreadFuzzer` wrappers of the mutex functions with musl, as for `contrib/jemalloc` below.
+    if (USE_MUSL)
+        target_compile_definitions (_allocator PRIVATE
+            pthread_mutex_lock=__pthread_mutex_lock
+            pthread_mutex_unlock=__pthread_mutex_unlock)
+    endif ()
     add_library (ch_contrib::jemalloc ALIAS _allocator)
     return ()
 endif ()
