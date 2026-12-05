@@ -5391,6 +5391,16 @@ class TestSuite:
 
         # Compiled once: `re` caches only 512 patterns, so a longer list would be recompiled for every file.
         selectors = [re.compile(pattern) for pattern in self.args.test or []]
+        # `SYSTEM DISABLE ALL FAILPOINTS` would clear the failpoints armed for the shared Stress server.
+        stress_exclusions = (
+            {
+                "05223_system_disable_all_fault_injection_points.sql",
+                "05224_system_disable_all_fault_injection_points_access.sh",
+                "05225_system_disable_all_fault_injection_points_wakes_paused.sh",
+            }
+            if self.args.stress_tests and not self.args.upgrade_check
+            else set()
+        )
         for test_name in os.listdir(self.suite_path):
             if not is_test_from_dir(self.suite_path, test_name):
                 continue
@@ -5411,7 +5421,7 @@ class TestSuite:
             if self.args.test:
                 self.explicit_test_selectors_matched.update(matching_selectors)
 
-            if not filter_func(test_name):
+            if test_name in stress_exclusions or not filter_func(test_name):
                 continue
             test_name = self.render_test_template(j2env, self.suite_path, test_name)
             yield test_name
