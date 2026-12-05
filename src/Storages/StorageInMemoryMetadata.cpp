@@ -194,9 +194,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// `DEFINER`/`NONE` branch starts from the global context, where the hash would otherwise be 0).
     new_context->setNormalizedQueryHash(context->getNormalizedQueryHash());
     /// The analyze mode must reach every join the report walker can reach, including the joins of
-    /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
+    /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas,
+    /// and the mark of a scope below a value-changing SETTINGS clause.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
