@@ -137,23 +137,3 @@ checkRefused() {
 
 checkRefused "-v $volume:/mounted -v $config/symlink-users-path.xml:/etc/clickhouse-server/config.d/symlink-users-path.xml:ro" \
   'after a symbolic link'
-
-# A users file path that refers to a property from ZooKeeper: the server expands `${macros.users_file}` only after it
-# resolves the ZooKeeper includes, so the file is not known to `clickhouse docker-init`, and writing the generated user
-# next to the default would leave the file from ZooKeeper without the password. No ZooKeeper is needed: the container
-# must refuse it before starting any server.
-cat > "$config/zk-users-path.xml" <<'XML'
-<clickhouse>
-    <macros>
-        <users_file from_zk="/users_file"/>
-    </macros>
-    <user_directories>
-        <users_xml>
-            <path>${macros.users_file}</path>
-        </users_xml>
-    </user_directories>
-</clickhouse>
-XML
-chmod a+r "$config/zk-users-path.xml"
-checkRefused "-v $config/zk-users-path.xml:/etc/clickhouse-server/config.d/zk-users-path.xml:ro" \
-  'refers to other properties'

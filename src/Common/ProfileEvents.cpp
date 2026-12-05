@@ -145,6 +145,7 @@
     M(IcebergMetadataJSONParsedBytes, "Total size of the Iceberg `metadata.json` content parsed.", ValueType::Bytes) \
     M(IcebergMetadataJSONParseMicroseconds, "Total time spent parsing Iceberg `metadata.json` files.", ValueType::Microseconds) \
     M(IcebergMetadataJSONValidations, "Number of times an Iceberg `metadata.json` was checked for the fields the Iceberg specification requires. A file served from the Iceberg metadata cache is checked once.", ValueType::Number) \
+    M(IcebergMetadataJSONSchemaRegistrations, "Number of times all schemas and snapshots of an Iceberg `metadata.json` were registered in the schema processor of the table.", ValueType::Number) \
     M(IcebergManifestListsRead, "Number of Iceberg manifest lists read from storage (not served from the Iceberg metadata cache).", ValueType::Number) \
     M(IcebergManifestListsReadMicroseconds, "Total time spent reading and decoding Iceberg manifest lists from storage.", ValueType::Microseconds) \
     M(IcebergManifestFilesRead, "Number of Iceberg manifest files read from storage (not served from the Iceberg metadata cache).", ValueType::Number) \
@@ -534,6 +535,12 @@
     M(ExternalDistinctTailKeptRows, "Number of buffered rows retained in memory for the final external DISTINCT merge.", ValueType::Number) \
     M(ExternalDistinctCompressedBytes, "Number of compressed bytes written for DISTINCT in external memory.", ValueType::Bytes) \
     M(ExternalDistinctUncompressedBytes, "Amount of data (uncompressed, before compression) written for DISTINCT in external memory.", ValueType::Bytes) \
+    M(ExternalLimitByWritePart, "Number of times a temporary file was written to disk for LIMIT BY in external memory.", ValueType::Number) \
+    M(ExternalLimitByMerge, "Number of times temporary files were merged for LIMIT BY in external memory.", ValueType::Number) \
+    M(ExternalLimitByTailSpilledRows, "Number of buffered rows selected for spilling before the final external LIMIT BY merge.", ValueType::Number) \
+    M(ExternalLimitByTailKeptRows, "Number of buffered rows retained in memory for the final external LIMIT BY merge.", ValueType::Number) \
+    M(ExternalLimitByCompressedBytes, "Number of compressed bytes written for LIMIT BY in external memory.", ValueType::Bytes) \
+    M(ExternalLimitByUncompressedBytes, "Amount of data (uncompressed, before compression) written for LIMIT BY in external memory.", ValueType::Bytes) \
     M(ExternalSetWritePart, "Number of times a temporary file was written to disk for an `IN` set in external memory.", ValueType::Number) \
     M(ExternalSetMerge, "Number of times temporary files were merged for an `IN` set in external memory.", ValueType::Number) \
     M(ExternalSetTailSpilledKeys, "Number of keys in memory written to a temporary file before the final merge of an `IN` set in external memory, so that the merge fits within the spill threshold.", ValueType::Number) \
@@ -589,6 +596,8 @@
     M(UniqueKeyIndexCacheLookupMicroseconds, "Wall-clock time inside `UniqueKeyIndexCache::Lookup` + `UniqueKeyIndexCache::Insert` (ClickHouse-side `CacheBase` adapter for the RocksDB block cache).", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheHits, "Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.", ValueType::Number) \
     M(UniqueKeyIndexCacheMisses, "Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.", ValueType::Number) \
+    M(UniqueKeySSTReaderCacheHits, "Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.", ValueType::Number) \
+    M(UniqueKeySSTReaderCacheMisses, "Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).", ValueType::Number) \
     M(UniqueKeySSTWriteMicroseconds, "Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` + `WriteBuffer` finalize (+ fsync) in `finish` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.", ValueType::Microseconds) \
     M(UniqueKeyLoadTimeSSTRebuildCount, "Number of UNIQUE KEY parts whose `unique_key_index.sst` was rebuilt at load time after the crash-before-flush window.", ValueType::Number) \
     M(UniqueKeyLoadTimeSSTRebuildMicroseconds, "Total time spent rebuilding `unique_key_index.sst` at load time (sequential read of UK columns + SST write).", ValueType::Microseconds) \
@@ -1009,6 +1018,12 @@ The server successfully detected this situation and will download merged part fr
     M(GCSListObjects, "Number of GCS API ListObjects calls.", ValueType::Number) \
     M(GCSDeleteObjects, "Number of GCS API DeleteObject calls.", ValueType::Number) \
     M(GCSCopyObject, "Number of GCS API RewriteObject calls.", ValueType::Number) \
+    \
+    M(BigQueryStorageReadSessions, "Number of read sessions created in the BigQuery Storage Read API.", ValueType::Number) \
+    M(BigQueryStorageReadStreams, "Number of streams that BigQuery split the read sessions of the BigQuery Storage Read API into.", ValueType::Number) \
+    M(BigQueryStorageReadEstimatedBytesScanned, "The size of the data that BigQuery estimated the read sessions of the BigQuery Storage Read API to scan, which is what reading them to the end is billed for. It is known before any row is read, and does not depend on how many rows satisfy the row restriction.", ValueType::Bytes) \
+    M(BigQueryStorageReadStreamResumptions, "Number of times a stream of the BigQuery Storage Read API was reopened at the row it stopped at after the connection broke.", ValueType::Number) \
+    M(BigQueryStorageReadReceivedBytes, "Size of the Arrow record batches received from the BigQuery Storage Read API.", ValueType::Bytes) \
     \
     M(DiskGCSGetObject, "Number of GCS API ReadObject calls for a GCS disk.", ValueType::Number) \
     M(DiskGCSWriteObject, "Number of GCS API resumable upload (WriteObject) calls for a GCS disk.", ValueType::Number) \
@@ -1920,6 +1935,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetPrunedRowGroups, "The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.", ValueType::Number) \
     M(ParquetRuntimeFilterPrunedRowGroups, "Number of Parquet row groups skipped because their column statistics cannot contain a key of a JOIN runtime filter", ValueType::Number) \
     M(ParquetRuntimeFilterPrunedPages, "Number of Parquet pages skipped because their page index cannot contain a key of a JOIN runtime filter", ValueType::Number) \
+    M(ParquetRowGroupsFullyMatchingPrewhere, "The number of Parquet row groups read without evaluating PREWHERE, because the min/max statistics showed that all their rows pass (see `input_format_parquet_skip_prewhere_for_matching_row_groups`).", ValueType::Number) \
     M(ParquetBloomFilterPrunedRowGroups, "The total number of parquet row groups pruned by bloom filters.", ValueType::Number) \
     M(ParquetDictionaryFilterPrunedRowGroups, "The total number of parquet row groups pruned by dictionary filters (with a bloom filter fallback for columns whose dictionary does not fit the pruning memory budget).", ValueType::Number) \
     M(ParquetFooterReadMicroseconds, "Total time spent reading and deserializing parquet file footers (not served from the parquet metadata cache).", ValueType::Microseconds) \
