@@ -1055,9 +1055,14 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                if (query_state->run_query_in_background && !query_state->read_all_data)
+                /// The query can finish before it reads all the data the client sends for it: a detached query
+                /// reads none, and a query with `input` stops early, for example at `LIMIT`. The client
+                /// still sends the rest of the data and the empty block that ends it, so read them here.
+                /// Otherwise the next packet of the connection is a `Data` packet, not a `Query` packet.
+                if (!query_state->read_all_data
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
                 {
-                    /// This is an early flush specifically for the detached-query path.
+                    /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,
                     /// so `EndOfStream` must reach the client before entering it.
                     ///
@@ -1076,7 +1081,7 @@ void TCPHandler::runImpl()
                     catch (...)
                     {
                         query_state->cancelOut(out);
-                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of a detached query. Close connection.");
+                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of the query. Close connection.");
                         return;
                     }
                 }
