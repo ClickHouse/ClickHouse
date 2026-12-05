@@ -405,8 +405,8 @@ void optimizeTreeSecondPass(
         const auto * join_step = typeid_cast<const JoinStepLogical *>(node.step.get());
         if (!join_step || !optimization_settings.collect_hash_table_stats_during_joins)
             return 0;
-        for (size_t i = stack.size() - 1; i-- > 0;)
-            if (auto it = join_tree_query_keys.find(stack[i].node); it != join_tree_query_keys.end())
+        for (size_t i = stack.size() - 1; i > 0; --i)
+            if (auto it = join_tree_query_keys.find(stack[i - 1].node); it != join_tree_query_keys.end())
                 return join_tree_query_keys[&node] = it->second;
         return join_tree_query_keys[&node] = join_step->isOptimized() ? 0 : calculateJoinTreeQueryKey(node);
     };
