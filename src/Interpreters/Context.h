@@ -583,6 +583,15 @@ protected:
     /// Such a definition describes existing state, so validation that may reject a new one must not run.
     bool is_recovery_from_stored_metadata = false;
 
+    /// False in the context a streaming table engine (`Kafka`, `RabbitMQ`, `NATS`, `FileLog`, `S3Queue`, ...)
+    /// consumes data with on its own, to push it to the materialized views, and in the context the source of a dictionary
+    /// is read with. Such a context is a copy of the global one: it has no user, so nothing in it is checked against
+    /// access rights, while the data comes from whoever can write to the stream or to the source. An input format must not
+    /// interpret SQL expressions found in the data it reads with such a context (see `ValuesBlockInputFormat`),
+    /// otherwise the data would run as code with unrestricted access.
+    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it back on.
+    bool allow_expressions_in_input_data = true;
+
     inline static ContextPtr global_context_instance;
     inline static ContextPtr background_context_instance;   /// Global holder to maintain ownership of background_context
 
@@ -1643,6 +1652,10 @@ public:
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
     void setRecoveryFromStoredMetadata(bool value) { is_recovery_from_stored_metadata = value; }
+
+    /// See `allow_expressions_in_input_data`. It can only be turned off, and the copies of the context inherit it.
+    [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
+    void forbidExpressionsInInputData() { allow_expressions_in_input_data = false; }
 
     ActionLocksManagerPtr getActionLocksManager() const;
 
