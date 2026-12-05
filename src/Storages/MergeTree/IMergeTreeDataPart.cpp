@@ -1,5 +1,6 @@
 #include <Storages/ColumnSize.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
@@ -48,6 +49,9 @@
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/JSON.h>
@@ -68,9 +72,10 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/ThreadStatus.h>
 #include <Common/TransactionID.h>
 #include <Common/UniqueLock.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -110,10 +115,9 @@ namespace CurrentMetrics
 
 namespace ProfileEvents
 {
-    extern const Event LoadedPrimaryIndexFiles;
-    extern const Event LoadedPrimaryIndexRows;
-    extern const Event LoadedPrimaryIndexBytes;
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event UniqueKeySSTReaderCacheHits;
+    extern const Event UniqueKeySSTReaderCacheMisses;
 }
 
 namespace DimensionalMetrics
@@ -145,6 +149,7 @@ namespace MergeTreeSetting
 namespace Setting
 {
     extern const SettingsBool merge_tree_use_prefixes_deserialization_thread_pool;
+    extern const SettingsUInt64 unique_key_sst_reader_cache_max_probe_rows;
     extern const SettingsBool use_streaming_marks_compression;
 }
 
@@ -153,7 +158,6 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_FILE_IN_DATA_PART;
-    extern const int EXPECTED_END_OF_FILE;
     extern const int CORRUPTED_DATA;
     extern const int NOT_FOUND_EXPECTED_DATA_PART;
     extern const int BAD_SIZE_OF_FILE_IN_DATA_PART;
@@ -161,6 +165,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int BROKEN_PROJECTION;
 }
 
 namespace FailPoints
@@ -169,48 +174,23 @@ namespace FailPoints
     extern const char merge_tree_load_statistics_throw[];
 }
 
-namespace
-{
-
-String getIndexExtensionFromFilesystem(const IDataPartStorage & data_part_storage)
-{
-    if (data_part_storage.existsFile("primary" + getIndexExtension(true)))
-        return getIndexExtension(true);
-    else
-        return {".idx"};
-}
-
-}
-
-void IMergeTreeDataPart::MinMaxIndex::load(const IMergeTreeDataPart & part)
+void MergeTreePartMinMaxIndex::load(const IMergeTreeDataPart & part)
 {
     const auto metadata_snapshot = part.getMetadataSnapshot();
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
     const auto data_settings = part.storage.getSettings();
 
     const auto & part_info = part.isProjectionPart() ? part.getParentPart()->info : part.info;
     const bool fill_virtuals = !part_info.isPatch() && part_info.getBlocksCount() == 1 && part_info.level == 0 && part_info.mutation == 0;
 
-    FormatSettings format_settings;
-    for (const auto & [column_name, column_type] : MergeTreeData::getMinMaxColumns(partition_key, data_settings))
+    for (const auto & [column_name, column_type] : MergeTreeData::getMinMaxColumns(*metadata_snapshot, data_settings))
     {
-        const bool synth_block_number = (fill_virtuals || part.isSystemColumnInvalidated(BlockNumberColumn::name)) && metadata_snapshot->isVirtualColumn(BlockNumberColumn::name) && column_name == BlockNumberColumn::name;
-        const bool synth_block_offset = (fill_virtuals || part.isSystemColumnInvalidated(BlockOffsetColumn::name)) && metadata_snapshot->isVirtualColumn(BlockOffsetColumn::name) && column_name == BlockOffsetColumn::name;
-
-        if (synth_block_number)
+        if (fill_virtuals || part.isSystemColumnInvalidated(column_name))
         {
-            const Field block_number = getFieldForConstVirtualColumn(BlockNumberColumn::name, part);
-            hyperrectangle.emplace_back(block_number, true, block_number, true);
-            continue;
-        }
-
-        if (synth_block_offset)
-        {
-            if (part.rows_count == 0)
-                hyperrectangle.emplace_back(Range::createWholeUniverse());
-            else
-                hyperrectangle.emplace_back(Field(UInt64(0)), true, Field(UInt64(part.rows_count - 1)), true);
-            continue;
+            if (auto range = getComputedBlockColumnRange(column_name, part, part.rows_count, *metadata_snapshot))
+            {
+                hyperrectangle.push_back(std::move(*range));
+                continue;
+            }
         }
 
         const String file_name = "minmax_" + getFileColumnName(column_name, part.checksums) + ".idx";
@@ -223,34 +203,43 @@ void IMergeTreeDataPart::MinMaxIndex::load(const IMergeTreeDataPart & part)
             continue;
         }
 
-        auto serialization = column_type->getDefaultSerialization();
-
-        Field min_val;
-        serialization->deserializeBinary(min_val, *file, format_settings);
-        Field max_val;
-        serialization->deserializeBinary(max_val, *file, format_settings);
-
-        normalizeBoolFields(min_val);
-        normalizeBoolFields(max_val);
-
-        // NULL_LAST
-        if (min_val.isNull())
-            min_val = POSITIVE_INFINITY;
-        if (max_val.isNull())
-            max_val = POSITIVE_INFINITY;
-
-        hyperrectangle.emplace_back(min_val, true, max_val, true);
+        hyperrectangle.push_back(readRange(*column_type, *file));
     }
     initialized = true;
 }
 
-IMergeTreeDataPart::MinMaxIndex::WrittenFiles IMergeTreeDataPart::MinMaxIndex::store(
-    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings) const
+void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType & type, WriteBuffer & out)
 {
-    return store(MergeTreeData::getMinMaxColumns(metadata_snapshot->getPartitionKey(), storage_settings), part_storage, out_checksums, storage_settings);
+    auto serialization = type.getDefaultSerialization();
+    serialization->serializeBinary(range.left, out, getDefaultFormatSettings());
+    serialization->serializeBinary(range.right, out, getDefaultFormatSettings());
 }
 
-IMergeTreeDataPart::MinMaxIndex::WrittenFiles IMergeTreeDataPart::MinMaxIndex::store(
+Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
+{
+    auto serialization = type.getDefaultSerialization();
+    auto read_bound = [&]
+    {
+        Field bound;
+        serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
+        normalizeBoolFields(bound);
+        // NULL_LAST
+        if (bound.isNull())
+            bound = POSITIVE_INFINITY;
+        return bound;
+    };
+    Field min_val = read_bound();
+    Field max_val = read_bound();
+    return Range(min_val, true, max_val, true);
+}
+
+MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
+    StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & out_checksums, const MergeTreeSettingsPtr & storage_settings) const
+{
+    return store(MergeTreeData::getMinMaxColumns(*metadata_snapshot, storage_settings), part_storage, out_checksums, storage_settings);
+}
+
+MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
     const NamesAndTypesList & columns_to_write,
     IDataPartStorage & part_storage,
     Checksums & out_checksums,
@@ -302,12 +291,9 @@ IMergeTreeDataPart::MinMaxIndex::WrittenFiles IMergeTreeDataPart::MinMaxIndex::s
             continue;
         }
 
-        auto serialization = column_type->getDefaultSerialization();
-
         auto out = part_storage.writeFile(file_name, 4096, {});
         HashingWriteBuffer out_hashing(*out);
-        serialization->serializeBinary(hyperrectangle[i].left, out_hashing, {});
-        serialization->serializeBinary(hyperrectangle[i].right, out_hashing, {});
+        writeRange(hyperrectangle[i], *column_type, out_hashing);
         out_hashing.finalize();
         out_checksums.files[file_name].file_size = out_hashing.count();
         out_checksums.files[file_name].file_hash = out_hashing.getHash();
@@ -319,7 +305,7 @@ IMergeTreeDataPart::MinMaxIndex::WrittenFiles IMergeTreeDataPart::MinMaxIndex::s
     return written_files;
 }
 
-void IMergeTreeDataPart::MinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update)
+void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update)
 {
     if (block.rows() == 0)
         return;
@@ -363,7 +349,7 @@ void IMergeTreeDataPart::MinMaxIndex::update(const Block & block, const NamesAnd
     initialized = true;
 }
 
-void IMergeTreeDataPart::MinMaxIndex::merge(const MinMaxIndex & other)
+void MergeTreePartMinMaxIndex::merge(const MergeTreePartMinMaxIndex & other)
 {
     if (!other.initialized)
         return;
@@ -410,13 +396,13 @@ void IMergeTreeDataPart::MinMaxIndex::merge(const MinMaxIndex & other)
 /// Once the chain has passed through a row-dropping mutation, rows may have been dropped and the row count
 /// of the original block is no longer recoverable, so the range is left as the whole universe, which does
 /// not prune but is not wrong either.
-void IMergeTreeDataPart::MinMaxIndex::repairInheritedBlockColumns(const IMergeTreeDataPart & source_part, const StorageMetadataPtr & metadata_snapshot)
+void MergeTreePartMinMaxIndex::repairInheritedBlockColumns(const IMergeTreeDataPart & source_part, const StorageMetadataPtr & metadata_snapshot)
 {
     const auto & source_info = source_part.info;
     if (!initialized || source_part.isProjectionPart() || source_info.isPatch())
         return;
 
-    const auto columns = MergeTreeData::getMinMaxColumns(metadata_snapshot->getPartitionKey(), source_part.storage.getSettings());
+    const auto columns = MergeTreeData::getMinMaxColumns(*metadata_snapshot, source_part.storage.getSettings());
 
     /// The inherited index may be narrower than the current set of minmax columns: the block columns are
     /// appended to the set when `part_minmax_index_columns` is widened, and changing the setting does not
@@ -446,19 +432,58 @@ void IMergeTreeDataPart::MinMaxIndex::repairInheritedBlockColumns(const IMergeTr
     }
 }
 
-Names IMergeTreeDataPart::MinMaxIndex::getProbablyWrittenFiles(const IMergeTreeDataPart & part) const
+std::optional<Range> MergeTreePartMinMaxIndex::getComputedBlockColumnRange(
+    const String & column_name, const IMergeTreeDataPart & part, size_t rows_count, const StorageInMemoryMetadata & metadata)
+{
+    if (!metadata.isVirtualColumn(column_name))
+        return std::nullopt;
+
+    if (column_name == BlockNumberColumn::name)
+    {
+        const Field block_number = getFieldForConstVirtualColumn(BlockNumberColumn::name, part);
+        return Range(block_number, true, block_number, true);
+    }
+
+    if (column_name == BlockOffsetColumn::name)
+    {
+        if (rows_count == 0)
+            return Range::createWholeUniverse();
+        return Range(Field(UInt64(0)), true, Field(UInt64(rows_count - 1)), true);
+    }
+
+    return std::nullopt;
+}
+
+void MergeTreePartMinMaxIndex::setComputedBlockColumns(const IMergeTreeDataPart & part, size_t rows_count, const StorageMetadataPtr & metadata_snapshot)
+{
+    if (!initialized)
+        return;
+
+    size_t i = 0;
+    for (const auto & [column_name, _] : MergeTreeData::getMinMaxColumns(*metadata_snapshot, part.storage.getSettings()))
+    {
+        if (i >= hyperrectangle.size())
+            break;
+
+        if (auto range = getComputedBlockColumnRange(column_name, part, rows_count, *metadata_snapshot))
+            hyperrectangle[i] = std::move(*range);
+
+        ++i;
+    }
+}
+
+Names MergeTreePartMinMaxIndex::getProbablyWrittenFiles(const IMergeTreeDataPart & part) const
 {
     if (hyperrectangle.empty())
         return {};
 
     const auto metadata_snapshot = part.getMetadataSnapshot();
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
     const auto data_settings = part.storage.getSettings();
     const auto & data_part_storage = part.getDataPartStorage();
 
     /// The hyperrectangle may hold more columns than the current setting prescribes (a wider index that
     /// has not been re-materialized yet), so clamp to what `store` actually writes: its leading prefix.
-    auto minmax_columns = MergeTreeData::getMinMaxColumns(partition_key, data_settings);
+    auto minmax_columns = MergeTreeData::getMinMaxColumns(*metadata_snapshot, data_settings);
     if (minmax_columns.size() > hyperrectangle.size())
         minmax_columns.resize(hyperrectangle.size());
 
@@ -467,12 +492,12 @@ Names IMergeTreeDataPart::MinMaxIndex::getProbablyWrittenFiles(const IMergeTreeD
         | std::ranges::to<Names>();
 }
 
-String IMergeTreeDataPart::MinMaxIndex::getFileColumnName(const String & column_name, const MergeTreeSettingsPtr & storage_settings_, const IDataPartStorage & data_part_storage)
+String MergeTreePartMinMaxIndex::getFileColumnName(const String & column_name, const MergeTreeSettingsPtr & storage_settings_, const IDataPartStorage & data_part_storage)
 {
     return replaceFileNameToHashIfNeeded(escapeForFileName(column_name), *storage_settings_, &data_part_storage);
 }
 
-String IMergeTreeDataPart::MinMaxIndex::getFileColumnName(const String & column_name, const Checksums & checksums_)
+String MergeTreePartMinMaxIndex::getFileColumnName(const String & column_name, const Checksums & checksums_)
 {
     String stream_name = escapeForFileName(column_name);
     if (checksums_.files.contains("minmax_" + stream_name + ".idx"))
@@ -495,7 +520,7 @@ IMergeTreeDataPart::MinMaxIndexPtr IMergeTreeDataPart::getMinMaxIndex() const
     /// that resets a virtual minmax column to null (see MergeTreeDataWriter) first create it here.
     /// Part-lifetime metadata, so it is not charged to whichever query happens to materialize it
     /// either; see `setColumns` for why.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
     if (is_temp || isEmpty())
@@ -515,7 +540,7 @@ void IMergeTreeDataPart::setMinMaxIndex(MinMaxIndexPtr minmax_index) const
 {
     /// Part-lifetime metadata: not charged to the query that builds it, see `setColumns`. Kept outside
     /// the `isEnabled` check below so the exclusion does not depend on the arena feature.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
 
     /// Re-home the index into the parts arena (deep copy under the scope, then adopt), same rationale as
     /// `setColumns`. The index is one of the larger part-lifetime metadata structures and is built outside
@@ -664,7 +689,7 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     index_granularity = std::make_unique<MergeTreeIndexGranularityAdaptive>();
 
     /// By default set the order of common metadata files. Later on it can be changed by the part itself.
-    getDataPartStorage().setPreferredFileOrder(COMMON_METADATA_FILES);
+    getDataPartStorage().setPreferredFileOrder(getCommonMetadataFiles());
 }
 
 IMergeTreeDataPart::~IMergeTreeDataPart()
@@ -754,14 +779,14 @@ void IMergeTreeDataPart::removeIndexFromCache(PrimaryIndexCache * index_cache) c
 }
 
 /// Remove all vector similarity index cache entries for this part.
-/// The cache key must use `getRelativePathOfActivePart` (not `getFullPath`) to match
-/// the key used during insertion in `MergeTreeIndexReader::read`.
+/// The cache key must use `getPathForCacheKey` to match the
+/// key used during insertion in `MergeTreeIndexReader::read`.
 void IMergeTreeDataPart::removeFromVectorIndexCache(VectorSimilarityIndexCache * vector_similarity_index_cache) const
 {
     if (!vector_similarity_index_cache)
         return;
 
-    vector_similarity_index_cache->removeEntriesFromCache(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
+    vector_similarity_index_cache->removeEntriesFromCache(getPathForCacheKey());
 }
 
 void IMergeTreeDataPart::setIndex(Columns index_columns)
@@ -773,7 +798,7 @@ void IMergeTreeDataPart::setIndex(Columns index_columns)
     /// The primary index lives for the part's whole lifetime, so build the `Index` object in the
     /// dedicated arena and keep it off the query's memory tracker, like `setColumns` / `setMinMaxIndex`.
     /// This covers every caller (insert / merge write finalize and the mutation path) in one place.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     optimizeIndexColumns(index_granularity->getMarksCount(), index_columns);
     index = std::make_shared<Index>(std::move(index_columns));
@@ -789,6 +814,16 @@ bool IMergeTreeDataPart::isIndexLoaded() const
 {
     std::scoped_lock lock(index_mutex);
     return index != nullptr;
+}
+
+bool IMergeTreeDataPart::isIndexInMemory() const
+{
+    if (isIndexLoaded())
+        return true;
+
+    auto index_cache = storage.getPrimaryIndexCache();
+    return index_cache
+        && index_cache->contains(PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart()));
 }
 
 void IMergeTreeDataPart::setName(const String & new_name)
@@ -902,7 +937,7 @@ void IMergeTreeDataPart::setColumns(const NamesAndTypesList & new_columns, const
     /// ones, so `total_memory_tracker` still accounts the bytes and the server limit still sees them.
     /// Unlike the narrow arena scopes, it covers the whole function: the transient work is freed on
     /// this same thread, so it nets out either way.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
 
     {
         /// We avoid covering the whole function with the scope so that transient work stays in the default arena (avoid contention)
@@ -1060,6 +1095,15 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     /// Bypass QueryMetadataCache: this runs during part destruction, and caching a dying
     /// storage's pointer would poison lookups if a new storage is allocated at the same address.
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), true);
+
+    /// A projection part holds the indices of its projection, not those of the table.
+    if (isProjectionPart())
+    {
+        if (!metadata_snapshot->projections.has(name))
+            return;
+        metadata_snapshot = metadata_snapshot->projections.get(name).metadata;
+    }
+
     const auto & secondary_indices = metadata_snapshot->getSecondaryIndices();
     if (secondary_indices.empty())
         return;
@@ -1084,6 +1128,22 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+#if USE_ROCKSDB
+namespace
+{
+/// Nullopt when the part has no SST checksum entry (non-UNIQUE KEY or legacy): never cached.
+std::optional<UniqueKeySSTReaderCacheKey> getSSTReaderCacheKey(const IMergeTreeDataPart & part)
+{
+    const auto it = part.checksums.files.find(SSTIndexWriter::FILE_NAME);
+    if (it == part.checksums.files.end())
+        return std::nullopt;
+    /// Same shape as `getPathForCacheKey` (private, so not reusable here).
+    return UniqueKeySSTReaderCacheKey{
+        part.getDataPartStorage().getDiskName() + ":" + part.getRelativePathOfActivePart(), it->second.file_hash};
+}
+}
+#endif
+
 void IMergeTreeDataPart::clearCaches()
 {
     if (cleared_data_in_caches.exchange(true) || is_duplicate)
@@ -1099,13 +1159,22 @@ void IMergeTreeDataPart::clearCaches()
     /// Remove from other caches of secondary indexes
     removeFromVectorIndexCache(storage.getContext()->getVectorSimilarityIndexCache().get());
 
+#if USE_ROCKSDB
+    /// A cached SST reader keeps the part's index + filter blocks resident.
+    if (auto key = getSSTReaderCacheKey(*this))
+    {
+        if (auto sst_reader_cache = storage.getContext()->getUniqueKeySSTReaderCache())
+            sst_reader_cache->remove(*key);
+    }
+#endif
+
     /// Remove deserialized columns from cache
     if (mayStoreColumnsInColumnsCache())
     {
-        /// No reader can hold this part any more: clearCaches runs from the destructor of the
-        /// part and for outdated parts that are uniquely owned, while a reader owns the part
-        /// through its `data_part_info_for_read` as long as it may still write to the cache. So
-        /// there is no in-flight write to guard against, and removing the entries is enough.
+        /// From the destructor of the part and for outdated parts that are uniquely owned, no reader
+        /// can hold this part any more: a reader owns the part through its `data_part_info_for_read`
+        /// as long as it may still write to the cache, so removing the entries is enough. A part moved
+        /// to `detached` may still be held by a running read, which can write entries again after this.
         if (auto columns_cache = storage.getContext()->getColumnsCache())
         {
             columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name));
@@ -1114,23 +1183,17 @@ void IMergeTreeDataPart::clearCaches()
 
     /// The projection parts go away with this part. Their entries are removed when they are destroyed, but a part
     /// whose caches are cleared early (an outdated part that nobody else holds) should not keep them until then.
-    /// A reader of a projection part holds its parent part, so no reader can still write them either.
-    if (auto columns_cache = storage.getContext()->getColumnsCache())
-    {
-        for (const auto & [_, projection_part] : projection_parts)
-        {
-            if (projection_part->mayStoreColumnsInColumnsCache())
-                columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(projection_part->name, name));
-        }
-    }
+    /// Neither should a part about to be renamed to `detached`: the rename moves the paths their keys are built from.
+    /// A reader of a projection part holds its parent part, so only a reader of this part can still write them.
+    for (const auto & [_, projection_part] : projection_parts)
+        projection_part->clearCaches();
 }
 
 bool IMergeTreeDataPart::mayStoreColumnsInColumnsCache() const
 {
     /// Only these parts are ever written to the columns cache, see `clearCaches`: the entries are
     /// keyed by the UUID of the table and the name of the part, see `getColumnsCachePartName`.
-    return getType() == MergeTreeDataPartType::Wide
-        && canUseColumnsCacheForPart(storage.getStorageID().uuid);
+    return canUseColumnsCacheForPart(storage.getStorageID().uuid);
 }
 
 bool IMergeTreeDataPart::mayStoreDataInCaches() const
@@ -1196,8 +1259,19 @@ void IMergeTreeDataPart::removeIfNeeded()
     if (!is_temp && state != MergeTreeDataPartState::DeleteOnDestroy)
         return;
 
+    /// Keep the retries of this cleanup when the query or merge is cancelled (`plain_rewritable` removes synchronously).
+    ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+
     try
     {
+        /// On object storage the directory of a temporary part and the blobs it has written exist only in its uncommitted transaction.
+        auto & part_storage = getDataPartStorage();
+        if (is_temp && part_storage.hasActiveTransaction() && !part_storage.hasSharedTransaction())
+        {
+            LOG_DEBUG(storage.log, "Rolling back the uncommitted transaction of temporary part {}", part_storage.getPartDirectory());
+            part_storage.undoTransaction();
+        }
+
         if (!getDataPartStorage().exists()) // path
             return;
 
@@ -1309,7 +1383,7 @@ UInt64 IMergeTreeDataPart::getExistingBytesOnDisk() const
 {
     if ((*storage.getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && supportLightweightDeleteMutate() && hasLightweightDelete()
         && existing_rows_count.has_value() && existing_rows_count.value() < rows_count && rows_count > 0)
-        return bytes_on_disk * existing_rows_count.value() / rows_count;
+        return static_cast<UInt64>(UInt128(bytes_on_disk) * existing_rows_count.value() / rows_count);
     return bytes_on_disk;
 }
 
@@ -1396,8 +1470,14 @@ static const ColumnDescription * getColumnForStatisticsFile(const String & filen
     return all_columns.tryGet(column_name);
 }
 
+/// Owns the cell, so the last reference destroys it as the server's when it was cached.
+static ColumnStatisticsPtr sharedStatistics(const std::shared_ptr<StatisticsCacheCell> & cell)
+{
+    return ColumnStatisticsPtr(cell, cell->stats.get());
+}
+
 std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
-    const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const
+    const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
     auto read_settings = storage.getContext()->getReadSettings();
@@ -1426,7 +1506,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Injected failure in loadStatistics");
         });
 
-        auto cell = std::make_shared<StatisticsCacheCell>();
+        /// A cached cell is freed wherever its last reference goes, so it is destroyed as the server's.
+        auto cell = server_owned ? makeServerOwned<StatisticsCacheCell>() : std::make_shared<StatisticsCacheCell>();
         cell->stats = ColumnStatistics::deserialize(compressed_buf, column_desc.type);
         if (cell->stats)
             cell->memory_bytes = cell->stats->allocatedBytes();
@@ -1447,13 +1528,9 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     }
 }
 
-ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_columns, StatisticsCache * cache) const
+std::vector<std::pair<String, const ColumnDescription *>> IMergeTreeDataPart::getStatisticsFilesToLoad(
+    const NameSet & required_columns, const PackedFilesReader * packed_reader) const
 {
-    auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadStatistics");
-
-    /// The list of statistics files is known without reading them: it is the index of the packed
-    /// archive, which is read once per part, or the checksums of a part that stores every file separately.
-    const PackedFilesReader * packed_reader = getStatisticsPackedReader();
     const auto & all_columns = getColumnsDescription();
 
     /// Pairs of a statistics file and the column it belongs to.
@@ -1506,6 +1583,18 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_co
                 files_to_load.emplace_back(std::move(filename), column_desc);
     }
 
+    return files_to_load;
+}
+
+ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_columns, StatisticsCache * cache) const
+{
+    auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadStatistics");
+
+    /// The list of statistics files is known without reading them: it is the index of the packed
+    /// archive, which is read once per part, or the checksums of a part that stores every file separately.
+    const PackedFilesReader * packed_reader = getStatisticsPackedReader();
+    const auto files_to_load = getStatisticsFilesToLoad(required_columns, packed_reader);
+
     /// `clearCaches` is one-shot: once it has run, nothing evicts the entries of this part again,
     /// so a part whose caches are cleared must not fill the cache any more.
     if (cleared_data_in_caches)
@@ -1522,14 +1611,14 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_co
     ColumnsStatistics result;
     for (const auto & [filename, column_desc] : files_to_load)
     {
-        auto load = [&] { return loadStatisticsFile(packed_reader, filename, *column_desc); };
+        auto load = [&] { return loadStatisticsFile(packed_reader, filename, *column_desc, /* server_owned */ cache != nullptr); };
         StatisticsCache::MappedPtr cell;
         if (cache)
         {
             /// The loaded statistics and the bookkeeping of the cache outlive the query in the server-wide
             /// cache, so they are not charged to the query or the user, like the marks and the primary index
             /// in their caches. The merged statistics of the query are built by the caller and still charged.
-            MemoryTrackerBlockerInThread not_charged_to_the_query;
+            ServerOwnedMemoryScope not_charged_to_the_query;
             const auto key = StatisticsCache::hash(part_path, column_desc->name);
             cell = cache->getOrSet(key, load);
             /// `clearCaches` sets the flag before it removes the entries, so if it ran concurrently
@@ -1542,7 +1631,7 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_co
             cell = load();
 
         if (cell->stats)
-            result.emplace(column_desc->name, cell->stats);
+            result.emplace(column_desc->name, sharedStatistics(cell));
     }
 
     return result;
@@ -1590,6 +1679,16 @@ String IMergeTreeDataPart::getPathForCacheKey() const
 
 Estimates IMergeTreeDataPart::getEstimates(const NameSet & required_columns) const
 {
+    return *getEstimatesImpl(required_columns, /* only_from_memory = */ false);
+}
+
+std::optional<Estimates> IMergeTreeDataPart::tryGetEstimatesFromMemory(const NameSet & required_columns) const
+{
+    return getEstimatesImpl(required_columns, /* only_from_memory = */ true);
+}
+
+std::optional<Estimates> IMergeTreeDataPart::getEstimatesImpl(const NameSet & required_columns, bool only_from_memory) const
+{
     std::lock_guard lock(estimates_mutex);
 
     if (estimates_complete)
@@ -1608,7 +1707,19 @@ Estimates IMergeTreeDataPart::getEstimates(const NameSet & required_columns) con
     /// The statistics themselves are owned by the statistics cache; only the estimates map is
     /// kept on the part (until reload), so build it in the dedicated arena, like the rest of the
     /// part's metadata.
-    auto statistics = loadStatistics(columns_to_load, storage.getContext()->getStatisticsCache().get());
+    auto statistics_cache = storage.getContext()->getStatisticsCache();
+    ColumnsStatistics statistics;
+    if (only_from_memory)
+    {
+        auto cached_statistics = tryLoadStatisticsFromCache(columns_to_load, statistics_cache.get());
+        if (!cached_statistics)
+            return std::nullopt;
+        statistics = std::move(*cached_statistics);
+    }
+    else
+    {
+        statistics = loadStatistics(columns_to_load, statistics_cache.get());
+    }
 
     {
         ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
@@ -1626,6 +1737,77 @@ Estimates IMergeTreeDataPart::getEstimates(const NameSet & required_columns) con
         }
     }
     return estimates;
+}
+
+bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const
+{
+    /// A part whose caches are cleared does not use the cache any more, see `loadStatistics`.
+    if (!cache || cleared_data_in_caches || required_columns.empty())
+        return false;
+
+    /// The index of the packed archive must not be read here: if it is not loaded yet, the statistics
+    /// of the part have not been read and the files of the uncached columns are assumed to exist.
+    const bool is_packed = checksums.has(String(ColumnsStatistics::FILENAME));
+    const PackedFilesReader * packed_reader = nullptr;
+    if (is_packed)
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        packed_reader = statistics_reader.get();
+    }
+
+    const auto & all_columns = getColumnsDescription();
+    const String part_path = getPathForCacheKey();
+
+    auto is_cached = [&](const String & column_name)
+    {
+        if (!all_columns.tryGet(column_name) || cache->contains(StatisticsCache::hash(part_path, column_name)))
+            return true;
+
+        const String filename = getStatisticsFilename(column_name);
+        if (is_packed)
+            return packed_reader && !packed_reader->exists(filename);
+        return !checksums.has(filename);
+    };
+
+    for (const auto & column_name : required_columns)
+    {
+        if (!is_cached(column_name))
+            return false;
+        /// `loadStatistics` also loads the statistics of the parent column of a `.null` subcolumn.
+        if (column_name.ends_with(".null")
+            && !is_cached(column_name.substr(0, column_name.size() - std::string_view(".null").size())))
+            return false;
+    }
+
+    return true;
+}
+
+std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
+{
+    if (!cache || cleared_data_in_caches)
+        return std::nullopt;
+
+    /// The index of the packed archive is read from disk on first access, so the statistics are not in memory until it is read.
+    const PackedFilesReader * packed_reader = nullptr;
+    if (checksums.has(String(ColumnsStatistics::FILENAME)))
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        if (!statistics_reader)
+            return std::nullopt;
+        packed_reader = statistics_reader.get();
+    }
+
+    const String part_path = getPathForCacheKey();
+    ColumnsStatistics result;
+    for (const auto & [filename, column_desc] : getStatisticsFilesToLoad(required_columns, packed_reader))
+    {
+        auto cell = cache->get(StatisticsCache::hash(part_path, column_desc->name));
+        if (!cell)
+            return std::nullopt;
+        if (cell->stats)
+            result.emplace(column_desc->name, sharedStatistics(cell));
+    }
+    return result;
 }
 
 void IMergeTreeDataPart::setEstimates(const Estimates & new_estimates)
@@ -1651,7 +1833,7 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
     /// Memory should not be limited during ATTACH TABLE query.
     /// This is already true at the server startup but must be also ensured for manual table ATTACH.
     /// Motivation: memory for index is shared between queries - not belong to the query itself.
-    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+    ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
     /// Long-lived per-part metadata (columns substreams, checksums, index granularity, patch part
     /// index, primary index, per-column sizes, partition / minmax index, TTL infos, projections)
@@ -1753,8 +1935,8 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
     }
     catch (...)
     {
-        /// Don't scare people with broken part error if it's retryable.
-        if (!isRetryableException(std::current_exception()))
+        /// Don't scare people with broken part error if it's retryable or an I/O error.
+        if (!isRetryableException(std::current_exception()) && !isIOErrorException(std::current_exception()))
         {
             if (Exception * e = current_exception_cast<Exception *>())
             {
@@ -1875,7 +2057,15 @@ void IMergeTreeDataPart::loadProjections(
                         part->loadChecksums(require_columns_checksums);
                     }
                     else
+                    {
                         part->loadColumnsChecksumsIndexes(require_columns_checksums, check_consistency);
+                        if (String reason = getProjectionPartDeletedRowsReason(*part); !reason.empty())
+                        {
+                            LOG_WARNING(storage.log, "Will consider projection broken. Reason: {}", reason);
+                            has_broken_projection = true;
+                            part->setBrokenReason(reason, ErrorCodes::BROKEN_PROJECTION);
+                        }
+                    }
                 }
                 catch (...)
                 {
@@ -1926,38 +2116,18 @@ void IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & inde
     if (info.isPatch())
         return;
 
-    size_t key_size = index_columns.size();
-    Float64 ratio_to_drop_suffix_columns = static_cast<double>((*storage.getSettings())[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns]);
-
-    /// Cut useless suffix columns, if necessary.
-    if (key_size > 1 && ratio_to_drop_suffix_columns > 0 && ratio_to_drop_suffix_columns < 1)
-    {
-        for (size_t j = 0; j < key_size - 1; ++j)
-        {
-            size_t num_changes = 0;
-            for (size_t i = 1; i < marks_count; ++i)
-            {
-                if (0 != index_columns[j]->compareAt(i, i - 1, *index_columns[j], 0))
-                    ++num_changes;
-            }
-
-            if (static_cast<Float64>(num_changes) / static_cast<Float64>(marks_count) >= ratio_to_drop_suffix_columns)
-            {
-                key_size = j + 1;
-                index_columns.resize(key_size);
-                break;
-            }
-        }
-
-        LOG_TEST(storage.log, "Loaded primary key index for part {}, {} columns are kept in memory", name, key_size);
-    }
+    if (dropPrimaryIndexSuffixColumns(
+            marks_count,
+            index_columns,
+            static_cast<Float64>((*storage.getSettings())[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns])))
+        LOG_TEST(storage.log, "Loaded primary key index for part {}, {} columns are kept in memory", name, index_columns.size());
 }
 
 std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadIndex");
     /// Memory for index must not be accounted as memory usage for query, because it belongs to a table.
-    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+    ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
     /// The loaded primary-index `Columns` are long-lived (kept on the part or handed to
     /// `PrimaryIndexCache`), so route them into the dedicated parts arena. Keeping cache-owned indices
@@ -1966,59 +2136,15 @@ std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
     auto metadata_snapshot = getMetadataSnapshot();
-    const auto & primary_key = metadata_snapshot->getPrimaryKey();
-    size_t key_size = primary_key.column_names.size();
+    const size_t marks_count = index_granularity->getMarksCount();
+    auto loaded_index = loadPrimaryIndexFromStorage(
+        getDataPartStorage(),
+        metadata_snapshot->getPrimaryKey(),
+        marks_count,
+        getReadSettings(),
+        [&](MutableColumns & index_columns) { optimizeIndexColumns(marks_count, index_columns); });
 
-    if (!key_size)
-        return std::make_shared<Index>();
-
-    MutableColumns loaded_index;
-    loaded_index.resize(key_size);
-
-    for (size_t i = 0; i < key_size; ++i)
-    {
-        loaded_index[i] = primary_key.data_types[i]->createColumn();
-        loaded_index[i]->reserve(index_granularity->getMarksCount());
-    }
-
-    String index_name = "primary" + getIndexExtensionFromFilesystem(getDataPartStorage());
-    String index_path = fs::path(getDataPartStorage().getRelativePath()) / index_name;
-    auto index_file = readFile(index_name);
-    size_t marks_count = index_granularity->getMarksCount();
-
-    Serializations key_serializations(key_size);
-    for (size_t j = 0; j < key_size; ++j)
-        key_serializations[j] = primary_key.data_types[j]->getDefaultSerialization();
-
-    FormatSettings format_settings;
-    for (size_t i = 0; i < marks_count; ++i)
-    {
-        for (size_t j = 0; j < key_size; ++j)
-            key_serializations[j]->deserializeBinary(*loaded_index[j], *index_file, format_settings);
-    }
-
-    optimizeIndexColumns(marks_count, loaded_index);
-    size_t total_bytes = 0;
-
-    for (const auto & column : loaded_index)
-    {
-        column->shrinkToFit();
-        column->protect();
-        total_bytes += column->byteSize();
-
-        if (column->size() != marks_count)
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read all data from index file {}(expected size: "
-                "{}, read: {})", index_path, marks_count, column->size());
-    }
-
-    if (!index_file->eof())
-        throw Exception(ErrorCodes::EXPECTED_END_OF_FILE, "Index file {} is unexpectedly long", index_path);
-
-    ProfileEvents::increment(ProfileEvents::LoadedPrimaryIndexFiles);
-    ProfileEvents::increment(ProfileEvents::LoadedPrimaryIndexRows, marks_count);
-    ProfileEvents::increment(ProfileEvents::LoadedPrimaryIndexBytes, total_bytes);
-
-    return std::make_shared<Index>(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
+    return makeServerOwned<Index>(std::move(loaded_index));
 }
 
 NameSet IMergeTreeDataPart::getFileNamesWithoutChecksums() const
@@ -2148,6 +2274,44 @@ std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
         return getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart();
     return toString(uuid);
 }
+
+#if USE_ROCKSDB
+SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const
+{
+    const auto block_cache = storage.getContext()->getUniqueKeyIndexCache();
+    const auto direct_open = [&]
+    {
+        return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
+    };
+
+    /// A shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
+    if (rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
+        return direct_open();
+
+    auto cache = storage.getContext()->getUniqueKeySSTReaderCache();
+    if (!cache)
+        return direct_open();
+
+    /// A non-Active part is transient (its SST may still be rewritten under the same name);
+    /// after `clearCaches` the part must not re-populate the cache.
+    if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
+        return direct_open();
+    const auto key = getSSTReaderCacheKey(*this);
+    if (!key)
+        return direct_open();
+
+    /// An open failure propagates out of `getOrSet` and is never cached.
+    auto [reader, loaded] = cache->getOrSet(*key, [&]
+    {
+        return openCachedSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
+    });
+    /// `clearCaches` may have run while the reader was opening.
+    if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
+        cache->remove(*key);
+    ProfileEvents::increment(loaded ? ProfileEvents::UniqueKeySSTReaderCacheMisses : ProfileEvents::UniqueKeySSTReaderCacheHits);
+    return reader;
+}
+#endif
 
 void IMergeTreeDataPart::loadDefaultCompressionCodec()
 {
@@ -3019,7 +3183,20 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
+
+    if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
+        secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);
 
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
@@ -3043,7 +3220,7 @@ void IMergeTreeDataPart::setColumnsSubstreams(const ColumnsSubstreams & columns_
 {
     /// The interned list is shared between parts and outlives the query, so it is not charged to it;
     /// see `setColumns`.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
 
     if (validate_against_loaded_columns)
         columns_substreams_.validateColumns(getColumns().getNames());
@@ -3062,7 +3239,7 @@ void IMergeTreeDataPart::moveMetadataToDedicatedArena()
         return;
 
     /// Part-lifetime metadata, so the copies are not charged to the query; see `setColumns`.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
     /// Re-home the members built outside the arena into it (copy under the scope, then adopt).
@@ -3495,8 +3672,7 @@ void IMergeTreeDataPart::checkConsistencyBase() const
         /// Check that the primary key index is not empty.
         if (!pk.column_names.empty())
         {
-            String index_name = "primary" + getIndexExtensionFromFilesystem(getDataPartStorage());
-            check_file_not_empty(index_name);
+            check_file_not_empty(getPrimaryIndexFileName(getDataPartStorage()));
         }
 
         if (storage.format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -3616,7 +3792,7 @@ void IMergeTreeDataPart::checkDataFileCoversMarks(
     size_t available_bytes = 0;
     if (last_mark.offset_in_compressed_file < data_file_size)
     {
-        CompressedReadBufferFromFile data_in(getDataPartStorage().readFile(data_file_name, getReadSettings(), data_file_size));
+        CompressedReadBufferFromFile data_in(getDataPartStorage().readFile(data_file_name, getReadSettings(), data_file_size), true);
         data_in.seek(last_mark.offset_in_compressed_file, last_mark.offset_in_decompressed_block);
         available_bytes = data_in.tryIgnore(expected_bytes);
     }
@@ -3652,7 +3828,7 @@ void IMergeTreeDataPart::calculateColumnsAndSecondaryIndicesSizesOnDiskUnlocked(
     /// happens to compute them; see `setColumns`. Unlike the arena scope below this covers the whole
     /// computation, because the short-lived churn it allocates is freed on this same thread and so
     /// nets out either way.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
 
     /// The computation must run outside the dedicated arena: `calculateEachColumnSizes` resolves a
     /// stream name and builds a sample column for every column and substream, which is heavy
@@ -3788,9 +3964,65 @@ ColumnSize IMergeTreeDataPart::getSubcolumnSize(const String & subcolumn_name) c
         return *size;
 
     /// If not, calculate the size of the subcolumn on disk and put it to cache.
-    auto size = calculateSubcolumnSize(subcolumn_name);
-    subcolumns_sizes_cache.add(subcolumn_name, size);
+    auto size = calculateSubcolumnSizes(NamesAndTypesList{getColumn(subcolumn_name)}).front();
+    subcolumns_sizes_cache.set(subcolumn_name, std::make_shared<ColumnSize>(size));
     return size;
+}
+
+std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndTypesList & subcolumns) const
+{
+    auto sizes = calculateSubcolumnSizes(subcolumns);
+    size_t i = 0;
+    for (const auto & subcolumn : subcolumns)
+        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    return sizes;
+}
+
+std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
+    const Names & column_names, bool with_columns, bool only_from_memory) const
+{
+    std::vector<std::pair<String, ColumnSize>> sizes;
+    sizes.reserve(column_names.size());
+    /// One reader per column: a reader reads the prefixes of all its columns as soon as one of them needs its prefix.
+    std::vector<NamesAndTypesList> subcolumns_to_calculate;
+    std::unordered_map<String, size_t> column_positions;
+    for (const auto & column_name : column_names)
+    {
+        /// Resolved before the cache lookup: a column may have the name of a subcolumn of another column.
+        auto column = tryGetColumn(column_name);
+        if (!column)
+            continue;
+
+        if (!column->isSubcolumn())
+        {
+            if (with_columns)
+                sizes.emplace_back(column_name, getColumnSize(column_name));
+            continue;
+        }
+
+        if (auto size = subcolumns_sizes_cache.get(column_name))
+        {
+            sizes.emplace_back(column_name, *size);
+            continue;
+        }
+
+        if (only_from_memory && !canCalculateSubcolumnSizeFromMemory(*column))
+            return std::nullopt;
+
+        auto [it, inserted] = column_positions.emplace(column->getNameInStorage(), subcolumns_to_calculate.size());
+        if (inserted)
+            subcolumns_to_calculate.emplace_back();
+        subcolumns_to_calculate[it->second].push_back(std::move(*column));
+    }
+
+    for (const auto & subcolumns : subcolumns_to_calculate)
+    {
+        auto calculated = getSubcolumnSizes(subcolumns);
+        size_t i = 0;
+        for (const auto & subcolumn : subcolumns)
+            sizes.emplace_back(subcolumn.name, calculated[i++]);
+    }
+    return sizes;
 }
 
 ColumnSize IMergeTreeDataPart::getTotalColumnsSize() const
@@ -4057,6 +4289,26 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     return it->second->is_broken;
 }
 
+String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+{
+    /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
+    /// with `_row_exists` holds deleted rows, unless the mask has no zero.
+    if (projection_part.rows_count < rows_count || !hasLightweightDelete())
+        return {};
+
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+    const auto & projections = metadata_snapshot->getProjections();
+    if (!projections.has(projection_part.name))
+        return {};
+    const auto & projection = projections.get(projection_part.name);
+    if (projection.type != ProjectionDescription::Type::Normal || projection.where_clause_ast)
+        return {};
+
+    return fmt::format(
+        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has as many rows as the part ({})",
+        projection_part.name, name, projection_part.rows_count);
+}
+
 bool IMergeTreeDataPart::hasUnloadedProjection(const String & projection_name) const
 {
     return !hasProjection(projection_name) && checksums.has(projection_name + ".proj");
@@ -4153,26 +4405,31 @@ bool isCompressedFromFileName(const String & file_name)
         || isCompressedFromIndexExtension(extension);
 }
 
-}
+constexpr size_t part_file_size_hint = 4096; /// These files are small.
 
-std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFile(const String & file_name) const
+ReadSettings getPartFileReadSettings(const IDataPartStorage & data_part_storage, const ReadSettings & read_settings)
 {
-    constexpr size_t size_hint = 4096; /// These files are small.
-    auto read_settings = getReadSettings().adjustBufferSize(size_hint);
+    auto res = read_settings.adjustBufferSize(part_file_size_hint);
 
     /// Default read method is pread_threadpool, but there is not much point in it here.
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
-
-    const auto & data_part_storage = getDataPartStorage();
+    res.local_fs_settings.method = LocalFSReadMethod::pread;
 
     if (isPackedPartStorage(data_part_storage)
-        && !read_settings.filesystem_cache_settings.allow_background_download_for_metadata_files_in_packed_storage)
+        && !res.filesystem_cache_settings.allow_background_download_for_metadata_files_in_packed_storage)
     {
         /// We do not want background download to read too much extra data during parts load/fetch.
-        read_settings.filesystem_cache_settings.allow_background_download = false;
+        res.filesystem_cache_settings.allow_background_download = false;
     }
 
-    auto res = data_part_storage.readFile(file_name, read_settings, size_hint);
+    return res;
+}
+
+}
+
+std::unique_ptr<ReadBuffer> readPartFile(const IDataPartStorage & data_part_storage, const ReadSettings & read_settings, const String & file_name)
+{
+    auto res = data_part_storage.readFile(
+        file_name, getPartFileReadSettings(data_part_storage, read_settings), part_file_size_hint);
 
     if (isCompressedFromFileName(file_name))
         return std::make_unique<CompressedReadBufferFromFile>(std::move(res));
@@ -4180,24 +4437,10 @@ std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFile(const String & file_nam
     return res;
 }
 
-std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFileIfExists(const String & file_name) const
+std::unique_ptr<ReadBuffer> readPartFileIfExists(const IDataPartStorage & data_part_storage, const ReadSettings & read_settings, const String & file_name)
 {
-    constexpr size_t size_hint = 4096; /// These files are small.
-    auto read_settings = getReadSettings().adjustBufferSize(size_hint);
-
-    /// Default read method is pread_threadpool, but there is not much point in it here.
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
-
-    const auto & data_part_storage = getDataPartStorage();
-
-    if (isPackedPartStorage(data_part_storage)
-        && !read_settings.filesystem_cache_settings.allow_background_download_for_metadata_files_in_packed_storage)
-    {
-        /// We do not want background download to read too much extra data during parts load/fetch.
-        read_settings.filesystem_cache_settings.allow_background_download = false;
-    }
-
-    if (auto res = data_part_storage.readFileIfExists(file_name, read_settings, size_hint))
+    if (auto res = data_part_storage.readFileIfExists(
+            file_name, getPartFileReadSettings(data_part_storage, read_settings), part_file_size_hint))
     {
         if (isCompressedFromFileName(file_name))
             return std::make_unique<CompressedReadBufferFromFile>(std::move(res));
@@ -4205,6 +4448,16 @@ std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFileIfExists(const String & 
         return res;
     }
     return {};
+}
+
+std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFile(const String & file_name) const
+{
+    return readPartFile(getDataPartStorage(), getReadSettings(), file_name);
+}
+
+std::unique_ptr<ReadBuffer> IMergeTreeDataPart::readFileIfExists(const String & file_name) const
+{
+    return readPartFileIfExists(getDataPartStorage(), getReadSettings(), file_name);
 }
 
 String IMergeTreeDataPart::stateToString() const

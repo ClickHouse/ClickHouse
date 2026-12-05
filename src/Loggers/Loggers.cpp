@@ -153,7 +153,7 @@ void Loggers::buildLoggers(
         createDirectory(log_path);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
         std::cerr << "Logging " << log_level_string << " to " << log_path << ext << std::endl;
@@ -164,13 +164,13 @@ void Loggers::buildLoggers(
         // Set up two channel chains.
         log_file = new Poco::FileChannel;
         log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(log_path));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.rotation", config.getRawString("logger.size", "100M")));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
         log_file->open();
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "log");
@@ -191,20 +191,20 @@ void Loggers::buildLoggers(
         max_log_level = std::max(errorlog_level, max_log_level);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
         std::cerr << "Logging errors to " << errorlog_path << ext << std::endl;
 
         error_log_file = new Poco::FileChannel;
         error_log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(errorlog_path));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.rotation", config.getRawString("logger.size", "100M")));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         error_log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "errorlog");
         auto errorlog = std::make_shared<DB::OwnFormattingChannel>(pf, error_log_file);
@@ -286,6 +286,9 @@ void Loggers::buildLoggers(
     {
         String text_log_level_str = config.getString("text_log.level", "trace");
         int text_log_level = Poco::Logger::parseLevel(text_log_level_str);
+
+        if (config.has("text_log.level"))
+            max_log_level = std::max(text_log_level, max_log_level);
 
         DB::SystemLogQueueSettings log_settings;
         DB::readSystemLogQueueSettingsFromConfig<DB::TextLog>(log_settings, config, "text_log");
@@ -386,6 +389,18 @@ void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Log
         max_log_level = std::max(syslog_level, max_log_level);
     }
     split->setLevel("Syslog", syslog_level);
+
+    // text_log is a sink like the others: the root logger must stay at least as verbose as an
+    // explicitly configured text_log.level, otherwise those messages never reach the text_log channel.
+    // An unset text_log.level keeps the previous behaviour (text_log capped by the other sinks),
+    // but the sink itself goes back to the default `trace` threshold, as after a restart.
+    if (allowTextLog() && config.has("text_log"))
+    {
+        int text_log_level = Poco::Logger::parseLevel(config.getString("text_log.level", "trace"));
+        if (config.has("text_log.level"))
+            max_log_level = std::max(text_log_level, max_log_level);
+        split->setTextLogLevel(text_log_level);
+    }
 
     // Global logging level (it can be overridden for specific loggers).
     logger.setLevel(max_log_level);
