@@ -166,6 +166,8 @@ struct ObjectMetadata
     /// backend uses the object generation, which another bucket or endpoint can repeat for an object with the same key.
     /// Prepended to the content-cache token, so the caches cannot mix objects of different namespaces.
     String content_cache_namespace{};
+    /// S3 only, and only on buckets with versioning enabled; empty otherwise.
+    std::string version_id;
     ObjectAttributes tags;
     ObjectAttributes attributes;
 
@@ -208,6 +210,9 @@ struct RelativePathWithMetadata
     UUID table_uuid_for_content_cache = UUIDHelpers::Nil;
     /// Object metadata: size, modification time, etc.
     std::optional<ObjectMetadata> metadata;
+    /// When set, the read must be pinned to `metadata->etag` regardless of read settings: the caller
+    /// (`ObjectStorageQueue` `MOVE`/`DELETE`) acts on that generation, so reading another one loses a file.
+    bool require_read_pinned_to_generation = false;
 
     RelativePathWithMetadata() = default;
 
