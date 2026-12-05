@@ -3791,16 +3791,19 @@ void ReadFromMergeTree::buildIndexes(
 {
     indexes.reset();
 
-    const auto filter = prepareIndexAnalysisFilter(
+    auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
 
-    buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
-
-    /// Partition analysis evaluates the filter on partition values without the text index tokenizer, preprocessor and
-    /// postprocessor that the rows get, so it must not prune by a text-search function on such a column.
+    /// Partition analysis and the partition values folded into the key and skip index conditions see the filter without
+    /// the text index tokenizer, preprocessor and postprocessor that the rows get, so they must not use a text-search
+    /// function on such a column.
     const bool skip_text_search_partition_pruning = metadata_snapshot->hasPartitionKey() && filter.dag->predicate
         && partitionKeyReadsTextIndexedColumn(*metadata_snapshot)
         && QueryPlanOptimizations::hasTextSearchFunction(*filter.dag->dag);
+    if (skip_text_search_partition_pruning)
+        filter.skip_constant_folding = true;
+
+    buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
 
     buildPartitionPruningIndexes(
         *indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_ || skip_text_search_partition_pruning);

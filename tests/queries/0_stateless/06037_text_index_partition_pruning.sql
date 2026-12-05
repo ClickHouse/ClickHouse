@@ -16,6 +16,8 @@ SELECT 'gt', count() FROM tab_part WHERE id > 0 AND hasAnyTokens(s, 'hello') > 0
 SELECT 'toUInt8', count() FROM tab_part WHERE id > 0 AND toUInt8(hasAnyTokens(s, 'hello')) = 1;
 SELECT 'alias', count() FROM tab_part WHERE id > 0 AND toString(hasAnyToken(s, 'hello')) = '1';
 SELECT 'fuzzer', count() FROM tab_part WHERE hasToken(s, 'world') AND toString(hasAnyTokens(s, 'hello')) = '1';
+SELECT 'noopt', count() FROM tab_part WHERE id > 0 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS query_plan_enable_optimizations = 0;
+SELECT 'folding', count() FROM tab_part WHERE id > 0 AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS use_constant_folding_in_index_analysis = 1;
 
 CREATE TABLE tab_part_ngrams (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = ngrams(3))) ENGINE = MergeTree PARTITION BY s ORDER BY id;
 INSERT INTO tab_part_ngrams VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
@@ -28,6 +30,7 @@ SELECT 'nullable_fuzzer', count() FROM tab_part_nullable WHERE hasToken(s, 'worl
 CREATE TABLE tab_part_key (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY hasAnyTokens(s, 'hello') ORDER BY id;
 INSERT INTO tab_part_key VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
 SELECT 'key_expr', count() FROM tab_part_key WHERE id > 0 AND hasAnyTokens(s, 'hello');
+SELECT 'folding_key_expr', count() FROM tab_part_key WHERE id > 0 AND hasAnyTokens(s, 'hello') SETTINGS use_constant_folding_in_index_analysis = 1;
 
 -- Partition pruning by a key that reads no text-indexed column is kept.
 CREATE TABLE tab_part_date (d Date, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();

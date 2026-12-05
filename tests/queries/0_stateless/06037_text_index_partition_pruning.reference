@@ -6,7 +6,10 @@ gt	1
 toUInt8	1
 alias	1
 fuzzer	1
+noopt	1
+folding	1
 ngrams	1
 nullable_fuzzer	1
 key_expr	1
+folding_key_expr	1
 date_pruned	1
