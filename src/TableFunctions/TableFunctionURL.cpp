@@ -181,13 +181,13 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
                 ErrorCodes::BAD_ARGUMENTS,
                 "The urlCluster table function does not support the '{}' scheme (URL '{}'); "
                 "use the {}Cluster table function for this backend instead",
-                storageEngineNameForURLScheme(target), filename, tableFunctionNameForURLScheme(target));
+                storageEngineNameForURLScheme(target), maskURLCredentialsForDiagnostics(filename), tableFunctionNameForURLScheme(target));
 
         if (!configuration.headers.empty())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The url table function does not support headers(...) when dispatching to the {} engine (URL '{}')",
-                storageEngineNameForURLScheme(target), filename);
+                storageEngineNameForURLScheme(target), maskURLCredentialsForDiagnostics(filename));
 
         buildDelegate(target, context);
         return;

@@ -226,6 +226,9 @@ const char * storageEngineNameForURLScheme(URLSchemeTarget target);
 /// Table function name for a dispatch target ("file", "s3", ...).
 const char * tableFunctionNameForURLScheme(URLSchemeTarget target);
 
+/// Copy of `url` with its password and credential query parameters hidden, for error messages.
+String maskURLCredentialsForDiagnostics(String url);
+
 /// Extract the local path from a `file://` URL (e.g. `file:///a/b` -> `/a/b`, `file://a.csv` -> `a.csv`).
 String getLocalPathFromFileURL(const String & url);
 
