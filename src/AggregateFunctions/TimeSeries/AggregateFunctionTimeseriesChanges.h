@@ -11,6 +11,7 @@
 #include <Columns/ColumnNullable.h>
 
 #include <optional>
+#include <span>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
@@ -96,11 +97,11 @@ struct AggregateFunctionTimeseriesChangesTraits
         /// not the two-stacks path which combines values out of time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
-            /// Preaggregate the bucket's samples (`forEachSample` visits them in ascending timestamp order) into a per-bucket summary.
+            /// Preaggregate the bucket's samples (sorted by timestamp) into a per-bucket summary.
             Summary summary;
-            samples.forEachSample([&summary](TimestampType, ValueType value)
+            for (const auto & [_, value] : samples)
             {
                 if (summary.count == 0)
                     summary.first_value = value;
@@ -108,7 +109,7 @@ struct AggregateFunctionTimeseriesChangesTraits
                     ++summary.changes;
                 summary.last_value = value;
                 ++summary.count;
-            });
+            }
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -133,10 +134,10 @@ struct AggregateFunctionTimeseriesChangesTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const typename Samples::Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 4;
+    static constexpr UInt16 FORMAT_VERSION = 5;
 };
 
 
