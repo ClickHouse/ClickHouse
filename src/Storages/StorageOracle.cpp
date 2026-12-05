@@ -75,6 +75,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int QUERY_WAS_CANCELLED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
@@ -805,6 +806,25 @@ public:
     {
         if (!connection)
             return;
+
+        {
+            std::lock_guard lock(cancel_mutex);
+
+            /// The rows of a query that is cancelled before this point are not committed: the connection is closed,
+            /// and the server rolls the transaction back. The executor does not call this method after a cancellation,
+            /// unless it is already about to call it.
+            if (cancelled)
+            {
+                (*connection)->invalidate();
+                connection.reset();
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The query was cancelled before its rows were committed in Oracle");
+            }
+
+            /// From this point the commit is not interrupted: after an interrupted commit nobody would know
+            /// whether the rows are inserted.
+            commit_started = true;
+        }
+
         (*connection)->commit();
 
         std::lock_guard lock(cancel_mutex);
@@ -817,7 +837,7 @@ public:
     {
         std::lock_guard lock(cancel_mutex);
         cancelled = true;
-        if (connection)
+        if (connection && !commit_started)
             (*connection)->cancel();
     }
 
@@ -833,6 +853,7 @@ private:
     std::mutex cancel_mutex;
     Oracle::ConnectionPool::EntryPtr connection;
     bool cancelled = false;
+    bool commit_started = false;
 };
 
 }
@@ -1241,7 +1262,7 @@ ClickHouse asks Oracle for the types of the columns before the first row is sent
 
 `SELECT` queries read the rows with array fetch in batches of `fetch_size` rows. Large objects (`CLOB`, `BLOB`) are transferred along with the rows, not by locators.
 
-`INSERT` queries are executed with array binds in batches of `insert_batch_size` rows, in one transaction that is committed at the end of the `INSERT` query. If the query fails before that, Oracle rolls the transaction back, and no rows are inserted. If the connection is lost after the commit is sent and before its confirmation arrives, it is unknown whether the rows are inserted, and a repeated query may insert them twice.
+`INSERT` queries are executed with array binds in batches of `insert_batch_size` rows, in one transaction that is committed at the end of the `INSERT` query. If the query fails or is cancelled before the commit is sent, Oracle rolls the transaction back, and no rows are inserted. A commit that is already sent is not interrupted by a cancellation of the query: the query waits for the answer of Oracle to it, and if Oracle confirms the commit, the rows are inserted, although the query is reported as cancelled. If the connection is lost after the commit is sent and before its confirmation arrives, it is unknown whether the rows are inserted, and a repeated query may insert them twice.
 
 The session uses the time zone `UTC`, binary comparison of strings (`NLS_COMP = BINARY`), and the formats of dates of ClickHouse (`NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'` and similar).
 
