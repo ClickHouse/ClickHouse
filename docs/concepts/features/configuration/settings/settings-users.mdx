@@ -102,6 +102,42 @@ Password can be specified in plaintext or as a SHA256, SCRAM-SHA-256, double SHA
 
     The first line of the result is the password. The second line is the corresponding SHA256 hash.
 
+    The hash can be salted with an optional `password_sha256_salt` element next to it, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`. The hash is then `SHA256(password || salt)`, where the salt is appended to the password as the string written in the element, not as its decoded bytes. Whitespace around the salt is a config error.
+
+    ```xml
+    <password_sha256_hex>8dd49691b2dcf7ed95884dd54892b07de9eb1d95d68bf539456eb80c8d0782f7</password_sha256_hex>
+    <password_sha256_salt>7f3a9c1e5b2d4f60</password_sha256_salt>
+    ```
+
+    Example of how to generate a password, a salt and the salted hash from shell:
+
+    ```bash
+    PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; SALT=$(base64 < /dev/urandom | head -c16); echo "$SALT"; echo -n "$PASSWORD$SALT" | sha256sum | tr -d '-'
+    ```
+
+    The first line of the result is the password, the second line is the salt and the third line is the corresponding salted SHA256 hash.
+
+<a id="password_scram_sha256_hex"></a>
+
+- To assign a password using its SCRAM-SHA-256 hash, place it in a `password_scram_sha256_hex` element. The hash is PBKDF2-HMAC-SHA256 of the password with 4096 iterations.
+
+    The salt is optional and goes in a `password_scram_sha256_salt` element next to the hash: a base64 string, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`. Without this element the salt is empty. A value that is not base64 with padding, or has whitespace around it, is a config error.
+
+    For example:
+
+    ```xml
+    <password_scram_sha256_hex>dfa47d0046641bfba0e8b28936a4dcba4955c3c1befc43da977c493cc00ba892</password_scram_sha256_hex>
+    <password_scram_sha256_salt>AQIDBAUGBwgJCgsMDQ4PEA==</password_scram_sha256_salt>
+    ```
+
+    Example of how to generate a salt and a hash from shell:
+
+    ```bash
+    python3 -c 'import base64, hashlib, os, sys; salt = base64.b64encode(os.urandom(32)); print(salt.decode()); print(hashlib.pbkdf2_hmac("sha256", sys.argv[1].encode(), base64.b64decode(salt), 4096).hex())' "$PASSWORD"
+    ```
+
+    The first line of the result is the salt. The second line is the corresponding hash.
+
 <a id="password_double_sha1_hex"></a>
 
 - For compatibility with MySQL clients, password can be specified in double SHA1 hash. Place it in `password_double_sha1_hex` element.
@@ -265,8 +301,8 @@ Each child element of `<auth_methods>` is an arbitrarily-named wrapper that cont
 The following authentication types are supported inside `<auth_methods>`:
 
 - **`password`** — plaintext password
-- **`password_sha256_hex`** — SHA256 password hash
-- **`password_scram_sha256_hex`** — SCRAM-SHA-256 password hash
+- **`password_sha256_hex`** — SHA256 password hash, with an optional salt in `password_sha256_salt`
+- **`password_scram_sha256_hex`** — SCRAM-SHA-256 password hash, with an optional salt in `password_scram_sha256_salt`
 - **`password_double_sha1_hex`** — double SHA1 password hash
 - **`password_bcrypt_hash`** - bcrypt password hash
 - **`ldap`** — LDAP server authentication

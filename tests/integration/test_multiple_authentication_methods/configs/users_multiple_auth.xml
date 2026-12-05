@@ -100,5 +100,52 @@
             <profile>default</profile>
             <quota>default</quota>
         </mixed_bcrypt>
+
+        <!-- SHA256('qwerty7f3a9c1e5b2d4f60'): the salt is appended to the password as the string written here. -->
+        <salted_sha256>
+            <password_sha256_hex>8dd49691b2dcf7ed95884dd54892b07de9eb1d95d68bf539456eb80c8d0782f7</password_sha256_hex>
+            <password_sha256_salt>7f3a9c1e5b2d4f60</password_sha256_salt>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </salted_sha256>
+
+        <!-- PBKDF2-HMAC-SHA256('qwerty', 'saltsaltsaltsalt', 4096): the salt is base64-encoded and decoded before use. -->
+        <salted_scram>
+            <auth_methods>
+                <scram>
+                    <password_scram_sha256_hex>73d89cb7f48170a2b0f043106498926963b181137368f6a95cb3e3caa9eafbfe</password_scram_sha256_hex>
+                    <password_scram_sha256_salt>c2FsdHNhbHRzYWx0c2FsdA==</password_scram_sha256_salt>
+                </scram>
+            </auth_methods>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </salted_scram>
+
+        <!-- Negative controls: the hashes are of 'qwerty' with no salt, so they match only if the salt is ignored. -->
+        <unsalted_sha256_with_salt>
+            <password_sha256_hex>65e84be33532fb784c48129675f9eff3a682b27168c0ea744b2cf58ee02337c5</password_sha256_hex>
+            <password_sha256_salt>7f3a9c1e5b2d4f60</password_sha256_salt>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </unsalted_sha256_with_salt>
+
+        <unsalted_scram_with_salt>
+            <password_scram_sha256_hex>d6d25ded9d932fae8f30f526cd5825ea4fa8ad759add9149644802be779640d5</password_scram_sha256_hex>
+            <password_scram_sha256_salt>c2FsdHNhbHRzYWx0c2FsdA==</password_scram_sha256_salt>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </unsalted_scram_with_salt>
     </users>
 </clickhouse>
