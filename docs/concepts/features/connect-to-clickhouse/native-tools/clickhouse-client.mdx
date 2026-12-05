@@ -741,7 +741,7 @@ The client has no setting for the credential. The requests are signed with the c
 
 The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGION` or the `AWS_DEFAULT_REGION` environment variable, or else `region` in the profile of the shared configuration file of AWS (`~/.aws/config`). Which models there are depends on the Region and on the account, so `? login` and `? model` show what Bedrock lists there: the inference profiles first, then the models that can be asked by their own IDs. What the list does not have, such as an inference profile of an application, is set with `model` as its ARN.
 
-`base_url` sets the endpoint of the Bedrock runtime, where the questions go: a VPC endpoint, or a gateway in front of it. The list of models is asked from another endpoint, the one of Amazon Bedrock in the Region, which `base_url` does not change. The `AWS_ENDPOINT_URL_BEDROCK` or the `AWS_ENDPOINT_URL` environment variable, or `endpoint_url` in the profile, replaces both endpoints, and `base_url` takes precedence over them for the runtime.
+`base_url` sets the endpoint of the Bedrock runtime, where the questions go: a VPC endpoint, or a gateway in front of it. The list of models is asked from another endpoint, the one of Amazon Bedrock in the Region, which `base_url` does not change. The `AWS_ENDPOINT_URL_BEDROCK` or the `AWS_ENDPOINT_URL` environment variable, or `endpoint_url` in the profile, replaces both endpoints, and `base_url` takes precedence over them for the runtime. The client does not follow a redirect of either endpoint, so a request, with its credential, goes nowhere else: a redirect is reported as an error.
 
 ### Parameters {#ai-sql-generation-parameters}
 

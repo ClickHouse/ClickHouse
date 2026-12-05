@@ -251,7 +251,8 @@ ai::Client createBedrockClient(const AIConfiguration & config, AIClientResult & 
 
     /// The AWS SDK does not send an API key of Bedrock over a connection without TLS, and all it
     /// says is that it has failed to sign the request. So it is said here, before anything is
-    /// asked.
+    /// asked. A redirect of the endpoint does not get the key anywhere else: the clients of the
+    /// provider ask not to follow redirects, and `PocoHTTPClient` then takes a redirect as an error.
     if (getFromEnvironment(BEDROCK_API_KEY_VARIABLE) && strncasecmp(result.base_url.c_str(), "http://", 7) == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The API key of Amazon Bedrock in the `{}` environment variable is not sent over a connection without TLS, "

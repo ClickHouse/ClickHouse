@@ -20,6 +20,10 @@ api_key_of_environment_without_region:
 api_key_is_not_sent_without_tls:
   error: Failed to initialize the AI agent: The API key of Amazon Bedrock in the `AWS_BEARER_TOKEN_BEDROCK` environment variable is not sent over a connection without TLS, and the endpoint http://MOCK is not an `https` one. (BAD_ARGUMENTS)
   request: none
+redirect_is_not_followed:
+  error: AI agent error: Bedrock API error: Too many redirects while trying to access https://MOCK/model/mock.redirected-v1%3A0/converse
+  answered by: nobody
+  request: POST /model/mock.redirected-v1:0/converse, the API key environment-api-key, over TLS
 credentials_of_aws_do_not_select_the_provider:
   header: The AI agent is not available: no AI provider is configured. Choose one to set it up.
   offered: Anthropic: an API key  <- selected

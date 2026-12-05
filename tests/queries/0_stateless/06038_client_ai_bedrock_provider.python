@@ -126,6 +126,7 @@ NOT_SAVED = re.compile(r"It is (used until|not saved)[^\n]*\n")
 SET_UP = re.compile(r"Type `\? model` to choose another model\.[^\n]*\n")
 NOT_INITIALIZED = re.compile(r"Failed to initialize the AI agent:[^\n]*\n")
 NOT_CHOSEN = re.compile(r"No AI provider was chosen\.[^\n]*\n")
+AGENT_ERROR = re.compile(r"AI agent error:[^\n]*\n")
 
 # The version of the client at the end of an exception message: it is not printed.
 VERSION = re.compile(r" \(version [^)]*\)")
@@ -164,6 +165,11 @@ MODEL_BY_ARN = f"arn:aws:bedrock:{REGION}:123456789012:application-inference-pro
 
 # What the mock answers with.
 SERVED = ["us.mock.text-profiled-v1:0", "eu.mock.text-profiled-v1:0", "mock.text-on-demand-v1:0", MODEL_BY_ARN]
+
+# A model that the mock does not answer for: it redirects the request to its address without TLS,
+# and to a model that it answers with there.
+REDIRECTED_MODEL = "mock.redirected-v1:0"
+MODEL_AFTER_REDIRECT = "mock.text-on-demand-v1:0"
 
 requests = []
 
@@ -380,6 +386,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if model is None:
             self.fail(404, "ResourceNotFoundException", "The mock has no such page")
+            return
+
+        if model == REDIRECTED_MODEL:
+            # A client that follows the redirect is answered there, and what it has sent without
+            # TLS is among the requests.
+            self.send_response(307)
+            self.send_header("Location", f"{mock_url}/model/{quote(MODEL_AFTER_REDIRECT, safe='')}/converse")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         served = SERVED + ([default_model] if has_default_model and default_model else [])
@@ -744,6 +759,29 @@ def api_key_is_not_sent_without_tls(base, url):
         session.close()
 
 
+def redirect_is_not_followed(base, tls_url):
+    """The endpoint answers with a redirect to an address without TLS. The client does not go
+    there: the request is not repeated anywhere else than at the endpoint, where the API key
+    would be sent with it, and without TLS."""
+    session = Session(
+        "redirect_is_not_followed",
+        base,
+        environment={"AWS_BEARER_TOKEN_BEDROCK": "environment-api-key", "AWS_ENDPOINT_URL": tls_url},
+        configuration={"provider": "bedrock", "aws_region": REGION, "model": REDIRECTED_MODEL},
+        accept_test_certificate=True,
+    )
+    try:
+        session.send("? say hello")
+        text = session.expect(AGENT_ERROR, ANSWER_LINE, CONFIRMATION, MENU_HINT)
+        # The error by itself: the line starts with what is left of the progress of the agent.
+        errors = AGENT_ERROR.findall(text)
+        show(f"  error: {errors[-1].strip() if errors else 'NOT PRINTED'}")
+        show_answer(text)
+        session.show_requests()
+    finally:
+        session.close()
+
+
 def credentials_of_aws_do_not_select_the_provider(base, url):
     session = Session(
         "credentials_of_aws_do_not_select_the_provider",
@@ -1034,6 +1072,7 @@ def main():
         api_key_of_environment(base, tls_url)
         api_key_of_environment_without_region(base)
         api_key_is_not_sent_without_tls(base, url)
+        redirect_is_not_followed(base, tls_url)
         credentials_of_aws_do_not_select_the_provider(base, url)
         configured_provider(base, url)
         endpoint_of_configuration(base, url)

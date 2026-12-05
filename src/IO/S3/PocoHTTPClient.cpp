@@ -301,7 +301,13 @@ PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_c
        .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
        .withTCPKeepAliveTimeout(Poco::Timespan(
            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))),
-    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter())
+    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter()),
+    /// A client of the AWS SDK can ask not to follow redirects, as the clients of Amazon Bedrock do.
+    /// A request that is redirected is repeated at the new location with all of its headers, the
+    /// `Authorization` one included, and the new location can be a connection without TLS: an API key
+    /// that is sent as a bearer token only over TLS would get there. So for such a client a redirect
+    /// is an error, and nothing is sent to its location.
+    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS)
 {
 }
 
