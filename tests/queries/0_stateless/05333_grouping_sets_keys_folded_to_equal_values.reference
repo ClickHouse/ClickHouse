@@ -71,6 +71,17 @@ paired in subqueries	1	2
 paired in subqueries	2	1
 paired in subqueries	2	2
 paired in subqueries	3	3
+column in folded constant	0	1
+column in folded constant	0	1
+column in folded constant	0	1
+column in folded constant	1	1
+column in folded constant	1	2
+lambda argument in folded constant	0	1
+lambda argument in folded constant	0	1
+lambda argument in folded constant	0	1
+lambda argument in folded constant	1	1
+lambda argument in folded constant	1	1
+lambda argument in folded constant	1	1
 repeated remote subquery	0	1
 repeated remote subquery	0	1
 repeated remote subquery	0	1

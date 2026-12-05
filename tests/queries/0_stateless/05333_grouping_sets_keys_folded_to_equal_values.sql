@@ -25,6 +25,8 @@ SELECT 'array subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((n
 SELECT 'scalar subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS (((SELECT number FROM numbers(1 + 1) ORDER BY number DESC LIMIT 1)), ()) ORDER BY c;
 SELECT 'join subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT a.number FROM numbers(3) AS a INNER JOIN numbers(3) AS b ON a.number = b.number + (1 - 1))), ()) ORDER BY c;
 SELECT 'paired in subqueries', grouping(number IN (SELECT number FROM numbers(1 + 1)), number IN (SELECT number FROM numbers(2 + 0))) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM numbers(1 + 1))), (number IN (SELECT number FROM numbers(2 + 0))), ()) ORDER BY g, c;
+SELECT 'column in folded constant', grouping(number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2)), number) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2))), (number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2)), number)) ORDER BY g, c;
+SELECT 'lambda argument in folded constant', grouping(arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number]), number) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number])), (arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number]), number)) ORDER BY g, c;
 
 DROP TABLE IF EXISTS t_05333;
 CREATE TABLE t_05333 (number UInt64) ENGINE = MergeTree ORDER BY number;

@@ -87,8 +87,20 @@ bool hasFoldedConstants(const QueryTreeNodePtr & node)
 
 QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node);
 
+void mapTableExpressionsToClone(const QueryTreeNodePtr & node, const QueryTreeNodePtr & cloned_node, IQueryTreeNode::ReplacementMap & table_expression_to_clone)
+{
+    if (const auto * table_expression = node->asTableExpression())
+        table_expression_to_clone.emplace(table_expression, std::static_pointer_cast<ITableExpressionNode>(cloned_node));
+
+    const auto & children = node->getChildren();
+    const auto & cloned_children = cloned_node->getChildren();
+    for (size_t i = 0; i < children.size(); ++i)
+        if (children[i])
+            mapTableExpressionsToClone(children[i], cloned_children[i], table_expression_to_clone);
+}
+
 /// `node` belongs to a clone made by `unfoldConstants`.
-void unfoldConstantsInPlace(QueryTreeNodePtr & node)
+void unfoldConstantsInPlace(QueryTreeNodePtr & node, const IQueryTreeNode::ReplacementMap & table_expression_to_clone)
 {
     for (auto & child : node->getChildren())
     {
@@ -96,9 +108,9 @@ void unfoldConstantsInPlace(QueryTreeNodePtr & node)
             continue;
 
         if (const auto * constant_node = child->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
-            child = unfoldConstants(constant_node->getSourceExpression());
+            child = unfoldConstants(constant_node->getSourceExpression())->cloneAndReplace(table_expression_to_clone);
         else
-            unfoldConstantsInPlace(child);
+            unfoldConstantsInPlace(child, table_expression_to_clone);
     }
 }
 
@@ -112,8 +124,11 @@ QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node)
         return node;
 
     /// Constants are never column sources, so replacing them inside one clone keeps every column source of the clone valid.
+    /// The columns of a source expression that refer to a table expression of `node` are moved to its copy in the clone.
     auto result = node->clone();
-    unfoldConstantsInPlace(result);
+    IQueryTreeNode::ReplacementMap table_expression_to_clone;
+    mapTableExpressionsToClone(node, result, table_expression_to_clone);
+    unfoldConstantsInPlace(result, table_expression_to_clone);
     return result;
 }
 
