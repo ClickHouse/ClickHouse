@@ -57,6 +57,18 @@ public:
 
     [[nodiscard]] virtual size_t getResultColumnCount() const { return getColumns().size(); }
 
+    /// The sorted offsets in the part of the only rows this read keeps: a filter of the read, such
+    /// as the rows of a lazy materialization read, drops the other rows right after they are read
+    /// and before anything evaluates them. Rows served from the columns cache are then copied only
+    /// for these offsets, and the other rows get the default value of the column. Null: all rows
+    /// are kept. Only a reader that can tell that nothing reads the dropped rows accepts it.
+    virtual void setRowsKeptByFilter(const PaddedPODArray<UInt64> * /*rows*/) {}
+
+    /// `setRowsKeptByFilter` for the candidate rows of a vector search with rescoring: with
+    /// `use_vector_search_result_filter` in the read hints, the range reader of this reader drops all
+    /// other rows right after reading them. Only for a reader that is the only reader of its task.
+    void setRowsKeptByVectorSearchFilter();
+
     /// The number of granules in a stripe of the columns cache for this part, 0 if the reader does
     /// not use the cache. See `ColumnsCacheStripes`.
     [[nodiscard]] virtual size_t getColumnsCacheStripeMarks() const { return 0; }
@@ -287,6 +299,22 @@ protected:
     /// copied: the entry's column goes to `shared_columns`.
     void serveRowsFromColumnsCacheEntry(
         const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const;
+
+    /// `serveRowsFromColumnsCacheEntry` for a read with `rows_kept_by_filter`: copies only the kept rows
+    /// of the range and fills the others with defaults. Returns false, and appends nothing, when the
+    /// column or the share of kept rows does not allow it.
+    bool serveKeptRowsFromColumnsCacheEntry(
+        const IColumn & cached_column, size_t pos, size_t row_begin, size_t offset, size_t rows,
+        MutableColumns & res_columns, Columns & shared_columns) const;
+
+    /// See `setRowsKeptByFilter`.
+    const PaddedPODArray<UInt64> * rows_kept_by_filter = nullptr;
+    /// The sorted, unique candidate rows of `setRowsKeptByVectorSearchFilter`.
+    PaddedPODArray<UInt64> vector_search_kept_rows;
+    /// Whether the column at `pos` is used in the type of the part, so that the defaults filling
+    /// its dropped rows are not converted to the requested type, which they may not convert to.
+    std::vector<bool> kept_rows_unconverted;
+    void initRowsKeptByFilter(const PaddedPODArray<UInt64> * rows);
 
     /// Rows are about to be appended to the result column at `pos`. A column shared with the columns
     /// cache is not modified: the rows go to a copy of it.

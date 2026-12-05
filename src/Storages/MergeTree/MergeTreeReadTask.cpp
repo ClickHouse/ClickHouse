@@ -379,6 +379,16 @@ void MergeTreeReadTask::initializeReadersChain(
     for (const auto & step : prewhere_actions.steps)
         all_prewhere_actions.steps.push_back(step);
 
+    /// A read of lazy materialization with no other step keeps only its rows: the filter of the
+    /// index reader drops the others right after the main reader reads them, so the main reader
+    /// need not copy them out of the columns cache.
+    if (lazy_materializing_rows && readers.prepared_index && readers.main && all_prewhere_actions.steps.empty() && readers.patches.empty())
+        readers.main->setRowsKeptByFilter(&lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query]);
+    /// So does the read of a vector search with rescoring when the main reader is the only reader:
+    /// its range reader keeps only the candidate rows of the vector index.
+    else if (!readers.prepared_index && readers.main && all_prewhere_actions.steps.empty() && readers.patches.empty())
+        readers.main->setRowsKeptByVectorSearchFilter();
+
     readers_chain = createReadersChain(
         readers, all_prewhere_actions, read_steps_performance_counters,
         collect_predicate_statistics);

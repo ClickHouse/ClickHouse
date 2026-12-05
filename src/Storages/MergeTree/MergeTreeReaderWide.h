@@ -47,6 +47,8 @@ public:
 
     bool canReadIncompleteGranules() const override { return true; }
 
+    void setRowsKeptByFilter(const PaddedPODArray<UInt64> * rows) override;
+
     size_t getColumnsCacheStripeMarks() const override
     {
         return columns_cache_reads_possible || columns_cache_writes_possible ? stripes.stripe_marks : 0;

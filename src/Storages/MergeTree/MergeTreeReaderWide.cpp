@@ -10,6 +10,8 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/StorageSnapshot.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/FailPoint.h>
@@ -368,6 +370,31 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
     caches.clear();
 
     return read_rows;
+}
+
+void MergeTreeReaderWide::setRowsKeptByFilter(const PaddedPODArray<UInt64> * rows)
+{
+    /// A column filled after reading - absent from the part, or a `Nested` member sized from the
+    /// offsets of a sibling - is computed from all the rows read, the dropped ones included. Not so
+    /// a virtual column without a default that is filled from the positions of the rows or from the
+    /// part, such as `_part_offset` or `_part_starting_offset` (see `fillVirtualColumns`).
+    const auto & storage_columns = storage_snapshot->metadata->columns;
+    const auto & virtual_columns = storage_snapshot->metadata->virtuals;
+    auto requested = getColumns().begin();
+    for (size_t pos = 0; pos < column_kinds.size(); ++pos)
+    {
+        if (requested == getColumns().end())
+            return;
+        const auto & name = (requested++)->name;
+        if (!isColumnFilledAfterReading(pos))
+            continue;
+        const bool filled_from_positions_or_part = column_kinds[pos].absent_from_part && !storage_columns.has(name)
+            && virtual_columns.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+            && !virtual_columns.getDefault(name) && !isTextIndexVirtualColumn(name);
+        if (!filled_from_positions_or_part)
+            return;
+    }
+    initRowsKeptByFilter(rows);
 }
 
 bool MergeTreeReaderWide::isColumnFilledAfterReading(size_t pos) const
