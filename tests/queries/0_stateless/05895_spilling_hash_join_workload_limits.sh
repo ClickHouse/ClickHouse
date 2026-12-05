@@ -44,6 +44,11 @@ $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME
 SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l
 INNER JOIN (SELECT number % 1000 AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k"
 
+# The query reserves the whole hard limit up front, and the tables of the join fit in what it reserved.
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '256Mi', max_memory_before_spill = 0, max_memory_to_spill_ratio = 0"
+$CLICKHOUSE_CLIENT "${settings[@]}" --reserve_memory 256Mi --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_reserved" -q "
+SELECT count() FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r ON l.k = r.k"
+
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
 SELECT replaceOne(log_comment, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''), ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0

@@ -227,7 +227,8 @@ bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, R
     /// At most one increase is in flight, as in `syncWithMemoryTracker`.
     cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
     throwIfNeeded();
-    const ResourceCost floor = std::max({memory_tracker->get(), reserved_size, growth_floor}) + bytes;
+    /// `reserved_size` is a lower bound of the allocation, not memory the query holds, so a growth that fits in it asks for nothing.
+    const ResourceCost floor = std::max(memory_tracker->get(), growth_floor) + bytes;
     if (const ResourceCost increase = floor - (allocated_size - enqueued_decrease); increase > 0)
     {
         enqueued_demand = increase;
@@ -254,7 +255,7 @@ void MemoryReservation::releaseGrowth(const MemoryTracker * memory_tracker, Reso
     std::lock_guard lock(mutex);
     growth_bytes -= bytes;
     /// The growth still held allocates at most `growth_bytes` more than the query holds now, and only an approval raises the floor.
-    growth_floor = growth_bytes ? std::min(growth_floor, std::max(memory_tracker->get(), reserved_size) + growth_bytes) : 0;
+    growth_floor = growth_bytes ? std::min(growth_floor, memory_tracker->get() + growth_bytes) : 0;
 }
 
 size_t MemoryReservation::getHardLimitRoom(Int64 current_query_bytes) const
