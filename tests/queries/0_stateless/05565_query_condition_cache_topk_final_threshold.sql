@@ -1,6 +1,8 @@
 -- Tags: no-parallel, no-parallel-replicas
 -- Tag no-parallel: Messes with internal cache
 -- Tag no-parallel-replicas: the reads must run in one local stream for the threshold trajectory to be deterministic
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- Limit force_primary_key_reverse_order: the threshold trajectories below depend on the physical order of the rows
 
 -- A TopK read (`ORDER BY k LIMIT n`, `GROUP BY k LIMIT n`) records in the query condition cache the granules whose rows
 -- all sort strictly beyond the final threshold, not only the granules `__topKFilter` emptied against the running one.
