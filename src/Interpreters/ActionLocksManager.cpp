@@ -236,7 +236,14 @@ void ActionLocksManager::remove(
             if (auto it_lock = it->second.find(action_type); it_lock != it->second.end())
             {
                 recorded_owner_ptr = it_lock->second.owner;
-                eraseLock(it, it_lock);
+                /// The lock taken through a forwarding storage holds the blocker of its owner, so destroying
+                /// it releases the owner. Do that only when the owner is this storage itself, when the caller
+                /// is allowed to release the owner (the check above), or when the owner no longer exists.
+                /// Otherwise a user granted only the alias could resume merges on its target.
+                if (recorded_owner_ptr == table.get()
+                    || (owner && recorded_owner_ptr == owner.get())
+                    || it_lock->second.owner_storage.expired())
+                    eraseLock(it, it_lock);
             }
         }
 
