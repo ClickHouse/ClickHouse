@@ -110,7 +110,7 @@ VortexExpressionPtr buildFilter(
             continue;
         ++plan.filter_conjuncts_pushed;
         if (filter)
-            filter = VortexExpressionPtr(vortex_ffi_expr_and(filter.get(), expression.get()));
+            filter = buildVortexExpression(vortex_ffi_expr_and, filter.get(), expression.get());
         else
             filter = std::move(expression);
     }

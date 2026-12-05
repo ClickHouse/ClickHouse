@@ -202,6 +202,10 @@ void KafkaConsumer2::initializeQueues(const cppkafka::TopicPartitionList & topic
     // Do this before `assign` starts fetching, otherwise messages may leak into the main queue before we detach it.
     try
     {
+        /// `assign` recreates the toppar of a still-assigned partition that librdkafka does not know (e.g. its topic was deleted),
+        /// so empty the assignment first: then the queues below belong to the toppars that `assign` fetches.
+        consumer->unassign();
+
         for (const auto & topic_partition : topic_partitions)
             queues.emplace(
                 TopicPartition{topic_partition.get_topic(), topic_partition.get_partition()},
@@ -322,7 +326,7 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
             // replicas available for the __consumer_offsets topic. also some other temporary issues like client-server
             // connectivity problems are possible
 
-            consumer->commit(topic_partition_list);
+            consumer->commit(topic_partition_list, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
             committed = true;
             LOG_INFO(
                 log,
@@ -391,7 +395,17 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 
     if (consumer)
     {
-        const auto cpp_assignments = consumer->get_assignment();
+        cppkafka::TopicPartitionList cpp_assignments;
+        try
+        {
+            cpp_assignments = consumer->get_assignment();
+        }
+        catch (const cppkafka::HandleException & e)
+        {
+            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
+            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
+                throw;
+        }
         cppkafka_offsets = consumer->get_offsets_position(cpp_assignments);
         consumer_id = consumer->get_member_id();
     }
