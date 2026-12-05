@@ -938,7 +938,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     if (!intersect_dictionary && reads_whole_dictionary && analyzer->hasPerTokenPatterns() && max_matched_tokens)
     {
         /// The block size may be a much larger table setting than the part was written with, so the product may overflow.
-        size_t min_num_tokens;
+        size_t min_num_tokens = 0;
         if (common::mulOverflow(sparse_index.size() - 1, params.dictionary_block_size, min_num_tokens))
             min_num_tokens = std::numeric_limits<size_t>::max();
         if (min_num_tokens > std::max<size_t>(max_matched_tokens, state.part_info.getRowCount() / 2))
