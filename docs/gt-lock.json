@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-05T14:37:25.392Z",
+          "updatedAt": "2026-12-05T14:40:57.824Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "es": {
-          "updatedAt": "2026-12-05T14:37:24.660Z",
+          "updatedAt": "2026-12-05T14:40:57.113Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "zh": {
-          "updatedAt": "2026-12-05T14:37:25.205Z",
+          "updatedAt": "2026-12-05T14:40:57.596Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-05T14:37:25.003Z",
+          "updatedAt": "2026-12-05T14:40:57.409Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ja": {
-          "updatedAt": "2026-12-05T14:37:24.786Z",
+          "updatedAt": "2026-12-05T14:40:57.222Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ru": {
-          "updatedAt": "2026-12-05T14:37:25.110Z",
+          "updatedAt": "2026-12-05T14:40:57.503Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ar": {
-          "updatedAt": "2026-12-05T14:37:25.299Z",
+          "updatedAt": "2026-12-05T14:40:57.727Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ko": {
-          "updatedAt": "2026-12-05T14:37:24.908Z",
+          "updatedAt": "2026-12-05T14:40:57.316Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         }
@@ -153723,47 +153723,47 @@
     },
     {
       "fileId": "b7de1865348ba94b7d5cd95270a94139a435a8d5b06644456b83bf9275190090",
-      "versionId": "065cf04a6ca8528405f7daa474a75c471aa1df31ec62a69785c5a443c20f84ce",
+      "versionId": "23d04298e8a3be52c76af92d22b43e6cf4ea958d4509ea92c9a0d0752f3858bb",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-12-03T00:08:45.167Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "993234f1d26a294313b8ecb37cfc597a3046f2add7998bf7aba228b20f6fd0d4"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T00:08:45.169Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "57b18f01257be477c0b9fd17ac0ef58622e18f1c3fdf6743f35225d2e3492537"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T00:08:45.170Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "1e44ce60ce2ae8a250327026a7aedeccd2f6dd21a7d74b0a68f944346ff4ea49"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T00:08:45.170Z",
-          "fileName": "fr/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "7bf9e8ae4c3ead1983ed9b04a2da3f5080d2c3f50486498f23cc81206b60ba78"
-        },
         "ko": {
-          "updatedAt": "2026-12-03T00:08:45.171Z",
+          "updatedAt": "2026-12-05T14:41:05.346Z",
           "fileName": "ko/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "35e77b756cea15760dfedb41df171964d463f1a015b8779247b48c43b02c898d"
+          "postProcessHash": "0a19102cca13bfa24ed360a2f820988c092aea3340c9f67b2784152f8ed792af"
         },
-        "es": {
-          "updatedAt": "2026-12-03T00:08:45.173Z",
-          "fileName": "es/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "a1cff7bcad21ff20931518c5239bc83c192ef8dca250ba22e6f71a371796f1cd"
+        "pt-BR": {
+          "updatedAt": "2026-12-05T14:41:05.347Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "cfe28b2d587e0bf2c66e2a6087c664f684c849ac43db05b241dc39b6616d3939"
         },
         "zh": {
-          "updatedAt": "2026-12-03T00:08:45.173Z",
+          "updatedAt": "2026-12-05T14:41:05.348Z",
           "fileName": "zh/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "3be7d279665643202fd8728a0ab358a0ec347daccc6099cb54f00597343dbdf0"
+          "postProcessHash": "6c64dc786b9d602ba84b906a6d88aac77f4ebce5e4c254d6c3da4982b71acf0d"
+        },
+        "fr": {
+          "updatedAt": "2026-12-05T14:41:05.349Z",
+          "fileName": "fr/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "d64e1323f059dc212652e7c0f25e765d6b73a7516b735a8f8ca5276d7e62ddf2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-05T14:41:05.350Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "5ecc43dbd4e7efb67393356af0eff66eb978b038ac7c0ba343f3cc9426d3ce03"
+        },
+        "es": {
+          "updatedAt": "2026-12-05T14:41:05.350Z",
+          "fileName": "es/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "236e838257ad4dff0f136437a4c8630e781c5b0286a8ac3625dfaf2004a1200e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-05T14:41:05.351Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "0aab8108179af7e1e7a331fe0568a0d195e23133d5a4865e5c0174771cfb4c65"
         },
         "ja": {
-          "updatedAt": "2026-12-03T00:08:45.174Z",
+          "updatedAt": "2026-12-05T14:41:05.352Z",
           "fileName": "ja/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "233b5aeb076111f980bebac6b65f47feff06349974dd6817fd623c5c5576be37"
+          "postProcessHash": "0af3f3d38a6f33f7bc9cb266e2c53eadb51b58c2f870b147ccb374cd31f748f9"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/iceberg-feature-support.mdx"
