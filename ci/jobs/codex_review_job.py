@@ -22,7 +22,6 @@ failures do not always surface as a Python exception — they show up as a
 non-zero exit code and a missing/empty review file — so both are checked here.
 """
 
-import json
 import os
 import re
 import shlex
