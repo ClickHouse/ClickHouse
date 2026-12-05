@@ -19,6 +19,21 @@
             max_bytes_ratio_before_external_distinct = 0, allow_preliminary_distinct_abandoning = 1
     </query>
 
+    <!-- External `LIMIT BY` writes a file per chunk. Intermediate merges keep the first rows of each key, and
+         with `ORDER BY` they compare the rows of a key by the order, whose own sort also merges its files. -->
+    <query>
+        SELECT count() FROM (SELECT cityHash64(number % 1000000) AS k FROM numbers(4000000) LIMIT 2 BY k)
+        SETTINGS max_block_size = 1024, max_bytes_before_external_limit_by = 1,
+            max_bytes_ratio_before_external_limit_by = 0
+    </query>
+    <query>
+        SELECT count() FROM
+        (SELECT k, v FROM (SELECT cityHash64(number % 250000) AS k, number AS v FROM numbers(1000000))
+         ORDER BY v DESC LIMIT 2 BY k)
+        SETTINGS max_block_size = 256, max_bytes_before_external_limit_by = 1,
+            max_bytes_ratio_before_external_limit_by = 0
+    </query>
+
     <!-- Sorting with fewer files than the fan-in limit needs no intermediate write. -->
     <query>
         SELECT cityHash64(number) AS k, repeat(toString(number % 10), 64) AS payload
