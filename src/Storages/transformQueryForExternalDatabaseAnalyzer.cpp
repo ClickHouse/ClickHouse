@@ -15,6 +15,8 @@
 #include <Columns/ColumnVariant.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -218,8 +220,9 @@ bool removeConjunctsHoldingEnumConstants(QueryTreeNodePtr & filter, const Contex
 class PrepareForExternalDatabaseVisitor : public InDepthQueryTreeVisitor<PrepareForExternalDatabaseVisitor>
 {
 public:
-    explicit PrepareForExternalDatabaseVisitor(GetSetElementParams set_params_)
+    PrepareForExternalDatabaseVisitor(GetSetElementParams set_params_, bool date_time_constants_in_session_time_zone_)
         : set_params(set_params_)
+        , date_time_constants_in_session_time_zone(date_time_constants_in_session_time_zone_)
     {}
 
     void visitImpl(QueryTreeNodePtr & node) const
@@ -236,6 +239,15 @@ public:
             auto result_type = constant_node->getResultType();
             if (isDate(result_type) || isDateTime(result_type) || isDateTime64(result_type))
             {
+                /// The same point in time, as a local time of the time zone of the session.
+                if (date_time_constants_in_session_time_zone)
+                {
+                    if (isDateTime(result_type))
+                        result_type = std::make_shared<DataTypeDateTime>();
+                    else if (isDateTime64(result_type))
+                        result_type = std::make_shared<DataTypeDateTime64>(assert_cast<const DataTypeDateTime64 &>(*result_type).getScale());
+                }
+
                 /// Use string representation of constant date and time values
                 /// The code is ugly - how to convert artbitrary Field to proper string representation?
                 /// (maybe we can just consider numbers as unix timestamps?)
@@ -335,11 +347,15 @@ private:
     }
 
     GetSetElementParams set_params;
+
+    bool date_time_constants_in_session_time_zone;
 };
 
 }
 
-ASTPtr getASTForExternalDatabaseFromQueryTree(ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression)
+ASTPtr getASTForExternalDatabaseFromQueryTree(
+    ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression,
+    bool date_time_constants_in_session_time_zone)
 {
     auto replacement_table_expression = table_expression->clone();
     auto new_tree = query_tree->cloneAndReplace(table_expression, static_pointer_cast<ITableExpressionNode>(replacement_table_expression));
@@ -348,7 +364,7 @@ ASTPtr getASTForExternalDatabaseFromQueryTree(ContextPtr context, const QueryTre
     PrepareForExternalDatabaseVisitor visitor(GetSetElementParams{
         .transform_null_in = settings[Setting::transform_null_in],
         .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
-    });
+    }, date_time_constants_in_session_time_zone);
     visitor.visit(new_tree);
     auto * query_node = new_tree->as<QueryNode>();
 
