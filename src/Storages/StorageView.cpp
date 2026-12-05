@@ -382,11 +382,12 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
 class ReadFromSealedViewStep final : public ISourceStep
 {
 public:
-    ReadFromSealedViewStep(QueryPlan view_plan_, const ContextPtr & view_context, bool show_plan_)
+    ReadFromSealedViewStep(QueryPlan view_plan_, const ContextPtr & view_context, bool show_plan_, StorageID view_id_)
         : ISourceStep(view_plan_.getCurrentHeader())
         , view_plan(std::move(view_plan_))
         , optimization_settings(view_context)
         , show_plan(show_plan_)
+        , view_id(std::move(view_id_))
     {
         /// The view's plan becomes a part of the outer pipeline, so parallel replicas, which ship the fragment
         /// of the outer plan around the read, cannot apply. A distributed plan is decided for the view's plan
@@ -401,7 +402,7 @@ public:
 
     QueryPlanStepPtr clone() const override
     {
-        return std::unique_ptr<ReadFromSealedViewStep>(new ReadFromSealedViewStep(view_plan.clone(), optimization_settings, show_plan));
+        return std::unique_ptr<ReadFromSealedViewStep>(new ReadFromSealedViewStep(view_plan.clone(), optimization_settings, show_plan, view_id));
     }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
@@ -449,17 +450,23 @@ public:
 
 private:
     /// For `clone`: the plan is already optimized.
-    ReadFromSealedViewStep(QueryPlan view_plan_, QueryPlanOptimizationSettings optimization_settings_, bool show_plan_)
+    ReadFromSealedViewStep(QueryPlan view_plan_, QueryPlanOptimizationSettings optimization_settings_, bool show_plan_, StorageID view_id_)
         : ISourceStep(view_plan_.getCurrentHeader())
         , view_plan(std::move(view_plan_))
         , optimization_settings(std::move(optimization_settings_))
         , show_plan(show_plan_)
+        , view_id(std::move(view_id_))
     {
     }
 
     QueryPlan view_plan;
     QueryPlanOptimizationSettings optimization_settings;
     bool show_plan;
+
+public:
+    /// The view this step reads, so that it can be told from another one with the same columns
+    /// without looking into the plan it hides.
+    const StorageID view_id;
 };
 
 /// The conditions of `outer_filter` that a sealed view applies inside its own plan: the atoms `column = constant` and
@@ -968,7 +975,7 @@ void StorageView::readImpl(
     {
         const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
 
-        auto read_from_sealed_view = std::make_unique<ReadFromSealedViewStep>(std::move(query_plan), view_context, show_plan);
+        auto read_from_sealed_view = std::make_unique<ReadFromSealedViewStep>(std::move(query_plan), view_context, show_plan, getStorageID());
         read_from_sealed_view->setStepDescription(
             show_plan ? getStorageID().getFullNameNotQuoted()
                       : getStorageID().getFullNameNotQuoted() + ", plan hidden without the displaySecretsInShowAndSelect privilege",
@@ -976,6 +983,13 @@ void StorageView::readImpl(
         query_plan = QueryPlan();
         query_plan.addStep(std::move(read_from_sealed_view));
     }
+}
+
+const StorageID * StorageView::tryGetSealedViewID(const IQueryPlanStep & step)
+{
+    if (const auto * read_from_sealed_view = typeid_cast<const ReadFromSealedViewStep *>(&step))
+        return &read_from_sealed_view->view_id;
+    return nullptr;
 }
 
 void StorageView::drop()

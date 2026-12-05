@@ -694,6 +694,7 @@ void StorageBuffer::read(
 
         auto read_from_buffers = std::make_unique<ReadFromPreparedSource>(std::move(pipe_from_buffers));
         read_from_buffers->setStepDescription("Read from buffers of Buffer table");
+        read_from_buffers->setSourceTable(getStorageID());
         buffers_plan.addStep(std::move(read_from_buffers));
     }
 

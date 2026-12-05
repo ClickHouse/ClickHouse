@@ -7,6 +7,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
+#include <Processors/QueryPlan/QueryPlanShapeHash.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
@@ -185,14 +186,25 @@ void QueryPlanLogCapture::dropCapturedPlan()
     captured.reset();
 }
 
+void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
+{
+    /// Only over the child plans the steps already hold, so that hashing the plan does not change
+    /// the work the query does. A walk that comes back empty leaves no plan to capture either.
+    const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ true);
+    if (!walk.steps.empty())
+        shape_hash = hashQueryPlanShape(walk);
+}
+
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)
 {
-    /// One plan per query, and nothing is asked of this before it.
+    /// One plan per query, and nothing but the shape hash is asked of this before it.
     chassert(!captured);
 
     /// Without statistics: the query has not run yet. They are filled in by `captureStatistics`.
     captured = CapturedPlan::capture(walk, planExplainOptions(), max_description_length, /*steps_to_stats=*/ nullptr, &pretty_names);
     captured->collected = collected;
+
+    captured->shape_hash = shape_hash;
 }
 
 void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)

@@ -689,6 +689,7 @@ bool applyTrivialCountIfPossible(
     auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
     auto prepared_count = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
     prepared_count->setStepDescription("Optimized trivial count");
+    prepared_count->setSourceTable(storage->getStorageID());
     query_plan.addStep(std::move(prepared_count));
 
     return true;
@@ -774,6 +775,7 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
     auto prepared_count = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
     prepared_count->setStepDescription("Optimized trivial count with sparsity filter");
+    prepared_count->setSourceTable(storage->getStorageID());
     query_plan.addStep(std::move(prepared_count));
 
     return true;

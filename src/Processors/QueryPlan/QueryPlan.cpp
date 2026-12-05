@@ -267,12 +267,29 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         convertToDistributed(effective_settings);
 
     /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
-    /// into the `ExpressionActions`, and the names are derived from them. Only over the child plans
-    /// the steps already hold, unlike `explainPlan`: asking a step to build one would make
-    /// capturing the plan change the work the query does.
+    /// into the `ExpressionActions`, and the names and the shape hash are derived from them. Only
+    /// over the child plans the steps already hold, unlike `explainPlan`: asking a step to build one
+    /// would make capturing the plan change the work the query does.
+    ///
+    /// Profiling is a diagnostic and does not get to fail a query that would otherwise run: if this
+    /// throws, the plan is not captured. The names are freed when this function returns, so they are
+    /// not made as the server's, unlike what is captured below.
     PrettyNamesPerPlan pretty_names;
+    bool capture_plan = log_capture != nullptr;
     if (log_capture)
-        pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+    {
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+        try
+        {
+            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+            log_capture->captureShapeHash(*this);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            capture_plan = false;
+        }
+    }
 
     struct Frame
     {
@@ -327,7 +344,7 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// and analyzers go to the pipeline, which is their only owner, so that they are freed with it.
     /// Both are made as the server's, so they do not take from the memory the query may use while it runs. The captured
     /// plan is released as the server's too. The profiler is not: its analyzers hold parts of the query, like its joins.
-    if (log_capture)
+    if (capture_plan)
     {
         /// Profiling is a diagnostic and does not get to fail a query that would otherwise run.
         ServerOwnedMemoryScope server_owned;

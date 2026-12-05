@@ -75,6 +75,7 @@ public:
     /// Set by `optimizeLimitByPerPartition`; assumes upstream streams carry disjoint
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
+    [[nodiscard]] bool isStreamMergingSkipped() const { return skip_stream_merging; }
 
     /// The step must return the rows in their input order, which `input_order_` describes: it runs above the
     /// `ORDER BY` sorting or the `SHUFFLE` of its query (set by the planners), or the optimizer propagates a
