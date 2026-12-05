@@ -135,9 +135,9 @@ struct DateTimeLiteral
         if (text.size() < 10 || !read_number(0, 4, year) || text[4] != '-' || !read_number(5, 2, month) || text[7] != '-' || !read_number(8, 2, day))
             return false;
 
-        static constexpr int days_in_month[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-        const bool is_leap_year = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-        if (year < 1 || month < 1 || month > 12 || day < 1 || day > days_in_month[month - 1] + (month == 2 && is_leap_year ? 1 : 0))
+        /// The calendar is the one of `DateLUT`, which knows the years from 0000 to 9999.
+        if (year < 1 || month < 1 || month > 12 || day < 1
+            || day > getCalendar().daysInMonth(static_cast<Int16>(year), static_cast<UInt8>(month)))
             return false;
 
         if (text.size() == 10)
@@ -170,30 +170,24 @@ struct DateTimeLiteral
     /// Moves the date by a number of days. Returns false if the year leaves the range from 1 to 9999.
     bool addDays(Int64 delta)
     {
-        /// Days from 0000-03-01 of the proleptic Gregorian calendar and back, by the algorithms of Howard Hinnant.
-        const Int64 shifted_year = month <= 2 ? year - 1 : year;
-        const Int64 era = shifted_year / 400;
-        const Int64 year_of_era = shifted_year - era * 400;
-        const Int64 day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
-        const Int64 days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year + delta;
-        if (days < 0)
+        const auto & calendar = getCalendar();
+
+        /// `DateLUT` does not go out of its range but stays at its end, so the range is checked here.
+        const Int64 first_day = calendar.makeDayNum(1, 1, 1);
+        const Int64 last_day = calendar.makeDayNum(9999, 12, 31);
+        const Int64 moved = calendar.makeDayNum(static_cast<Int16>(year), static_cast<UInt8>(month), static_cast<UInt8>(day)) + delta;
+        if (moved < first_day || moved > last_day)
             return false;
 
-        const Int64 new_era = days / 146097;
-        const Int64 new_day_of_era = days - new_era * 146097;
-        const Int64 new_year_of_era = (new_day_of_era - new_day_of_era / 1460 + new_day_of_era / 36524 - new_day_of_era / 146096) / 365;
-        const Int64 new_day_of_year = new_day_of_era - (365 * new_year_of_era + new_year_of_era / 4 - new_year_of_era / 100);
-        const Int64 month_index = (5 * new_day_of_year + 2) / 153;
-        const Int64 new_month = month_index < 10 ? month_index + 3 : month_index - 9;
-        const Int64 new_year = new_year_of_era + new_era * 400 + (new_month <= 2 ? 1 : 0);
-        if (new_year < 1 || new_year > 9999)
-            return false;
-
-        year = static_cast<int>(new_year);
-        month = static_cast<int>(new_month);
-        day = static_cast<int>(new_day_of_year - (153 * month_index + 2) / 5 + 1);
+        const ExtendedDayNum day_num(static_cast<ExtendedDayNum::UnderlyingType>(moved));
+        year = calendar.toYear(day_num);
+        month = calendar.toMonth(day_num);
+        day = calendar.toDayOfMonth(day_num);
         return true;
     }
+
+    /// The dates of a constant have no time zone: they are the dates of the calendar.
+    [[nodiscard]] static const DateLUTImpl & getCalendar() { return DateLUT::instance("UTC"); }
 
     /// The form that SQL Server reads the same way with any language and date format of the session.
     [[nodiscard]] String format() const
@@ -988,7 +982,11 @@ StorageMSSQL::Configuration StorageMSSQL::getConfiguration(
         validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(*named_collection, required_arguments, optional_arguments);
 
         configuration.host = named_collection->getAny<String>({"host", "hostname"});
-        configuration.port = static_cast<UInt16>(named_collection->getOrDefault<UInt64>("port", 1433));
+        const UInt64 port = named_collection->getOrDefault<UInt64>("port", 1433);
+        if (port == 0 || port > std::numeric_limits<UInt16>::max())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The port {} of SQL Server in a named collection is not a port number", port);
+
+        configuration.port = static_cast<UInt16>(port);
         configuration.username = named_collection->getAny<String>({"username", "user"});
         configuration.password = named_collection->get<String>("password");
         configuration.database = named_collection->getAny<String>({"db", "database"});

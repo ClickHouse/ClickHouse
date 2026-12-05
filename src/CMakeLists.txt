@@ -483,29 +483,6 @@ add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCata
 set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
 
-set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
-${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/lz-string.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-fit.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-web-links.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/viz-standalone.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/marked.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/binary.html;\
-${CMAKE_SOURCE_DIR}/programs/server/merges.html;\
-${CMAKE_SOURCE_DIR}/programs/server/jemalloc.html;\
-${CMAKE_SOURCE_DIR}/programs/server/schema.html;\
-${CMAKE_SOURCE_DIR}/programs/server/processors_profile.html;\
-${CMAKE_SOURCE_DIR}/programs/server/docs.html")
-
 set_source_files_properties(Server/IndexRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/index.html")
 
@@ -635,6 +612,35 @@ if (ENABLE_GPU)
         "$<TARGET_PROPERTY:_cccl,INTERFACE_INCLUDE_DIRECTORIES>"
         "$<TARGET_PROPERTY:_rmm,INTERFACE_INCLUDE_DIRECTORIES>")
 endif ()
+# The pages, scripts and styles of the Web UI are embedded into the binary compressed: see `Server/WebUIRequestHandler.cpp`.
+include ("${ClickHouse_SOURCE_DIR}/cmake/embed_compressed_resources.cmake")
+add_embedded_compressed_resources (web_ui_resources
+    NAMESPACE "DB::WebUI"
+    HEADER "WebUIResources.generated.h"
+    SOURCE_DIR "${ClickHouse_SOURCE_DIR}/programs/server"
+    FILES
+        binary.html
+        dashboard.html
+        docs.html
+        jemalloc.html
+        merges.html
+        play.html
+        processors_profile.html
+        schema.html
+        js/addon-fit.min.js
+        js/addon-web-links.min.js
+        js/katex.min.css
+        js/katex.min.js
+        js/leaflet.css
+        js/leaflet.js
+        js/lz-string.js
+        js/marked.min.js
+        js/uplot.js
+        js/uplot.min.css
+        js/viz-standalone.js
+        js/xterm.min.css
+        js/xterm.min.js)
+target_link_libraries (dbms PRIVATE web_ui_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::xxHash)

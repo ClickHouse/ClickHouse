@@ -117,10 +117,12 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE mssql_collection ENGINE = MSSQL($COLLECTION, table = 'numbers', schema = 'dbo');
     SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'mssql_collection' ORDER BY position;
     DROP TABLE mssql_collection;"
+# The last one: a port above 65535 is not taken modulo 65536, which would be the port of the server here.
 errors "
     SELECT count() FROM mssql($COLLECTION, table = 'numbers', query = 'SELECT 1');
     SELECT count() FROM mssql($COLLECTION, table = 'numbers', no_such_key = 1);
-    SELECT count() FROM mssql($COLLECTION);"
+    SELECT count() FROM mssql($COLLECTION);
+    SELECT count() FROM mssql($COLLECTION, table = 'numbers', port = $((MAIN_PORT + 65536)));"
 
 echo "--- A table that is created from the table function depends on its named collection"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE mssql_collection_function (id Int32) AS mssql($COLLECTION, table = 'numbers')"

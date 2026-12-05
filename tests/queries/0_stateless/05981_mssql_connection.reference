@@ -46,6 +46,7 @@ name	Nullable(String)
 (BAD_ARGUMENTS)
 (BAD_ARGUMENTS)
 (BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
 --- A table that is created from the table function depends on its named collection
 (NAMED_COLLECTION_IS_USED)
 5
