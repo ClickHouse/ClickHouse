@@ -234,7 +234,7 @@ timeSeriesSelector('time_series_table', 'instant_query', min_time, max_time, ret
 - `instant_query` - An instant selector written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors), without `@` or `offset` modifiers.
 - `min_time` - Start timestamp, inclusive.
 - `max_time` - End timestamp, inclusive.
-- `return_columns` - The names of the columns returning the samples: `'samples'`, `'histograms'`, `'samples_and_histograms'` or `'timestamp_and_value'`, see below.
+- `return_columns` - The returned columns: `'samples'`, `'histograms'`, `'samples_and_histograms'`, `'timestamp_and_value'`, `'samples_without_tags'` or `'series'`, see below.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
@@ -242,7 +242,7 @@ the function selects the samples with `min_time <= timestamp <= max_time` exactl
 ## Returned value {#returned-value}
 
 The function returns the column `id` with the identifiers of the time series matching the specified selector, and the samples
-in the columns named by the argument `return_columns`:
+or the tags in the columns chosen by the argument `return_columns`:
 
 - `'samples'` - the column `samples` with the float samples of a time series as an array of tuples `(timestamp, value)` sorted by timestamp.
   The samples of a time series can be returned in multiple rows, for example one row per time bucket of the samples table.
@@ -255,6 +255,13 @@ in the columns named by the argument `return_columns`:
   an empty `histograms` array when the series has no histogram samples in its bucket in the time range, and an empty `samples` array
   when it has no float samples there.
 - `'timestamp_and_value'` - the columns `timestamp` and `value` with one float sample per row.
+- `'samples_without_tags'` - the same as `'samples'`, but the tags of the time series are not registered for the function `timeSeriesIdToTags`.
+  Use it when only `id` and the samples are needed.
+- `'series'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
+  instead of the samples. The function returns one row per time series and reads only the tags table, so it can return a time series without samples
+  in the specified interval. The tags don't depend on the server, so the result can be joined with the result of the function with `'samples_without_tags'` by `id`.
+
+For a table storing native histograms, `'samples_without_tags'` returns the float samples like `'samples'`, and `'series'` returns the time series with samples of either kind.
 
 A row is returned when it has samples in the time range. For a time range shorter than a time bucket (see the settings
 `samples_bucket_step_seconds` and `recent_samples_bucket_step_seconds` of the
@@ -288,6 +295,11 @@ The float samples and the native histogram samples of each time series of a tabl
 SELECT id, timeSeriesGroupArray(samples) AS samples, timeSeriesGroupArray(histograms) AS histograms
 FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'samples_and_histograms')
 GROUP BY id
+```
+
+```sql
+SELECT id, tags
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'series')
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{});
 

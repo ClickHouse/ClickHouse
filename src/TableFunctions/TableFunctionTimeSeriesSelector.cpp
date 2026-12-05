@@ -1,5 +1,7 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeString.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -32,6 +34,7 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
     {
         /// The column `samples`: an array of float samples per row.
         case ReturnColumns::Samples:
+        case ReturnColumns::SamplesWithoutTags:
             return ColumnsDescription({
                 {TimeSeriesColumnNames::ID, config.table_id_type},
                 {TimeSeriesColumnNames::Samples, config.table_samples_type}
@@ -58,6 +61,13 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
                 {TimeSeriesColumnNames::ID, config.table_id_type},
                 {TimeSeriesColumnNames::Timestamp, config.table_timestamp_type},
                 {TimeSeriesColumnNames::Value, config.table_value_type}
+            });
+
+        /// The column `tags`: the tags of a time series as a map sorted by name, like the `tags` column of a `TimeSeries` table, one row per time series.
+        case ReturnColumns::Series:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Tags, std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())}
             });
     }
     UNREACHABLE();

@@ -1,0 +1,46 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- `timeSeriesSelector` with 'series' returns one row per time series even if the tags table has several rows of it
+-- (a `ReplacingMergeTree` keeps them until a merge, a `MergeTree` keeps them all),
+-- and filters by a label stored in a column named like the column of the tags in its generated query.
+
+SET allow_experimental_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts_duplicate;
+DROP TABLE IF EXISTS ts_alias;
+
+CREATE TABLE ts_duplicate ENGINE = TimeSeries
+SETTINGS store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_deduplication_cache_size_bytes = 0
+TAGS ENGINE = MergeTree ORDER BY (metric_name, id);
+
+INSERT INTO ts_duplicate (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(100, 3), 1.)]);
+INSERT INTO ts_duplicate (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(200, 3), 2.)]);
+
+SELECT '-- the tags table has two rows of the time series';
+SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_duplicate) WHERE metric_name = 'm';
+
+SELECT '-- series';
+SELECT count(), uniqExact(id), any(tags) FROM timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'series');
+
+SELECT '-- series joined with samples_without_tags';
+SELECT s.tags, sum(arraySum(x -> x.2, d.samples))
+FROM timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'samples_without_tags') AS d
+INNER JOIN timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'series') AS s ON d.id = s.id
+GROUP BY s.tags;
+
+CREATE TABLE ts_alias ENGINE = TimeSeries
+SETTINGS store_time_ranges = 0, recent_samples_ttl_seconds = 0, tags_to_columns = {'host': 'series_tags', 'job': '_series_tags'};
+
+INSERT INTO ts_alias (metric_name, tags, samples) VALUES
+    ('m', {'host': 'h1', 'job': 'j1'}, [(toDateTime64(100, 3), 1.)]),
+    ('m', {'host': 'h2', 'job': 'j2'}, [(toDateTime64(100, 3), 2.)]);
+
+SELECT '-- labels stored in the columns series_tags and _series_tags';
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host="h1"}', 0, 500, 'series');
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{job=~"j1|j2"}', 0, 500, 'series') ORDER BY tags['host'];
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host!="h1", job!="j1"}', 0, 500, 'series');
+
+DROP TABLE ts_duplicate;
+DROP TABLE ts_alias;
