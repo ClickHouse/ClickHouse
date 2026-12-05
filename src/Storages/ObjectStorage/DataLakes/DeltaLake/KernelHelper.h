@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-struct EngineBuilder;
+struct ExclusiveEngineBuilder;
 
 #if USE_AZURE_BLOB_STORAGE
 namespace DB::AzureBlobStorage
@@ -47,10 +47,10 @@ public:
     /// Create "EngineBuilder" which allows to work with
     /// delta-kernel-rs ffi api and performs all interactions
     /// with object storage layer.
-    [[nodiscard]] virtual ::EngineBuilder * createBuilder() const = 0;
+    [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
     /// Same as createBuilder(); also returns the fingerprint of the credentials the builder was filled with.
-    [[nodiscard]] virtual ::EngineBuilder * createBuilderWithFingerprint(DB::UInt128 & credentials_fingerprint) const
+    [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilderWithFingerprint(DB::UInt128 & credentials_fingerprint) const
     {
         credentials_fingerprint = getCredentialsFingerprint();
         return createBuilder();
