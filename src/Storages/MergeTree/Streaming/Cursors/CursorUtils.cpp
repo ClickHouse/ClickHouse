@@ -11,8 +11,15 @@
 
 #include <Core/Streaming/CursorTree.h>
 
+#include <Common/Exception.h>
+
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNodePtr & cursor)
 {
@@ -24,10 +31,18 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
     for (const auto & [partition_id, node] : *cursor)
     {
         const auto & partition_node = std::get<CursorTreeNodePtr>(node);
-        merge_tree_cursor[partition_id] = PartitionCursor{
+        const PartitionCursor position{
             .block_number = partition_node->getValue("block_number"),
             .block_offset = partition_node->getValue("block_offset", -1),
         };
+
+        /// -1 is the "nothing read yet" position; anything below is not a valid cursor.
+        if (position.block_number < -1 || position.block_offset < -1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Invalid cursor for partition '{}': `block_number` {} and `block_offset` {} must not be less than -1",
+                partition_id, position.block_number, position.block_offset);
+
+        merge_tree_cursor[partition_id] = position;
     }
 
     return merge_tree_cursor;

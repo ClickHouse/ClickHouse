@@ -8,6 +8,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 
+#include <limits>
 #include <variant>
 #include <vector>
 
@@ -183,7 +184,13 @@ CursorTreeNodePtr buildCursorTree(const Map & collapsed_tree)
     {
         const auto & tuple = leaf.safeGet<Tuple>();
         const auto & dotted_path = tuple.at(0).safeGet<String>();
-        const auto & value = tuple.at(1).safeGet<Int64>();
+        const auto & value_field = tuple.at(1);
+
+        /// `safeGet<Int64>` reinterprets a `UInt64` without a range check.
+        if (value_field.getType() == Field::Types::UInt64 && value_field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cursor value {} at '{}' is out of `Int64` range", value_field.safeGet<UInt64>(), dotted_path);
+
+        const Int64 value = value_field.safeGet<Int64>();
 
         VectorWithMemoryTracking<String> path;
         boost::split(path, dotted_path, boost::is_any_of("."));
