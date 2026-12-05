@@ -129,8 +129,7 @@ public:
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
     std::optional<OffsetGuard> poll(MessageSinkFunction & message_sink);
 
-    /// Makes the batches of the topic-partition being polled retries until one is sealed: each reads one message, or
-    /// replays the pending intent. Only for the message sink of `poll`.
+    /// Only from the message sink of `poll`: until a batch is sealed, batches of that partition read one message or the intent.
     void markCurrentPartitionForRetry() noexcept;
 
     using ConfigCreator = std::function<cppkafka::Configuration(IKafkaExceptionInfoSinkPtr)>;
@@ -188,7 +187,6 @@ private:
     // TODO: handle KafkaAssignedPartitions and KafkaConsumersWithAssignment metric when assigned_topic_partitions is modified
     TopicPartitions assigned_topic_partitions{};
     size_t poll_count = 0;
-    /// Batches of these topic-partitions are retries until one is sealed, see `markCurrentPartitionForRetry`.
     TopicPartitionSet partitions_to_retry;
 
     /// Protects access to the locks, because they are accessed simultaneously when statistics are collected

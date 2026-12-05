@@ -1059,8 +1059,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
         const auto mode = getHandleKafkaErrorMode();
-        /// A memory limit is a state of the server, not a property of the message: the error mode takes it only
-        /// in the retry of the partition, which reads the message alone when it can.
+        /// A memory limit is a state of the server, not a property of the message: only a retry hands it to the error mode.
         const bool memory_limit_of_the_server = mode != StreamingHandleErrorMode::DEFAULT && !retry_batch
             && isMemoryAllocationError(e);
         if (memory_limit_of_the_server)

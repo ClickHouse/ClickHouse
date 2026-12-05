@@ -781,7 +781,6 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
         {
             /// When replaying an intent, never consume past it: a batch with different messages would have a different
             /// hash, and deduplication could not filter out the messages inserted by the previous (failed) attempt.
-            /// A retry without an intent reads a single message.
             std::optional<uint64_t> messages_left;
             if (intent_size.has_value())
                 messages_left = *intent_size - consumed_messages;
