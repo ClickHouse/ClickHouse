@@ -204,7 +204,9 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     for (const auto & [name, type] : columns.getAll())
     {
         validateDataType(type, validation_settings);
-        validateAggregateFunctionTypes(type, context->getSettingsRef());
+        /// Persistent table functions reparse their structure with the global context, the definition was validated on creation.
+        if (!context->isGlobalContext())
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
     }
     return columns;
 }
@@ -246,7 +248,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         for (const auto & [name, type] : columns.getAll())
         {
             validateDataType(type, validation_settings);
-            validateAggregateFunctionTypes(type, context->getSettingsRef());
+            if (!context->isGlobalContext())
+                validateAggregateFunctionTypes(type, context->getSettingsRef());
         }
         return true;
     }

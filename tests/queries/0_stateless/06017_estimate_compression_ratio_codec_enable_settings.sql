@@ -14,6 +14,9 @@ CREATE TABLE estimate_wallaby (s AggregateFunction(estimateCompressionRatio('Wal
 SELECT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [toFloat64(1), toFloat64(2), toFloat64(3)]); -- { serverError BAD_ARGUMENTS }
 SELECT arrayReduceInRanges('estimateCompressionRatio(\'Wallaby\')', [(1, 3)], [toFloat64(1), toFloat64(2), toFloat64(3)]); -- { serverError BAD_ARGUMENTS }
 SELECT initializeAggregation('estimateCompressionRatioState(\'Wallaby\')', toFloat64(number)) FROM numbers(10) FORMAT Null; -- { serverError BAD_ARGUMENTS }
+SELECT estimateCompressionRatioTuple('Wallaby')(tuple(toFloat64(number))) FROM numbers(1000); -- { serverError BAD_ARGUMENTS }
+SELECT arrayReduce('estimateCompressionRatioTuple(\'Wallaby\')', [tuple(toFloat64(1)), tuple(toFloat64(2))]); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE estimate_wallaby_tuple (s AggregateFunction(estimateCompressionRatioTuple('Wallaby'), Tuple(Float64))) ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
 DESC format(TSV, 's AggregateFunction(estimateCompressionRatio(\'Wallaby\'), Float64)', ''); -- { serverError BAD_ARGUMENTS }
 
 -- Codecs without an enable setting and the default codec are not affected.
@@ -35,3 +38,11 @@ CREATE TABLE estimate_wallaby_states (s Dynamic) ENGINE = MergeTree ORDER BY tup
 INSERT INTO estimate_wallaby_states SELECT estimateCompressionRatioState('Wallaby')(toFloat64(number)) FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
 SELECT dynamicType(s) FROM estimate_wallaby_states;
 DROP TABLE estimate_wallaby_states;
+
+-- A table defined over a table function with an estimator state column is created with the codec enabled and stays usable after it is disabled.
+DROP TABLE IF EXISTS estimate_wallaby_null;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_null AS null('s AggregateFunction(estimateCompressionRatio(\'Wallaby\'), Float64)');
+SET enable_wallaby_codec = 0;
+SELECT count() FROM estimate_wallaby_null;
+DROP TABLE estimate_wallaby_null;
