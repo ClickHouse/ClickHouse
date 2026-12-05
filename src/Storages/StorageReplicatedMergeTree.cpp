@@ -10517,6 +10517,10 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         parts_holder.clear();
         cleanup_thread.wakeup();
 
+        /// The replaced parts may include the last part inserted with quorum.
+        if (replace)
+            cleanLastPartNode(drop_range);
+
         return entry;
     }
 
