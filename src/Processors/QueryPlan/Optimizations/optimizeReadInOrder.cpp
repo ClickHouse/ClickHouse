@@ -4,6 +4,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -53,6 +54,11 @@
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB::Setting
+{
+extern const SettingsBool parallel_replicas_plan_based;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -1516,6 +1522,12 @@ InputOrderInfoPtr buildInputOrderInfo(
         /// Skip this optimization for parallel replicas when it goes through a JOIN,
         /// similar to the existing check for parallel replicas in the Union case.
         if (reading->isParallelReadingFromReplicas() && !find_reading_ctx.traversed_joins.empty())
+            return nullptr;
+
+        /// With classic parallel replicas each replica plans the joins itself, so a merge join input that one replica sorts
+        /// may be a hash join input on another one: the coordinated read must be read the same way by all of them.
+        if (reading->isParallelReadingFromReplicas() && sorting.isSortingForMergeJoin()
+            && !reading->getContext()->getSettingsRef()[Setting::parallel_replicas_plan_based])
             return nullptr;
 
         auto order_info = buildInputOrderFromSortDescription(
