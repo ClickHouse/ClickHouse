@@ -2788,7 +2788,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (need_add_to_database && !database)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name));
 
-    if (create.isTemporary() && create.replace_table)
+    if (create.isTemporary() && (create.replace_table || create.replace_view))
     {
         chassert(!ddl_guard);
         return doCreateOrReplaceTemporaryTable(create, properties, mode);
@@ -3832,7 +3832,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
                                                                 const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode)
 {
     /// Bare `REPLACE` requires the target to exist, so it never adds a table.
-    if (create.create_or_replace)
+    /// `CREATE OR REPLACE TEMPORARY VIEW` sets only `replace_view`, and it may add one.
+    if (create.create_or_replace || create.replace_view)
         checkTemporaryTablesLimit(getContext(), create.getTable());
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(DatabaseCatalog::TEMPORARY_DATABASE);
@@ -3857,10 +3858,16 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
     /// Bare `REPLACE` requires the target to exist (`updateExternalTable` throws `UNKNOWN_TABLE`);
     /// `CREATE OR REPLACE` accepts either state. Both calls are thread-safe.
     auto session_context = getContext()->getSessionContext();
-    if (create.create_or_replace)
+    if (create.create_or_replace || create.replace_view)
         session_context->addOrUpdateExternalTable(temporary_table_name, std::move(temporary_table));
     else
         session_context->updateExternalTable(temporary_table_name, std::move(temporary_table));
+
+    /// `TemporaryTableHolder` has renamed the query to the internal `_temporary_and_external_tables._tmp_<uuid>` name,
+    /// so the dependencies are registered under it, the same as in the plain `CREATE TEMPORARY` path. The dependencies
+    /// of the replaced holder are removed by its destructor.
+    addTableDependencies(create, query_ptr, getContext());
+
     /// Note, until BlockIO will be "executed" - the table is empty, so it is not atomic, but this is OK, since concurrent access from the same session to a temporary table is not possible
     return fillTableIfNeeded(create);
 }
@@ -4466,10 +4473,12 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     }
     else if (create.isView())
     {
-        if (create.replace_view)
-            required_access.emplace_back(AccessType::DROP_VIEW | AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
-        else if (create.isTemporary())
+        /// Temporary views live in the session namespace, not in a database, so `CREATE OR REPLACE`
+        /// of one needs only the global temporary-view privilege, the same as a plain create.
+        if (create.isTemporary())
             required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
+        else if (create.replace_view)
+            required_access.emplace_back(AccessType::DROP_VIEW | AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
         else
             required_access.emplace_back(AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
         /// After `processSQLSecurityOption` checked them, the definer can be a generated one.
