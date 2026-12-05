@@ -48,11 +48,18 @@ const std::string HTMLForm::ENCODING_MULTIPART = "multipart/form-data";
 const int HTMLForm::UNKNOWN_CONTENT_LENGTH = -1;
 
 
-HTMLForm::HTMLForm(const Settings & settings)
+HTMLForm::Limits::Limits(const Settings & settings)
     : max_fields_number(settings[Setting::http_max_fields])
     , max_field_name_size(settings[Setting::http_max_field_name_size])
     , max_field_value_size(settings[Setting::http_max_field_value_size])
     , max_request_header_size(settings[Setting::http_max_request_header_size])
+{
+}
+
+
+HTMLForm::HTMLForm(const Settings & settings)
+    : url_limits(settings)
+    , body_limits(settings)
     , encoding(ENCODING_URL)
 {
 }
@@ -84,7 +91,7 @@ HTMLForm::HTMLForm(const Settings & settings, const Poco::Net::HTTPRequest & req
 HTMLForm::HTMLForm(const Settings & settings, const Poco::URI & uri) : HTMLForm(settings)
 {
     ReadBufferFromString istr(uri.getRawQuery());  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    readQuery(istr);
+    readQuery(istr, url_limits);
 }
 
 
@@ -97,7 +104,7 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
     if (!query.empty())
     {
         ReadBufferFromString istr(query);
-        readQuery(istr);
+        readQuery(istr, url_limits);
     }
 
     /// The body-carrying methods. SQL-defined HTTP handlers (CREATE HANDLER) accept form bodies over DELETE as
@@ -116,7 +123,7 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
         }
         else
         {
-            readQuery(requestBody);
+            readQuery(requestBody, body_limits);
         }
     }
 }
@@ -131,20 +138,17 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
 
 void HTMLForm::read(ReadBuffer & in)
 {
-    readQuery(in);
+    readQuery(in, body_limits);
 }
 
 
-void HTMLForm::setLimits(const Settings & settings)
+void HTMLForm::setBodyLimits(const Settings & settings)
 {
-    max_fields_number = settings[Setting::http_max_fields];
-    max_field_name_size = settings[Setting::http_max_field_name_size];
-    max_field_value_size = settings[Setting::http_max_field_value_size];
-    max_request_header_size = settings[Setting::http_max_request_header_size];
+    body_limits = Limits(settings);
 }
 
 
-void HTMLForm::readQuery(ReadBuffer & in)
+void HTMLForm::readQuery(ReadBuffer & in, const Limits & limits)
 {
     size_t fields = 0;
     char ch = 0;
@@ -152,7 +156,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
 
     while (true)
     {
-        if (max_fields_number > 0 && fields == max_fields_number)
+        if (limits.max_fields_number > 0 && fields == limits.max_fields_number)
             throw Poco::Net::HTMLFormException("Too many form fields");
 
         std::string name;
@@ -162,7 +166,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
         {
             if (ch == '+')
                 ch = ' ';
-            if (name.size() < max_field_name_size)
+            if (name.size() < limits.max_field_name_size)
                 name += ch;
             else
                 throw Poco::Net::HTMLFormException("Field name too long");
@@ -174,7 +178,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
             {
                 if (ch == '+')
                     ch = ' ';
-                if (value.size() < max_field_value_size)
+                if (value.size() < limits.max_field_value_size)
                     value += ch;
                 else
                     throw Poco::Net::HTMLFormException("Field value too long");
@@ -214,11 +218,17 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
     /// Read each part until next boundary (or last boundary)
     while (!in.eof())
     {
-        if (max_fields_number && fields > max_fields_number)
+        if (body_limits.max_fields_number && fields > body_limits.max_fields_number)
             throw Poco::Net::HTMLFormException("Too many form fields");
 
         Poco::Net::MessageHeader header;
-        readHeaders(header, in, max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size);
+        readHeaders(
+            header,
+            in,
+            body_limits.max_fields_number,
+            body_limits.max_field_name_size,
+            body_limits.max_field_value_size,
+            body_limits.max_request_header_size);
         skipToNextLineOrEOF(in);
 
         NameValueCollection params;
@@ -238,7 +248,7 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
 
             while (in.read(ch))
             {
-                if (value.size() > max_field_value_size)
+                if (value.size() > body_limits.max_field_value_size)
                     throw Poco::Net::HTMLFormException("Field value too long");
                 value += ch;
             }

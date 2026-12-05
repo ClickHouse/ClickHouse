@@ -73,15 +73,24 @@ public:
     /// Note that read() does not clear the form before reading the new values.
     void read(ReadBuffer & in);
 
-    /// Takes the field limits from `settings`, e.g. the query context once user and URL settings are applied.
-    void setLimits(const Settings & settings);
+    /// Takes the limits for the fields of the request body from `settings`, e.g. the query context once user and
+    /// URL settings are applied. The URL parameters keep the limits the form was created with, also when `load`
+    /// parses them again.
+    void setBodyLimits(const Settings & settings);
 
     static const std::string ENCODING_URL; /// "application/x-www-form-urlencoded"
     static const std::string ENCODING_MULTIPART; /// "multipart/form-data"
     static const int UNKNOWN_CONTENT_LENGTH;
 
 protected:
-    void readQuery(ReadBuffer & in);
+    struct Limits
+    {
+        explicit Limits(const Settings & settings);
+
+        size_t max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size;
+    };
+
+    void readQuery(ReadBuffer & in, const Limits & limits);
     void readMultipart(ReadBuffer & in, PartHandler & handler);
 
 private:
@@ -96,7 +105,8 @@ private:
 
     using PartVec = std::vector<Part>;
 
-    size_t max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size;
+    const Limits url_limits;
+    Limits body_limits;
 
     std::string encoding;
     std::string boundary;
