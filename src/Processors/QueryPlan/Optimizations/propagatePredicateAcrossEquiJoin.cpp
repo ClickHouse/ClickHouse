@@ -125,7 +125,7 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
         /// primary key keeps
         const auto mutations = merge_tree->getMutationsSnapshot();
         if (hasStatefulDefaultOfMissingColumns(
-                *merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns(), /*or_non_deterministic=*/true)
+                *merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns(), /*or_sensitive_to_evaluation_count=*/true)
             || (mutations && mutations->hasDataMutations())
             || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
             return {};

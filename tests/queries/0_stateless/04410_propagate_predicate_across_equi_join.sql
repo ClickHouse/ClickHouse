@@ -600,6 +600,26 @@ SELECT 'asof non-deterministic default',
               SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
               ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
 
+-- Or with a function whose evaluations are observable
+ALTER TABLE prop_asof_str ADD COLUMN se UInt64 DEFAULT sleepEachRow(0);
+SELECT 'asof side effect default',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.se WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.se WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count(), sum(q.se) FROM (SELECT * FROM prop_asof_stl WHERE k = 7) AS t ALL INNER JOIN prop_asof_str AS q
+              ON t.k = q.k SETTINGS join_algorithm = 'hash'));
+
 -- And when it applies a pending mutation that numbers the rows
 DROP TABLE IF EXISTS prop_asof_mut;
 CREATE TABLE prop_asof_mut (k UInt64, x UInt64, ts UInt64 MATERIALIZED x + rowNumberInAllBlocks())

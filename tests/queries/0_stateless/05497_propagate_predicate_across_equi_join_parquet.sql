@@ -101,6 +101,10 @@ SELECT 'asof non-deterministic default', countIf(explain LIKE '%ilter column:%k 
     SELECT count() FROM src_asof AS s
     ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT blockSize()') AS t ON s.k = t.k AND s.ts >= t.ts
     WHERE s.k = 77);
+SELECT 'asof side effect default', countIf(explain LIKE '%ilter column:%k = 77%') FROM (EXPLAIN PLAN actions = 1
+    SELECT count() FROM src_asof AS s
+    ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT sleepEachRow(0)') AS t ON s.k = t.k AND s.ts >= t.ts
+    WHERE s.k = 77);
 
 -- A default over a column the query does not read is never computed by a query that succeeds, so the copy is made
 INSERT INTO FUNCTION file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64, v UInt64')

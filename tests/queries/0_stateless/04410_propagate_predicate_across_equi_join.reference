@@ -51,6 +51,7 @@ asof side effect read filters and join	1	1	1
 asof side effect row policy	1
 asof stateful default	1
 asof non-deterministic default	1	2
+asof side effect default	1	1	2	1
 asof mutation on fly	1
 asof mutation not on fly	2
 asof mutation not applicable on fly	1	1

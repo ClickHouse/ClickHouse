@@ -657,7 +657,8 @@ bool ReadFromFormatInfo::skippingDataCanChangeDefaults(const ContextPtr & contex
         {
             return true;
         }
-        if (expression_info.is_stateful_function || !expression_info.is_deterministic_function)
+        if (expression_info.is_stateful_function || !expression_info.is_deterministic_function
+            || expression_info.has_observable_side_effects)
             return true;
     }
     return false;
