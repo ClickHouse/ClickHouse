@@ -18,6 +18,8 @@
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
+#include <algorithm>
+
 namespace CurrentMetrics
 {
     extern const Metric FilteringMarksWithSecondaryKeys;
@@ -49,6 +51,7 @@ namespace FailPoints
 
 MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UsefulSkipIndexes skip_indexes_,
+    IndexReadTasks index_read_tasks_,
     ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template_,
     bool use_for_disjunctions_,
     MarkCachePtr mark_cache_,
@@ -62,6 +65,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     ContextPtr context_,
     LoggerPtr log_)
     : skip_indexes(std::move(skip_indexes_))
+    , index_read_tasks(std::move(index_read_tasks_))
     , key_condition_rpn_template(std::move(key_condition_rpn_template_))
     , use_for_disjunctions(use_for_disjunctions_)
     , mark_cache(std::move(mark_cache_))
@@ -162,6 +166,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
             index_and_condition.condition_template->generateForPart(*part_info),
+            tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
             rpn_template_for_part,
             part_info,
             ranges,
@@ -172,6 +177,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get(),
             use_for_disjunctions,
             partial_eval_results,
+            context->getProcessListElementSafe(),
             log);
 
         ranges = std::move(filtered_ranges);
@@ -283,6 +289,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
                     index_helper,
                     condition,
+                    /*index_read_task=*/ nullptr,
                     /*key_condition_rpn_template=*/nullptr,
                     part_info,
                     ranges,
@@ -293,6 +300,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     vector_similarity_index_cache.get(),
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
+                    context->getProcessListElementSafe(),
                     log);
                 ranges = std::move(filtered_ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
@@ -896,26 +904,31 @@ ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::readProjectionPart(
 
 ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::read(const RangesInDataParts & projection_parts, ProjectionIndexReadSharing & sharing)
 {
-    ProjectionIndexBitmaps bitmaps;
+    /// Fewest rows first, so the intersection becomes empty sooner.
+    std::vector<const RangesInDataPart *> projection_parts_by_rows;
+    projection_parts_by_rows.reserve(projection_parts.size());
     for (const auto & ranges : projection_parts)
+        projection_parts_by_rows.push_back(&ranges);
+    std::ranges::stable_sort(projection_parts_by_rows, {}, [](const RangesInDataPart * ranges) { return ranges->getRowsCount(); });
+
+    ProjectionIndexBitmapPtr projection_index_bitmap;
+    for (const auto * ranges : projection_parts_by_rows)
     {
-        const auto & proj_name = ranges.data_part->name;
+        const auto & proj_name = ranges->data_part->name;
         auto & reader = projection_index_readers.at(proj_name);
-        auto res = readProjectionPart(reader, ranges, sharing);
+        auto res = readProjectionPart(reader, *ranges, sharing);
 
         /// If any bitmap is missing (cancellation, or a filter the projection cannot evaluate), the projection index becomes invalid.
         if (!res)
             return nullptr;
 
-        bitmaps.emplace_back(res);
-    }
+        if (projection_index_bitmap)
+            projection_index_bitmap->intersectWith(*res);
+        else
+            projection_index_bitmap = std::move(res);
 
-    ProjectionIndexBitmapPtr projection_index_bitmap;
-    if (!bitmaps.empty())
-    {
-        projection_index_bitmap = std::move(bitmaps[0]);
-        for (size_t i = 1; i < bitmaps.size(); ++i)
-            projection_index_bitmap->intersectWith(*bitmaps[i]);
+        if (projection_index_bitmap->empty())
+            break;
     }
 
     return projection_index_bitmap;
@@ -1023,7 +1036,10 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                 }
             }
 
-            if (projection_index_reader)
+            const bool part_excluded_by_skip_indexes = res
+                && std::ranges::find(res->skip_index_read_result->granules_selected, true) == res->skip_index_read_result->granules_selected.end();
+
+            if (projection_index_reader && !part_excluded_by_skip_indexes)
             {
                 auto projection_index_res = projection_index_reader->read(projection_parts, *sharing);
                 if (projection_index_res)
