@@ -78,6 +78,7 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Planner/Utils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
@@ -7719,6 +7720,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
 
     /// Do not inline views with FINAL/SAMPLE modifiers for now.
     if (table_node->hasTableExpressionModifiers())
+        return;
+
+    /// The planner applies `additional_table_filters` only to the view's table expression, which inlining would replace.
+    if (getAdditionalTableFilter(*storage, table_node->getOriginalAlias(), scope.context))
         return;
 
     /// A subquery does not support `PREWHERE`, and the `PREWHERE` of a view is moved to the table of the view by the planner.
