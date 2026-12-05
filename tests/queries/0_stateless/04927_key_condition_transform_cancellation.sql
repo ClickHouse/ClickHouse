@@ -1,0 +1,23 @@
+-- Tags: no-parallel-replicas
+
+DROP TABLE IF EXISTS t_key_transform_cancellation;
+
+CREATE TABLE t_key_transform_cancellation (s String)
+ENGINE = MergeTree
+ORDER BY (
+    editDistance(s, repeat('b', 20000))
+    + editDistance(s, repeat('c', 20000))
+    + editDistance(s, repeat('d', 20000))
+    + editDistance(s, repeat('e', 20000))
+    + editDistance(s, repeat('f', 20000))
+    + editDistance(s, repeat('g', 20000))
+    + editDistance(s, repeat('h', 20000))
+    + editDistance(s, repeat('i', 20000))
+);
+
+INSERT INTO t_key_transform_cancellation VALUES ('z');
+
+SELECT count() FROM t_key_transform_cancellation WHERE s = repeat('a', 20000)
+SETTINGS max_execution_time = 0.1, timeout_overflow_mode = 'throw', optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0; -- { serverError TIMEOUT_EXCEEDED }
+
+DROP TABLE t_key_transform_cancellation;
