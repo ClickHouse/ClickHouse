@@ -188,6 +188,11 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
+    /// A subcolumn of the current type of a column that the part stores with another type (a pending
+    /// `MODIFY COLUMN`). The part's streams of that column can have the same names as the subcolumn's
+    /// streams, so the subcolumn is not read from them.
+    bool isSubcolumnOfConvertedColumn(const NameAndTypePair & name_and_type) const;
+
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(
         bool seek_to_start,
@@ -276,8 +281,8 @@ private:
     /// and both paths leave it null for `fillMissingColumns`.
     bool isColumnAbsentFromPart(size_t pos) const;
 
-    /// The column at `pos` is not read at all: dropped by a pending mutation, or an invalidated
-    /// system column. Both paths leave it null.
+    /// The column at `pos` is not read at all: dropped by a pending mutation, an invalidated system
+    /// column, or a subcolumn extracted from its converted column. Both paths leave it null.
     bool isColumnSkipped(size_t pos) const;
 
     /// The answers of the predicates above per result column, computed once by the constructor:
