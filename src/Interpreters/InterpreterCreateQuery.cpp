@@ -405,6 +405,8 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     bool need_write_metadata = !create.attach || !default_db_disk->existsFile(metadata_file_path);
     bool need_lock_uuid = internal || need_write_metadata;
 
+    checkDatabaseSettingNames(create, getContext(), mode, is_metadata_replay, is_restore_from_backup);
+
     /// Lock uuid, so we will known it's already in use.
     /// We do it when attaching databases on server startup (internal) and on CREATE query (!create.attach);
     TemporaryLockForUUIDDirectory uuid_lock;
