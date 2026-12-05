@@ -22,6 +22,9 @@
 
 #include <Common/logger_useful.h>
 
+#include <algorithm>
+#include <iterator>
+
 namespace DB
 {
 
@@ -33,6 +36,39 @@ namespace ErrorCodes
 
 namespace JSONUtils
 {
+    bool matchesSkipPath(std::string_view path, std::string_view skip_path)
+    {
+        return path.starts_with(skip_path) && (path.size() == skip_path.size() || path[skip_path.size()] == '.');
+    }
+
+    VectorWithMemoryTracking<String> getSkipPathPrefixes(const std::unordered_set<String> & skipped_paths) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
+    {
+        VectorWithMemoryTracking<String> prefixes;
+        prefixes.reserve(skipped_paths.size());
+        for (const auto & path : skipped_paths)
+            prefixes.push_back(path + '.');
+        std::sort(prefixes.begin(), prefixes.end());
+
+        /// Remove nested prefixes so they cannot hide a skipped ancestor in the binary search.
+        auto kept_end = prefixes.begin();
+        for (auto it = prefixes.begin(); it != prefixes.end(); ++it)
+        {
+            if (kept_end != prefixes.begin() && it->starts_with(*std::prev(kept_end)))
+                continue;
+            if (kept_end != it)
+                *kept_end = std::move(*it);
+            ++kept_end;
+        }
+        prefixes.erase(kept_end, prefixes.end());
+        return prefixes;
+    }
+
+    bool matchesSkipPathPrefix(std::string_view path, std::span<const String> prefixes)
+    {
+        const auto it = std::upper_bound(prefixes.begin(), prefixes.end(), path);
+        return it != prefixes.begin() && path.starts_with(*std::prev(it));
+    }
+
     template <const char opening_bracket, const char closing_bracket>
     static std::pair<bool, size_t>
     fileSegmentationEngineJSONEachRowImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size)
