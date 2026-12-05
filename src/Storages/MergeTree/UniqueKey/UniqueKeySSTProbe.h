@@ -31,14 +31,20 @@ class DeleteBitmap;
 constexpr size_t PROBE_BATCH_SIZE = 32;
 
 /// Reads a part's `unique_key_index.sst` through `IDataPartStorage` via a custom
-/// RocksDB `Env`, so remote (S3 etc.) disks work as well. Block
-/// cache is disabled: load-time validation would only pollute it.
+/// RocksDB `Env`, so remote (S3 etc.) disks work as well. Data blocks go through `block_cache`
+/// when it is set (the server's UNIQUE KEY index cache), and a lookup then allocates as the server; index and filter
+/// blocks stay in the reader.
+/// Load-time validation passes no cache: it would only pollute it.
 /// The reader reads through one buffer opened with the opening query's read settings, so it must
 /// not outlive that query. With `shared_across_queries` every read opens its own buffer instead.
 class SSTFileReader
 {
 public:
-    SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name, bool shared_across_queries = false);
+    SSTFileReader(
+        const DataPartStoragePtr & storage,
+        const String & sst_file_name,
+        bool shared_across_queries = false,
+        const std::shared_ptr<rocksdb::Cache> & block_cache = nullptr);
 
     /// Single-chunk lookup of at most `PROBE_BATCH_SIZE` keys (more throws;
     /// empty is a no-op). Keys may be in any order - RocksDB sorts them
@@ -60,18 +66,22 @@ private:
     std::unique_ptr<rocksdb::Env> sst_env;
     std::unique_ptr<rocksdb::SstFileReader> index_reader;
     size_t memory_usage = 0;
+    const bool reads_through_block_cache;
 
-    friend std::shared_ptr<const SSTFileReader> openCachedSSTReaderFromStorage(const DataPartStoragePtr &, const String &);
+    friend std::shared_ptr<const SSTFileReader>
+    openCachedSSTReaderFromStorage(const DataPartStoragePtr &, const String &, const std::shared_ptr<rocksdb::Cache> &);
 };
 
 using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
 
 /// Never returns null. Open failure throws `CORRUPTED_DATA` (corruption - caller may rebuild)
 /// or `CANNOT_OPEN_FILE` (possibly transient - keep file).
-SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name);
+SSTFileReaderPtr openSSTReaderFromStorage(
+    const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache = nullptr);
 
 /// A shared reader for the reader cache. Its memory is the server's, not the opening query's.
-SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name);
+SSTFileReaderPtr openCachedSSTReaderFromStorage(
+    const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache = nullptr);
 
 /// `IProbeTargetPart` backed by `unique_key_index.sst`. The SST's embedded
 /// bloom filter short-circuits absent keys.
