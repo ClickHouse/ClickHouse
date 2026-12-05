@@ -3056,6 +3056,7 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
     # with its initiator) keeps such queries apart regardless.
     node.query("CREATE USER sameid_probe IDENTIFIED BY 'sameid_probe'")
     node.query("GRANT SELECT ON *.* TO sameid_probe")
+    second_outcome = []
     try:
         sql_sameid = f"SELECT count(), (SELECT sleep(5)) FROM {table_a} SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, max_execution_time = 15"
 
@@ -3063,9 +3064,13 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
             node.query(sql_sameid, query_id="sameid-concurrent-probe", timeout=40)
 
         def run_second():
+            # Record the outcome and assert on the main thread: an assertion raised inside this
+            # thread is invisible (a wrong credential would fail the probe silently, verifying nothing).
             time.sleep(1)
-            with pytest.raises(Exception, match="already running"):
-                node.query(sql_sameid, user="sameid_probe", password="***", query_id="sameid-concurrent-probe", timeout=40)
+            try:
+                node.query(sql_sameid, user="sameid_probe", password="sameid_probe", query_id="sameid-concurrent-probe", timeout=40)
+            except Exception as e:
+                second_outcome.append(str(e))
 
         threads = [threading.Thread(target=run_first), threading.Thread(target=run_second)]
         for t in threads:
@@ -3073,6 +3078,8 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
         for t in threads:
             t.join(timeout=90)
         assert not any(t.is_alive() for t in threads), "the same-id queries did not finish in time"
+        assert second_outcome, "the same-id probe query unexpectedly succeeded: ProcessList did not reject it"
+        assert "already running" in second_outcome[0], f"the probe was rejected for the wrong reason: {second_outcome[0]}"
     finally:
         node.query("DROP USER IF EXISTS sameid_probe")
 
@@ -3867,3 +3874,83 @@ def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cl
     node.query(f"ATTACH TABLE {table_name}")
     assert 0 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
     node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_background_commit_with_null_destination_view_advances_pointer(started_cluster):
+    """
+    A materialized view whose destination is a `Null`-engine table ends the insert pipeline in the
+    same `NullSinkToStorage` as the no-views fallback. The background batch must still count its
+    rows as persisted (the view attached by the insert dependencies builder consumes them, and the
+    `Null` target discards them on purpose): the batch writes the processed pointer, and the file
+    is consumed once. Classifying the batch from the pipeline's sinks alone would treat it as
+    destination-less, write no pointer, and the same file would be re-read forever.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_nullview_{generate_random_string()}"
+    zk_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    sink = f"{table_name}_sink"
+    mv = f"{table_name}_mv"
+
+    def pointer_value():
+        # The value lives on the /processed node ITSELF (system.zookeeper returns only its children)
+        # and is LastProcessedFileInfo JSON; hex(value) is transport-transparent under any client
+        # format, so the JSON's `\/`-separators cannot surface as backslashes after json.loads.
+        hx = node.query(
+            f"SELECT hex(value) FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'"
+        ).strip()
+        return bytes.fromhex(hx).decode() if hx else ""
+
+    def pointer_file():
+        raw = pointer_value().strip()
+        if not raw:
+            return ""
+        return json.loads(raw)["file_path"]
+
+    def cache_status(file_name, status):
+        return (
+            f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' "
+            f"AND file_name = '{file_name}' AND status = '{status}'"
+        )
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="x UInt32",
+        additional_settings={
+            "s3queue_buckets": 1,
+            "s3queue_processing_threads_num": 1,
+            "enable_hash_ring_filtering": 0,
+            "s3queue_polling_min_timeout_ms": 100,
+            "s3queue_polling_max_timeout_ms": 100,
+            "s3queue_polling_backoff_ms": 100,
+            "keeper_path": zk_path,
+        },
+    )
+    put_s3_file_content(started_cluster, f"{files_path}/a.csv", b"".join(f"{i}\n".encode() for i in range(1, 101)))
+    node.query(f"CREATE TABLE {sink} (x UInt32) ENGINE = Null")
+
+    # Without a view the background never claims the file; attaching the view (to a `Null` table)
+    # activates it, and the batch must commit as persisted.
+    node.query(f"CREATE MATERIALIZED VIEW {mv} TO {sink} AS SELECT * FROM {table_name}")
+    assert_eq_with_retry(node, cache_status("a.csv", "Processed"), "1", retry_count=240, sleep_time=0.5)
+    # The pointer names a.csv: the pre-fix sink-only classification would write no pointer here.
+    assert pointer_file() == f"{files_path}/a.csv", pointer_value()
+    # One-shot consumption: many more polling cycles must not re-read a.csv (a destination-less
+    # misclassification would return it for a re-read and the pointer would stay absent).
+    time.sleep(5)
+    assert pointer_file() == f"{files_path}/a.csv", pointer_value()
+    assert_eq_with_retry(node, cache_status("a.csv", "Processed"), "1", retry_count=10, sleep_time=0.5)
+
+    # The pointer only moves forward: a new file advances it, and a.csv is not re-read.
+    put_s3_file_content(started_cluster, f"{files_path}/b.csv", b"500\n")
+    assert_eq_with_retry(node, cache_status("b.csv", "Processed"), "1", retry_count=240, sleep_time=0.5)
+    assert pointer_file() == f"{files_path}/b.csv", pointer_value()
+    assert_eq_with_retry(node, cache_status("a.csv", "Processed"), "1", retry_count=10, sleep_time=0.5)
+
+    node.query(f"DROP VIEW IF EXISTS {mv} SYNC")
+    node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+    node.query(f"DROP TABLE IF EXISTS {sink} SYNC")
