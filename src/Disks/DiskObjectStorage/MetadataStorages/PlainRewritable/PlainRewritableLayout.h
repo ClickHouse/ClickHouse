@@ -54,6 +54,18 @@ public:
     /// the initial load: a complete backup is copied back over the target before the backup is reclaimed.
     constexpr static std::string PENDING_REPLACE_TOMBSTONE_PREFIX = "pending replace\n";
 
+    /// The marker of an operation under a path that several servers write to (see
+    /// `IMetadataStorage::registerPathSharedWithOtherServers`) is stored one level deeper, under the name of its owner:
+    /// a token of that path (`makeTombstoneOwner`). Such an operation may be running in another server right now, and
+    /// a server cannot tell that from an operation of a process that died. So only the server that is the writer
+    /// under that path rolls the operation back or reclaims its leftovers, when it takes over the writes; every other
+    /// load only skips the objects under the removed name, as a load that runs next to the operation does. The owner
+    /// is in the key, and not in the content, so that it is there with the first byte of the marker, and so that a
+    /// marker without an owner is exactly what it was before.
+    constexpr static std::string TOMBSTONE_OWNER_PREFIX = "owner.";
+    static std::string makeTombstoneOwner(std::string_view path_shared_with_other_servers);
+    static bool isTombstoneOwner(std::string_view name);
+
     struct PendingReplace
     {
         /// The target is `constructFileObjectKey(directory_remote_path, file_name)`.
@@ -113,11 +125,18 @@ public:
     [[nodiscard]] std::string constructBlobObjectKey(const std::string & blob_key) const;
     [[nodiscard]] std::string constructDirectoryObjectKey(const std::string & directory_remote_path) const;
     [[nodiscard]] std::string constructTombstoneDirectoryKey() const;
-    [[nodiscard]] std::string constructTombstoneMarkerKey(const std::string & removed_name) const;
+    /// `owner` is empty for an operation that is not under a path shared with other servers.
+    [[nodiscard]] std::string constructTombstoneMarkerKey(const std::string & removed_name, const std::string & owner = {}) const;
 
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> parseFileObjectKey(const std::string & key) const;
     [[nodiscard]] std::optional<std::string> parseDirectoryObjectKey(const std::string & key) const;
-    [[nodiscard]] std::optional<std::string> parseTombstoneMarkerKey(const std::string & key) const;
+    struct TombstoneMarkerKey
+    {
+        std::string removed_name;
+        /// Empty if the marker has no owner.
+        std::string owner;
+    };
+    [[nodiscard]] std::optional<TombstoneMarkerKey> parseTombstoneMarkerKey(const std::string & key) const;
 
 private:
     const std::filesystem::path object_storage_common_key_prefix;

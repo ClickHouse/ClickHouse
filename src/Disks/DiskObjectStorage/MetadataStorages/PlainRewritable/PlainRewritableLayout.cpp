@@ -3,6 +3,7 @@
 
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
+#include <Common/SipHash.h>
 #include <Common/getRandomASCIIString.h>
 #include <base/find_symbols.h>
 
@@ -175,12 +176,33 @@ std::string PlainRewritableLayout::constructTombstoneDirectoryKey() const
     return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN;
 }
 
-std::string PlainRewritableLayout::constructTombstoneMarkerKey(const std::string & removed_name) const
+std::string PlainRewritableLayout::makeTombstoneOwner(std::string_view path_shared_with_other_servers)
 {
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN / removed_name;
+    /// A hash, and not the path: the key has to be short and of a fixed alphabet whatever the path is.
+    return TOMBSTONE_OWNER_PREFIX + sipHash128String(path_shared_with_other_servers.data(), path_shared_with_other_servers.size());
 }
 
-std::optional<std::string> PlainRewritableLayout::parseTombstoneMarkerKey(const std::string & key) const
+bool PlainRewritableLayout::isTombstoneOwner(std::string_view name)
+{
+    /// The hash is written as hexadecimal digits.
+    if (name.size() != TOMBSTONE_OWNER_PREFIX.size() + 2 * sizeof(UInt128))
+        return false;
+
+    if (!name.starts_with(TOMBSTONE_OWNER_PREFIX))
+        return false;
+
+    return std::all_of(name.begin() + TOMBSTONE_OWNER_PREFIX.size(), name.end(), [](char c) { return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f'); });
+}
+
+std::string PlainRewritableLayout::constructTombstoneMarkerKey(const std::string & removed_name, const std::string & owner) const
+{
+    if (owner.empty())
+        return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN / removed_name;
+
+    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN / owner / removed_name;
+}
+
+std::optional<PlainRewritableLayout::TombstoneMarkerKey> PlainRewritableLayout::parseTombstoneMarkerKey(const std::string & key) const
 {
     std::vector<std::string> key_parts;
     splitInto<'/'>(key_parts, key);
@@ -189,13 +211,19 @@ std::optional<std::string> PlainRewritableLayout::parseTombstoneMarkerKey(const 
         return std::nullopt;
 
     const size_t size = key_parts.size();
-    if (key_parts[size - 3] != METADATA_DIRECTORY_TOKEN || key_parts[size - 2] != TOMBSTONE_DIRECTORY_TOKEN)
-        return std::nullopt;
-
     if (!isRemovedName(key_parts[size - 1]))
         return std::nullopt;
 
-    return std::move(key_parts[size - 1]);
+    if (key_parts[size - 3] == METADATA_DIRECTORY_TOKEN && key_parts[size - 2] == TOMBSTONE_DIRECTORY_TOKEN)
+        return TombstoneMarkerKey{.removed_name = std::move(key_parts[size - 1]), .owner = {}};
+
+    if (size >= 4
+        && key_parts[size - 4] == METADATA_DIRECTORY_TOKEN
+        && key_parts[size - 3] == TOMBSTONE_DIRECTORY_TOKEN
+        && isTombstoneOwner(key_parts[size - 2]))
+        return TombstoneMarkerKey{.removed_name = std::move(key_parts[size - 1]), .owner = std::move(key_parts[size - 2])};
+
+    return std::nullopt;
 }
 
 std::optional<std::pair<std::string, std::string>> PlainRewritableLayout::parseFileObjectKey(const std::string & key) const

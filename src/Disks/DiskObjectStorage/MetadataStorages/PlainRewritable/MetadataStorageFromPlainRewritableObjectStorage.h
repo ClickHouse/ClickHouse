@@ -14,6 +14,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
@@ -95,12 +96,19 @@ namespace DB
   *   and until then it would remove the blob with what it believes is its last link. So no blob is linked from both
   *   sides of the border, and a server needs the exact number of links only for the directories it writes itself.
   *
+  * - What an operation under that directory leaves when it is not finished (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`)
+  *   is rolled back or deleted only by the server that writes under the directory, when it loads the storage in full
+  *   (`dropCache`, which a table does when it takes over the writes). The marker of such an operation tells the directory
+  *   (see `PlainRewritableLayout::makeTombstoneOwner`). A server that starts cannot tell an operation of a server that
+  *   died from one that the writer is in the middle of: it would delete the backup that the writer needs to reverse the
+  *   operation, or copy the previous content of a file over the new one. So every other load only skips what is under
+  *   the name of the marker, as a load that runs next to the operation in the same process does. What a writer that
+  *   died has left stays until the next server takes over, which is when it has to be resolved anyway.
+  *
   * - A recursive removal under that directory moves the directories under the reserved name without the files whose blobs
-  *   stay (the blobs that are linked from outside of the removed subtree). A server that starts deletes what an unfinished
-  *   removal has left (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`), and it is the only case when a server deletes
-  *   blobs of a directory that it does not write. It decides by its own listing, which is not a state of the storage at
-  *   one moment when another server writes; so the leftovers themselves list only the blobs that the removal deletes
-  *   (see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`).
+  *   stay (the blobs that are linked from outside of the removed subtree), so what is left of the removal lists only the
+  *   blobs that the removal deletes (see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`), and the
+  *   server that deletes them later does not have to know the links.
   *
   * - The snapshot file is replaced only by a state that is not older than the file: the state of a server that wrote the
   *   file itself, or a state built by a listing of the whole object storage that started after the file was seen. The
@@ -165,7 +173,10 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     /// After the first load and after a load in full of a storage shared with other servers (see
     /// `registerPathSharedWithOtherServers`), what was listed is published; `schedule_snapshot_write` is false if the
     /// caller writes the snapshot itself. What a periodic refresh of such a storage picks up is not published.
-    void load(LoadMode mode, bool schedule_snapshot_write = true);
+    /// With `resolve_unfinished_operations_of_this_writer`, the unfinished operations under the paths that this server
+    /// writes are rolled back or reclaimed (see `getOwnersOfThisWriter`): the caller holds all the path locks,
+    /// so none of them is an operation of this server in flight.
+    void load(LoadMode mode, bool schedule_snapshot_write = true, bool resolve_unfinished_operations_of_this_writer = false);
 
     struct SnapshotFileContents
     {
@@ -186,6 +197,8 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     struct TombstoneMarkerObject
     {
         std::string removed_name;
+        /// See `PlainRewritableLayout::makeTombstoneOwner`. Empty if the operation is not under a path shared with other servers.
+        std::string owner;
         std::string marker_path;
         std::string content;
     };
@@ -207,9 +220,30 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
 
     /// Lists the object storage and publishes the result in `fs`. If `base` is provided, directories whose `prefix.path`
     /// has the same ETag as in `base` are taken from it without reading `prefix.path` and listing their files.
+    /// A path shared with other servers that this server writes, as the owner of the markers of the operations under
+    /// it (see `PlainRewritableLayout::makeTombstoneOwner`).
+    struct OwnerOfThisWriter
+    {
+        /// Null if the path was declared without a writer: then this server is taken as the writer at any time.
+        SharedPathWriterPtr writer;
+        /// The epoch in which the writer said that this server writes under the path.
+        UInt64 epoch = 0;
+
+        /// The server may stop being the writer while a load runs (the listing of a large disk is long), and another
+        /// server resolves the same operations then. So the writer is asked again right before every change.
+        bool isStillWriter() const { return !writer || writer->isWriterInEpoch(epoch); }
+    };
+    using OwnersOfThisWriter = UnorderedMapWithMemoryTracking<std::string, OwnerOfThisWriter>;
+
     /// Returns whether the disk has nothing but the empty root. The initial load of a writable disk also rolls back or
-    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`). Must be called under `load_mutex`.
-    bool loadRemoteLayout(const PlainRewritableRemoteLayout * base, bool is_initial_load, const LoggerPtr & log);
+    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`), except the ones under a path
+    /// shared with other servers: of those, any load of a writable disk resolves the ones whose owner is in
+    /// `owners_of_this_writer`, and no other. Must be called under `load_mutex`.
+    bool loadRemoteLayout(
+        const PlainRewritableRemoteLayout * base,
+        bool is_initial_load,
+        const OwnersOfThisWriter & owners_of_this_writer,
+        const LoggerPtr & log);
     PlainRewritableRemoteLayout getCurrentLayout() const;
     static PlainRewritableRemoteLayout getLayoutOf(const FsSnapshot & tree);
 
@@ -283,6 +317,12 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
 
     /// The innermost of the paths declared with `registerPathSharedWithOtherServers` that contains `path`, if any.
     std::optional<std::string> getPathSharedWithOtherServers(const NormalizedPath & path) const;
+    /// The owner of the marker of an operation on `path` (see `PlainRewritableLayout::makeTombstoneOwner`): tells the
+    /// path shared with other servers that contains `path`, and is empty if there is none.
+    std::string getTombstoneOwner(const NormalizedPath & path) const;
+    /// The owners of the markers under the paths that this server writes now: the declared paths whose writer says so
+    /// (see `ISharedPathWriter`), and the ones declared without a writer.
+    OwnersOfThisWriter getOwnersOfThisWriter() const;
     /// Whether one of the two paths is under a path declared with `registerPathSharedWithOtherServers` and the other
     /// one is not under the same declared path.
     bool crossesPathSharedWithOtherServers(const NormalizedPath & path_from, const NormalizedPath & path_to) const;

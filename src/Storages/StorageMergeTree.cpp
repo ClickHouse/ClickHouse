@@ -531,8 +531,11 @@ StorageMergeTree::StorageMergeTree(
         /// they are stored on the disk, and only the leader adds and removes them and the blobs, with the counts of the
         /// listing that it made when it took over (see `loadNewlyAppearedParts`) and of its own changes since then.
         /// A hard link that crosses the directory of the table is made as a copy, because the file on the other side
-        /// is written under another lease or under none. What an unfinished removal leaves on the disk lists only the
-        /// blobs that the removal deletes, because a node that starts deletes it by a listing that may miss a link.
+        /// is written under another lease or under none. What an operation in the directory of the table leaves on
+        /// the disk when it is not finished is rolled back or deleted only by the node that takes over the table (in
+        /// `dropCache`, see `loadNewlyAppearedParts`), and not by a node that starts while the leader may be in the
+        /// middle of that operation. An unfinished removal leaves only the blobs that the removal deletes in the lists
+        /// of its directories, so the node that deletes them does not depend on the links that its listing has.
         /// And the snapshot is replaced only by a state that is known to be not older.
         ///
         /// What a disk does on its own after a failure is not coordinated by the lease either: it reverses a

@@ -344,15 +344,18 @@ public:
     /// Declares that other servers write under the directory `path` of this storage as well, and that the servers
     /// coordinate these writes among themselves (a `MergeTree` table with `leader_election` does it with a lease).
     /// `writer` tells whether this server is the one that writes under `path` now; it replaces the one of an earlier
-    /// declaration of the same path, and it can be null if the storage is not going to be asked.
+    /// declaration of the same path. Without a `writer` (null), this server is taken as the one that writes under
+    /// `path` whenever the storage has to know.
     /// The state that a storage keeps only in the memory of one server is not coordinated by that, so from this call
     /// and for the lifetime of the storage object:
     /// - a hard link between a file under `path` and a file outside of it is made as a copy (see `createHardLink`):
     ///   the two files are written by different servers, each of them knows only the links that it made itself or
     ///   found when it loaded the storage, and would remove a blob that is still linked from the other side. A hard
     ///   link between two files under `path` stays a hard link: only one server at a time writes under `path`;
-    /// - what a removal under `path` leaves behind when it is not finished can be deleted by any server without the
-    ///   knowledge of the links;
+    /// - what an operation under `path` leaves behind when it is not finished is rolled back or deleted only by the
+    ///   server that writes under `path`, when it reads the storage in full (`dropCache`), and never by a server that
+    ///   starts: the operation may be running on the writer. Until then no server changes what is left, and a
+    ///   server declares `path` before it calls `dropCache` to take over the writes;
     /// - a transaction under `path` that failed is reversed only while this server is still the writer in the same
     ///   epoch, and only if it has not renamed a directory (see `ISharedPathWriter`); otherwise it is left as it is
     ///   (see `IMetadataTransaction::hasAbandonedRollback`);

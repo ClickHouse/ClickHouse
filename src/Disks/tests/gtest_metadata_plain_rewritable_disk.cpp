@@ -187,15 +187,23 @@ static std::vector<std::string> sorted(std::vector<std::string> array)
 
 /// All objects of the disk except the snapshot of the metadata (`__meta/snapshot.bin`): it is a derived copy of
 /// the state, rewritten after every commit, and the tests check the layout of the data and the `prefix.path` objects.
+/// A storage that is shared with other servers writes the snapshot in the background as well, and the local object
+/// storage writes it to a temporary file first, which is not listed either.
 static std::vector<std::string> listAllBlobs(std::string test)
 {
     if (!std::filesystem::exists(fmt::format("./{}", test)))
         return {};
 
+    auto is_snapshot = [](const std::string & path)
+    {
+        return path.ends_with("/__meta/" + PlainRewritableLayout::SNAPSHOT_FILE_NAME)
+            || path.contains("/__meta/.tmp_" + PlainRewritableLayout::SNAPSHOT_FILE_NAME + "_");
+    };
+
     return sorted(std::filesystem::recursive_directory_iterator(fmt::format("./{}", test))
                     | std::views::filter([](const auto & inode) { return inode.is_regular_file(); })
                     | std::views::transform([](const auto & file) { return file.path(); })
-                    | std::views::filter([](const std::string & path) { return !path.ends_with("/__meta/" + PlainRewritableLayout::SNAPSHOT_FILE_NAME); })
+                    | std::views::filter([&](const std::string & path) { return !is_snapshot(path); })
                     | std::ranges::to<std::vector<std::string>>());
 }
 
@@ -205,6 +213,14 @@ static std::map<std::string, std::string> allObjects(const std::shared_ptr<IObje
     std::map<std::string, std::string> objects;
     for (const auto & path : listAllBlobs(test))
         objects.emplace(path, readObject(object_storage, path));
+    return objects;
+}
+
+/// The markers of the operations that are not finished.
+static std::vector<std::string> listTombstoneMarkers(const std::string & test)
+{
+    auto objects = listAllBlobs(test);
+    std::erase_if(objects, [](const std::string & object) { return !object.contains("/" + PlainRewritableLayout::TOMBSTONE_DIRECTORY_TOKEN + "/"); });
     return objects;
 }
 
@@ -4730,11 +4746,23 @@ struct SharedPathWriterForTest final : public ISharedPathWriter
         return res;
     }
 
-    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch_) const override { return is_writer && epoch == epoch_; }
+    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch_) const override
+    {
+        if (answers_as_writer_left)
+        {
+            if (*answers_as_writer_left == 0)
+                return false;
+            --*answers_as_writer_left;
+        }
+        return is_writer && epoch == epoch_;
+    }
+
     void onRollbackAbandoned(UInt64 epoch_) const noexcept override { abandoned_epoch = epoch_; }
 
     mutable UInt64 epoch = 1;
     bool is_writer = true;
+    /// The server stops being the writer after it has said that many times that it is.
+    mutable std::optional<size_t> answers_as_writer_left;
     /// The server is chosen again, in this epoch, right after a transaction has started to change the storage.
     std::optional<UInt64> epoch_after_start;
     mutable std::optional<UInt64> abandoned_epoch;
@@ -4860,11 +4888,13 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedTransactionUnderPathSharedWithOthe
     }
 }
 
-/// A server that starts deletes what an unfinished removal has left, and keeps the blobs that are linked from the files
-/// that it has listed. When another server writes to the storage, that listing is not a state of the storage at one
-/// moment: it may lack a directory with a link (created after the directories were listed) while its source is already
-/// removed. So a removal under a directory that other servers write to leaves only the blobs that it deletes itself
-/// in the lists of the directories, and the server that starts does not need to know the links.
+/// A server that deletes what an unfinished removal has left keeps the blobs that are linked from the files that it has
+/// listed. When another server writes to the storage, that listing is not a state of the storage at one moment: it may
+/// lack a directory with a link (created after the directories were listed) while its source is already removed. So a
+/// removal under a directory that other servers write to leaves only the blobs that it deletes itself in the lists of
+/// the directories, and the server that deletes them does not need to know the links.
+/// That server is the one that writes under the directory, when it takes over, and not a server that starts: the
+/// removal could be running on the writer.
 TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOtherServers)
 {
     thread_local_rng.seed(42);
@@ -4923,12 +4953,34 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
         EXPECT_EQ(leftover.files.front().name, "own");
     }
 
-    /// Another server starts, and its listing lacks the directory with the link.
+    /// The marker of the removal tells the directory that the servers share.
+    {
+        const auto markers = listTombstoneMarkers(test);
+        ASSERT_EQ(markers.size(), 1);
+        EXPECT_TRUE(markers.front().contains("/" + PlainRewritableLayout::TOMBSTONE_OWNER_PREFIX)) << markers.front();
+    }
+
+    /// Another server starts. It does not write under the directory, so it leaves everything in place.
+    const auto objects_after_removal = allObjects(object_storage, test);
+    metadata = restartMetadataStorage(test);
+    EXPECT_FALSE(metadata->existsDirectory("table/part_1"));
+    EXPECT_EQ(allObjects(object_storage, test), objects_after_removal);
+
+    /// The same after it has declared the directory, while another server is the one that writes there.
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    writer->is_writer = false;
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    metadata->dropCache();
+    EXPECT_EQ(allObjects(object_storage, test), objects_after_removal);
+
+    /// The server takes over the writes, and its listing lacks the directory with the link.
+    writer->is_writer = true;
     const auto metadata_of_part_2 = readObject(object_storage, metadata_object_of_part_2);
     object_storage->removeObjectIfExists(StoredObject(metadata_object_of_part_2));
-    metadata = restartMetadataStorage(test);
+    metadata->dropCache();
     writeObject(object_storage, metadata_object_of_part_2, metadata_of_part_2);
 
+    EXPECT_EQ(listTombstoneMarkers(test), std::vector<std::string>());
     EXPECT_FALSE(object_storage->exists(StoredObject(metadata_object_of_part_1)));
     EXPECT_FALSE(object_storage->exists(StoredObject(old_blob)));
     EXPECT_TRUE(object_storage->exists(StoredObject(linked_blob)));
@@ -4948,4 +5000,85 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
     }
 
     EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
+}
+
+/// What an operation under a directory that other servers write to as well has left (its marker and the copies of the
+/// previous content of the files) is resolved only by the server that writes under the directory, when it takes over.
+/// A server that starts cannot tell an operation of a server that died from one that is running on the writer, and
+/// the writer reverses a failed operation from these copies.
+TEST_F(MetadataPlainRewritableDiskTest, UnfinishedReplacementUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "UnfinishedReplacementUnderPathSharedWithOtherServers";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part/source").serialize(), "the source file");
+        tx->createMetadataFile("table/part/source", {StoredObject("source", "source", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part/target").serialize(), "the target file");
+        tx->createMetadataFile("table/part/target", {StoredObject("target", "target", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const auto target_blob = metadata->getStorageObjects("table/part/target").front().remote_path;
+    const auto objects_before = allObjects(object_storage, test);
+
+    /// The replacement stops when the target already has the new content. The server is not the one that writes under
+    /// the directory by then, so it does not reverse the replacement: the storage stays as it is in the middle of one.
+    {
+        FailPointInjection::enableFailPoint("plain_object_storage_fail_after_copy_on_file_move");
+        SCOPE_EXIT(FailPointInjection::disableFailPoint("plain_object_storage_fail_after_copy_on_file_move"));
+
+        writer->is_writer = false;
+        auto tx = metadata->createTransaction();
+        tx->replaceFile("table/part/source", "table/part/target");
+        EXPECT_ANY_THROW(tx->commit(DB::NoCommitOptions{}));
+        EXPECT_TRUE(tx->hasAbandonedRollback());
+    }
+
+    const auto objects_in_the_middle = allObjects(object_storage, test);
+    EXPECT_EQ(readObject(object_storage, target_blob), "the source file");
+    {
+        const auto markers = listTombstoneMarkers(test);
+        ASSERT_EQ(markers.size(), 2);
+        for (const auto & marker : markers)
+            EXPECT_TRUE(marker.contains("/" + PlainRewritableLayout::TOMBSTONE_OWNER_PREFIX)) << marker;
+    }
+
+    /// A server that starts changes nothing: it would copy the previous content over the target and delete the copies.
+    metadata = restartMetadataStorage(test);
+    EXPECT_EQ(allObjects(object_storage, test), objects_in_the_middle);
+
+    /// Neither does a server that has declared the directory and is not the one that writes there.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    writer->is_writer = false;
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    metadata->dropCache();
+    metadata->refresh(0);
+    EXPECT_EQ(allObjects(object_storage, test), objects_in_the_middle);
+
+    /// A server that stops being the one that writes there while it loads the storage is asked again before every
+    /// change, so it changes nothing either, and the load fails.
+    writer->is_writer = true;
+    writer->answers_as_writer_left = 1;
+    EXPECT_ANY_THROW(metadata->dropCache());
+    EXPECT_EQ(allObjects(object_storage, test), objects_in_the_middle);
+    writer->answers_as_writer_left.reset();
+
+    /// The server that takes over the writes rolls the replacement back, because it was not committed.
+    metadata->dropCache();
+    EXPECT_EQ(allObjects(object_storage, test), objects_before);
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/target").front().remote_path), "the target file");
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/source").front().remote_path), "the source file");
+
+    /// And a server that starts after that finds nothing to do.
+    metadata = restartMetadataStorage(test);
+    EXPECT_EQ(allObjects(object_storage, test), objects_before);
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/target").front().remote_path), "the target file");
 }

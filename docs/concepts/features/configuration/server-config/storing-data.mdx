@@ -536,6 +536,13 @@ within `metadata_snapshot_write_delay_ms` before it was killed (and so did not
 write to the snapshot) get into the snapshot when that server starts again, or
 when another server takes over.
 
+An operation in the directory of such a table that was interrupted (a removal
+of a part or a replacement of a file, when the server was killed in the middle
+of it) is rolled back or finished by the server that takes over the writes of
+the table, and not by a server that starts: the operation may be running on
+the server that writes the table at that moment. Until then the other servers
+ignore what the operation has left on the object storage.
+
 | Setting                             | Description                                                                                                                                                                                                                  | Default |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | `metadata_snapshot_enabled`         | Write the snapshot after modifications (if the object storage is writable), or load the state from it instead of listing the object storage (if the object storage is read-only).                                            | `true`  |
