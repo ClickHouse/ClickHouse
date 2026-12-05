@@ -12,5 +12,8 @@ ngrams	1
 nullable_fuzzer	1
 key_expr	1
 folding_key_expr	1
+json_subcolumn	2
+json_subcolumn_noopt	2
 date_pruned	1
 plain_pruned	1
+json_sibling_pruned	1

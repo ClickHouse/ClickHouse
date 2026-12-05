@@ -74,6 +74,7 @@
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
@@ -3772,7 +3773,13 @@ static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & m
         if (index.type != "text")
             return false;
         const Names index_columns = index.expression->getRequiredColumns();
-        return std::ranges::any_of(index_columns, [&](const String & column) { return std::ranges::contains(partition_columns, column); });
+        const auto json_argument_types = collectJSONIndexArgumentTypes(*index.expression);
+        return std::ranges::any_of(partition_columns, [&](const String & column)
+        {
+            /// A text index on `JSONAllValues(j)` also serves the subcolumns of `j`.
+            return std::ranges::contains(index_columns, column)
+                || tryMatchJSONSubcolumnToIndex(column, index.sample_block, "JSONAllValues", json_argument_types);
+        });
     });
 }
 
