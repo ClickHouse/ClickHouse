@@ -189,22 +189,37 @@ ASTPtr parseFieldOperator(
         /// (see `withTypeBracket`): `[true, 1]` matches a boolean `true` and a number `1`.
         /// A number is also looked for in each of the types a `Dynamic` stores numbers of (see
         /// `makeNumericConstantRepresentations`), each of them in an array of its own, so that the
-        /// common type of the array does not convert them back into one type.
-        std::map<ConstantCategory, std::array<ASTPtr, 3>> arrays;
+        /// common type of the array does not convert them back into one type. Those two arrays are
+        /// converted as a whole (`makeNumericArrayRepresentation`), not element by element.
+        std::map<ConstantCategory, std::array<ASTs, 3>> elements;
         for (const auto & element : argument.GetArray())
         {
             auto constant = tryParseMongoConstant(element);
             if (!constant)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only constants are supported in the array of '{}'", name);
-            auto & category_arrays = arrays[constantCategory(element)];
+            auto & category_elements = elements[constantCategory(element)];
             auto representations = makeNumericConstantRepresentations(field, constant);
             for (size_t i = 0; i < representations.size(); ++i)
+                if (representations[i])
+                    category_elements[i].push_back(i == 0 ? std::move(representations[i]) : constant->clone());
+        }
+
+        static constexpr std::array<const char *, 3> dynamic_types = {nullptr, "Int64", "Float64"};
+        std::map<ConstantCategory, std::array<ASTPtr, 3>> arrays;
+        for (auto & [category, category_elements] : elements)
+        {
+            auto & category_arrays = arrays[category];
+            for (size_t i = 0; i < category_elements.size(); ++i)
             {
-                if (!representations[i])
+                if (category_elements[i].empty())
                     continue;
-                if (!category_arrays[i])
+                if (i == 0)
+                {
                     category_arrays[i] = makeASTFunction("array");
-                category_arrays[i]->as<ASTFunction &>().arguments->children.push_back(std::move(representations[i]));
+                    category_arrays[i]->as<ASTFunction &>().arguments->children = std::move(category_elements[i]);
+                }
+                else
+                    category_arrays[i] = makeNumericArrayRepresentation(field, std::move(category_elements[i]), dynamic_types[i]);
             }
         }
 

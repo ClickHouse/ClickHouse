@@ -61,6 +61,16 @@ ASTPtr makeFieldOfAnotherCategory(const std::string & field, ConstantCategory ca
   */
 std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & field, const ASTPtr & constant);
 
+/** The array of the number constants `constants` to look for in `field` as one of the other two
+  * representations of `makeNumericConstantRepresentations`: as an array of `dynamic_type` (`Int64`
+  * or `Float64`) for a `Dynamic` field, and as the array of the constants themselves otherwise. It
+  * is what an array of the representations of each constant holds, but the condition on the type
+  * of the field is written once for the whole array rather than once for every element, so that a
+  * long `$in` list stays within `max_query_size`. Every constant must be one for which
+  * `makeNumericConstantRepresentations` returns that representation.
+  */
+ASTPtr makeNumericArrayRepresentation(const std::string & field, ASTs constants, const char * dynamic_type);
+
 /** Translates a Mongo constant into a ClickHouse expression.
   *
   * A constant is either a plain JSON scalar or an Extended JSON wrapper such as

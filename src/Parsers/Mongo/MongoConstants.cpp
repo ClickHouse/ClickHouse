@@ -1,5 +1,6 @@
 #include <Parsers/Mongo/MongoConstants.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <tuple>
@@ -28,6 +29,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 }
 
@@ -377,9 +379,11 @@ std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & fie
     if (value.getType() == Field::Types::Int64)
     {
         as_integer = value.safeGet<Int64>();
-        if (static_cast<Int64>(static_cast<Float64>(*as_integer)) == *as_integer
-            && std::abs(static_cast<Float64>(*as_integer)) < 0x1p63)
-            as_double = static_cast<Float64>(*as_integer);
+        /// The range is checked before the conversion back: `Int64` max rounds up to 2^63, which
+        /// does not fit into `Int64`, and converting it back would be undefined behavior.
+        const auto number = static_cast<Float64>(*as_integer);
+        if (std::abs(number) < 0x1p63 && static_cast<Int64>(number) == *as_integer)
+            as_double = number;
     }
     else if (value.getType() == Field::Types::UInt64)
     {
@@ -416,6 +420,68 @@ std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & fie
     if (as_double)
         result[2] = representation("Float64");
     return result;
+}
+
+ASTPtr makeNumericArrayRepresentation(const std::string & field, ASTs constants, const char * dynamic_type)
+{
+    /** The type of an array of number literals is the least supertype of the types of its elements,
+      * which depends only on the widest signed type, the widest unsigned type and whether there is a
+      * `Float64`. The type of a literal widens with the magnitude of its value, so the smallest and
+      * the largest signed literals, the largest unsigned one and any floating point one give the
+      * array the same type as all of them, and the type of the field is tested on that short array
+      * instead of on a copy of the whole list.
+      */
+    const ASTLiteral * min_signed = nullptr;
+    const ASTLiteral * max_signed = nullptr;
+    const ASTLiteral * max_unsigned = nullptr;
+    const ASTLiteral * any_float = nullptr;
+    for (const auto & constant : constants)
+    {
+        const auto & literal = constant->as<const ASTLiteral &>();
+        const auto & value = literal.value;
+        if (value.getType() == Field::Types::Int64)
+        {
+            if (!min_signed || value.safeGet<Int64>() < min_signed->value.safeGet<Int64>())
+                min_signed = &literal;
+            if (!max_signed || value.safeGet<Int64>() > max_signed->value.safeGet<Int64>())
+                max_signed = &literal;
+        }
+        else if (value.getType() == Field::Types::UInt64)
+        {
+            if (!max_unsigned || value.safeGet<UInt64>() > max_unsigned->value.safeGet<UInt64>())
+                max_unsigned = &literal;
+        }
+        else if (value.getType() == Field::Types::Float64)
+        {
+            if (!any_float)
+                any_float = &literal;
+        }
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A number literal is expected, got {}", value.getTypeName());
+    }
+
+    auto sample = makeASTFunction("array");
+    std::vector<const ASTLiteral *> representatives;
+    for (const auto * literal : {min_signed, max_signed, max_unsigned, any_float})
+    {
+        if (!literal || std::ranges::find(representatives, literal) != representatives.end())
+            continue;
+        representatives.push_back(literal);
+        sample->arguments->children.push_back(literal->clone());
+    }
+
+    auto type = makeASTFunction(
+        "if",
+        makeASTFunction(
+            "startsWith",
+            makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
+            make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+        make_intrusive<ASTLiteral>(Field(fmt::format("Array({})", dynamic_type))),
+        makeASTFunction("toTypeName", std::move(sample)));
+
+    auto array = makeASTFunction("array");
+    array->arguments->children = std::move(constants);
+    return makeASTFunction("CAST", std::move(array), std::move(type));
 }
 
 ASTPtr withTypeBracket(const std::string & field, ConstantCategory category, ASTPtr condition)
