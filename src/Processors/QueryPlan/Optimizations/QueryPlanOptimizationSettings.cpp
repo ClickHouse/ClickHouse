@@ -85,6 +85,7 @@ namespace Setting
     extern const SettingsBool query_plan_join_shard_by_pk_ranges;
     extern const SettingsBool query_plan_join_multiway_merge;
     extern const SettingsBool enable_join_seal_gated_reading;
+    extern const SettingsBool query_plan_join_shard_by_partitions;
     extern const SettingsBool query_plan_lift_up_array_join;
     extern const SettingsBool query_plan_lift_up_union;
     extern const SettingsBool query_plan_merge_expressions;
@@ -445,6 +446,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     query_plan_join_shard_by_pk_ranges = from[Setting::query_plan_join_shard_by_pk_ranges].value;
     query_plan_join_multiway_merge = from[Setting::query_plan_join_multiway_merge].value;
     join_seal_gated_reading = from[Setting::enable_join_seal_gated_reading].value;
+    query_plan_join_shard_by_partitions = from[Setting::query_plan_join_shard_by_partitions].value;
 
     network_transfer_limits = SizeLimits(from[Setting::max_rows_to_transfer], from[Setting::max_bytes_to_transfer], from[Setting::transfer_overflow_mode]);
     max_block_size = from[Setting::max_block_size];
