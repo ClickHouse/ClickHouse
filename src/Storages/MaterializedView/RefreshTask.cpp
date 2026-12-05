@@ -1321,10 +1321,14 @@ void RefreshTask::doScheduling(bool is_shutdown)
             if (execution.state != ExecutionState::State::None)
             {
                 LOG_ERROR(getLogger(), "RMV refresh is running locally, but keeper says there's no running refresh on this replica. This should only be possible after keeper was unavailable for a while (over 1-2 minutes).");
-                if (execution.state == ExecutionState::State::Finished)
-                    execution.state = ExecutionState::State::None;
-                else
+                if (execution.state != ExecutionState::State::Finished)
+                {
+                    /// Starting another refresh has to wait until this attempt reaches Finished.
                     interruptExecution();
+                    setState(RefreshState::Running, lock);
+                    return;
+                }
+                execution.state = ExecutionState::State::None;
             }
 
             if (coordination.root_znode.refresh_running)
