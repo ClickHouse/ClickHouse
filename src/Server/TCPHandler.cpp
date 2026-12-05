@@ -1937,7 +1937,9 @@ void TCPHandler::processTablesStatusRequest()
 
         TableStatus status;
         /// The initiator asks about this table by name, so a lazily loaded replica is loaded to report its delay.
-        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+        /// A table function is not executed for that: it can take as long as its remote source answers,
+        /// and the initiator asks while it connects, before every query to the table.
+        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get())
         {
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
