@@ -98,11 +98,21 @@ SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM t_06037;
 SELECT length(formatRowNoNewline('TSKV', toString(k) AS n)) > 0 FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), t_06037)
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'custom_key_sampling',
-    parallel_replicas_custom_key = 'n', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0;
+    parallel_replicas_custom_key = 'n', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0, serialize_query_plan = 0, log_comment = '06037_custom_key';
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f
-    FROM remote('127.0.0.{1,2}', currentDatabase(), t_06037) AS d GROUP BY x) WHERE x = 2;
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_06037) AS d GROUP BY x) WHERE x = 2 SETTINGS serialize_query_plan = 0, log_comment = '06037_pushed_filter';
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f
     FROM t_06037 AS d GROUP BY x) WHERE x = 2;
+-- The replicas received the late filters: the custom key, and `WHERE x = 2` pushed down as `HAVING`.
+SYSTEM FLUSH LOGS query_log;
+SELECT count() > 0 FROM system.query_log
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_query AND query LIKE '%positiveModulo(`n`, 3)%'
+    AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish'
+        AND is_initial_query AND current_database = currentDatabase() AND log_comment = '06037_custom_key');
+SELECT count() > 0 FROM system.query_log
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_query AND query LIKE '%HAVING%'
+    AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish'
+        AND is_initial_query AND current_database = currentDatabase() AND log_comment = '06037_pushed_filter');
 
 DROP TABLE d_06037;
 DROP TABLE t_06037;
