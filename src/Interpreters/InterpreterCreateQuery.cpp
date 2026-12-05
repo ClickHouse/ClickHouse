@@ -935,6 +935,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     if (columns_list.codec_declarations)
         applyCodecDeclarations(*columns_list.codec_declarations, res, context_, mode);
 
+    if (isFreshDefinition(mode))
+        res.checkAliasColumnsAreNotCyclic();
+
     return res;
 }
 
@@ -1583,6 +1586,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         properties.constraints.checkExpressionsPreserveRowCount();
         properties.constraints.checkNamesAreUnique();
+        properties.columns.checkAliasColumnsAreNotCyclic();
 
         for (const auto & index : properties.indices)
             checkTextIndexPreAndPostProcessorPermissions(index, getContext());
