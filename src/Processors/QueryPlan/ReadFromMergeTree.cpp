@@ -405,6 +405,7 @@ namespace Setting
     extern const SettingsBool use_uncompressed_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
+    extern const SettingsBool parallel_replicas_bound_read_task_size;
     extern const SettingsUInt64 merge_tree_read_end_tasks_per_stream;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
@@ -895,7 +896,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             total_rows = query_info.trivial_limit;
     }
 
-    if (pool_settings.total_query_nodes > 1)
+    if (pool_settings.total_query_nodes > 1 && context->getSettingsRef()[Setting::parallel_replicas_bound_read_task_size])
     {
         pool_settings.max_min_marks_per_task = maxMinMarksPerTaskForParallelReplicas(
             pool_settings.sum_marks,
@@ -1610,7 +1611,7 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
 {
     const auto & settings = context->getSettingsRef();
     const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
-    if (replicas <= 1)
+    if (replicas <= 1 || !settings[Setting::parallel_replicas_bound_read_task_size])
         return info.min_marks_for_concurrent_read;
     return std::min(
         info.min_marks_for_concurrent_read,
