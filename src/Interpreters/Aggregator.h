@@ -549,16 +549,24 @@ public:
     /// merge together on the pool (see `mergeSourceStates`). The merge returns the chunks of the bucket's units
     /// squashed into chunks of at least `max_block_size` rows, the last one taking the rows left. A result of aggregate
     /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit.
+    /// The `buckets` buckets from `bucket` merge as one bucket in the slots of `bucket`, so a unit can span several of
+    /// them (see `adaptiveMergeBucketsPerClaim`).
     AggregatedChunks mergeAndConvertAdaptiveBucket(
         ManyAggregatedDataVariants & data,
         AdaptiveAggregationSession & session,
         AdaptiveMergeTask & task,
         bool final,
         Int32 bucket,
+        size_t buckets,
         const ParallelMergeThreshold & parallel_merge,
         std::atomic<bool> & is_cancelled,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater,
         size_t * merged_group_count) const;
+
+    /// How many consecutive buckets a claim of the adaptive bucket merge of `session` takes: a power of two that gives
+    /// a unit about `adaptive_merge_unit_records` records and source cells. One bucket for a partial result, whose
+    /// chunks the next merge groups by their bucket, and for the top-K, which prunes and orders single buckets.
+    size_t adaptiveMergeBucketsPerClaim(const AdaptiveAggregationSession & session, bool final) const;
 
     /// Frees the table that `task` kept from the bucket it merged last (see `mergeAndConvertAdaptiveBucket`), once
     /// the task has no bucket left to merge. The kept tables would otherwise wait for the destruction of the
@@ -1317,6 +1325,7 @@ private:
         AdaptiveMergeTask & task,
         bool final,
         Int32 bucket,
+        size_t buckets,
         const ParallelMergeThreshold & parallel_merge,
         std::atomic<bool> & is_cancelled,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater,
