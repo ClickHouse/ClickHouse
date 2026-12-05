@@ -1,0 +1,37 @@
+LowCardinality(String)
+3	u	3
+3	v2	3
+2	u	2
+2	v2	2
+After OPTIMIZE TABLE ... FINAL
+u	4
+v2	4
+After MATERIALIZE STATISTICS
+u	4
+v2	4
+LowCardinality(String), the default value is counted when a row has it
+u	2
+v2	2
+LowCardinality(Nullable(String)), NULL is not counted
+u	3
+v2	3
+After MATERIALIZE STATISTICS
+u	3
+v2	3
+LowCardinality(Nullable(String)), the default value is counted when a row has it
+u	2
+v2	2
+A block that references most values of its dictionary
+t_most	u	9
+t_most	v2	9
+t_most_nullable	u	8
+t_most_nullable	v2	8
+Materialized view with a WHERE
+u	2
+v2	2
+Sparse String
+s	Sparse
+715	u	3
+715	v2	3
+4523	u	2
+4523	v2	2
