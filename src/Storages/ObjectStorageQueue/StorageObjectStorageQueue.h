@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/System/StorageSystemObjectStorageQueueSettings.h>
 #include <Interpreters/Context_fwd.h>
+#include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/IStreamingStorage.h>
 #include <base/defines.h>
@@ -24,6 +25,28 @@ namespace DB
 {
 class ObjectStorageQueueMetadata;
 struct ObjectStorageQueueSettings;
+
+/// The queue lock of a committing SELECT, shared with its source so the source can release it as soon as the
+/// files are committed; an `ICustomResourceHolder`, so the pipeline releases it as a fallback on destruction.
+class CommittingSelectLockHandle : public ICustomResourceHolder
+{
+public:
+    /// Release the queue lock early. Idempotent: the lock is released again as a fallback
+    /// when the pipeline (and with it the holder) is destroyed.
+    virtual void finishEarly() = 0;
+    /// True if the unit of this reading step's queue was not taken at pipeline construction and the source must take it before it reads anything (the acquisition is deferred to execution time,
+    /// so that building a pipeline never blocks on a queue lock).
+    [[nodiscard]] virtual bool needsUnitAcquisition() const = 0;
+    /// Take the unit of this reading step's queue, waiting while it is held by another reader. A reader waiting here holds no unit of its own, so it cannot be part of a wait cycle.
+    /// Returns false if the step must read nothing instead (a timeout with `timeout_overflow_mode = 'break'`, or a killed query).
+    virtual bool acquireUnit(const ContextPtr & context) = 0;
+    /// Tell the wait-graph walk that the unit of this reading step's queue is still making progress (the source produced a block);
+    /// a unit that makes no progress for long is treated as held by a gated pipeline (see the walk in the storage).
+    virtual void touchUnitProgress() {}
+    /// Tell the wait-graph walk that this reader is inside `generate()`: a busy reader is actively working (possibly on slow object-storage I/O), so its idle unit is not a deadlock edge,
+    /// while a not-pulled (gated) pipeline holder's is.
+    virtual void setGenerating(bool) {}
+};
 
 class StorageObjectStorageQueue : public IStreamingStorage, WithContext
 {
@@ -78,6 +101,7 @@ public:
     const auto & getFormatName() const { return configuration->format; }
 
     const fs::path & getZooKeeperPath() const { return zk_path; }
+    const std::string & getZooKeeperName() const { return zookeeper_name; }
 
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
@@ -195,6 +219,10 @@ private:
     std::vector<UInt64> streaming_task_reschedule_intervals_ms;
     ObjectStorageQueueBatchSizeOverride max_files_override;
 
+    /// Every committing SELECT has its own file iterator and commits the processed pointer on its own.
+    /// With a single pointer (ordered mode without buckets) such queries must not run at the same time.
+    class CommittingSelectLocks;
+
     LoggerPtr log;
 
     void startup() override;
@@ -222,7 +250,8 @@ private:
         ContextPtr local_context,
         bool commit_once_processed,
         bool is_direct_select,
-        size_t max_processed_files_override = 0);
+        size_t max_processed_files_override = 0,
+        std::shared_ptr<CommittingSelectLockHandle> committing_select_reading = nullptr);
 
     /// Get number of dependent materialized views.
     size_t getDependencies() const;
@@ -251,7 +280,8 @@ private:
         ObjectStorageQueueMetadata & metadata,
         time_t transaction_start_time,
         const std::string & exception_message = {},
-        int error_code = 0) const;
+        int error_code = 0,
+        bool rows_persisted = true) const;
 
     const bool can_be_moved_between_databases;
     /// Set when `zk_path` was expanded from a `{database}` macro, to the database name it was expanded

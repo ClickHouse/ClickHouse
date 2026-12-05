@@ -74,6 +74,17 @@ public:
         bool exists;
         /// Last processed path for this partition.
         std::string file_path;
+        /// Keeper version observed when the partition was first seen in this commit; the `set` is
+        /// conditional on it, so a concurrent pointer advance fails the commit instead.
+        int version = -1;
+        /// False when the pointer is already strictly ahead of every file of this batch in the
+        /// partition: writing the batch's max would regress the pointer, so the node is untouched.
+        bool rewrite = true;
+        /// The raw value of the partition pointer observed in keeper when it was first seen in
+        /// this commit (empty when the node does not exist). Files whose own pointer is already
+        /// strictly ahead of them can never be re-read, so this value decides whether the loss
+        /// of their rows in a destination-less batch must be made visible (Failed).
+        std::string observed_pointer;
     };
 
     /// Used only in Ordered mode with partitioning (HIVE or REGEX mode).
@@ -146,8 +157,28 @@ public:
     /// Sets `failure_message` when the result is `Failed`.
     virtual PathState getPathState(std::string & failure_message) const = 0;
 
+    /// Whether the processed pointer is already strictly ahead of this file, so it can no
+    /// longer be re-read: in a destination-less batch the loss of its rows must then be made
+    /// visible. No-op for metadata types without a processed pointer (unordered, exclusive).
+    virtual bool isOvertakenByProcessedPointer() const { return false; }
+
+    /// Snapshot of the processed pointer for a destination-less commit: whether the pointer is
+    /// strictly ahead of the file, plus the bucket node's version and value (nullopt: absent).
+    struct ProcessedPointerSnapshot
+    {
+        bool overtaken = false;
+        std::optional<int32_t> bucket_version;
+        /// The value (max processed file) of the bucket node: a file with no partition entry
+        /// is hidden by it.
+        std::optional<std::string> bucket_value;
+    };
+    virtual ProcessedPointerSnapshot getProcessedPointerSnapshot() const { return {}; }
+
     [[nodiscard]] const std::string & getFailedNodePath() const { return failed_node_path; }
     [[nodiscard]] const std::string & getProcessedNodePath() const { return processed_node_path; }
+    /// The bucket-level processed pointer node. The default is the (possibly partitioned)
+    /// processed node, which equals it when partitioning produces no key; ordered overrides it.
+    [[nodiscard]] virtual const std::string & getProcessedBucketPath() const { return processed_node_path; }
 
     [[nodiscard]] virtual bool useBucketsForProcessing() const { return false; }
     [[nodiscard]] virtual size_t getBucket() const { throw Exception(ErrorCodes::LOGICAL_ERROR, "Buckets are not supported"); }
@@ -170,9 +201,14 @@ public:
         Coordination::Requests & requests,
         const std::string & exception_message,
         bool reduce_retry_count);
+    /// Permanently fail this file (Failed node, processing node removed, no pointer writes)
+    /// without the retry bookkeeping of `prepareFailedRequests`.
+    void prepareFailedRequestsNoRetry(Coordination::Requests & requests, const std::string & exception_message);
 
-    /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX partitioning modes).
-    virtual void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & /* file_map */) {}
+    /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX
+    /// partitioning modes). When `advance` is false the partition pointers are only observed,
+    /// never written: a destination-less batch must not hide the files it returns for a re-read.
+    virtual void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & /* file_map */, bool /* advance */) {}
 
     struct SetProcessingResponseIndexes
     {
@@ -199,6 +235,29 @@ public:
     [[nodiscard]] bool wasProcessingResetWithoutFailure() const { return processing_reset_without_failure; }
     /// Whether the file was given up on for good (see `permanently_failed`).
     [[nodiscard]] bool wasPermanentlyFailed() const { return permanently_failed; }
+    /// Message recorded when a file is failed because it was overtaken by the processed pointer before its
+    /// commit, while its reader had no destination (no materialized views), so its rows were not persisted.
+    static inline const std::string OvertakenWithoutPersistenceMessage =
+        "File was overtaken by the processed pointer before its commit while its reader had no destination "
+        "(no materialized views): its rows were not persisted anywhere";
+    /// Recorded when a destination-less commit lost the race with a concurrent commit that
+    /// advanced the processed pointer between its pointer snapshot and its Keeper commit.
+    static inline const std::string RaceLostMessage =
+        "The processed pointer was advanced by a concurrent commit between this batch's pointer "
+        "snapshot and its Keeper commit, while its reader had no destination (no materialized "
+        "views): the rows were not persisted anywhere, so the file is marked failed";
+    /// Whether the file must be finalized as Failed due to OvertakenWithoutPersistence (the reader had no
+    /// destination, so its rows were discarded instead of being inserted into views).
+    [[nodiscard]] bool wasOvertakenWithoutPersistence() const { return overtaken_without_persistence.load(); }
+    void markOvertakenWithoutPersistence() { overtaken_without_persistence = true; }
+    /// Whether the file's processing was reset while it is still readable: its commit batch had no
+    /// destination (rows not persisted) and its own processed pointer is still behind it, so the
+    /// file was returned to the queue for a re-read instead of being consumed.
+    [[nodiscard]] bool wasReturnedForReread() const { return returned_for_reread; }
+    void markReturnedForReread() { returned_for_reread = true; }
+    /// Whether the rows of the current commit batch were persisted by their reader (views or query output).
+    /// Set per batch before the processed requests are prepared; read by the ordered overtaken check.
+    void setCommitRowsPersisted(bool rows_persisted) { commit_rows_persisted = rows_persisted; }
     /// Do some work after prepared requests to set file as Processing succeeded.
     /// `file_state` is a file state,
     /// which we find out after unsuccessfully attempting to set file as processing.
@@ -268,6 +327,14 @@ protected:
     /// Whether prepareFailedRequests just reset processing without actually
     /// marking the file as failed (when reduce_retry_count was false).
     bool processing_reset_without_failure = false;
+    /// Whether the file was overtaken by the processed pointer before its commit while its reader had no
+    /// destination (no views), so it must be finalized as Failed instead of Processed.
+    std::atomic<bool> overtaken_without_persistence{false};
+    /// Whether the file was returned to the queue (processing reset, pointer still behind it)
+    /// after a destination-less commit, so it must be finalized as reset instead of Processed.
+    bool returned_for_reread = false;
+    /// Rows of the current commit batch were persisted by the reader (see setCommitRowsPersisted).
+    bool commit_rows_persisted = true;
     /// Whether prepareFailedRequests gave up on the file for good, i.e. created
     /// the terminal /failed node rather than a retriable one (retries exhausted,
     /// or retries are disabled altogether).

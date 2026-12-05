@@ -18,14 +18,11 @@ namespace CurrentMetrics
 
 namespace DB
 {
-namespace
-{
-std::string makeMetadataKey(const std::string & zookeeper_name, const std::string & zookeeper_path)
+std::string ObjectStorageQueueMetadataFactory::makeMetadataKey(const std::string & zookeeper_name, const std::string & zookeeper_path)
 {
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME)
         return zookeeper_path;
     return zookeeper_name + ":" + zookeeper_path;
-}
 }
 
 namespace ErrorCodes

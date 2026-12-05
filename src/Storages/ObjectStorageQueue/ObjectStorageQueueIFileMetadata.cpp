@@ -566,6 +566,20 @@ void ObjectStorageQueueIFileMetadata::prepareFailedRequests(
     }
 }
 
+void ObjectStorageQueueIFileMetadata::prepareFailedRequestsNoRetry(
+    Coordination::Requests & requests,
+    const std::string & exception_message)
+{
+    LOG_TRACE(
+        log,
+        "Failing file {} permanently without retry bookkeeping "
+        "(keeper path: {}, exception: {})",
+        path, failed_node_path, exception_message);
+
+    node_metadata.last_exception = exception_message;
+    prepareFailedRequestsImpl(requests, /* retriable */false);
+}
+
 void ObjectStorageQueueIFileMetadata::finalizeProcessed()
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedFiles);
@@ -573,6 +587,7 @@ void ObjectStorageQueueIFileMetadata::finalizeProcessed()
     SCOPE_EXIT({
         file_status->onProcessed();
         created_processing_node = false;
+        returned_for_reread = false;
 
         LOG_TRACE(log, "Set file {} as processed (rows: {})", path, file_status->processed_rows.load());
     });
@@ -605,6 +620,7 @@ void ObjectStorageQueueIFileMetadata::finalizeResetProcessing()
     SCOPE_EXIT({
         (*file_status).reset();
         created_processing_node = false;
+        returned_for_reread = false;
     });
 
     LOG_TRACE(log, "File {} processing was reset for retry (rows: {})", path, file_status->processed_rows.load());
@@ -632,6 +648,7 @@ void ObjectStorageQueueIFileMetadata::finalizeFailed(const std::string & excepti
     SCOPE_EXIT({
         file_status->onFailed(exception_message);
         created_processing_node = false;
+        returned_for_reread = false;
 
         LOG_TRACE(log, "Set file {} as failed (rows: {})", path, file_status->processed_rows.load());
     });
