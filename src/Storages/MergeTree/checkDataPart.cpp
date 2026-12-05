@@ -15,6 +15,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/HashingReadBuffer.h>
 #include <IO/S3Common.h>
+#include <DataTypes/Serializations/PrefixReadCancellationChecker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/NetException.h>
 #include <Common/SipHash.h>
@@ -61,9 +62,6 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int CANNOT_WRITE_TO_OSTREAM;
     extern const int CACHE_CANNOT_WRITE_TO_CACHE_DISK;
-    extern const int QUERY_WAS_CANCELLED;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -88,6 +86,11 @@ bool isRetryableException(std::exception_ptr exception_ptr)
     try
     {
         rethrow_exception(exception_ptr);
+    }
+    /// A query cancelled inside a structure-prefix read: nothing is known about the part's data.
+    catch (const PrefixReadCancelledException &)
+    {
+        return true;
     }
 #if USE_AWS_S3
     catch (const S3Exception & s3_exception)
@@ -188,30 +191,6 @@ bool isIOErrorException(std::exception_ptr exception_ptr)
     }
 }
 
-/// A query that was killed or hit `max_execution_time` can throw from inside a part read, e.g. from
-/// `FileSegment::wait`, from the S3 client or from the marks loader. Such an exception says nothing
-/// about the data on disk, so a reader must not report the part as broken because of it.
-/// This is deliberately not part of `isRetryableException`: inside `checkDataPart` a retryable
-/// exception yields empty checksums, and a cancelled `CHECK TABLE` would then pass an unchecked part.
-bool isQueryCancellation(std::exception_ptr exception_ptr)
-{
-    try
-    {
-        rethrow_exception(exception_ptr);
-    }
-    catch (const Exception & e)
-    {
-        return e.code() == ErrorCodes::QUERY_WAS_CANCELLED
-            || e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
-            || e.code() == ErrorCodes::TIMEOUT_EXCEEDED;
-    }
-    catch (...)
-    {
-        /// Ok: only a `DB::Exception` can carry a cancellation code.
-        return false;
-    }
-}
-
 static IMergeTreeDataPart::Checksums checkDataPart(
     MergeTreeData::DataPartPtr data_part,
     const IDataPartStorage & data_part_storage,
@@ -300,7 +279,8 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception()))
+            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception())
+                || isQueryCancellation(std::current_exception()))
                 throw;
 
             throw Exception(
@@ -510,7 +490,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isRetryableException(std::current_exception()))
+            if (isRetryableException(std::current_exception()) || isQueryCancellation(std::current_exception()))
                 throw;
 
             is_broken_projection = true;
@@ -734,6 +714,8 @@ IMergeTreeDataPart::Checksums checkDataPart(
             /// Transient error (memory limit, retryable Azure 403/timeout): rethrow so the caller retries later instead of treating the part as verified; a genuinely broken part still surfaces on retry.
             throw;
         }
+        if (isQueryCancellation(std::current_exception()))
+            throw;
         return drop_cache_and_check();
     }
 }
