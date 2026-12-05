@@ -4125,15 +4125,21 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
-    def run_oracle_sql(self, sql, timeout=120):
-        """Runs a script with `sqlplus` inside the Oracle container as the application user and returns its output."""
+    def run_oracle_sql(self, sql, timeout=120, as_sysdba=False):
+        """Runs a script with `sqlplus` inside the Oracle container and returns its output. The script is run
+        as the application user, or as `SYS` in the root container of the database if `as_sysdba` is set."""
         script = "WHENEVER SQLERROR EXIT FAILURE\nSET ECHO OFF FEEDBACK OFF HEADING OFF PAGESIZE 0 LINESIZE 32767 TRIMSPOOL ON DEFINE OFF\n" + sql + "\nEXIT\n"
+        logon = (
+            "/ AS SYSDBA"
+            if as_sysdba
+            else f"{self.oracle_user}/{self.oracle_password}@//localhost:{self.oracle_port}/{self.oracle_service_name}"
+        )
         return self.exec_in_container(
             self.oracle_id,
             [
                 "bash",
                 "-c",
-                f"NLS_LANG=AMERICAN_AMERICA.AL32UTF8 sqlplus -S -L {self.oracle_user}/{self.oracle_password}@//localhost:{self.oracle_port}/{self.oracle_service_name} <<'ORACLE_SQL_EOF'\n{script}ORACLE_SQL_EOF",
+                f"NLS_LANG=AMERICAN_AMERICA.AL32UTF8 sqlplus -S -L {logon} <<'ORACLE_SQL_EOF'\n{script}ORACLE_SQL_EOF",
             ],
             timeout=timeout,
         )

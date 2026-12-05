@@ -18,6 +18,10 @@
   * its own part of the session key, and sends it back encrypted along with the password encrypted with
   * the combined session key. The server proves that it knows the verifier by returning a value encrypted
   * with the combined session key, so that the authentication is mutual.
+  *
+  * How the session key is combined does not depend on the verifier, but on the size of its parts:
+  * the parts of 48 bytes of the old servers are mixed with MD5, and from the parts of 32 bytes the key
+  * is derived with PBKDF2. A server of today does the latter also for a user with the 11g verifier.
   */
 namespace DB::Oracle
 {

@@ -1128,7 +1128,7 @@ Enable the `Oracle` table engine and the `oracle` table function with the settin
 </Info>
 
 <Note>
-Oracle Database 12.1 and newer is supported. The engine is tested with Oracle Database 23ai.
+The engine is tested with Oracle Database 23ai only. The versions from 12.1 use the same protocol and are expected to work, but they are not tested.
 </Note>
 
 ## Creating a table {#creating-a-table}
@@ -1279,14 +1279,14 @@ The subquery form `(SELECT ...)`, which other table engines for external databas
 
 ## TLS {#tls}
 
-With the `secure` setting, ClickHouse connects with TLS to a `TCPS` listener of the database. The certificate of the server is verified with the system certificates or with the ones given in `ssl_ca_pem`, and it must be issued for the host name of the server. `verify_certificate = 0` disables both checks.
+With the `secure` setting, ClickHouse connects with TLS to a `TCPS` listener of the database. The certificate of the server is verified with the system certificates or with the ones given in `ssl_ca_pem`, and it must be issued for the host name of the server. `verify_certificate = 0` disables both checks. What is tested is the handshake and the verification of the certificate with a test server, and a session through a TLS proxy in front of a listener. A `TCPS` listener of Oracle itself is not tested.
 
 Native Network Encryption of Oracle is not supported: if the server requires it (`SQLNET.ENCRYPTION_SERVER = REQUIRED`), the connection fails with an exception.
 
 ## Limitations {#limitations}
 
-- Authentication with a user name and a password only (the 11g and 12c password verifiers). Kerberos, RADIUS, tokens and wallets are not supported.
-- One address of the server. The address of a `SCAN` listener works: the client follows the redirect to a node.
+- Authentication with a user name and a password only: the user has to have the password version `11G` or `12C` (`PASSWORD_VERSIONS` in `DBA_USERS`). Kerberos, RADIUS, tokens and wallets are not supported.
+- One address of the server. The client follows a redirect of the listener to another address, which is how a `SCAN` listener of Oracle RAC sends a client to a node. It is tested with a redirect to a dispatcher of shared servers, and not with Oracle RAC.
 - No dictionary source and no database engine for Oracle yet.
 
 ## Usage example {#usage-example}

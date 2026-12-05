@@ -1,6 +1,9 @@
+import hashlib
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -376,3 +379,83 @@ def test_errors(started_cluster):
     # The connections are usable after the errors.
     numbers_table = oracle("'numbers_table'")
     assert node.query(f"SELECT count() FROM {numbers_table}") == "30000\n"
+
+
+def test_11g_verifier(started_cluster):
+    # A user that has only the 11g verifier of the password: `S:`, the SHA-1 of the password and the salt, the salt.
+    # The server of the test derives the session key the new way for this user as well.
+    address = f"'{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}'"
+    password = "Passw0rd_of_11g"
+    salt = bytes(range(1, 11))
+    verifier = "S:" + hashlib.sha1(password.encode() + salt).hexdigest().upper() + salt.hex().upper()
+    in_pluggable_database = f"ALTER SESSION SET CONTAINER = {cluster.oracle_service_name};"
+
+    try:
+        cluster.run_oracle_sql(
+            f"{in_pluggable_database}\nCREATE USER only_11g IDENTIFIED BY VALUES '{verifier}';\nGRANT CREATE SESSION TO only_11g;",
+            as_sysdba=True,
+        )
+        assert (
+            cluster.run_oracle_sql(
+                f"{in_pluggable_database}\nSELECT password_versions FROM dba_users WHERE username = 'ONLY_11G';", as_sysdba=True
+            ).strip()
+            == "11G"
+        )
+
+        assert node.query(f"SELECT U FROM oracle({address}, query('SELECT USER AS u FROM dual'), 'only_11g', '{password}')") == "ONLY_11G\n"
+        assert "AUTHENTICATION_FAILED" in node.query_and_get_error(
+            f"SELECT U FROM oracle({address}, query('SELECT USER AS u FROM dual'), 'only_11g', 'wrong')"
+        )
+    finally:
+        cluster.run_oracle_sql(f"{in_pluggable_database}\nDROP USER IF EXISTS only_11g CASCADE;", as_sysdba=True)
+
+
+def test_redirect(started_cluster):
+    # A listener answers with a redirect when another process serves the connection and the listener does not hand
+    # the socket over to it, which is what a `SCAN` listener of a cluster does. Here the other process is a dispatcher
+    # of shared servers, and the listener is told not to hand the connections over.
+    dispatcher = f"(ADDRESS=(PROTOCOL=TCP)(HOST={cluster.oracle_host})(PORT=1522))"
+    listener_config = '"$ORACLE_HOME/network/admin/listener.ora"'
+    session_server = oracle("query('SELECT server AS s FROM v$session WHERE sid = SYS_CONTEXT(''USERENV'', ''SID'')')")
+    numbers_table = oracle("'numbers_table'")
+
+    cluster.run_oracle_sql(
+        f"ALTER SESSION SET CONTAINER = {cluster.oracle_service_name};\nGRANT SELECT ON v_$session TO {cluster.oracle_user};",
+        as_sysdba=True,
+    )
+    assert node.query(f"SELECT S FROM {session_server}") == "DEDICATED\n"
+    shared_servers = cluster.run_oracle_sql("SELECT value FROM v$parameter WHERE name = 'shared_servers';", as_sysdba=True).strip()
+
+    # Oracle registers the dispatcher under the host name of its machine, so only the port is known here.
+    redirect_message = "redirects to [^ ]*:1522"
+    redirects_before = int(node.count_in_log(redirect_message))
+
+    try:
+        cluster.exec_in_container(
+            cluster.oracle_id,
+            ["bash", "-c", f"echo 'DIRECT_HANDOFF_TTC_LISTENER = OFF' >> {listener_config} && lsnrctl reload"],
+        )
+        cluster.run_oracle_sql(
+            f"ALTER SYSTEM SET SHARED_SERVERS = 1 SCOPE = MEMORY;\nALTER SYSTEM SET DISPATCHERS = '{dispatcher}(DISPATCHERS=1)' SCOPE = MEMORY;\n"
+            "ALTER SYSTEM REGISTER;",
+            as_sysdba=True,
+        )
+
+        # The listener learns about the dispatcher when the database registers with it.
+        assert_eq_with_retry(node, f"SELECT S FROM {session_server}", "SHARED", retry_count=120, sleep_time=0.5, ignore_error=True)
+        assert int(node.count_in_log(redirect_message)) > redirects_before
+        assert node.query(f"SELECT count(), sum(ID) FROM {numbers_table}") == "30000\t450015000\n"
+    finally:
+        cluster.run_oracle_sql(
+            f"ALTER SYSTEM SET DISPATCHERS = '{dispatcher}(DISPATCHERS=0)' SCOPE = MEMORY;\n"
+            f"ALTER SYSTEM SET SHARED_SERVERS = {shared_servers} SCOPE = MEMORY;",
+            as_sysdba=True,
+        )
+        cluster.exec_in_container(
+            cluster.oracle_id,
+            ["bash", "-c", f"sed -i '/^DIRECT_HANDOFF_TTC_LISTENER/d' {listener_config} && lsnrctl reload"],
+        )
+        cluster.run_oracle_sql("ALTER SYSTEM REGISTER;", as_sysdba=True)
+
+    # The connections are served the usual way again.
+    assert_eq_with_retry(node, f"SELECT S FROM {session_server}", "DEDICATED", retry_count=120, sleep_time=0.5, ignore_error=True)

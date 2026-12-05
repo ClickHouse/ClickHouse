@@ -32,6 +32,10 @@ namespace
 constexpr size_t AES_BLOCK_SIZE = 16;
 constexpr size_t SALT_SIZE = 16;
 
+/// The sizes of a part of the session key: of the one that is mixed with MD5, and of the one that is an input of PBKDF2.
+constexpr size_t MIXED_SESSION_KEY_PART_SIZE = 48;
+constexpr size_t DERIVED_SESSION_KEY_PART_SIZE = 32;
+
 /// The numbers of iterations come from the server: do not let it make the client compute for hours.
 constexpr UInt64 MAX_ITERATIONS = 10'000'000;
 
@@ -192,12 +196,21 @@ AuthenticationResponse computeAuthenticationResponse(const AuthenticationChallen
             "Only the 11g and 12c verifiers are supported (the user must have a password version 11G or 12C)",
             challenge.verifier_type);
 
-    /// The size of both parts of the session key and of the key that encrypts them.
+    /// The verifier decides the size of the key that encrypts the parts of the session key and of the session key itself.
     const size_t key_size = is_12c ? 32 : 24;
-    const size_t session_key_part_size = is_12c ? 32 : 48;
-    if (challenge.server_session_key.size() != session_key_part_size)
+
+    /// The size of the parts of the session key decides how the session key is made of them, and it does not follow
+    /// from the verifier: the old servers send parts of 48 bytes, which are mixed with MD5, and the servers of today
+    /// send parts of 32 bytes and derive the session key with PBKDF2, also for a user that has only the 11g verifier.
+    const size_t session_key_part_size = challenge.server_session_key.size();
+    if (session_key_part_size != DERIVED_SESSION_KEY_PART_SIZE && session_key_part_size != MIXED_SESSION_KEY_PART_SIZE)
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Unexpected size of the session key of the Oracle server: {} bytes", challenge.server_session_key.size());
+            "Unexpected size of the session key of the Oracle server: {} bytes", session_key_part_size);
+    const bool is_session_key_derived = session_key_part_size == DERIVED_SESSION_KEY_PART_SIZE;
+
+    if (is_session_key_derived && challenge.session_key_derivation_salt.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The Oracle server did not send the parameters of the derivation of the session key");
 
     /// The key that the server has derived from its copy of the verifier.
     String password_key;
@@ -219,22 +232,24 @@ AuthenticationResponse computeAuthenticationResponse(const AuthenticationChallen
     AuthenticationResponse res;
     res.client_session_key = encodeHex(encrypt(verifier_key, client_part).substr(0, session_key_part_size));
 
-    if (is_12c)
+    if (is_session_key_derived)
     {
         const String combined = encodeHex(client_part.substr(0, key_size) + server_part.substr(0, key_size));
         res.session_key = deriveKey(combined, challenge.session_key_derivation_salt, challenge.session_key_derivation_iterations, key_size);
-
-        /// Lets the server skip the slow derivation of the key next time.
-        res.speedy_key = encodeHex(encrypt(res.session_key, randomBytes(SALT_SIZE) + password_key).substr(0, 80));
     }
     else
     {
-        String mixed(key_size, '\0');
-        for (size_t i = 0; i < key_size; ++i)
+        static constexpr size_t mixed_size = 24;
+        String mixed(mixed_size, '\0');
+        for (size_t i = 0; i < mixed_size; ++i)
             mixed[i] = static_cast<char>(server_part[i + 16] ^ client_part[i + 16]);
         const std::string_view mixed_view(mixed);
         res.session_key = (digest(EVP_md5(), mixed_view.substr(0, 16)) + digest(EVP_md5(), mixed_view.substr(16))).substr(0, key_size);
     }
+
+    /// Lets the server skip the slow derivation of the key of the 12c verifier next time.
+    if (is_12c)
+        res.speedy_key = encodeHex(encrypt(res.session_key, randomBytes(SALT_SIZE) + password_key).substr(0, 80));
 
     res.encrypted_password = encodeHex(encrypt(res.session_key, randomBytes(SALT_SIZE) + String(password)));
     return res;

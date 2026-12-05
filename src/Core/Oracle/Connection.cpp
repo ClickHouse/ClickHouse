@@ -1796,11 +1796,17 @@ void Connection::authenticate()
         challenge.verifier_type = verifier.flags;
         challenge.verifier_data = decodeHex(verifier.value);
         challenge.server_session_key = decodeHex(get_parameter("AUTH_SESSKEY").value);
-        if (challenge.verifier_type == VERIFIER_TYPE_12C)
+        if (challenge.verifier_type == VERIFIER_TYPE_12C
+            && !tryParse(challenge.verifier_iterations, get_parameter("AUTH_PBKDF2_VGEN_COUNT").value))
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "Invalid parameters of key derivation from the Oracle server {}", transport.getPeerDescription());
+
+        /// The parameters of the derivation of the session key do not depend on the verifier: a server that derives
+        /// the session key sends them for a user with the 11g verifier as well, and an old server does not send them.
+        if (const auto * salt = find_parameter("AUTH_PBKDF2_CSK_SALT"))
         {
-            challenge.session_key_derivation_salt = decodeHex(get_parameter("AUTH_PBKDF2_CSK_SALT").value);
-            if (!tryParse(challenge.verifier_iterations, get_parameter("AUTH_PBKDF2_VGEN_COUNT").value)
-                || !tryParse(challenge.session_key_derivation_iterations, get_parameter("AUTH_PBKDF2_SDER_COUNT").value))
+            challenge.session_key_derivation_salt = decodeHex(salt->value);
+            if (!tryParse(challenge.session_key_derivation_iterations, get_parameter("AUTH_PBKDF2_SDER_COUNT").value))
                 throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
                     "Invalid parameters of key derivation from the Oracle server {}", transport.getPeerDescription());
         }
