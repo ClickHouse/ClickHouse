@@ -30,8 +30,8 @@ void registerDeltaTableInCatalog(
     const StorageID & table_id)
 {
     auto kernel_helper = getKernelHelper(configuration_ptr, object_storage);
-    /// Register the full URI (`s3://…`, `file://…`) the kernel reads, not the scheme-less `getRawPath().path`.
-    const auto location = kernel_helper->getTableLocation();
+    /// Register the full URI (`s3://...`, `file://...`), not the scheme-less `getRawPath().path`.
+    const auto location = kernel_helper->getCatalogLocation();
 
     /// Register the exact Delta schema read from the `_delta_log`, for both a fresh create and an attach, so
     /// the catalog stays consistent with the log through a single serializer. A one-off snapshot is read here

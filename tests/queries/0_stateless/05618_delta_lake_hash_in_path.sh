@@ -110,4 +110,9 @@ DROP TABLE t_insert_percent;
 check "deltaLake('$S3/p/b%2541/', 'test', 'testtest')"
 check "deltaLake('$S3/p/bA/', 'test', 'testtest')"
 
+cp -r "$DIR/one" "$DIR/ab"
+cp -r "$DIR/two" "$DIR/a"$'\t'"b"
+echo '-- local tab'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM deltaLakeLocal('$DIR/a\\tb')" 2>&1 | grep -o -m1 'DELTA_KERNEL_ERROR'
+
 rm -rf "$DIR"

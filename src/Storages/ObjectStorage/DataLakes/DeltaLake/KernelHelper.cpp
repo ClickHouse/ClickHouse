@@ -629,11 +629,17 @@ class LocalKernelHelper final : public IKernelHelper
 public:
     /// `resolved_path` is `path_` resolved the same way the local object storage resolves the keys of data files.
     LocalKernelHelper(const std::string & path_, const std::string & resolved_path)
-        : table_location(getTableLocation(resolved_path)), path(path_), directory(resolved_path)
+        : absolute_path(getAbsolutePath(resolved_path))
+        , table_location("file://" + escapeForKernelUrl(absolute_path) + "/")
+        , path(path_)
+        , directory(resolved_path)
     {
     }
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
+
+    /// A catalog reader passes a local path to the engine verbatim (`DatabaseDataLake::getStorageEndpointForTable`).
+    [[nodiscard]] std::string getCatalogLocation() const override { return "file://" + absolute_path + "/"; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return path; }
 
@@ -674,18 +680,19 @@ public:
     }
 
 private:
+    const std::string absolute_path;
     const std::string table_location;
     const std::string path;
     const std::string directory;
 
     /// The kernel accepts only an absolute `file://` URL. A relative path stays relative to the directory
     /// the local object storage reads from (the current directory in `clickhouse-local`).
-    static std::string getTableLocation(const std::string & resolved_path)
+    static std::string getAbsolutePath(const std::string & resolved_path)
     {
-        std::string absolute_path = std::filesystem::absolute(resolved_path).lexically_normal().string();
-        while (absolute_path.size() > 1 && absolute_path.ends_with('/'))
-            absolute_path.pop_back();
-        return "file://" + escapeForKernelUrl(absolute_path) + "/";
+        std::string normalized = std::filesystem::absolute(resolved_path).lexically_normal().string();
+        while (normalized.size() > 1 && normalized.ends_with('/'))
+            normalized.pop_back();
+        return normalized;
     }
 };
 }
