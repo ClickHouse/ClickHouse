@@ -48,6 +48,9 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int TIMEOUT_EXCEEDED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int CANNOT_SCHEDULE_TASK;
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
     extern const int DATALAKE_DATABASE_ERROR;
@@ -166,6 +169,82 @@ getSnapshotVersion(const Settings & settings)
         value);
 }
 
+DeltaLakeMetadataDeltaKernel::LatestSnapshot DeltaLakeMetadataDeltaKernel::resolveLatestSnapshot() const
+{
+    DeltaLake::TableSnapshotPtr snapshot;
+    UInt64 resolution = 0;
+    {
+        std::lock_guard lock(snapshots_mutex);
+        /// Concurrent callers share one in-flight build. A latest-version load is never retried on
+        /// the same object, so an abandoned one is replaced.
+        if (!latest_snapshot_in_flight || latest_snapshot_in_flight->snapshot->isAbandonedWithoutWaiters())
+        {
+            latest_snapshot_in_flight = LatestSnapshotInFlight{
+                /// Constructor itself is lightweight.
+                .snapshot = std::make_shared<DeltaLake::TableSnapshot>(
+                    /* version */std::nullopt,
+                    kernel_helper,
+                    object_storage,
+                    log),
+                .resolution = ++latest_resolutions_started,
+                .users = 0};
+        }
+        ++latest_snapshot_in_flight->users;
+        snapshot = latest_snapshot_in_flight->snapshot;
+        resolution = latest_snapshot_in_flight->resolution;
+    }
+
+    /// May block on object storage, so not under `snapshots_mutex`.
+    SnapshotVersion version = 0;
+    std::string table_id;
+    try
+    {
+        auto version_and_table_id = snapshot->getVersionAndTableId();
+        version = version_and_table_id.version;
+        table_id = std::move(version_and_table_id.table_id);
+    }
+    catch (...)
+    {
+        /// Keep the object for the callers still waiting on it; drop the entry with the last one.
+        std::lock_guard lock(snapshots_mutex);
+        if (latest_snapshot_in_flight && latest_snapshot_in_flight->snapshot == snapshot
+            && --latest_snapshot_in_flight->users == 0)
+            latest_snapshot_in_flight.reset();
+        throw;
+    }
+
+    std::lock_guard lock(snapshots_mutex);
+    if (latest_snapshot_in_flight && latest_snapshot_in_flight->snapshot == snapshot)
+        latest_snapshot_in_flight.reset();
+
+    /// A resolution which started before the published one is older, so it must not move "latest"
+    /// back; its caller still gets the snapshot it loaded, which is not cached.
+    if (resolution < latest_published_resolution)
+        return LatestSnapshot{.snapshot = snapshot, .version = version, .created = true};
+
+    /// A newer resolution which finds another table identity, or a lower version, means the table was
+    /// replaced at this location: the cached versions belong to the old table. The identity check is
+    /// needed because the version counter of the new table restarts and may repeat a cached version.
+    /// Before the first publication the identity of the cached versions (loaded by time-travel queries) is unknown,
+    /// so they may belong to a table which was replaced since; they are dropped as well.
+    if (!latest_table_id.has_value() || *latest_table_id != table_id
+        || (latest_snapshot_version.has_value() && version < latest_snapshot_version.value()))
+        snapshots.clear();
+    latest_snapshot_version = version;
+    latest_table_id = std::move(table_id);
+    latest_published_resolution = resolution;
+
+    /// Keep an initialized cached entry; replace only one which never got a state (e.g. a stuck load).
+    auto [cached, created] = snapshots.getOrSet(version, [&]() { return snapshot; });
+    if (!created && cached != snapshot && !cached->isInitialized())
+    {
+        snapshots.set(version, snapshot);
+        cached = snapshot;
+        created = true;
+    }
+    return LatestSnapshot{.snapshot = cached, .version = version, .created = created};
+}
+
 /// The version range of the change data feed, if the settings request it. A range without an end version ends at
 /// `snapshot_version` if it is known, so that the change data feed and the schema are read at the same version.
 static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersionRange(
@@ -184,43 +263,44 @@ static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersi
 DeltaLake::TableSnapshotPtr
 DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version) const
 {
-    std::lock_guard lock(snapshots_mutex);
-
-    /// Fallback to latest_snapshot_version.
-    /// In case we needed a newer version - update() must
-    /// have been called to reload latest_snapshot_version.
-    std::optional<SnapshotVersion> result_snapshot_version = version.has_value()
-        ? version
-        : latest_snapshot_version;
-
-    auto snapshot_creator = [&]()
-    {
-        /// Constructor itself is lightweight.
-        return std::make_shared<DeltaLake::TableSnapshot>(
-            result_snapshot_version,
-            kernel_helper,
-            object_storage,
-            log);
-    };
-
     DeltaLake::TableSnapshotPtr snapshot;
     bool created = true;
-    if (result_snapshot_version.has_value())
+    std::optional<SnapshotVersion> result_snapshot_version;
     {
-        std::tie(snapshot, created) = snapshots.getOrSet(
-            result_snapshot_version.value(), std::move(snapshot_creator));
+        std::lock_guard lock(snapshots_mutex);
+
+        /// Fallback to latest_snapshot_version.
+        /// In case we needed a newer version - update() must
+        /// have been called to reload latest_snapshot_version.
+        result_snapshot_version = version.has_value() ? version : latest_snapshot_version;
+
+        if (result_snapshot_version.has_value())
+        {
+            std::tie(snapshot, created) = snapshots.getOrSet(
+                result_snapshot_version.value(),
+                [&]()
+                {
+                    /// Constructor itself is lightweight.
+                    return std::make_shared<DeltaLake::TableSnapshot>(
+                        result_snapshot_version,
+                        kernel_helper,
+                        object_storage,
+                        log);
+                });
+        }
     }
-    else
+
+    if (!result_snapshot_version.has_value())
     {
-        snapshot = snapshot_creator();
-        latest_snapshot_version = snapshot->getVersion();
-        snapshots.set(latest_snapshot_version.value(), snapshot);
+        auto latest = resolveLatestSnapshot();
+        snapshot = latest.snapshot;
+        result_snapshot_version = latest.version;
+        created = latest.created;
     }
 
     LOG_TEST(
         log, "Using snapshot version: {}, latest loaded snapshot version: {}, reused cached snapshot: {}",
-        result_snapshot_version.has_value() ? result_snapshot_version.value() : snapshot->getVersion(),
-        latestSnapshotVersionToStr(), !created);
+        result_snapshot_version.value(), latestSnapshotVersionToStr(), !created);
 
     return snapshot;
 }
@@ -245,7 +325,18 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context
     try
     {
         checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+        DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
         return getTableSnapshot(snapshot_version)->getTotalRows();
+    }
+    catch (const Exception & e)
+    {
+        /// Not "statistics unavailable": swallowed, the query would wait through a second load.
+        if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED
+            || e.code() == ErrorCodes::CANNOT_SCHEDULE_TASK)
+            throw;
+        DB::tryLogCurrentException(
+            log, "Failed to get total rows for Delta Lake table at location " + kernel_helper->getTableLocation());
+        return std::nullopt;
     }
     catch (...)
     {
@@ -269,7 +360,18 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalBytes(ContextPtr contex
     try
     {
         checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+        DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
         return getTableSnapshot(snapshot_version)->getTotalBytes();
+    }
+    catch (const Exception & e)
+    {
+        /// Not "statistics unavailable": swallowed, the query would wait through a second load.
+        if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED
+            || e.code() == ErrorCodes::CANNOT_SCHEDULE_TASK)
+            throw;
+        DB::tryLogCurrentException(
+            log, "Failed to get total bytes for Delta Lake table at location " + kernel_helper->getTableLocation());
+        return std::nullopt;
     }
     catch (...)
     {
@@ -284,24 +386,14 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     /// The kernel takes the server's identity from the shared connection parameters, whose restriction flag concurrent
     /// sessions overwrite, so every entrypoint checks the session itself.
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     if (!snapshot_version.has_value())
     {
-        std::lock_guard lock(snapshots_mutex);
-        auto latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
-                /* version */std::nullopt,
-                kernel_helper,
-                object_storage,
-                log);
-
-        size_t version = latest_snapshot->getVersion();
-        snapshots.getOrSet(version, [&]() { return latest_snapshot; });
-
+        const auto latest = resolveLatestSnapshot();
         LOG_TEST(
-            log, "Updating latest snapshot version from {} to {}",
-            latestSnapshotVersionToStr(), version);
-
-        latest_snapshot_version = version;
+            log, "Updated latest snapshot version: resolved {}, published {}",
+            latest.version, latestSnapshotVersionToStr());
     }
 }
 
@@ -313,6 +405,7 @@ DeltaLake::TableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(const D
 std::optional<DataLakeTableStateSnapshot> DeltaLakeMetadataDeltaKernel::getTableStateSnapshot(ContextPtr context) const
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     auto snapshot = getTableSnapshot(snapshot_version);
 
@@ -325,6 +418,7 @@ std::unique_ptr<StorageInMemoryMetadata> DeltaLakeMetadataDeltaKernel::buildStor
     const DataLakeTableStateSnapshot & state, ContextPtr context) const
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
     chassert(std::holds_alternative<DeltaLake::TableStateSnapshot>(state));
     const auto & delta_state = std::get<DeltaLake::TableStateSnapshot>(state);
     const auto snapshot_version = static_cast<SnapshotVersion>(delta_state.version);
@@ -352,6 +446,7 @@ ObjectIterator DeltaLakeMetadataDeltaKernel::iterate(
     ContextPtr context) const
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
     logMetadataFiles(context);
 
     FailPointInjection::pauseFailPoint(FailPoints::delta_lake_metadata_iterate_pause);
@@ -385,6 +480,7 @@ ObjectIterator DeltaLakeMetadataDeltaKernel::iterate(
 NamesAndTypesList DeltaLakeMetadataDeltaKernel::getTableSchema(ContextPtr local_context) const
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, local_context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(local_context);
     const auto & settings = local_context->getSettingsRef();
     const auto snapshot_version = getSnapshotVersion(settings);
     /// A range without an end version ends at the version pinned by `delta_lake_snapshot_version`, as it does when
@@ -613,6 +709,7 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     bool /*supports_tuple_elements*/)
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
 
     /// The below code is similar to what can be found in `prepareReadingFromFormat.cpp`,
     /// but is adjusted for delta-lake.
@@ -792,6 +889,7 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage_, context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(context);
     if (!context->getSettingsRef()[Setting::allow_delta_lake_writes])
     {
         throw Exception(
@@ -893,6 +991,15 @@ bool validDeltaTableExists(const DeltaLake::KernelHelperPtr & kernel_helper, con
         snapshot->getVersion();
         return true;
     }
+    catch (const Exception & e)
+    {
+        /// Not "no valid table": the load was not finished, so whether a table exists is unknown.
+        if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED
+            || e.code() == ErrorCodes::CANNOT_SCHEDULE_TASK)
+            throw;
+        /// Ok: a failed snapshot load means there is no valid table to attach to; report that as `false`.
+        return false;
+    }
     catch (...)
     {
         /// Ok: a failed snapshot load means there is no valid table to attach to; report that as `false`.
@@ -981,6 +1088,7 @@ void DeltaLakeMetadataDeltaKernel::createInitial(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to create Delta table, but storage configuration is expired");
 
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, local_context);
+    DeltaLake::SnapshotLoadContextScope snapshot_load_context_scope(local_context);
 
     /// Columnless CREATE is allowed only to register/attach an existing table (schema read from the
     /// `_delta_log`); a new table needs an explicit schema.
@@ -1076,6 +1184,7 @@ void DeltaLakeMetadataDeltaKernel::logMetadataFiles(ContextPtr context) const
 
 std::string DeltaLakeMetadataDeltaKernel::latestSnapshotVersionToStr() const
 {
+    std::lock_guard lock(snapshots_mutex);
     return latest_snapshot_version.has_value() ? toString(latest_snapshot_version.value()) : "Unknown";
 }
 
