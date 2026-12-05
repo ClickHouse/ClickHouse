@@ -11,6 +11,7 @@
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Disks/SingleDiskVolume.h>
@@ -45,6 +46,7 @@
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -856,6 +858,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             /// A frozen default expression is not carried over to the merged part: the merge writes the column with
             /// the values the expression gives.
             if (!marker.default_expression.empty())
+                missing_columns_to_materialize.insert(current_name);
+
+            /// Neither is a `Nullable` frozen default of a column that is not `Nullable` anymore: its NULL stands for
+            /// the current default of the column (see `IMergeTreeReader::getColumnAndSerializationInPart`). The merge
+            /// writes the values, so that a later change of the default does not change them.
+            const auto column_in_storage = global_ctx->metadata_snapshot->getColumns().tryGetPhysical(current_name);
+            if (column_in_storage
+                && isFrozenDefaultConvertedFromNullable(*DataTypeFactory::instance().get(marker.type_name), *column_in_storage->type))
                 missing_columns_to_materialize.insert(current_name);
         }
 

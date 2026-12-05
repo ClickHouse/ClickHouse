@@ -1,0 +1,95 @@
+-- A frozen default that is not NULL keeps its value
+0	Wide
+1	Compact
+1	one	Hello
+2	two	Hello
+3	three	Hello
+4	four	Hello
+5	five	five!
+6	six	six!
+unfinished mutations	0
+String
+-- The same, read before the mutation is executed
+1	one	Hello
+2	two	Hello
+3	three	Hello
+4	four	Hello
+Hello
+Hello
+Hello
+Hello
+1
+2
+3
+4
+1
+2
+3
+4
+1	5
+2	5
+3	5
+4	5
+1	one	Hello
+2	two	Hello
+3	three	Hello
+4	four	Hello
+unfinished mutations	0
+-- A frozen NULL takes the default of the conversion, as a stored NULL does
+1	one	one!	one?
+2	two	two!	two?
+3	three	three!	three?
+4	four	four!	four?
+one!	one?
+two!	two?
+three!	three?
+four!	four?
+2
+3
+1	4
+2	4
+3	6
+4	5
+1	one	one!	one?
+2	two	two!	two?
+3	three	three!	three?
+4	four	four!	four?
+1	one	one!	one?
+2	two	two!	two?
+3	three	three!	three?
+4	four	four!	four?
+unfinished mutations	0
+-- Other types
+1	one	Hello	one?	5	World
+2	two	Hello	two?	5	World
+3	three	Hello	three?	5	World
+4	four	Hello	four?	5	World
+1	one	Hello	one?	5	World
+2	two	Hello	two?	5	World
+3	three	Hello	three?	5	World
+4	four	Hello	four?	5	World
+unfinished mutations	0
+-- A merge before the mutation writes the values
+1	one	Hello	one?
+2	two	Hello	two?
+1	one	Hello	one?
+2	two	Hello	two?
+unfinished mutations	0
+-- The default of the conversion reads a column with a frozen default
+a!
+1	one	a	a!
+1	one	a	a!
+-- A column skipped on insert
+1	one	one!
+2	two	two!
+1	one	one!
+2	two	two!
+1	one	one!
+2	two	two!
+unfinished mutations	0
+-- A part attached after the change of the type: a merge writes the values
+1	one	[]
+2	two	[]
+parts that store the column	1
+1	one	[]
+2	two	[]

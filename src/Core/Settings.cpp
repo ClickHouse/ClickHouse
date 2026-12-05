@@ -6721,6 +6721,8 @@ When the setting is enabled, the `ALTER` creates a mutation that records the pre
 
 The previous default is recorded if it is the default value of the data type (the column had no default expression) or a deterministic expression that does not read other columns, such as `'Hello'` or `toDate('2020-01-01') + 1`. A default expression that reads other columns or calls a non-deterministic function, such as `now`, is not recorded, and the values of the existing rows follow the new default expression, as they do when the setting is disabled. The same applies to the columns of a `Nested` data structure (such as `n.a`), whose arrays share their sizes with the other columns of the structure.
 
+If a `Nullable` column is changed to a data type that is not `Nullable`, a recorded value other than NULL is converted to the new data type, and a recorded NULL is replaced with the default expression of the column, the same way as the NULL values that the data parts store.
+
 Like other mutations, this one applies to the data parts that the table has when the `ALTER` is executed. A data part that is detached at that time, or is attached to the table before the mutation has processed it, gets no record, and its rows that do not store the column take the default expression that the table has when they are read.
 
 `ALTER TABLE ... MATERIALIZE COLUMN` writes the recorded values of a column with a `DEFAULT` expression, and calculates the values of a column with a `MATERIALIZED` expression anew, the same way as for the values that the data parts store.

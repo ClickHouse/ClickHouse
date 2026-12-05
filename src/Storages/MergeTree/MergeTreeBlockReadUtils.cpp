@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -152,27 +153,34 @@ bool injectRequiredColumnsRecursively(
             add_column(column_name);
             return true;
         }
-        else if (column_in_storage->isSubcolumn()
-            && isSubcolumnMissingFromFrozenType(
-                data_part_info_for_reader, alter_conversions, column_name_in_part, column_in_storage->getSubcolumnName(), share_nested))
-        {
-            /// Filled from the frozen default, the parent is converted and the subcolumn extracted from it; a frozen default is not a physical column.
-            add_column(column_in_storage->getNameInStorage());
-            if (!reader_may_ignore_frozen_default)
-                return false;
-        }
-        else if (tryGetFrozenColumnDefault(
+        else if (const auto frozen = tryGetFrozenColumnDefault(
             data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), column_name_in_part,
             share_nested, /*with_pending_freezes=*/ !data_part_info_for_reader.isProjectionPart()))
         {
+            auto frozen_type = DataTypeFactory::instance().get(frozen->type_name);
+
+            /// The reader finds by the frozen value what the conversion of a `Nullable` frozen default to a column
+            /// that is not `Nullable` gives (see `IMergeTreeReader::getColumnAndSerializationInPart`): the value in
+            /// the nested type, or, for NULL, the current default of the column. The frozen value is not known here,
+            /// so the columns that the current default expression reads are needed.
+            const bool reader_may_take_current_default
+                = isFrozenDefaultConvertedFromNullable(*frozen_type, *column_in_storage->getTypeInStorage());
+            if (reader_may_take_current_default)
+                frozen_type = removeNullableOrLowCardinalityNullable(frozen_type);
+
             /// Filled from the frozen default (see `IMergeTreeReader::getColumnAndSerializationInPart`): the current
             /// default expression is not evaluated for the part, so the columns that it reads are not needed.
             /// The column itself is needed: when it is reached as a dependency of the default expression of another
             /// column, that expression is evaluated over the frozen values, which only the reader provides. Without
             /// the column in the block, `evaluateMissingDefaults` would calculate it from its current default.
+            /// For a subcolumn that the frozen type lacks, the parent is converted and the subcolumn extracted from it.
             /// A frozen default is not a physical column.
-            add_column(column_name);
-            if (!reader_may_ignore_frozen_default)
+            if (column_in_storage->isSubcolumn() && !frozen_type->tryGetSubcolumnType(column_in_storage->getSubcolumnName()))
+                add_column(column_in_storage->getNameInStorage());
+            else
+                add_column(column_name);
+
+            if (!reader_may_ignore_frozen_default && !reader_may_take_current_default)
                 return false;
         }
     }
@@ -212,18 +220,10 @@ bool canReadTextIndexInPart(const AlterConversionsPtr & alter_conversions)
     return !alter_conversions || !alter_conversions->hasPatches();
 }
 
-bool isSubcolumnMissingFromFrozenType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
-    const AlterConversionsPtr & alter_conversions,
-    const String & name_in_part,
-    const String & subcolumn_name,
-    bool share_nested_offsets)
+bool isFrozenDefaultConvertedFromNullable(const IDataType & frozen_type, const IDataType & type_in_storage)
 {
-    if (subcolumn_name.empty())
-        return false;
-    const auto frozen = tryGetFrozenColumnDefault(
-        data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), name_in_part, share_nested_offsets);
-    return frozen && !DataTypeFactory::instance().get(frozen->type_name)->tryGetSubcolumnType(subcolumn_name);
+    return (frozen_type.isNullable() || frozen_type.isLowCardinalityNullable())
+        && !(type_in_storage.isNullable() || type_in_storage.isLowCardinalityNullable());
 }
 
 /** If some of the requested columns are not in the part,

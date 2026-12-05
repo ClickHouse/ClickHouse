@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/typeid_cast.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
@@ -101,22 +102,12 @@ IMergeTreeReader::IMergeTreeReader(
 
         if (column_and_serialization_in_part.frozen)
         {
-            /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A frozen default of
-            /// the type stands for `insert(getDefault())`, the value the writer checks before skipping; for `JSON` it
-            /// differs from `createColumnConstWithDefaultValue`. A frozen default expression is a constant.
+            /// The subcolumn is taken from one row, so the whole frozen type is never materialized.
             const auto & frozen_type = column_to_read.getTypeInStorage();
-            ColumnPtr default_row;
-            if (column_and_serialization_in_part.frozen_default_expression.empty())
-            {
-                auto default_value = frozen_type->createColumn();
-                default_value->insert(frozen_type->getDefault());
-                default_row = std::move(default_value);
-            }
-            else
-            {
-                default_row = evaluateFrozenDefaultExpression(
+            ColumnPtr default_row = column_and_serialization_in_part.frozen_default_row;
+            if (!default_row)
+                default_row = getFrozenDefaultRow(
                     column_to_read.getNameInStorage(), frozen_type, column_and_serialization_in_part.frozen_default_expression);
-            }
             if (column_to_read.isSubcolumn())
                 default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
             frozen_columns.push_back(
@@ -418,6 +409,20 @@ ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
     return block.getByName(column_name).column->convertToFullColumnIfConst();
 }
 
+ColumnPtr IMergeTreeReader::getFrozenDefaultRow(
+    const String & column_name, const DataTypePtr & type, const String & default_expression) const
+{
+    /// A frozen default expression is a constant.
+    if (!default_expression.empty())
+        return evaluateFrozenDefaultExpression(column_name, type, default_expression);
+
+    /// A frozen default of the type stands for `insert(getDefault())`, the value the writer checks before skipping;
+    /// for `JSON` it differs from `createColumnConstWithDefaultValue`.
+    auto default_value = type->createColumn();
+    default_value->insert(type->getDefault());
+    return default_value;
+}
+
 ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions() const
 {
     auto combined_columns = storage_snapshot->metadata->getColumns();
@@ -674,11 +679,34 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             infos, alter_conversions.get(), name_pair.first, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
 
         DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
+        ColumnPtr frozen_default_row;
+
+        /// The conversion of a `Nullable` column to a column that is not `Nullable` replaces NULL with the current
+        /// default of the column, whose expression can read other columns (see `convertRequiredExpressions`), while
+        /// only the converted column is passed to it. A frozen default is one value for all the rows of the part, so
+        /// what the conversion gives is known here. NULL: the rows take the current default, as the rows of a part
+        /// that records nothing for the column do, and the column is not filled from the frozen default. Another
+        /// value: it is a value of the nested type, which is converted without the default.
+        if (frozen_type && isFrozenDefaultConvertedFromNullable(*frozen_type, *required_column.getTypeInStorage()))
+        {
+            auto row = getFrozenDefaultRow(name_pair.first, frozen_type, frozen_default->default_expression);
+            if (row->isNullAt(0))
+            {
+                frozen_type = nullptr;
+            }
+            else
+            {
+                auto nested_type = removeNullableOrLowCardinalityNullable(frozen_type);
+                frozen_default_row = castColumn({row, frozen_type, name_pair.first}, nested_type);
+                frozen_type = std::move(nested_type);
+            }
+        }
+
         if (frozen_type && (name_pair.second.empty() || frozen_type->tryGetSubcolumnType(name_pair.second)))
         {
             DataTypePtr requested_frozen_type = name_pair.second.empty() ? frozen_type : frozen_type->getSubcolumnType(name_pair.second);
             NameAndTypePair frozen_column{name_pair.first, name_pair.second, frozen_type, requested_frozen_type};
-            return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression};
+            return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression, frozen_default_row};
         }
 
         if (!column_in_part)

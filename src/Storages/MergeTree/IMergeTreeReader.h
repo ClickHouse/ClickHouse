@@ -345,6 +345,7 @@ private:
         SerializationPtr serialization;
         bool frozen = false; /// not provided by the part, which has a frozen default for it (see `tryGetFrozenColumnDefault`): the type is the frozen one
         String frozen_default_expression = {}; /// the frozen default expression, empty for the default of the type
+        ColumnPtr frozen_default_row = {}; /// one row with the frozen default in the type of `column` in storage, when it was calculated to find that type
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -372,6 +373,9 @@ private:
 
     /// One row with the value of a frozen default expression: a deterministic expression that reads no columns.
     [[nodiscard]] ColumnPtr evaluateFrozenDefaultExpression(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
+
+    /// One row with the value of a frozen default: of its expression, or the default of the type when there is none.
+    [[nodiscard]] ColumnPtr getFrozenDefaultRow(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
 
     /// A requested column that the part omits with a frozen default (see `tryGetFrozenColumnDefault`).
     struct FrozenColumn
