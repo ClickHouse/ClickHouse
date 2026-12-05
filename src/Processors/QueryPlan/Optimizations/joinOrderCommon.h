@@ -31,14 +31,15 @@ struct SelectivityEstimate
     bool has_equi = false;
 };
 
-using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
-
 struct ColumnDistinctValues
 {
     /// Number of distinct values from real statistics, or nullopt when there are none.
     std::optional<UInt64> ndv;
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
+    /// The column is a unique key of its relation: it has as many distinct values as the relation has rows.
+    /// A distinct count that a filter on the relation has cut to the row count does not tell this.
+    bool is_unique_key = false;
 };
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
@@ -82,9 +83,51 @@ inline ColumnDistinctValues getColumnStats(
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv};
+        const bool is_unique_key = relation_stat.estimated_rows && ndv >= *relation_stat.estimated_rows
+            && !it->second.ndv_provenance.has(EstimatedRowCountClamp);
+        return {ndv, ndv, is_unique_key};
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
+}
+
+/// The distinct values of a key column in an input of a join that has `input_rows` rows.
+/// A unique key of a relation has at most one value per row of the input. A filter on the relation gives this limit
+/// with its statistics, so a relation that a join has reduced gets the same estimate as one that a filter has reduced.
+/// The distinct count of any other column stays: it stands for the number of key values that its relation uses.
+inline ColumnDistinctValues distinctValuesInJoinInput(ColumnDistinctValues values, std::optional<UInt64> input_rows)
+{
+    if (!values.is_unique_key || !input_rows)
+        return values;
+    const UInt64 limit = std::max<UInt64>(*input_rows, 1);
+    if (values.ndv)
+        values.ndv = std::min(*values.ndv, limit);
+    values.upper_bound = std::min(values.upper_bound, limit);
+    return values;
+}
+
+/// The two arguments of a condition that is an equality: their relations and their distinct values in these relations.
+struct EquiConditionKeys
+{
+    bool is_equality = false;
+    BitSet lhs_relations;
+    BitSet rhs_relations;
+    ColumnDistinctValues lhs;
+    ColumnDistinctValues rhs;
+};
+
+using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, EquiConditionKeys>;
+
+inline EquiConditionKeys getEquiConditionKeys(const QueryGraph & query_graph, const PlanMemo & dp_table, const JoinActionRef & edge)
+{
+    auto [op, lhs, rhs] = edge.asBinaryPredicate();
+    if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+        return {};
+    return {
+        .is_equality = true,
+        .lhs_relations = lhs.getSourceRelations(),
+        .rhs_relations = rhs.getSourceRelations(),
+        .lhs = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName()),
+        .rhs = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName())};
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)
@@ -99,49 +142,6 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
     }
     if (max_ndv_upper_bound > 0)
         estimate.reported_value = std::min(estimate.reported_value, 1.0 / static_cast<double>(max_ndv_upper_bound));
-}
-
-inline SelectivityEstimate computeSelectivity(
-    const QueryGraph & query_graph,
-    const PlanMemo & dp_table,
-    SelectivityCache & expression_selectivity,
-    const JoinActionRef & edge)
-{
-    auto [it, inserted] = expression_selectivity.try_emplace(edge);
-    auto & estimate = it->second;
-    if (!inserted)
-        return estimate;
-
-    auto [op, lhs, rhs] = edge.asBinaryPredicate();
-
-    if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
-        return estimate;
-
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
-    applyEquiKeyDistinctValues(
-        estimate,
-        std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
-        std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
-    return estimate;
-}
-
-inline SelectivityEstimate computeSelectivity(
-    const QueryGraph & query_graph,
-    const PlanMemo & dp_table,
-    SelectivityCache & expression_selectivity,
-    const VectorWithMemoryTracking<JoinActionRef *> & edges)
-{
-    SelectivityEstimate estimate;
-    for (const auto & edge : edges)
-    {
-        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge);
-        estimate.value = std::min(estimate.value, edge_estimate.value);
-        estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
-        estimate.reliable |= edge_estimate.reliable;
-        estimate.has_equi |= edge_estimate.has_equi;
-    }
-    return estimate;
 }
 
 /// Expected number of rows an inner join of `lhs_rows` x `rhs_rows` keeps under `selectivity`.
