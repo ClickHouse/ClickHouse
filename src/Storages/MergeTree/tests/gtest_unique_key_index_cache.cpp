@@ -247,7 +247,9 @@ TEST(UniqueKeyIndexCache, MemoryLimitDoesNotThrowIntoRocksDB)
     MainThreadStatus::getInstance();
     UniqueKeyIndexCache cache = makeCache(1 << 20);
     const rocksdb::Slice key("k");
+    /// Allocated before the injection, so that only the cache's own calls run under it.
     auto * obj = new FakeObject{nullptr, 1};
+    auto * other_obj = new FakeObject{nullptr, 2};
     rocksdb::Cache::Handle * inserted = nullptr;
     rocksdb::Cache::Handle * found = nullptr;
     rocksdb::Cache::Handle * other = nullptr;
@@ -276,11 +278,11 @@ TEST(UniqueKeyIndexCache, MemoryLimitDoesNotThrowIntoRocksDB)
             cache.Release(found, /*erase_if_last_ref=*/false);
             cache.Release(inserted, /*erase_if_last_ref=*/false);
             /// The last pin of an entry never looked up: the erase first promotes it, and the policy allocates there.
-            other_status = cache.Insert(rocksdb::Slice("other"), new FakeObject{nullptr, 2}, &kTestHelper, sizeof(FakeObject), &other,
+            other_status = cache.Insert(rocksdb::Slice("other"), other_obj, &kTestHelper, sizeof(FakeObject), &other,
                                         rocksdb::Cache::Priority::LOW, rocksdb::Slice(), rocksdb::CompressionType::kNoCompression);
             erased = cache.Release(other, /*erase_if_last_ref=*/true);
         }
-        catch (...)
+        catch (...) /// Ok: the flag is the test's assertion.
         {
             thrown = true;
         }
