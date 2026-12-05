@@ -156,14 +156,24 @@ private:
     /// object, because a database may build a new object on each lookup (`DataLakeCatalog` does). A table without a UUID
     /// is identified only by its storage object, since its name can be given to another table in the meantime. So a Glue or
     /// Hive catalog table (no UUID, a new object per lookup) is refreshed again by the read, which can see a newer schema.
+    /// The settings by which a data lake selects the table state that a query reads (e.g. `iceberg_snapshot_id`),
+    /// each one present only when it is changed in the context.
+    using DataLakeStateSettings = std::vector<std::optional<Int64>>;
+
+    /// The metadata is reused only by a read whose context selects the same state: the `merge` table function
+    /// in a view is built with the context of the whole query, while a `SELECT` that reads the view can pin
+    /// another state with its own `SETTINGS`.
     struct InferredSourceMetadata
     {
         std::weak_ptr<IStorage> storage;
         StorageMetadataPtr metadata;
+        DataLakeStateSettings state_settings;
     };
     using SourceMetadata = std::unordered_map<
         StorageID, InferredSourceMetadata, StorageID::DatabaseAndTableNameAndUUIDHash, StorageID::DatabaseAndTableNameAndUUIDEqual>;
     SourceMetadata inferred_source_metadata;
+
+    static DataLakeStateSettings getDataLakeStateSettings(const ContextPtr & query_context);
 
     /// The metadata snapshot of a child table to read with. It may refresh the metadata of a data lake child, which can be slow.
     [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;

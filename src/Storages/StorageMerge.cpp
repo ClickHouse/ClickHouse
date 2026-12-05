@@ -118,12 +118,18 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+    extern const SettingsInt64 delta_lake_snapshot_version;
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsInt64 iceberg_snapshot_id;
+    extern const SettingsInt64 iceberg_timestamp_ms;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsInt64 paimon_target_snapshot_id;
 }
 
 namespace MergeTreeSetting
@@ -322,6 +328,24 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const Con
     return res;
 }
 
+StorageMerge::DataLakeStateSettings StorageMerge::getDataLakeStateSettings(const ContextPtr & query_context)
+{
+    const auto & settings = query_context->getSettingsRef();
+    DataLakeStateSettings res;
+    for (const auto * setting : {
+             &Setting::iceberg_snapshot_id,
+             &Setting::iceberg_timestamp_ms,
+             &Setting::delta_lake_snapshot_version,
+             &Setting::delta_lake_snapshot_start_version,
+             &Setting::delta_lake_snapshot_end_version,
+             &Setting::paimon_target_snapshot_id})
+    {
+        const auto & value = settings[*setting];
+        res.push_back(value.changed ? std::optional<Int64>(value.value) : std::nullopt);
+    }
+    return res;
+}
+
 ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     const ContextPtr & query_context,
     const DatabaseNameOrRegexp & database_name_or_regexp,
@@ -358,7 +382,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         resolveStorageProxyLoading(t)->updateExternalDynamicMetadataIfExists(query_context);
         auto table_metadata = t->getInMemoryMetadataPtr(query_context, false);
         if (source_metadata && table_metadata->datalake_table_state)
-            source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata});
+            source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata, getDataLakeStateSettings(query_context)});
         const auto & structure = table_metadata->getColumns();
         String prev_column_name;
         for (const ColumnDescription & column : structure)
@@ -2705,8 +2729,11 @@ StorageMetadataPtr StorageMerge::getChildMetadataSnapshot(const StoragePtr & sto
     /// `inferred_source_metadata` is filled only when the constructor infers the columns, which is the query-local
     /// `merge` table function. A table stored by `CREATE TABLE ... AS merge(...)` and the `Merge` engine get their
     /// columns from the definition, so they keep nothing here and refresh every child for the query below.
+    /// A context that selects another data lake state (a `SELECT` of a view over `merge` with its own
+    /// `iceberg_snapshot_id`) refreshes the child for that state as well.
     if (auto it = inferred_source_metadata.find(storage->getStorageID());
-        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
+        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage)
+        && it->second.state_settings == getDataLakeStateSettings(query_context))
     {
         return it->second.metadata;
     }
