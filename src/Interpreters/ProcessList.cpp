@@ -16,6 +16,7 @@
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ServerOwnedMemory.h>
@@ -467,6 +468,9 @@ ProcessList::EntryPtr ProcessList::insert(
             processes.end(),
             query);
 
+        /// Only the entry removes the query from `processes`, so nothing may throw until it is registered.
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
         {
@@ -515,6 +519,9 @@ ProcessList::EntryPtr ProcessList::insert(
 
 ProcessListEntry::~ProcessListEntry()
 {
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     if (registered_in_cancellation_checker)
     {
         /// We need to block the overcommit tracker here to avoid lock inversion because OvercommitTracker takes a lock on the ProcessList::mutex.
