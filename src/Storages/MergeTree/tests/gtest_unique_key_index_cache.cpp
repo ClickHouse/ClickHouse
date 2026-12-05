@@ -3,11 +3,18 @@
 #include "config.h"
 
 #include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ServerOwnedMemory.h>
+#include <Common/ThreadStatus.h>
+#include <base/scope_guard.h>
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 #if USE_ROCKSDB
 #include <rocksdb/advanced_cache.h>
@@ -231,6 +238,91 @@ TEST(UniqueKeyIndexCache, CreateStandaloneAlwaysSucceedsWhenNonStrict)
         EXPECT_EQ(cache.GetCharge(h), 8192u);
         cache.Release(h, /*erase_if_last_ref=*/false);
     }
+}
+
+/// RocksDB callbacks must not throw: a memory tracker that fails every allocation leaves `Insert`, `Lookup` and
+/// `Release` working. Red if they throw. Sanitizer builds bypass the tracker, so there it passes without discriminating.
+TEST(UniqueKeyIndexCache, MemoryLimitDoesNotThrowIntoRocksDB)
+{
+    MainThreadStatus::getInstance();
+    UniqueKeyIndexCache cache = makeCache(1 << 20);
+    const rocksdb::Slice key("k");
+    auto * obj = new FakeObject{nullptr, 1};
+    rocksdb::Cache::Handle * inserted = nullptr;
+    rocksdb::Cache::Handle * found = nullptr;
+    rocksdb::Cache::Handle * other = nullptr;
+    rocksdb::Status status;
+    rocksdb::Status other_status;
+    bool erased = false;
+    bool thrown = false;
+    {
+        /// Every allocation reaches the global tracker, and the tracker fails it.
+        const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+        const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+        CurrentThread::get().untracked_memory_limit = 0;
+        CurrentThread::flushUntrackedMemory();
+        total_memory_tracker.setFaultProbability(1);
+        SCOPE_EXIT({
+            total_memory_tracker.setFaultProbability(0);
+            CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+        });
+        try
+        {
+            status = cache.Insert(key, obj, &kTestHelper, sizeof(*obj), &inserted,
+                                  rocksdb::Cache::Priority::LOW, rocksdb::Slice(), rocksdb::CompressionType::kNoCompression);
+            found = cache.Lookup(key, nullptr, nullptr, rocksdb::Cache::Priority::LOW, nullptr);
+            cache.Release(found, /*erase_if_last_ref=*/false);
+            cache.Release(inserted, /*erase_if_last_ref=*/false);
+            /// The last pin of an entry never looked up: the erase first promotes it, and the policy allocates there.
+            other_status = cache.Insert(rocksdb::Slice("other"), new FakeObject{nullptr, 2}, &kTestHelper, sizeof(FakeObject), &other,
+                                        rocksdb::Cache::Priority::LOW, rocksdb::Slice(), rocksdb::CompressionType::kNoCompression);
+            erased = cache.Release(other, /*erase_if_last_ref=*/true);
+        }
+        catch (...)
+        {
+            thrown = true;
+        }
+    }
+
+    ASSERT_FALSE(thrown);
+    EXPECT_TRUE(status.ok());
+    EXPECT_NE(found, nullptr);
+    EXPECT_TRUE(other_status.ok());
+    EXPECT_TRUE(erased);
+    EXPECT_GT(cache.GetUsage(), 0u);
+}
+
+/// An entry evicted while pinned is freed by its last `Release`, as the server's: the query that releases it is not
+/// credited with memory it was never charged. Red without the server-owned scope in `Release`.
+TEST(UniqueKeyIndexCache, ReleaseFreesAnEvictedEntryAsTheServers)
+{
+    MainThreadStatus::getInstance();
+    UniqueKeyIndexCache cache = makeCache(1 << 20);
+    rocksdb::Cache::Handle * h = nullptr;
+    {
+        /// As a lookup through the block cache reads a block in.
+        ServerOwnedMemoryScope read_in_as_the_servers;
+        ASSERT_TRUE(cache.Insert(rocksdb::Slice("k"), new FakeObject{nullptr, 1}, &kTestHelper, sizeof(FakeObject), &h,
+                                 rocksdb::Cache::Priority::LOW, rocksdb::Slice(), rocksdb::CompressionType::kNoCompression).ok());
+    }
+    cache.clear();
+
+    /// A tracker does not go below zero, so the query first holds memory of its own. Sanitizer builds bypass the tracker:
+    /// both readings are 0 there.
+    MemoryTracker query_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/false);
+    std::vector<char> held_by_the_query;
+    {
+        MemoryTrackerSwitcher charged_to_the_query(&query_tracker);
+        held_by_the_query.resize(4096);
+    }
+    const Int64 held = query_tracker.get();
+    {
+        MemoryTrackerSwitcher charged_to_the_query(&query_tracker);
+        cache.Release(h, /*erase_if_last_ref=*/false);
+    }
+    EXPECT_EQ(query_tracker.get(), held);
 }
 
 #else
