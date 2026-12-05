@@ -570,8 +570,9 @@ struct PlainStringDecoder : public PageDecoder
             const char * batch_begin = data;
             for (size_t k = 0; k < batch; ++k)
             {
+                requireRemainingBytes(4);
                 UInt32 x = 0;
-                memcpy(&x, data, 4); /// omitting range check because input is padded
+                memcpy(&x, data, 4);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 data += len;
