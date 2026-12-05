@@ -73,29 +73,63 @@ enum class GroupByKind : uint8_t
     GROUPING_SETS
 };
 
+bool hasFoldedConstants(const QueryTreeNodePtr & node)
+{
+    if (const auto * constant_node = node->as<ConstantNode>())
+        return constant_node->hasSourceExpression();
+
+    for (const auto & child : node->getChildren())
+        if (child && hasFoldedConstants(child))
+            return true;
+
+    return false;
+}
+
+QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node);
+
+void mapTableExpressionsToClone(const QueryTreeNodePtr & node, const QueryTreeNodePtr & cloned_node, IQueryTreeNode::ReplacementMap & table_expression_to_clone)
+{
+    if (const auto * table_expression = node->asTableExpression())
+        table_expression_to_clone.emplace(table_expression, std::static_pointer_cast<ITableExpressionNode>(cloned_node));
+
+    const auto & children = node->getChildren();
+    const auto & cloned_children = cloned_node->getChildren();
+    for (size_t i = 0; i < children.size(); ++i)
+        if (children[i])
+            mapTableExpressionsToClone(children[i], cloned_children[i], table_expression_to_clone);
+}
+
+/// `node` belongs to a clone made by `unfoldConstants`.
+void unfoldConstantsInPlace(QueryTreeNodePtr & node, const IQueryTreeNode::ReplacementMap & table_expression_to_clone)
+{
+    for (auto & child : node->getChildren())
+    {
+        if (!child)
+            continue;
+
+        if (const auto * constant_node = child->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+            child = unfoldConstants(constant_node->getSourceExpression())->cloneAndReplace(table_expression_to_clone);
+        else
+            unfoldConstantsInPlace(child, table_expression_to_clone);
+    }
+}
+
 /// Replaces every folded constant by its source expression. The result is only a lookup key.
 QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node)
 {
     if (const auto * constant_node = node->as<ConstantNode>())
         return constant_node->hasSourceExpression() ? unfoldConstants(constant_node->getSourceExpression()) : node;
 
-    QueryTreeNodePtr result;
-    const auto & children = node->getChildren();
-    for (size_t i = 0; i < children.size(); ++i)
-    {
-        if (!children[i])
-            continue;
+    if (!hasFoldedConstants(node))
+        return node;
 
-        auto unfolded_child = unfoldConstants(children[i]);
-        if (unfolded_child == children[i])
-            continue;
-
-        if (!result)
-            result = node->clone();
-        result->getChildren()[i] = std::move(unfolded_child);
-    }
-
-    return result ? result : node;
+    /// Constants are never column sources, so replacing them inside one clone keeps every column source of the clone valid.
+    /// The columns of a source expression that refer to a table expression of `node` are moved to its copy in the clone.
+    auto result = node->clone();
+    IQueryTreeNode::ReplacementMap table_expression_to_clone;
+    mapTableExpressionsToClone(node, result, table_expression_to_clone);
+    unfoldConstantsInPlace(result, table_expression_to_clone);
+    return result;
 }
 
 class GroupingFunctionResolveVisitor : public InDepthQueryTreeVisitorWithContext<GroupingFunctionResolveVisitor>
