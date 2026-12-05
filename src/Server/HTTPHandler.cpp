@@ -1653,6 +1653,27 @@ void HTTPHandler::processQuery(
             return token;
         };
 
+        /// The text of a CTE list in a foreign dialect is not necessarily ClickHouse SQL, so the ClickHouse lexer
+        /// can produce error tokens for valid input, e.g. for a non-ASCII identifier `é` or for the operator `#>`
+        /// of PostgreSQL. Such an error token covers a single unrecognized lexeme and the lexer continues after it,
+        /// so it is skipped as an ordinary token. Only an unclosed quote or comment, which swallows the rest of the
+        /// text, makes the end of the CTE list impossible to find.
+        const auto ends_scan = [](const Token & candidate)
+        {
+            switch (candidate.type)
+            {
+                case TokenType::EndOfStream:
+                case TokenType::ErrorMultilineCommentIsNotClosed:
+                case TokenType::ErrorSingleQuoteIsNotClosed:
+                case TokenType::ErrorDoubleQuoteIsNotClosed:
+                case TokenType::ErrorBackQuoteIsNotClosed:
+                case TokenType::ErrorMaxQuerySizeExceeded:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
         Token token = next_significant_token();
 
         /// Skip a leading CTE list `WITH <item> (, <item>)*`, where an item is either
@@ -1668,7 +1689,7 @@ void HTTPHandler::processQuery(
                 while (true)
                 {
                     token = next_significant_token();
-                    if (token.isEnd() || token.isError())
+                    if (ends_scan(token))
                         return false;
                     if (parentheses_depth == 0 && is_keyword(token, "AS"))
                         break;
@@ -1681,7 +1702,7 @@ void HTTPHandler::processQuery(
                 /// Skip the body of the CTE: a parenthesized subquery, optionally prefixed with
                 /// `MATERIALIZED` (see `ParserWithElement`), or a single name.
                 token = next_significant_token();
-                if (token.isEnd() || token.isError())
+                if (ends_scan(token))
                     return false;
                 bool token_is_past_the_body = false;
                 if (is_keyword(token, "MATERIALIZED"))
@@ -1699,7 +1720,7 @@ void HTTPHandler::processQuery(
                         for (size_t depth = 1; depth != 0;)
                         {
                             token = next_significant_token();
-                            if (token.isEnd() || token.isError())
+                            if (ends_scan(token))
                                 return false;
                             if (token.type == TokenType::OpeningRoundBracket)
                                 ++depth;
