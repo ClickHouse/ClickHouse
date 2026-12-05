@@ -273,7 +273,9 @@ bool LineReader::isAIChatLine(std::string_view text)
 
 String LineReader::readLine(const String & first_prompt, const String & second_prompt)
 {
-    String line;
+    /// The accumulated lines live in `pending_line`, so `readOneLine` can see them.
+    String & line = pending_line;
+    line.clear();
     bool need_next_line = false;
     /// AI-chat input (the `?` mode or an inline `? ...` line) is natural language rather than
     /// SQL. In particular, it has no SQL delimiter, so pressing Enter in `--multiline` mode must
@@ -354,7 +356,7 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
         prev_line = line;
     }
 
-    return line;
+    return std::move(pending_line);
 }
 
 LineReader::InputStatus LineReader::readOneLine(const String & prompt)
