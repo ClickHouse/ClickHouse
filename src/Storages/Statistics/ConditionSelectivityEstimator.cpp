@@ -761,16 +761,25 @@ void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator(const NameSet & required_columns) const
 {
     if (!has_data)
         return nullptr;
 
     /// The statistics of a subcolumn, a path of a `JSON` column, estimate the conditions on it.
     std::vector<std::pair<String, ColumnStatisticsPtr>> subcolumn_estimators;
-    for (const auto & [column_name, column_estimator] : estimator->column_estimators)
-        for (auto & [subcolumn, stats] : column_estimator.stats->getSubcolumnStatistics())
-            subcolumn_estimators.emplace_back(column_name + "." + subcolumn, std::move(stats));
+    for (auto it = estimator->column_estimators.begin(); it != estimator->column_estimators.end();)
+    {
+        const bool is_required = required_columns.contains(it->first);
+        for (auto & [subcolumn, stats] : it->second.stats->getSubcolumnStatistics())
+            if (auto name = it->first + "." + subcolumn; is_required || required_columns.contains(name))
+                subcolumn_estimators.emplace_back(std::move(name), std::move(stats));
+
+        if (!is_required && isObject(it->second.stats->getDataType()))
+            it = estimator->column_estimators.erase(it);
+        else
+            ++it;
+    }
     for (auto & [name, stats] : subcolumn_estimators)
         estimator->column_estimators.emplace(std::move(name), ConditionSelectivityEstimator::ColumnEstimator{std::move(stats)});
 
