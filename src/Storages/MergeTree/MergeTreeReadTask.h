@@ -95,6 +95,9 @@ struct IndexReadTask
 /// which leads to mismatched prewhere readers and actions.
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
+/// Returns the read task of the index, or nullptr if there is none.
+const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name);
+
 struct MergeTreeReadTaskColumns
 {
     /// Column names to read during WHERE
@@ -207,6 +210,8 @@ public:
         /// See `MergeTreeRangeReader::ReadResult::computeResultRowsPerMark`. Populated only for a TopK read that records
         /// the granules beyond the final threshold in the query condition cache.
         std::vector<std::pair<size_t, size_t>> result_rows_per_mark;
+        /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
+        MarkRanges prewhere_dropped_mark_ranges;
         size_t row_count = 0;
         size_t num_read_rows = 0;
         size_t num_read_bytes = 0;

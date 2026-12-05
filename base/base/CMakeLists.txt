@@ -5,6 +5,8 @@ if (USE_CLANG_TIDY)
 endif ()
 
 configure_file(GitHash.cpp.in GitHash.generated.cpp)
+# Changes with every commit.
+clickhouse_add_no_lto_sources(common ${CMAKE_CURRENT_BINARY_DIR}/GitHash.generated.cpp)
 
 set (SRCS
     argsToConfig.cpp

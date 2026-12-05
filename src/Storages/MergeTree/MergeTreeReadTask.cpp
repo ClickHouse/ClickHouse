@@ -24,6 +24,12 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name)
+{
+    auto it = index_read_tasks.find(index_name);
+    return it != index_read_tasks.end() ? &it->second : nullptr;
+}
+
 NamesAndTypesList IndexReadTask::getNamesAndTypesList() const
 {
     NamesAndTypesList res;
@@ -537,6 +543,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         .result_rows_per_mark = record_top_k_best_values
             ? read_result.computeResultRowsPerMark()
             : std::vector<std::pair<size_t, size_t>>{},
+        .prewhere_dropped_mark_ranges = reader_settings.use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
         .num_read_bytes = num_read_bytes };
