@@ -503,7 +503,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     if (automatic_parallel_replicas_mode)
         parallel_replicas_boundary_settings_hash = parallelReplicasBoundarySettingsHash(from);
 
-    // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
     automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
 }
 
