@@ -78,6 +78,7 @@
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/IndexReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadPoolInOrder.h>
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicas.h>
@@ -753,6 +754,74 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
         return nullptr;
 
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
+}
+
+/// Looks through aliases. Functions must be the same object: one with the same name may have captured other settings.
+static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
+{
+    while (lhs->type == ActionsDAG::ActionType::ALIAS)
+        lhs = lhs->children.front();
+    while (rhs->type == ActionsDAG::ActionType::ALIAS)
+        rhs = rhs->children.front();
+
+    if (lhs->type != rhs->type || !lhs->result_type->equals(*rhs->result_type))
+        return false;
+
+    switch (lhs->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::COLUMN:
+            return lhs->getHash() == rhs->getHash();
+        case ActionsDAG::ActionType::FUNCTION:
+            if (!lhs->function_base || lhs->function_base != rhs->function_base || lhs->children.size() != rhs->children.size())
+                return false;
+            for (size_t i = 0; i < lhs->children.size(); ++i)
+                if (!isSameCondition(lhs->children[i], rhs->children[i]))
+                    return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
+static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
+    const ReadFromMergeTree & read_step, UInt64 settings_salt)
+{
+    const auto & query_info = read_step.getQueryInfo();
+    const auto & filter_actions_dag = query_info.filter_actions_dag;
+    if (!query_info.prewhere_info || !filter_actions_dag || query_info.isFinal() || filter_actions_dag->getOutputs().size() != 1
+        || !VirtualColumnUtils::isDeterministic(filter_actions_dag->getOutputs().front()))
+        return {};
+
+    const auto & prewhere_info = *query_info.prewhere_info;
+    const auto * prewhere_node = prewhere_info.prewhere_actions.tryFindInOutputs(prewhere_info.prewhere_column_name);
+    if (!prewhere_node || VirtualColumnUtils::isDeterministic(prewhere_node))
+        return {};
+
+    const auto where_conjuncts = ActionsDAG::extractConjunctionAtoms(filter_actions_dag->getOutputs().front());
+
+    bool has_runtime_filter = false;
+    bool has_query_conjunct = false;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(prewhere_node))
+    {
+        if (isDynamicRuntimePrewhereFilter(atom))
+        {
+            has_runtime_filter = true;
+            continue;
+        }
+        if (!VirtualColumnUtils::isDeterministic(atom)
+            || !std::ranges::any_of(where_conjuncts, [&](const auto * where_atom) { return isSameCondition(atom, where_atom); }))
+            return {};
+        has_query_conjunct = true;
+    }
+
+    if (!has_runtime_filter || !has_query_conjunct)
+        return {};
+
+    return std::make_pair(
+        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), settings_salt), filter_actions_dag->getNames()[0]);
 }
 
 /// A parallel replicas read pool reads what the coordinator assigns: let this replica's query condition cache narrow it.
@@ -3464,29 +3533,28 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
 
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
-    const auto & column_name = descriptor.key_column_name;
+    const auto & key_name = descriptor.getKeyNode().result_name;
     const auto & filter_id = descriptor.filter_id;
     const auto & metadata = *storage_snapshot->metadata;
-    if (descriptor.is_global_row_index)
+    if (descriptor.isGlobalRowIndex())
     {
         if (!isRuntimeFilterGlobalRowIndexUsable(metadata))
             return;
         join_runtime_filters_for_index_analysis.push_back(descriptor);
-        LOG_DEBUG(log, "Registered join runtime filter {} on {}", filter_id, column_name);
+        LOG_DEBUG(log, "Registered join runtime filter {} on {}", filter_id, key_name);
         return;
     }
 
     /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
-    const bool is_primary_key_column
-        = std::find(primary_key_columns.begin(), primary_key_columns.end(), column_name) != primary_key_columns.end();
+    const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
 
     bool has_applicable_skip_index = false;
     for (const auto & index : metadata.getSecondaryIndices())
     {
         if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
             continue;
-        if (std::find(index.column_names.begin(), index.column_names.end(), column_name) != index.column_names.end())
+        if (descriptor.readsAnyOf(index.column_names))
         {
             has_applicable_skip_index = true;
             break;
@@ -3498,7 +3566,7 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
 
     join_runtime_filters_for_index_analysis.push_back(descriptor);
     LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={})",
-        filter_id, column_name, is_primary_key_column, has_applicable_skip_index);
+        filter_id, key_name, is_primary_key_column, has_applicable_skip_index);
 }
 
 void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const ReadFromMergeTree & replaced_step)
@@ -6306,6 +6374,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     if (top_k_filter_info)
         reader_settings.top_k_filter_rows_equal_to_threshold_dropped = top_k_filter_info->rows_equal_to_threshold_dropped;
 
+    if (reader_settings.use_query_condition_cache && !top_k_filter_info)
+        reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
+
     /// Push down substring search conditions from PREWHERE into the column scan: the readers check
     /// every value of the corresponding String columns and read non-matching values as empty strings.
     /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows (`need_filter`),
@@ -6314,7 +6386,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// already run, and the deferred-after-FINAL case above has been applied.
     if (context->getSettingsRef()[Setting::apply_string_filters_during_scan]
         && query_info.prewhere_info
-        && query_info.prewhere_info->need_filter)
+        && query_info.prewhere_info->need_filter
+        /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
+        && !(mutations_snapshot && mutations_snapshot->hasPatchParts()))
     {
         reader_settings.string_value_filters = extractStringValueFilters(
             query_info.prewhere_info->prewhere_actions,
@@ -6395,7 +6469,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
         std::erase_if(
             runtime_filters_for_data_read,
-            [&](const auto & descr) { return descr.is_global_row_index || !safe_columns.contains(descr.key_column_name); });
+            [&](const auto & descr)
+            {
+                return !std::ranges::all_of(
+                    descr.getKeyInputs(), [&](const String & column) { return safe_columns.contains(column); }, &ActionsDAG::Node::result_name);
+            });
     }
 
     /// A projection read built by `optimizeUseNormalProjections` arrives with its analysis result already
@@ -6465,12 +6543,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         UnorderedSetWithMemoryTracking<String> seen_index_names;
         for (const auto & descr : runtime_filters_for_data_read)
         {
-            if (descr.is_global_row_index)
+            if (descr.isGlobalRowIndex())
             {
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
                 continue;
             }
-            if (std::find(pk_columns.begin(), pk_columns.end(), descr.key_column_name) != pk_columns.end())
+            if (descr.readsAnyOf(pk_columns))
             {
                 runtime_prune_primary_key = true;
                 continue;
@@ -6483,7 +6561,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
                     continue;
-                if (std::find(index.column_names.begin(), index.column_names.end(), descr.key_column_name) == index.column_names.end())
+                if (!descr.readsAnyOf(index.column_names))
                     continue;
                 if (seen_index_names.insert(index.name).second)
                     runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
@@ -6541,8 +6619,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> global_row_index_descriptors;
-        for (const auto & descr : runtime_filters_for_data_read)
-            (descr.is_global_row_index ? global_row_index_descriptors : key_descriptors).push_back(descr);
+        std::ranges::partition_copy(
+            runtime_filters_for_data_read,
+            std::back_inserter(global_row_index_descriptors),
+            std::back_inserter(key_descriptors),
+            &RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex);
 
         if (!key_descriptors.empty())
             dynamic_predicate_builder =
@@ -6569,7 +6650,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     return true;
                 for (const auto & descr : descriptors)
                 {
-                    if (std::find(index.index.column_names.begin(), index.index.column_names.end(), descr.key_column_name) == index.index.column_names.end())
+                    if (!descr.readsAnyOf(index.index.column_names))
                         continue;
                     auto filter = lookup->find(descr.filter_id);
                     if (!filter)
