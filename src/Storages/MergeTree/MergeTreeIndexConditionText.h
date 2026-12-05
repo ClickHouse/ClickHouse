@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
+#include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/RPNBuilder.h>
@@ -142,6 +143,9 @@ using MergeTreeIndexTextPreprocessorPtr = std::shared_ptr<MergeTreeIndexTextPrep
 class MergeTreeIndexTextPostprocessor;
 using MergeTreeIndexTextPostprocessorPtr = std::shared_ptr<MergeTreeIndexTextPostprocessor>;
 
+struct MergeTreeIndexGranuleText;
+class MergeTreeIndexGranularity;
+
 /// Condition for text index.
 /// Unlike conditions for other indexes, it can be used after analysis
 /// of granules on reading from text index step (see MergeTreeReaderTextIndex)
@@ -167,6 +171,13 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    /// The marks of ranges selected by the unlimited generic exclusion search, computed from the posting list in one pass.
+    /// Returns nullopt unless the condition has exactly one text search, so that the caller runs the search.
+    [[nodiscard]] std::optional<MarkRanges> getMarksThatMayBeTrue(
+        const MergeTreeIndexGranuleText & granule,
+        const MergeTreeIndexGranularity & index_granularity,
+        const MarkRanges & ranges,
+        size_t min_marks_for_seek) const;
     [[nodiscard]] std::string getDescription() const override;
 
     [[nodiscard]] bool hasSearchPatterns() const;
@@ -226,6 +237,14 @@ private:
     };
 
     using RPN = std::vector<RPNElement>;
+
+    struct QueryRows;
+
+    static bool isTextSearchAtom(RPNElement::Function function);
+
+    /// Evaluates the RPN, taking whether each text search may be true from `atom_may_be_true(element)`.
+    template <typename AtomMayBeTrue>
+    bool evaluateRPN(AtomMayBeTrue && atom_may_be_true, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
 
     bool traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const;
 

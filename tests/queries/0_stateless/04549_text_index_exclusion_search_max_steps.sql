@@ -72,15 +72,71 @@ SYSTEM FLUSH LOGS query_log;
 
 -- For each query above, in execution order: was the exclusion search over the text index used, and
 -- did it hit the step budget? A budget too small for a matching token must hit the limit; a search
--- with an unlimited budget or over a token absent from the part must not.
+-- with an unlimited budget or over a token absent from the part must not. Without a budget, a single
+-- text search takes its marks from the posting list and the search is not used.
 SELECT
     ProfileEvents['TextIndexGenericExclusionSearchAlgorithm'] > 0,
-    ProfileEvents['TextIndexGenericExclusionSearchStepLimitReached'] > 0
+    ProfileEvents['TextIndexGenericExclusionSearchStepLimitReached'] > 0,
+    ProfileEvents['TextIndexMarksFromPostingListsAlgorithm'] > 0
 FROM system.query_log
 WHERE event_date >= yesterday()
     AND current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND query LIKE 'SELECT count(), sum(id) FROM t_text_index_exclusion_steps%'
 ORDER BY event_time_microseconds;
+
+-- The marks selected from the posting list (no budget) are the marks the search selects (a budget it
+-- never reaches), and so are the results. The marks of 'needle' are 1, 512 and 1248, so the gap between
+-- the first two is 510 marks: 4072 rows for seek (509 marks) must not merge them, 4080 (510 marks) must.
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND id % 2 = 0
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_1_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND id % 2 = 0
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_1_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasAllTokens(s, 'common needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_2_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasAllTokens(s, 'common needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_2_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND (id < 100 OR id > 9000)
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_3_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND (id < 100 OR id > 9000)
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_3_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s LIKE '%word77%'
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_4_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s LIKE '%word77%'
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_4_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s = 'common word10 needle'
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_5_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s = 'common word10 needle'
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_5_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasAnyTokens(s, 'needle absent')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_6_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasAnyTokens(s, 'needle absent')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_6_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, merge_tree_min_rows_for_seek = 4072, log_comment = '04549_marks_7_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, merge_tree_min_rows_for_seek = 4072, log_comment = '04549_marks_7_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, merge_tree_min_rows_for_seek = 4080, log_comment = '04549_marks_8_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, merge_tree_min_rows_for_seek = 4080, log_comment = '04549_marks_8_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND hasToken(s, 'common')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_9_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND hasToken(s, 'common')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_9_search';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT
+    toUInt32(extract(log_comment, '^04549_marks_(\\d+)_')) AS c,
+    uniqExact(ProfileEvents['SelectedMarks']) = 1,
+    count()
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND current_database = currentDatabase()
+    AND type = 'QueryFinish'
+    AND log_comment LIKE '04549_marks_%'
+GROUP BY c
+ORDER BY c;
 
 DROP TABLE t_text_index_exclusion_steps;
