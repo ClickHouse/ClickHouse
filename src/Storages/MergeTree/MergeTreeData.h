@@ -641,6 +641,10 @@ public:
     bool supportsSparseSerialization() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
+    /// The streaming read of every `MergeTree` family table (`ReadFromMergeTree` with `MergeTreeCommitOrderSource`)
+    /// reports the cursor, so a table that supports `STREAM` reports it as well.
+    bool reportsStreamingCursor() const override { return supportsStreaming(); }
+
     bool supportsLightweightDelete() const override;
 
     bool hasProjection() const override;
