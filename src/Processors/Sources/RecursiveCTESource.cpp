@@ -1,5 +1,5 @@
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/HashTable/HashMap.h>
 #include <Processors/Sources/RecursiveCTESource.h>
 
 #include <Storages/IStorage.h>
@@ -437,6 +437,11 @@ private:
         keyed_result_columns = buildAccumulatedBlock().getColumns();
     }
 
+    /// Maps a serialized key, which is owned by an arena, to the index of a row. The hash of the key is
+    /// saved in the cell, so a lookup compares the hashes before the keys, and a resize does not hash
+    /// the keys again. The memory of the table is accounted by the memory tracker of the query.
+    using KeyToRowIndex = HashMapWithSavedHash<std::string_view, size_t>;
+
     /// Rows produced by one recursive step that differ from the accumulated row for their key,
     /// with the index of the last produced row per key.
     struct StepCandidates
@@ -450,7 +455,7 @@ private:
         /// Serialized key columns of the rows produced by the step, owned by `keys_arena`.
         Arena keys_arena;
         VectorWithMemoryTracking<std::string_view> row_keys;
-        UnorderedMapWithMemoryTracking<std::string_view, size_t> last_row_for_key;
+        KeyToRowIndex last_row_for_key;
         /// The number of rows in `columns` superseded by a later row with the same key.
         size_t superseded_rows = 0;
     };
@@ -477,30 +482,34 @@ private:
         for (size_t row = 0; row < rows; ++row)
         {
             /// Retain one serialized key per distinct key of the step: when the key was already produced
-            /// during this step, release the just serialized copy and reuse the stored one.
-            std::string_view key = serializeKey(chunk_columns, row, candidates.keys_arena);
-            auto [last_row_it, inserted] = candidates.last_row_for_key.try_emplace(key, StepCandidates::UNCHANGED);
-            if (!inserted)
-            {
-                candidates.keys_arena.rollback(key.size());
-                key = last_row_it->first;
+            /// during this step, the key holder releases the just serialized copy and the stored one is reused.
+            SerializedKeyHolder key_holder{serializeKey(chunk_columns, row, candidates.keys_arena), candidates.keys_arena};
 
-                /// The previously stored candidate for the key is superseded by this row, whether or not this row is stored.
-                if (last_row_it->second != StepCandidates::UNCHANGED)
-                    ++candidates.superseded_rows;
-            }
+            /// Both hash tables use the same hash function, so the hash is calculated once per produced row.
+            size_t key_hash = candidates.last_row_for_key.hash(key_holder.key);
+
+            KeyToRowIndex::LookupResult last_row_it = nullptr;
+            bool inserted = false;
+            candidates.last_row_for_key.emplace(key_holder, last_row_it, inserted, key_hash);
+            std::string_view key = last_row_it->getKey();
+
+            /// The hash table does not initialize the mapped value of a new cell. Otherwise the previously stored
+            /// candidate for the key is superseded by this row, whether or not this row is stored.
+            if (inserted)
+                last_row_it->getMapped() = StepCandidates::UNCHANGED;
+            else if (last_row_it->getMapped() != StepCandidates::UNCHANGED)
+                ++candidates.superseded_rows;
 
             /// A row identical to the accumulated one does not change the state and is not propagated
             /// to the next step's working table. This is what terminates cycles and refutes re-derived
             /// rows without an explicit cycle guard. The accumulated state is not modified during the
             /// step, so the comparison stays valid until the candidates are applied.
-            auto accumulated_it = accumulated_index.find(key);
-            if (accumulated_it != accumulated_index.end())
+            if (const auto * accumulated_it = accumulated_index.find(key, key_hash))
             {
                 bool row_changed = false;
                 for (size_t i = 0; i < columns_size; ++i)
                 {
-                    if (accumulated_columns[i]->compareAt(accumulated_it->second, row, *chunk_columns[i], /*nan_direction_hint*/ 1) != 0)
+                    if (accumulated_columns[i]->compareAt(accumulated_it->getMapped(), row, *chunk_columns[i], /*nan_direction_hint*/ 1) != 0)
                     {
                         row_changed = true;
                         break;
@@ -509,7 +518,7 @@ private:
 
                 if (!row_changed)
                 {
-                    last_row_it->second = StepCandidates::UNCHANGED;
+                    last_row_it->getMapped() = StepCandidates::UNCHANGED;
                     continue;
                 }
             }
@@ -518,7 +527,7 @@ private:
             for (size_t i = 0; i < columns_size; ++i)
                 candidates.columns[i]->insertFrom(*chunk_columns[i], row);
             candidates.row_keys.push_back(key);
-            last_row_it->second = new_row_index;
+            last_row_it->getMapped() = new_row_index;
         }
 
         compactStepCandidatesIfNeeded(candidates);
@@ -541,7 +550,11 @@ private:
         for (size_t row = 0; row < rows; ++row)
         {
             std::string_view key = candidates.row_keys[row];
-            auto & last_row = candidates.last_row_for_key.at(key);
+            auto * last_row_it = candidates.last_row_for_key.find(key);
+            if (!last_row_it)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The key of a stored candidate row of a recursive CTE with USING KEY is not indexed");
+
+            auto & last_row = last_row_it->getMapped();
             if (last_row != row)
                 continue;
 
@@ -573,26 +586,25 @@ private:
             size_t new_row_index = accumulated_columns[0]->size();
 
             /// The stored candidates differ from the accumulated row for their key, so the row replaces it.
-            /// The serialized key of a new key is copied from the step arena into `accumulated_keys_arena`.
-            std::string_view stored_key;
-            auto it = accumulated_index.find(key);
-            if (it != accumulated_index.end())
+            /// The serialized key of a new key is copied from the step arena into `accumulated_keys_arena`
+            /// by the key holder.
+            ArenaKeyHolder key_holder(key, accumulated_keys_arena);
+            KeyToRowIndex::LookupResult accumulated_it = nullptr;
+            bool inserted = false;
+            accumulated_index.emplace(key_holder, accumulated_it, inserted);
+
+            if (!inserted)
             {
-                size_t existing_row = it->second;
+                size_t existing_row = accumulated_it->getMapped();
                 if (accumulated_live[existing_row])
                 {
                     accumulated_live[existing_row] = static_cast<UInt8>(0);
                     ++accumulated_dead;
                 }
+            }
 
-                stored_key = it->first;
-                it->second = new_row_index;
-            }
-            else
-            {
-                stored_key = {accumulated_keys_arena.insert(key.data(), key.size()), key.size()};
-                accumulated_index.emplace(stored_key, new_row_index);
-            }
+            accumulated_it->getMapped() = new_row_index;
+            std::string_view stored_key = accumulated_it->getKey();
 
             for (size_t i = 0; i < columns_size; ++i)
             {
@@ -719,7 +731,7 @@ private:
     VectorWithMemoryTracking<std::string_view> accumulated_row_keys;
     IColumn::Filter accumulated_live;
     size_t accumulated_dead = 0;
-    UnorderedMapWithMemoryTracking<std::string_view, size_t> accumulated_index;
+    KeyToRowIndex accumulated_index;
 
     bool keyed_evaluated = false;
     Columns keyed_result_columns;
