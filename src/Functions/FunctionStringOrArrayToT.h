@@ -62,6 +62,13 @@ public:
         return false;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         /// `QBit` is accepted only by Impls that opt in (e.g. `length`): there the result is a

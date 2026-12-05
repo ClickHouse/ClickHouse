@@ -61,6 +61,7 @@ struct HasAction
 {
     using ResultType = UInt8;
     static constexpr const bool resume_execution = false;
+    static constexpr bool is_boolean_valued = true;
     static constexpr void apply(ResultType & current, size_t) noexcept { current = 1; }
 };
 
@@ -630,6 +631,13 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { ConcreteAction::is_boolean_valued; })
+            return ConcreteAction::is_boolean_valued;
+        return false;
+    }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 

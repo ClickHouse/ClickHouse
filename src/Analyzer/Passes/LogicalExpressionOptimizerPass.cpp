@@ -90,18 +90,15 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     const auto * child = arguments[function_index]->as<FunctionNode>();
     if (!child)
         return {};
+    const auto child_function = child->getFunction();
+    /// A Nullable `f` keeps its wrapper: `IS TRUE` and `nullIn` turn NULL into 0, and text index direct read drops the NULLs of a bare `f`.
+    if (!child_function || !child_function->isBooleanValued() || isNullableOrLowCardinalityNullable(child->getResultType()))
+        return {};
     /// `RPNBuilder` splits `and`/`or`/`not`, which hides an index on the whole expression, and a `Bool` `f` would turn
     /// the UInt8 result into `Bool`: only `f = 0/1` is removed around them.
     const auto & child_name = child->getFunctionName();
     if (name != "equals"
         && (child_name == "and" || child_name == "or" || child_name == "not" || isBool(removeLowCardinality(child->getResultType()))))
-        return {};
-    if (isNullableOrLowCardinalityNullable(child->getResultType()))
-    {
-        if (name != "equals" || !isBooleanFunction(child->getFunctionName()))
-            return {};
-    }
-    else if (!isBooleanFunction(child->getFunctionName(), /*with_index_functions=*/ true))
         return {};
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
 }

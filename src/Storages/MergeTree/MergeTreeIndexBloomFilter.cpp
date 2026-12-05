@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 
-#include <Analyzer/Utils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -797,7 +796,7 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
         return true;
 
     /// A 0/1 function used as the predicate selects the same rows as `f = 1`, e.g. `has(arr, 'x')` with `INDEX i has(arr, 'x')`.
-    if (node.isFunction() && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+    if (node.isFunction() && node.toFunctionNode().getFunctionBase()->isBooleanValued())
     {
         out = RPNElement();
         return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
