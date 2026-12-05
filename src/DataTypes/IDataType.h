@@ -253,7 +253,8 @@ public:
     /// without any type-specific logic (e.g., Enum inserts first enum value instead of zero).
     virtual bool isDefaultInsertTrivial() const { return true; }
 
-    /// Checks that two instances belong to the same type
+    /// Checks that two instances belong to the same type. `Bool` equals `UInt8` here:
+    /// to tell them apart against a common type from `getLeastSupertype`, use `equalsIncludingBool`.
     virtual bool equals(const IDataType & rhs) const = 0;
 
     /// Various properties on behaviour of data type.
