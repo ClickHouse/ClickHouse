@@ -131,7 +131,8 @@ enum class IsolationLevel : UInt8
 
 struct ClientConfig
 {
-    /// "host:port" entries used for the first metadata bootstrap.
+    /// "host:port" entries: where the client asks for its first metadata, and where it asks again
+    /// with `rebootstrap`.
     std::vector<String> bootstrap_brokers;
     /// Whether the client goes back to `bootstrap_brokers` when none of the brokers that it has learned from
     /// the metadata gives a connection (`metadata.recovery.strategy` of librdkafka: `rebootstrap`, its default,

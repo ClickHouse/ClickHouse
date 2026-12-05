@@ -11,6 +11,7 @@
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <chrono>
@@ -98,6 +99,9 @@ public:
     /// Connection to any broker, used for metadata and coordinator lookups. The brokers of the metadata
     /// are asked in a circle. The addresses of the configuration are for a cluster whose brokers are not known
     /// yet, and for one whose known brokers do not give a connection anymore (`ClientConfig::rebootstrap`).
+    /// A candidate has `ClientConfig::connect_timeout` for the setup of its connection, and the call goes on
+    /// to the next one while it has time. `ErrorKind::Timeout` is thrown before the deadline when
+    /// the candidates are over and one of them did not answer.
     Lease acquireControl(const Net::Deadline & deadline);
 
     /// Fetch metadata for `topics` from any broker and merge it into the
@@ -179,8 +183,11 @@ private:
     mutable std::mutex pools_mutex;
     std::map<Int32, Pool> pools;
     size_t control_round_robin = 0;
-    /// The calls of `acquireControl` in a row that have waited for a broker until their time was over.
-    size_t control_timeouts = 0;
+    /// The addresses (host and port) of the candidates of `acquireControl` that did not set up a connection in
+    /// time when they were asked last, with the number of that attempt: a later attempt has a larger number.
+    /// It is by address and not by broker: a broker that has another address now is another candidate.
+    MapWithMemoryTracking<std::pair<String, UInt16>, UInt64> control_unanswered;
+    UInt64 control_unanswered_attempts = 0;
 
     friend class Lease;
 };

@@ -1534,8 +1534,9 @@ void fillClientConfig(
     if (properties.has("socket.connection.setup.timeout.ms"))
         client.connect_timeout = std::chrono::milliseconds(properties.getInt("socket.connection.setup.timeout.ms", 0));
     client.metadata_max_age = getMetadataMaxAge(properties);
-    /// The client goes back to the list of brokers as soon as none of the brokers of the metadata gives
-    /// a connection. It does not wait for `metadata.recovery.rebootstrap.trigger.ms` without the metadata.
+    /// The client goes back to the list of brokers in the call in which none of the brokers of the metadata
+    /// gives a connection (a broker that does not answer has `socket.connection.setup.timeout.ms` first).
+    /// It does not wait for `metadata.recovery.rebootstrap.trigger.ms` without the metadata.
     client.rebootstrap = properties.getString("metadata.recovery.strategy", "rebootstrap") != "none";
     client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
     /// A consumer makes room in it for its fetches, see `getConsumerConfiguration`.

@@ -473,14 +473,15 @@ TEST(KafkaClientTopicProducer, ABrokerThatDoesNotAnswerIsNotWaitedForLongerThanT
         EXPECT_GT(rig.transports[1]->waits.front(), delivery_timeout / 2);
     }
     {
-        /// Records without a limit of the delivery wait as long as the request does.
+        /// Records without a limit of the delivery wait for the handshake as long as the setup of a connection
+        /// may take: the request for the partitions has more time, and it is for the other brokers to ask.
         Rig rig(std::vector<std::vector<String>>{});
         rig.add({});
         TopicProducer producer(rig.cluster, "t", {.delivery_timeout = std::nullopt, .retry_backoff = std::chrono::milliseconds{1}});
         expect_timeout(producer);
         ASSERT_FALSE(rig.transports[0]->waits.empty());
-        EXPECT_LE(rig.transports[0]->waits.front(), rig.cluster.getConfig().request_timeout);
-        EXPECT_GT(rig.transports[0]->waits.front(), rig.cluster.getConfig().request_timeout / 2);
+        EXPECT_LE(rig.transports[0]->waits.front(), rig.cluster.getConfig().connect_timeout);
+        EXPECT_GT(rig.transports[0]->waits.front(), rig.cluster.getConfig().connect_timeout / 2);
     }
 }
 

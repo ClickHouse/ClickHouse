@@ -256,57 +256,74 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
 
 std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
 {
-    std::vector<std::pair<Int32, BrokerAddress>> known;
+    std::vector<std::pair<Int32, BrokerAddress>> candidates;
     {
         std::lock_guard lock(cache_mutex);
         for (const auto & [node_id, broker] : brokers)
-            known.emplace_back(node_id, BrokerAddress{broker.host, static_cast<UInt16>(broker.port)});
+            candidates.emplace_back(node_id, BrokerAddress{broker.host, static_cast<UInt16>(broker.port)});
     }
+    const size_t known = candidates.size();
 
     /// The addresses of the configuration. The client starts with them, and it comes back to them when
     /// the brokers that it has learned do not give a connection: all of them can get other addresses at once
     /// (the only broker of a cluster is started again under another name), and then nothing but
     /// the configuration tells where the cluster is. librdkafka does the same (`rd_kafka_rebootstrap`).
-    std::vector<std::pair<Int32, BrokerAddress>> configured;
-    if (known.empty() || config.rebootstrap)
+    if (known == 0 || config.rebootstrap)
     {
-        /// They get stable pseudo node ids from -1000 down, so that they pool separately from real brokers.
         for (size_t i = 0; i < bootstrap.size(); ++i)
-            configured.emplace_back(first_bootstrap_node_id - static_cast<Int32>(i), bootstrap[i]);
+        {
+            /// An address of the configuration that is the address of a known broker is the same candidate.
+            const auto has_the_address = [&](const auto & candidate)
+            {
+                return candidate.second.host == bootstrap[i].host && candidate.second.port == bootstrap[i].port;
+            };
+            if (std::any_of(candidates.begin(), candidates.begin() + static_cast<ptrdiff_t>(known), has_the_address))
+                continue;
+            /// They get stable pseudo node ids from -1000 down, so that they pool separately from real brokers.
+            candidates.emplace_back(first_bootstrap_node_id - static_cast<Int32>(i), bootstrap[i]);
+        }
     }
 
-    size_t start = 0;
-    size_t timeouts = 0;
+    std::lock_guard lock(pools_mutex);
+
+    /// The known brokers in a circle, and the addresses of the configuration after them, in a circle too:
+    /// a call gets to them when no known broker gives a connection.
+    const size_t start = control_round_robin++;
+    const auto middle = candidates.begin() + static_cast<ptrdiff_t>(known);
+    if (known)
+        std::rotate(candidates.begin(), candidates.begin() + static_cast<ptrdiff_t>(start % known), middle);
+    if (const size_t configured = candidates.size() - known)
+        std::rotate(middle, middle + static_cast<ptrdiff_t>(start % configured), candidates.end());
+
+    /// What is not a candidate anymore is forgotten: the old address of a broker that has moved.
+    std::erase_if(control_unanswered, [&](const auto & unanswered)
     {
-        std::lock_guard lock(pools_mutex);
-        start = control_round_robin++;
-        timeouts = control_timeouts;
+        return std::ranges::none_of(candidates, [&](const auto & candidate)
+        {
+            return candidate.second.host == unanswered.first.first && candidate.second.port == unanswered.first.second;
+        });
+    });
+
+    /// A candidate that did not answer when it was asked last is asked after the ones that did, and the one
+    /// that was asked longest ago is the first of such candidates. So a candidate that drops the packets takes
+    /// the time of one connection, and not of every call, and when no candidate answers, each of them has its
+    /// turn, also in the calls that have the time for one candidate only. This is by address, and whoever
+    /// asks marks the address in the same way: the callers of several threads do not make each other skip
+    /// a candidate.
+    std::vector<std::pair<UInt64, size_t>> order;
+    order.reserve(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const auto it = control_unanswered.find(std::pair{candidates[i].second.host, candidates[i].second.port});
+        order.emplace_back(it == control_unanswered.end() ? 0 : it->second, i);
     }
+    std::sort(order.begin(), order.end());
 
-    const auto rotate = [](std::vector<std::pair<Int32, BrokerAddress>> & list, size_t by)
-    {
-        if (!list.empty())
-            std::rotate(list.begin(), list.begin() + static_cast<ptrdiff_t>(by % list.size()), list.end());
-    };
-
-    if (known.empty() || timeouts < known.size())
-    {
-        /// The known brokers in a circle, and the addresses of the configuration after them: a call gets
-        /// to them when every known broker refuses the connection.
-        rotate(known, start);
-        rotate(configured, start);
-        known.insert(known.end(), configured.begin(), configured.end());
-        return known;
-    }
-
-    /// A broker that does not answer at all takes the whole time of a call, and the call does not get to
-    /// the candidates after it. As many calls in a row as there are known brokers have ended this way: what
-    /// is at their addresses drops the packets. Now a call starts with an address of the configuration, and
-    /// while the calls go on to end this way, with the candidate after the one of the previous call, the known
-    /// brokers among them: an address of the configuration can be the one that does not answer.
-    configured.insert(configured.end(), known.begin(), known.end());
-    rotate(configured, timeouts - known.size());
-    return configured;
+    std::vector<std::pair<Int32, BrokerAddress>> result;
+    result.reserve(candidates.size());
+    for (const auto & [_, i] : order)
+        result.push_back(std::move(candidates[i]));
+    return result;
 }
 
 Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
@@ -315,36 +332,52 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
     const bool brokers_are_known
         = std::ranges::any_of(candidates, [](const auto & candidate) { return candidate.first > first_bootstrap_node_id; });
 
+    std::exception_ptr timeout;
     std::exception_ptr last_error;
     for (const auto & [node_id, address] : candidates)
     {
+        /// A candidate has the time of the setup of one connection, also when the call has more: a candidate
+        /// that drops the packets must not take the time of the ones after it.
+        const auto time_for_setup = deadline.remainingClamped(config.connect_timeout);
         try
         {
-            auto lease = acquire(node_id, address, deadline);
+            auto lease = acquire(node_id, address, Net::Deadline::after(time_for_setup));
             if (brokers_are_known && node_id <= first_bootstrap_node_id)
                 LOG_INFO(
                     log,
-                    "The brokers of the metadata do not give a connection: {}:{} of the configured list of brokers is asked",
+                    "{}:{} of the configured list of brokers is asked: the brokers of the metadata have not given a connection",
                     address.host,
                     address.port);
             std::lock_guard lock(pools_mutex);
-            control_timeouts = 0;
+            control_unanswered.erase(std::pair{address.host, address.port});
             return lease;
         }
         catch (const Exception & e)
         {
+            if (e.getKind() == ErrorKind::Wakeup)
+                throw;
             if (e.getKind() == ErrorKind::Timeout)
             {
-                /// See `controlCandidates`.
-                std::lock_guard lock(pools_mutex);
-                ++control_timeouts;
+                /// A candidate that had no time was not asked.
+                if (time_for_setup.count() > 0)
+                {
+                    std::lock_guard lock(pools_mutex);
+                    control_unanswered[std::pair{address.host, address.port}] = ++control_unanswered_attempts;
+                }
+                /// The time of the call is over, and not only the time of the candidate.
+                if (deadline.expired())
+                    throw;
+                if (!timeout)
+                    timeout = std::current_exception();
             }
-            if (e.getKind() == ErrorKind::Wakeup || e.getKind() == ErrorKind::Timeout)
-                throw;
             last_error = std::current_exception();
             LOG_DEBUG(log, "Control connection to {}:{} failed: {}", address.host, address.port, e.message());
         }
     }
+    /// The call has waited for a candidate that did not answer: whoever called has to know that it took
+    /// the time, whatever the candidates after that one have said.
+    if (timeout)
+        std::rethrow_exception(timeout);
     if (last_error)
         std::rethrow_exception(last_error);
     throw Exception(ErrorKind::Connection, "No brokers reachable");
