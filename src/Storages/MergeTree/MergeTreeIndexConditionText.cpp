@@ -568,7 +568,7 @@ struct MergeTreeIndexConditionText::QueryRows
         Postings,
     };
 
-    Kind kind;
+    Kind kind = Kind::All;
     const TextIndexAnalyzer::QueryBuilder * query_builder = nullptr;
 
     /// A query in `Any` mode folds postings by union, so the folded
@@ -620,7 +620,7 @@ struct MergeTreeIndexConditionText::QueryRows
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} of the text index condition is not a text search", function);
     }
 
-    bool mayBeTrueInRange(const std::optional<RowsRange> & current_range) const
+    [[nodiscard]] bool mayBeTrueInRange(const std::optional<RowsRange> & current_range) const
     {
         if (kind == Kind::None)
             return false;
