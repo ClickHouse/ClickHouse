@@ -9,8 +9,8 @@
 namespace DB
 {
 
-/// Whether the stream of a query that another server runs may never end. Any block can report that it
-/// may not end; only the first block of rows reports that it ends, and the end of the source reports it in any case.
+/// Whether the stream of a query that another server runs may never end. The first block of rows reports it, and the end
+/// of the source reports that it ends in any case.
 class RemoteStreamBoundedness
 {
 public:

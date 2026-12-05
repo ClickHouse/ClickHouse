@@ -1047,12 +1047,10 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
                 connections->dumpAddresses());
             break;
         case Protocol::Server::Data:
-            /// With hedged requests a header can come from a replica that never becomes the sender, so only
-            /// a block of rows reports that the stream ends.
-            if (packet.block.info.from_unbounded_stream)
-                stream_boundedness->report(true);
-            else if (packet.block.rows() > 0)
-                stream_boundedness->report(false);
+            /// With hedged requests a header can come from a replica that never becomes the sender, so only a block of rows
+            /// reports whether the stream ends.
+            if (packet.block.rows() > 0)
+                stream_boundedness->report(packet.block.info.from_unbounded_stream);
 
             /// Note: `packet.block.rows() > 0` means it's a header block.
             /// We can actually return it, and the first call to RemoteQueryExecutor::read
