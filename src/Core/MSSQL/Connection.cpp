@@ -21,6 +21,7 @@
 
 #if USE_SSL
 #    include <Poco/Net/Context.h>
+#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SSLManager.h>
 #    include <openssl/err.h>
 #    include <openssl/ssl.h>
@@ -133,9 +134,21 @@ String getOpenSSLErrors()
     return res.empty() ? "unknown error" : res;
 }
 
-int verifyCallback(int preverify_ok, X509_STORE_CTX *)
+/// OpenSSL calls it for every certificate of the chain, with `ok` set if it has found no errors.
+/// The result of OpenSSL is taken as it is, and not given to the handler of invalid certificates of the server
+/// configuration, as the callback of Poco does; the check of the list of distrusted certificates of that callback is kept.
+int verifyCallback(int ok, X509_STORE_CTX * store)
 {
-    return preverify_ok;
+    if (X509 * certificate = X509_STORE_CTX_get_current_cert(store))
+    {
+        const int distrusted = Poco::Net::checkDistrustedCertificate(certificate);
+        if (distrusted != X509_V_OK)
+        {
+            X509_STORE_CTX_set_error(store, distrusted);
+            ok = 0;
+        }
+    }
+    return ok;
 }
 
 int trustingVerifyCallback(int, X509_STORE_CTX *)
