@@ -89,11 +89,14 @@ TEST(KafkaClientRecords, CRCMismatchIsRejected)
 namespace
 {
 
+/// The codec of a batch is in its attributes.
+constexpr Int16 attributes_of_gzip = 1;
+
 /// A batch with a valid CRC that declares `record_count` records and has `records` as their bytes.
-String rawBatch(Int32 record_count, std::string_view records)
+String rawBatch(Int32 record_count, std::string_view records, Int16 attributes = 0)
 {
     Writer fields;
-    fields.writeInt16(0); /// attributes: not compressed
+    fields.writeInt16(attributes); /// not compressed by default
     fields.writeInt32(0); /// lastOffsetDelta
     fields.writeInt64(0); /// firstTimestamp
     fields.writeInt64(0); /// maxTimestamp
@@ -303,6 +306,47 @@ TEST(KafkaClientRecords, CompressedBatchRoundTripsPerCodec)
         EXPECT_EQ(got.base_offset, batch.base_offset);
         EXPECT_EQ(got.last_offset_delta, batch.last_offset_delta);
     }
+}
+
+TEST(KafkaClientRecords, AGzipBatchOfSeveralMembersIsReadWhole)
+{
+    BatchRecord first;
+    first.value = Bytes{"first"};
+    BatchRecord second;
+    second.offset_delta = 1;
+    second.value = Bytes{"second"};
+
+    /// The bytes of the records: what follows the 61 bytes of the header of a batch.
+    const auto bytes_of_records = [](std::vector<BatchRecord> records)
+    {
+        Writer w;
+        RecordBatch::make(0, std::move(records)).encode(w);
+        return String(w.view().substr(61));
+    };
+    const String both = bytes_of_records({first, second});
+    const size_t size_of_first = bytes_of_records({first}).size();
+    ASSERT_LT(size_of_first, both.size());
+
+    /// Each record is a gzip member of its own. A Java consumer reads both: `GZIPInputStream` goes on to
+    /// the next member.
+    const String first_member = compress(CompressionType::Gzip, std::string_view(both).substr(0, size_of_first));
+    const String members = first_member + compress(CompressionType::Gzip, std::string_view(both).substr(size_of_first));
+
+    const String batch_of_two = rawBatch(2, members, attributes_of_gzip);
+    Reader r(batch_of_two);
+    const RecordBatch got = RecordBatch::decode(r);
+    EXPECT_TRUE(r.empty());
+    EXPECT_EQ(got.compressionType(), CompressionType::Gzip);
+    EXPECT_EQ(got.records, (std::vector<BatchRecord>{first, second}));
+
+    /// A batch that declares the record of the first member only: the second member is not left out
+    /// without a word.
+    const String declares_one = protocolErrorOf(rawBatch(1, members, attributes_of_gzip));
+    EXPECT_TRUE(declares_one.contains("Trailing bytes after records in batch")) << declares_one;
+
+    /// Bytes after the member that are not a member.
+    const String with_other_bytes = protocolErrorOf(rawBatch(1, first_member + "not a member", attributes_of_gzip));
+    EXPECT_TRUE(with_other_bytes.contains("Gzip decompression")) << with_other_bytes;
 }
 
 TEST(KafkaClientRecords, RecordsThatACodecMakesLargerAreWrittenWithoutIt)

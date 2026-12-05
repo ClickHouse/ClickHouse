@@ -98,6 +98,56 @@ TEST(KafkaClientCompression, GzipEmitsGzipWrapper)
     EXPECT_EQ(static_cast<UInt8>(compressed[1]), 0x8B);
 }
 
+TEST(KafkaClientCompression, GzipDataOfSeveralMembersIsDecodedWhole)
+{
+    /// What `GZIPInputStream` of the Java client reads: the members one after another. The second one
+    /// is longer than the first piece of the output, and the third one has no data.
+    const String first = "the records of the first member";
+    const String second(100000, 'x');
+    const String last = "the last one";
+
+    Bytes compressed = compress(CompressionType::Gzip, first);
+    compressed += compress(CompressionType::Gzip, second);
+    compressed += compress(CompressionType::Gzip, "");
+    compressed += compress(CompressionType::Gzip, last);
+
+    EXPECT_TRUE(decompress(CompressionType::Gzip, compressed) == first + second + last);
+}
+
+TEST(KafkaClientCompression, GzipBytesAfterAMemberThatAreNotAMemberAreRejected)
+{
+    const Bytes member = compress(CompressionType::Gzip, "hello");
+    ASSERT_TRUE(decompress(CompressionType::Gzip, member) == "hello");
+
+    /// One byte is less than the header of a member needs; the last ones are the beginning of a header.
+    for (const std::string_view rest : {std::string_view("\0", 1), std::string_view("not a member"), std::string_view("\x1f\x8b", 2)})
+        expectProtocolError(CompressionType::Gzip, member + String(rest));
+
+    /// A second member that is cut, at its trailer and in its header.
+    expectProtocolError(CompressionType::Gzip, member + member.substr(0, member.size() - 1));
+    expectProtocolError(CompressionType::Gzip, member + member.substr(0, 5));
+}
+
+TEST(KafkaClientCompression, DataOfSeveralFramesIsDecodedWholeByTheOtherCodecs)
+{
+    /// The same as for the members of gzip, for the frames of LZ4 and of zstd.
+    for (const auto type : {CompressionType::Lz4, CompressionType::Zstd})
+    {
+        const String first = "the records of the first frame";
+        const String second(100000, 'x');
+        const String last = "the last one";
+
+        Bytes compressed = compress(type, first);
+        compressed += compress(type, second);
+        compressed += compress(type, "");
+        compressed += compress(type, last);
+        EXPECT_TRUE(decompress(type, compressed) == first + second + last) << compressionTypeName(type);
+
+        expectProtocolError(type, compress(type, first) + "not a frame");
+        expectProtocolError(type, compress(type, first) + String(1, '\0'));
+    }
+}
+
 TEST(KafkaClientCompression, Lz4Roundtrip)
 {
     expectRoundtrip(CompressionType::Lz4);

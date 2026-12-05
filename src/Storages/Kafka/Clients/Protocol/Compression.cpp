@@ -123,8 +123,7 @@ Bytes gzipDecompress(std::string_view data)
     Bytes out;
     size_t in_pos = 0;
     size_t out_pos = 0;
-    int rc = Z_OK;
-    do
+    while (true)
     {
         if (stream.avail_in == 0 && in_pos < data.size())
         {
@@ -140,7 +139,7 @@ Bytes gzipDecompress(std::string_view data)
         stream.next_out = reinterpret_cast<unsigned char *>(out.data() + out_pos);
         stream.avail_out = static_cast<uInt>(out_slice);
 
-        rc = inflate(&stream, Z_NO_FLUSH);
+        const int rc = inflate(&stream, Z_NO_FLUSH);
         /// Z_BUF_ERROR means no progress was possible; with output space always
         /// available that leaves one cause — the compressed stream ended early.
         if (rc == Z_BUF_ERROR && stream.avail_in == 0 && in_pos == data.size())
@@ -148,7 +147,21 @@ Bytes gzipDecompress(std::string_view data)
         if (rc != Z_OK && rc != Z_BUF_ERROR && rc != Z_STREAM_END)
             throwZlibError("decompression", rc, stream);
         out_pos += out_slice - stream.avail_out;
-    } while (rc != Z_STREAM_END);
+
+        if (rc == Z_STREAM_END)
+        {
+            if (stream.avail_in == 0 && in_pos == data.size())
+                break;
+
+            /// The end of a member, and not of the data. A gzip file is a sequence of members (RFC 1952), and
+            /// the Java client reads all of them (`GZIPInputStream`): the records of a batch can be in
+            /// more than one. So what follows is read as the next member, and bytes that are not a member
+            /// fail its header check instead of being left out of the batch without a word.
+            const int reset_rc = inflateReset(&stream);
+            if (reset_rc != Z_OK)
+                throwZlibError("decompression of the next member", reset_rc, stream);
+        }
+    }
 
     out.resize(out_pos);
     return out;
