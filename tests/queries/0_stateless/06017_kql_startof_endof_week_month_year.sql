@@ -54,6 +54,10 @@ t_kql_start_end_of_dst | project endofweek(sao), endofmonth(cairo), endofyear(ka
 -- nested calls do not grow the query exponentially
 print startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(datetime(2024-01-13)))))))))))));
 
+-- null in, null out
+print startofweek(null), startofmonth(null), startofyear(null), endofweek(null), endofmonth(null), endofyear(null);
+print startofmonth(datetime(2024-01-13), null);
+
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of_dst;
