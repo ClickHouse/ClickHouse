@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -182,6 +183,113 @@ static String getExplicitTimeZoneOfDateTimeArgument(const DataTypePtr & source)
     return {};
 }
 
+/// Reconstruct implicit-timezone `DateTime` / `DateTime64` nodes under the current query's
+/// `session_timezone` (matching `NativeReader::getTypeByName` on remote reads before
+/// `RemoteQueryExecutor::adaptBlockStructure` invokes `castColumn`).
+static DataTypePtr refreshImplicitDateTimeTimeZones(const DataTypePtr & type)
+{
+    return rewriteTypeTree(
+        type,
+        [](const DataTypePtr & node) -> DataTypePtr
+        {
+            if (const auto * dt = typeid_cast<const DataTypeDateTime *>(node.get()); dt && !dt->hasExplicitTimeZone())
+                return std::make_shared<DataTypeDateTime>();
+            if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(node.get()); dt64 && !dt64->hasExplicitTimeZone())
+                return std::make_shared<DataTypeDateTime64>(dt64->getScale());
+            return node;
+        },
+        CustomizationPolicy::Keep);
+}
+
+class ExecutableFunctionCastWithRefreshedSourceType final : public IExecutableFunction
+{
+public:
+    ExecutableFunctionCastWithRefreshedSourceType(ExecutableFunctionPtr inner_, DataTypePtr refreshed_source_type_)
+        : inner(std::move(inner_))
+        , refreshed_source_type(std::move(refreshed_source_type_))
+    {
+    }
+
+    String getName() const override { return inner->getName(); }
+
+protected:
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        if (arguments.empty())
+            return inner->execute(arguments, result_type, input_rows_count, /*dry_run=*/ false);
+        ColumnsWithTypeAndName refreshed_arguments = arguments;
+        refreshed_arguments[0].type = refreshed_source_type;
+        return inner->execute(refreshed_arguments, result_type, input_rows_count, /*dry_run=*/ false);
+    }
+
+    ColumnPtr executeDryRunImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        if (arguments.empty())
+            return inner->execute(arguments, result_type, input_rows_count, /*dry_run=*/ true);
+        ColumnsWithTypeAndName refreshed_arguments = arguments;
+        refreshed_arguments[0].type = refreshed_source_type;
+        return inner->execute(refreshed_arguments, result_type, input_rows_count, /*dry_run=*/ true);
+    }
+
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool isNullPropagating(const DataTypePtr & result_type) const override { return inner->isNullPropagating(result_type); }
+    bool useDefaultImplementationForNothing() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return inner->getArgumentsThatAreAlwaysConstant(); }
+
+private:
+    ExecutableFunctionPtr inner;
+    DataTypePtr refreshed_source_type;
+};
+
+class FunctionBaseCastWithRefreshedSourceType final : public IFunctionBase
+{
+public:
+    FunctionBaseCastWithRefreshedSourceType(FunctionBasePtr inner_, DataTypes original_argument_types_, DataTypePtr refreshed_source_type_)
+        : inner(std::move(inner_))
+        , original_argument_types(std::move(original_argument_types_))
+        , refreshed_source_type(std::move(refreshed_source_type_))
+    {
+    }
+
+    String getName() const override { return inner->getName(); }
+    const DataTypes & getArgumentTypes() const override { return original_argument_types; }
+    const DataTypePtr & getResultType() const override { return inner->getResultType(); }
+
+    ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return inner->prepare(arguments);
+        ColumnsWithTypeAndName refreshed_arguments = arguments;
+        refreshed_arguments[0].type = refreshed_source_type;
+        return std::make_shared<ExecutableFunctionCastWithRefreshedSourceType>(
+            inner->prepare(refreshed_arguments), refreshed_source_type);
+    }
+
+    void updateHash(SipHash & hash) const override
+    {
+        inner->updateHash(hash);
+        refreshed_source_type->updateHash(hash);
+    }
+
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    {
+        return inner->isSuitableForShortCircuitArgumentsExecution(arguments);
+    }
+
+    bool hasInformationAboutMonotonicity() const override { return inner->hasInformationAboutMonotonicity(); }
+    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    {
+        return inner->getMonotonicityForRange(type, left, right);
+    }
+
+private:
+    FunctionBasePtr inner;
+    DataTypes original_argument_types;
+    DataTypePtr refreshed_source_type;
+};
+
 /** CastInternal does not preserve nullability of the data type,
   * i.e. CastInternal(toNullable(toInt8(1)) as Int32) will be Int32(1).
   *
@@ -296,6 +404,30 @@ public:
 protected:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
+        if (default_settings && !arguments.empty())
+        {
+            DataTypePtr refreshed_source_type = refreshImplicitDateTimeTimeZones(arguments[0].type);
+            if (refreshed_source_type.get() != arguments[0].type.get())
+            {
+                ColumnsWithTypeAndName refreshed_arguments = arguments;
+                refreshed_arguments[0].type = refreshed_source_type;
+                DataTypes original_types;
+                original_types.reserve(arguments.size());
+                for (const auto & arg : arguments)
+                    original_types.push_back(arg.type);
+                auto inner = createFunctionBaseCast(
+                    convert_settings,
+                    getNameImpl(cast_type, internal, default_settings),
+                    refreshed_arguments,
+                    return_type,
+                    diagnostic,
+                    cast_type,
+                    /*nulls_from_source_only=*/ false);
+                return std::make_shared<FunctionBaseCastWithRefreshedSourceType>(
+                    std::move(inner), std::move(original_types), std::move(refreshed_source_type));
+            }
+        }
+
         return createFunctionBaseCast(
             convert_settings,
             getNameImpl(cast_type, internal, default_settings),

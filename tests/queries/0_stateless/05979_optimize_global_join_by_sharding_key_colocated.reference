@@ -8,6 +8,11 @@ hash_sharding_exact_equivalence
 implicit_timezone_datetime_preserved
 1796126400
 1796126400
+implicit_timezone_source_to_date_and_string
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
 access_and_row_policy_guards
 480
 480
