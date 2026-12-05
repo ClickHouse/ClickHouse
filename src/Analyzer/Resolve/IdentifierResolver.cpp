@@ -2,11 +2,13 @@
 #include <Analyzer/Identifier.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
@@ -190,6 +192,43 @@ static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression
 static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
+}
+
+static bool isReadByKeysIndicesOrProjections(const StorageInMemoryMetadata & metadata, const String & column_name)
+{
+    auto reads = [&](const Names & required_columns) { return std::ranges::find(required_columns, column_name) != required_columns.end(); };
+    return reads(metadata.getColumnsRequiredForPartitionKey()) || reads(metadata.getColumnsRequiredForSortingKey())
+        || reads(metadata.getColumnsRequiredForPrimaryKey())
+        || std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index) { return reads(index.expression->getRequiredColumns()); })
+        /// A projection reads the subcolumn in its query, or computes it from a stored column for its key.
+        || std::ranges::any_of(
+               metadata.getProjections(),
+               [&](const ProjectionDescription & projection)
+               { return reads(projection.required_columns) || reads(projection.metadata->getColumnsRequiredForSortingKey()); });
+}
+
+/// A subcolumn read from the storage. In a `MergeTree` table its name drops the redundant `JSON` type hints (see
+/// `DataTypeObject::removeRedundantTypeHints`) to match the keys, skip indexes and projections over the subcolumn, unless
+/// one of them reads it by the name as written. Other storages pass the name to the tables they read from, which decide.
+static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info, const String & identifier_full_name)
+{
+    const auto & column_node = subcolumn_info.column_node;
+    auto column_source = column_node->getColumnSource();
+    auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*column_node->getResultType(), subcolumn_info.subcolumn_name);
+    auto column_name = identifier_full_name;
+    if (subcolumn_name != subcolumn_info.subcolumn_name)
+    {
+        const auto * table_node = column_source->as<TableNode>();
+        const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : column_source->as<TableFunctionNode &>().getStorageSnapshot();
+        auto name_without_hints = column_node->getColumnName() + "." + subcolumn_name;
+        /// The table reads the name without the hints from another column if it has a column of that name, such as `j.a`
+        /// beside `j JSON(a UInt32)`.
+        auto column_in_storage = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name_without_hints);
+        if (storage_snapshot->storage.isMergeTree() && column_in_storage && column_in_storage->getNameInStorage() == column_node->getColumnName()
+            && !isReadByKeysIndicesOrProjections(*storage_snapshot->metadata, identifier_full_name))
+            column_name = std::move(name_without_hints);
+    }
+    return std::make_shared<ColumnNode>(NameAndTypePair{column_name, subcolumn_info.subcolumn_type}, std::move(column_source));
 }
 
 /** Wrap expression node in tuple element function calls for nested paths.
@@ -788,7 +827,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
         /// because aliases don't have real subcolumns, they should be extracted
         /// after alias expression evaluation.
         if (scope.table_expression_data_for_alias_resolution->supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-            return std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+            return createStorageSubcolumnNode(*subcolumn_info, identifier_full_name);
 
         return wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
     }
@@ -1009,7 +1048,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
             /// because aliases don't have real subcolumns, they should be extracted
             /// after alias expression evaluation.
             if (table_expression_data.supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-                result_expression = std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+                result_expression = createStorageSubcolumnNode(*subcolumn_info, identifier_full_name);
             else
                 result_expression = wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
         }
