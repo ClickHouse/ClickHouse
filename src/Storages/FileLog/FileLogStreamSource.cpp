@@ -610,8 +610,18 @@ Chunk FileLogStreamSource::generate()
         auto & state = files.at(inode);
         const String & file_name = state.name;
 
-        /// Nothing to read (also if the file was truncated, which is handled by the next check of the directory).
         const UInt64 size = static_cast<UInt64>(statDescriptor(state.file->fd, file_name).st_size);
+
+        /// A bounded stream does not check the directory again, so it handles a file truncated in place here: the rest of
+        /// the contents that existed at the start of the query is lost, and the file is read from the beginning, up to
+        /// the size at the start. An unbounded stream handles it at the next check of the directory.
+        if (bounded && size < state.position)
+        {
+            LOG_DEBUG(log, "File {} was truncated, reading it from the beginning", file_name);
+            resetPosition(state);
+        }
+
+        /// Nothing to read.
         if (size <= state.position || (state.bound && state.position >= *state.bound))
         {
             if (state.removed)
@@ -620,10 +630,12 @@ Chunk FileLogStreamSource::generate()
         }
 
         /// The file has new bytes, but it may have been rewritten since the last check of the directory (which is done
-        /// only every `poll_timeout_ms`): then the read position is not after a record of the new contents, and reading
-        /// from it would return a part of a record and skip the records before it. Check the contents that were
-        /// read before reading after them.
-        if (!bounded && state.position > 0 && consumedContentsChanged(state))
+        /// only every `poll_timeout_ms`, and never again by a bounded stream): then the read position is not after a
+        /// record of the new contents, and reading from it would return a part of a record and skip the records before it.
+        /// Check the contents that were read before reading after them. For a bounded stream, the rest of the contents that
+        /// existed at the start of the query is lost, so the new contents are read from the beginning, up to the size at
+        /// the start, as for a truncated file.
+        if (state.position > 0 && consumedContentsChanged(state))
         {
             LOG_DEBUG(log, "File {} was truncated and written again, reading it from the beginning", file_name);
             resetPosition(state);
