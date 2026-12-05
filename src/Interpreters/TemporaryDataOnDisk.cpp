@@ -118,6 +118,11 @@ size_t getTemporaryFileReserveSize(size_t data_size, size_t min_free_disk_space)
     return reserve_size;
 }
 
+size_t getTemporaryFileWriteBuffersSize(size_t buffer_size)
+{
+    return 3 * buffer_size;
+}
+
 TemporaryFileHolder::TemporaryFileHolder(const TemporaryDataMetrics & metrics)
     : metric_increment(std::in_place, metrics.current_metric)
 {
