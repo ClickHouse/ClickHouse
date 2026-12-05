@@ -43,9 +43,12 @@ node_sub_path = cluster.add_instance(
 # This node backs `user_files_policy` with a local `DiskEncrypted`. It is not remote, so a
 # guard that tested only `disk->isRemote()` would (incorrectly) accept it; the bytes at the
 # backing path are ciphertext, so local-only consumers that bypass `IDisk` must fail closed.
+# The `FileLog` test writes a stored table definition into the metadata directory through the
+# local filesystem, so the database metadata must stay on the local disk.
 node_encrypted = cluster.add_instance(
     "node_encrypted",
     main_configs=["configs/config.d/storage_configuration_encrypted.xml"],
+    with_remote_database_disk=False,
     tmpfs=[
         "/test_user_files_disk_encrypted_backing:size=100M",
     ],
