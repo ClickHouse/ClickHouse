@@ -352,6 +352,9 @@ void ASTInsertQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
     hash_state.update(table_id.table_name);
     hash_state.update(table_id.uuid);
     hash_state.update(format);
+    /// Hashed only when set, so the hash of every other `INSERT` stays the same.
+    if (async_insert_from_select)
+        hash_state.update(async_insert_from_select);
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 

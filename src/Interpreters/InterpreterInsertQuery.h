@@ -133,8 +133,8 @@ private:
     bool explain_only = false;
     void addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res);
 
-    /// `destination_lock` is moved into the async insert queue transform when that route is taken, so the
-    /// transform can drop it as soon as the queue has the block; the caller is left with an empty holder.
+    /// `destination_lock` is moved into the `SELECT` pipeline when the async insert queue route is taken, so it
+    /// is released before the query waits for the flush; the caller is left with an empty holder.
     QueryPipeline buildInsertSelectPipeline(
         ASTInsertQuery & query, StoragePtr table, bool add_async_insert_queue_transform, TableLockHolder & destination_lock);
     QueryPipeline addInsertToSelectPipeline(
