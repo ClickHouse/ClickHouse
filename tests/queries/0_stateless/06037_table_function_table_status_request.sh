@@ -21,6 +21,7 @@ PORT_FILE=$(mktemp "./${CLICKHOUSE_DATABASE}.XXXXXX.port")
 python3 -u -c "
 import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from socketserver import TCPServer
 
 held = threading.Event()
 released = threading.Event()
@@ -54,6 +55,12 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
+    # Without the lookup of the name of the host that HTTPServer does here: on macOS in CI it takes
+    # 35 seconds, longer than the test waits for the port.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     # A request that was given up while it was held: there is nobody to answer.
     def handle_error(self, request, client_address):
         pass
@@ -71,6 +78,10 @@ for _ in {1..300}; do
     sleep 0.1
 done
 HTTP_PORT=$(cat "$PORT_FILE")
+if [[ -z "$HTTP_PORT" ]]; then
+    echo "FAIL: the source did not start"
+    exit 1
+fi
 SOURCE="http://127.0.0.1:$HTTP_PORT"
 
 for _ in {1..300}; do
@@ -79,7 +90,7 @@ for _ in {1..300}; do
 done
 
 # With the columns in the query, creating the tables executes neither function. The second table is
-# for a distributed query to the first one: `127.0.0.2` is this server, as another one.
+# for a distributed query to the first one: `127.0.0.2` is this server, as a replica to connect to.
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE source (x UInt8) AS url('$SOURCE/data', 'TSVWithNamesAndTypes');
     CREATE TABLE distributed (x UInt8) AS remote('127.0.0.2', '$CLICKHOUSE_DATABASE', 'source');
@@ -87,10 +98,13 @@ $CLICKHOUSE_CLIENT --query "
 echo "requests to the source after the tables are created: $(curl -sS "$SOURCE/held")"
 
 # The query is sent to the replica, where it executes the function and waits for the source.
-# It is sent as a text: to send a plan, the initiator would read the table itself to make the
-# plan, and would execute the function before it connects to the replica.
+# - It is sent as a text: to send a plan, the initiator would read the table itself to make the
+#   plan, and would execute the function before it connects to the replica.
+# - It is sent over a connection also where `127.0.0.2` is an address of an interface of the host
+#   (it is an alias of the loopback interface on macOS in CI), which makes the replica a local one.
 QUERY_ID="${CLICKHOUSE_DATABASE}_distributed_query"
-$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --enable_parallel_replicas 0 --serialize_query_plan 0 --query "SELECT x FROM distributed" &
+$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --enable_parallel_replicas 0 --serialize_query_plan 0 --prefer_localhost_replica 0 \
+    --query "SELECT x FROM distributed" &
 QUERY_PID=$!
 
 for _ in {1..600}; do
