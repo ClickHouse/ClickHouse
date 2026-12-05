@@ -7,9 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -eo pipefail
 
 TMP_TSV="${CLICKHOUSE_TEST_UNIQUE_NAME}.tsv"
+TMP_NOEXT="${CLICKHOUSE_TEST_UNIQUE_NAME}_noext"
 TMP_BUDGET_DIR="${CLICKHOUSE_TEST_UNIQUE_NAME}_budget"
 mkdir -p "${TMP_BUDGET_DIR}"
-trap 'rm -rf "${TMP_TSV}" "${TMP_BUDGET_DIR}"' EXIT
+trap 'rm -rf "${TMP_TSV}" "${TMP_NOEXT}" "${TMP_BUDGET_DIR}"' EXIT
 
 python3 -c '
 import os, sys
@@ -67,3 +68,22 @@ ${CLICKHOUSE_LOCAL} -q "
              schema_inference_mode = 'default',
              schema_inference_make_columns_nullable = 1
 " | cut -f1,2
+
+python3 -c '
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\xfe\xff" + "1,2\n3,4\n".encode("utf-16-be"))
+' "${TMP_NOEXT}"
+
+${CLICKHOUSE_CLIENT} -m <<'SQL' | cut -f1,2
+DESC format(unhex('FFFE31002C0032000A0033002C0034000A00')) SETTINGS schema_inference_make_columns_nullable = 1;
+DESC format(unhex('0000FEFF0000003100000009000000320000000A0000003300000009000000340000000A')) SETTINGS schema_inference_make_columns_nullable = 1;
+SQL
+
+${CLICKHOUSE_LOCAL} -q "DESC file('${TMP_NOEXT}') SETTINGS schema_inference_use_cache_for_file = 0, schema_inference_make_columns_nullable = 1" | cut -f1,2
+
+if ${CLICKHOUSE_CLIENT} -q "DESC format(unhex('FFFE310000003200'))" >/dev/null 2>&1; then
+    echo "unexpected_nul_success"
+else
+    echo "nul_rejected_as_expected"
+fi

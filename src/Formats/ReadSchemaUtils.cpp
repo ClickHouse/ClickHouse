@@ -4,6 +4,7 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -402,6 +403,42 @@ try
                     ReadBuffer & detection_buf = support_buf_recreation ? *iterator_data.buf : *peekable_buf;
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+
+                    if (has_zero_byte)
+                    {
+                        const FormatSettings resolved_settings = format_settings ? *format_settings : getFormatSettings(context);
+                        const size_t avail = detection_buf.available();
+                        const auto * raw = reinterpret_cast<const uint8_t *>(detection_buf.position());
+                        const bool has_utf16_or_utf32_bom = (avail >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF)))
+                            || (avail >= 4 && raw[0] == 0x00 && raw[1] == 0x00 && raw[2] == 0xFE && raw[3] == 0xFF);
+
+                        /// UTF-16 and UTF-32 ASCII text contains NUL bytes before BOM conversion; check
+                        /// for NUL bytes in the decoded UTF-8 prefix instead so auto-detection still works
+                        /// for `TSV`/`CSV` while keeping binary NUL rejection intact.
+                        if (resolved_settings.detect_utf_bom && has_utf16_or_utf32_bom)
+                        {
+                            try
+                            {
+                                UTFConvertingReadBuffer utf_buf(detection_buf, resolved_settings.utf_replace_invalid_sequences);
+                                has_zero_byte = !utf_buf.eof()
+                                    && memchr(utf_buf.position(), 0, std::min(utf_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+                            }
+                            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+                            {
+                                has_zero_byte = true;
+                            }
+
+                            if (support_buf_recreation)
+                            {
+                                read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf));
+                                iterator_data.buf = read_buffer_iterator.recreateLastReadBuffer();
+                            }
+                            else
+                            {
+                                peekable_buf->rollbackToCheckpoint();
+                            }
+                        }
+                    }
 
                     static const std::vector<String> no_formats;
                     std::unordered_map<String, NamesAndTypesList> format_to_schema;
