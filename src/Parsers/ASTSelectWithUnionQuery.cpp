@@ -24,7 +24,7 @@ namespace
 
 /// `as<ASTSelectQuery>()` is an exact typeid check, so a derived or nested child of
 /// `list_of_selects` (interpreter passes substitute both) would be skipped and its query
-/// parameters lost. The last branch is the general answer; the first two only keep the memo.
+/// parameters lost.
 
 bool childHasQueryParameters(const ASTPtr & child)
 {
@@ -210,20 +210,10 @@ bool ASTSelectWithUnionQuery::hasNonDefaultUnionMode() const
 
 bool ASTSelectWithUnionQuery::hasQueryParameters() const
 {
-    if (!has_query_parameters.has_value())
-    {
-        for (const auto & child : list_of_selects->children)
-        {
-            if (childHasQueryParameters(child))
-            {
-                has_query_parameters = true;
-                return has_query_parameters.value();
-            }
-        }
-        has_query_parameters = false;
-    }
-
-    return  has_query_parameters.value();
+    for (const auto & child : list_of_selects->children)
+        if (childHasQueryParameters(child))
+            return true;
+    return false;
 }
 
 NameToNameMap ASTSelectWithUnionQuery::getQueryParameters() const
