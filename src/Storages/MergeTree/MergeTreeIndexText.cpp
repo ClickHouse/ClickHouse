@@ -802,19 +802,34 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
 
+    auto record_missing_token = [&](std::string_view token)
+    {
+        if (use_negative_tokens_cache)
+        {
+            tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
+            ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
+        }
+        analyzer->addMissingToken(token);
+    };
+
     /// Collect blocks ids in the same order as tokens are sorted by cardinality.
     std::vector<size_t> blocks_ids_to_read;
     std::unordered_map<size_t, std::vector<std::string_view>> block_id_to_tokens;
 
     for (const auto & token : tokens_to_read)
     {
-        size_t idx = sparse_index.upperBound(token);
-        if (idx != 0)
-            --idx;
+        const size_t upper_bound = sparse_index.upperBound(token);
+        if (upper_bound == 0)
+        {
+            /// The first token in the sparse index is the dictionary minimum.
+            record_missing_token(token);
+            continue;
+        }
 
-        auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
+        const size_t block_idx = upper_bound - 1;
+        auto [it, inserted] = block_id_to_tokens.try_emplace(block_idx);
         if (inserted)
-            blocks_ids_to_read.emplace_back(idx);
+            blocks_ids_to_read.emplace_back(block_idx);
 
         it->second.emplace_back(token);
     }
@@ -842,14 +857,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
 
         for (const auto & token : missing_tokens)
-        {
-            if (use_negative_tokens_cache)
-            {
-                tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-            }
-            analyzer->addMissingToken(token);
-        }
+            record_missing_token(token);
 
         if (analyzer->alwaysFalse())
         {
