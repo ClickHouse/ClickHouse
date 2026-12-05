@@ -2793,7 +2793,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    /// This re-analyses the defaults of all columns, not only the new ones, so it must not apply the query's aggregate function settings checks.
+    auto defaults_context = Context::createCopy(context);
+    defaults_context->setQueryContext(nullptr);
+    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), defaults_context, insert_time_default_columns);
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
     auto txn = context->getZooKeeperMetadataTransaction();

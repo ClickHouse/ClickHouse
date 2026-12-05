@@ -597,7 +597,9 @@ void ExpressionAnalyzer::makeAggregateDescriptions(ActionsDAG & actions, Aggrega
         aggregate.parameters = (node.parameters) ? getAggregateFunctionParametersArray(node.parameters, "", getContext()) : Array();
         aggregate.function
             = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
-        aggregate.function->checkAllowedBySettings(getContext()->getSettingsRef());
+        /// Stored definitions (TTL, projections) are rebuilt under the global context, which has no query settings.
+        if (getContext()->hasQueryContext())
+            aggregate.function->checkAllowedBySettings(getContext()->getSettingsRef());
 
         descriptions.push_back(aggregate);
     }

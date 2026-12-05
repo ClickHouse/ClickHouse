@@ -153,10 +153,18 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     }
 
     has_structure_in_arguments = false;
-    DataTypes data_types = getTypesFromArgument(args[0], context);
+    /// A stored definition was validated on creation, do not apply the settings of the attaching query to it.
+    ContextPtr types_context = context;
+    if (arguments_from_stored_definition)
+    {
+        auto copy = Context::createCopy(context);
+        copy->setQueryContext(nullptr);
+        types_context = copy;
+    }
+    DataTypes data_types = getTypesFromArgument(args[0], types_context);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], context);
+        auto arg_types = getTypesFromArgument(args[i], types_context);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,

@@ -62,3 +62,29 @@ SET enable_wallaby_codec = 0;
 DETACH TABLE estimate_wallaby_key;
 ATTACH TABLE estimate_wallaby_key;
 DROP TABLE estimate_wallaby_key;
+
+-- TTL ... GROUP BY with an estimator is created and reloaded.
+DROP TABLE IF EXISTS estimate_wallaby_ttl;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_ttl (d Date, k UInt8, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = estimateCompressionRatio('Wallaby')(x);
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_ttl;
+ATTACH TABLE estimate_wallaby_ttl;
+DROP TABLE estimate_wallaby_ttl;
+
+-- An unrelated ALTER does not recheck the existing defaults.
+DROP TABLE IF EXISTS estimate_wallaby_alter;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_alter (x Float64, r Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+ALTER TABLE estimate_wallaby_alter ADD COLUMN y UInt8;
+DROP TABLE estimate_wallaby_alter;
+
+-- A schema-inferred values table is reattached.
+DROP TABLE IF EXISTS estimate_wallaby_values;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_values AS values(initializeAggregation('estimateCompressionRatioState(\'Wallaby\')', toFloat64(1)));
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_values;
+ATTACH TABLE estimate_wallaby_values;
+DROP TABLE estimate_wallaby_values;
