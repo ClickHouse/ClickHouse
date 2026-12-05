@@ -7,6 +7,7 @@
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/Deflate/Compressor.h>
 #include <IO/Deflate/Decompressor.h>
+#include <IO/LZMA/LZMA.h>
 #include <IO/LZMAInflatingReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -22,7 +23,6 @@
 #    include <IO/Bzip2WriteBuffer.h>
 #endif
 
-#include <lzma.h>
 #include <zstd.h>
 
 #include <optional>
@@ -256,19 +256,18 @@ public:
         if (properties_size != LZMA_PROPERTIES_SIZE)
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Unexpected size of the properties of the LZMA stream: {}", properties_size);
 
-        unalignedStoreLittleEndian<UInt64>(alone_header + LZMA_PROPERTIES_SIZE, uncompressed_size.value_or(LZMA_VLI_UNKNOWN));
+        unalignedStoreLittleEndian<UInt64>(alone_header + LZMA_PROPERTIES_SIZE, uncompressed_size.value_or(LZMA::UNKNOWN_SIZE));
 
-        const lzma_ret ret = lzma_alone_decoder(&stream, LZMA_DECODER_MEMORY_LIMIT);
-        if (ret != LZMA_OK)
+        LZMA::Status status = LZMA::Status::Ok;
+        decoder = LZMA::createAloneDecoder(LZMA_DECODER_MEMORY_LIMIT, status);
+        if (!decoder)
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Cannot initialize the decoder of LZMA: {}",
-                lzmaErrorToString(ret, /* is_encoder= */ false));
+                lzmaErrorToString(status, /* is_encoder= */ false));
 
         /// The decoder gets the header before the data of `in`. It takes the input only along with a place for the output.
-        stream.next_in = alone_header;
-        stream.avail_in = sizeof(alone_header);
+        input_pos = alone_header;
+        input_end = alone_header + sizeof(alone_header);
     }
-
-    ~LZMAReadBuffer() override { lzma_end(&stream); }
 
 private:
     bool nextImpl() override
@@ -276,33 +275,34 @@ private:
         if (is_finished)
             return false;
 
-        lzma_ret ret = LZMA_OK;
+        LZMA::Status status = LZMA::Status::Ok;
+        UInt8 * const output_begin = reinterpret_cast<UInt8 *>(internal_buffer.begin());
+        UInt8 * const output_end = reinterpret_cast<UInt8 *>(internal_buffer.end());
+        UInt8 * output_pos = output_begin;
         do
         {
-            if (!stream.avail_in)
+            if (input_pos == input_end)
             {
                 is_header_consumed = true;
                 in->nextIfAtEnd();
-                stream.next_in = reinterpret_cast<const uint8_t *>(in->position());
-                stream.avail_in = in->available();
+                input_pos = reinterpret_cast<const UInt8 *>(in->position());
+                input_end = reinterpret_cast<const UInt8 *>(in->buffer().end());
             }
 
             /// With the end of the input, the decoder reports a truncated stream instead of waiting for more.
-            const lzma_action action = is_header_consumed && in->eof() ? LZMA_FINISH : LZMA_RUN;
+            const LZMA::Action action = is_header_consumed && in->eof() ? LZMA::Action::Finish : LZMA::Action::Run;
 
-            stream.next_out = reinterpret_cast<uint8_t *>(internal_buffer.begin());
-            stream.avail_out = internal_buffer.size();
-
-            ret = lzma_code(&stream, action);
+            output_pos = output_begin;
+            status = decoder->code(input_pos, input_end, output_pos, output_end, action);
             if (is_header_consumed)
-                in->position() = in->buffer().end() - stream.avail_in;
+                in->position() = reinterpret_cast<char *>(const_cast<UInt8 *>(input_pos));
         }
-        while (ret == LZMA_OK && stream.avail_out == internal_buffer.size());
+        while (status == LZMA::Status::Ok && output_pos == output_begin);
 
         setWorkingBufferFromInternal();
-        working_buffer.resize(internal_buffer.size() - stream.avail_out);
+        working_buffer.resize(static_cast<size_t>(output_pos - output_begin));
 
-        if (ret == LZMA_STREAM_END)
+        if (status == LZMA::Status::StreamEnd)
         {
             if (!in->eof())
                 throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Unexpected data after the end of the LZMA stream");
@@ -310,23 +310,26 @@ private:
             return !working_buffer.empty();
         }
 
-        if (ret != LZMA_OK)
+        if (status != LZMA::Status::Ok)
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Cannot decompress the LZMA stream: {}",
-                lzmaErrorToString(ret, /* is_encoder= */ false));
+                lzmaErrorToString(status, /* is_encoder= */ false));
 
         return true;
     }
 
     std::unique_ptr<ReadBuffer> in;
-    lzma_stream stream = LZMA_STREAM_INIT;
+    LZMA::CoderPtr decoder;
     /// The header of the format that the decoder understands: the properties and the uncompressed size.
-    uint8_t alone_header[LZMA_ALONE_HEADER_SIZE] = {};
+    UInt8 alone_header[LZMA_ALONE_HEADER_SIZE] = {};
+    /// The input that the decoder has not consumed yet: first the header, then the data of `in`.
+    const UInt8 * input_pos = nullptr;
+    const UInt8 * input_end = nullptr;
     bool is_header_consumed = false;
     bool is_finished = false;
 };
 
 
-/// Compresses with liblzma for the methods `lzma` and `xz` of zip.
+/// Compresses with the implementation of LZMA in `IO/LZMA` for the methods `lzma` and `xz` of zip.
 /// For `xz` it writes an ordinary `.xz` stream with the only filter LZMA2 and CRC-64, without the BCJ filter
 /// that `LZMADeflatingWriteBuffer` adds, to stay readable by the decoders that support only the minimum.
 class LZMAWriteBuffer : public WriteBufferWithOwnMemoryDecorator
@@ -336,11 +339,10 @@ public:
         : WriteBufferWithOwnMemoryDecorator(std::move(out_), DBMS_DEFAULT_BUFFER_SIZE)
         , is_lzma(method == ZipFormat::METHOD_LZMA)
     {
-        lzma_options_lzma options;
-        if (lzma_lzma_preset(&options, preset))
+        LZMA::LZMAOptions options;
+        if (!options.setPreset(preset))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected preset of LZMA: {}", preset);
 
-        /// Everything that can throw is before the initialization of the encoder: the destructor is not called if the constructor throws.
         scratch.resize(SCRATCH_SIZE);
 
         if (is_lzma)
@@ -350,28 +352,26 @@ public:
             out->write(header, sizeof(header));
         }
 
-        lzma_ret ret = LZMA_OK;
+        LZMA::Status status = LZMA::Status::Ok;
         if (is_lzma)
         {
             /// The encoder always writes an end-of-stream marker.
-            ret = lzma_alone_encoder(&stream, &options);
+            encoder = LZMA::createAloneEncoder(options, status);
         }
         else
         {
-            const lzma_filter filters[] = {{.id = LZMA_FILTER_LZMA2, .options = &options}, {.id = LZMA_VLI_UNKNOWN, .options = nullptr}};
-            ret = lzma_stream_encoder(&stream, filters, LZMA_CHECK_CRC64);
+            LZMA::Filter lzma2;
+            lzma2.id = LZMA::FilterID::LZMA2;
+            lzma2.lzma = options;
+            LZMA::FilterChain filters;
+            filters.add(lzma2);
+            encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status);
         }
 
-        if (ret != LZMA_OK)
-        {
-            lzma_end(&stream);
+        if (!encoder)
             throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Cannot initialize the encoder of {}: {}",
-                is_lzma ? "LZMA" : "xz", lzmaErrorToString(ret, /* is_encoder= */ true));
-        }
-
+                is_lzma ? "LZMA" : "xz", lzmaErrorToString(status, /* is_encoder= */ true));
     }
-
-    ~LZMAWriteBuffer() override { lzma_end(&stream); }
 
 private:
     static constexpr size_t SCRATCH_SIZE = 65536;
@@ -382,9 +382,8 @@ private:
         if (!offset() || is_finished)
             return;
 
-        stream.next_in = reinterpret_cast<const uint8_t *>(working_buffer.begin());
-        stream.avail_in = offset();
-        encode(LZMA_RUN);
+        const UInt8 * input_pos = reinterpret_cast<const UInt8 *>(working_buffer.begin());
+        encode(input_pos, input_pos + offset(), LZMA::Action::Run);
     }
 
     void finalFlushBefore() override
@@ -395,30 +394,32 @@ private:
             return;
         is_finished = true;
 
-        stream.next_in = nullptr;
-        stream.avail_in = 0;
-        encode(LZMA_FINISH);
+        /// There is no more input, but the pointer has to be valid.
+        static constexpr UInt8 no_input = 0;
+        const UInt8 * input_pos = &no_input;
+        encode(input_pos, input_pos, LZMA::Action::Finish);
     }
 
-    void encode(lzma_action action)
+    void encode(const UInt8 *& input_pos, const UInt8 * input_end, LZMA::Action action)
     {
         while (true)
         {
-            stream.next_out = reinterpret_cast<uint8_t *>(scratch.data());
-            stream.avail_out = scratch.size();
+            UInt8 * const output_begin = reinterpret_cast<UInt8 *>(scratch.data());
+            UInt8 * const output_end = output_begin + scratch.size();
+            UInt8 * output_pos = output_begin;
 
-            const lzma_ret ret = lzma_code(&stream, action);
-            writeEncoded(scratch.data(), scratch.size() - stream.avail_out);
+            const LZMA::Status status = encoder->code(input_pos, input_end, output_pos, output_end, action);
+            writeEncoded(scratch.data(), static_cast<size_t>(output_pos - output_begin));
 
-            if (ret == LZMA_STREAM_END)
+            if (status == LZMA::Status::StreamEnd)
                 return;
 
-            if (ret != LZMA_OK)
+            if (status != LZMA::Status::Ok)
                 throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Cannot compress with {}: {}",
-                    is_lzma ? "LZMA" : "xz", lzmaErrorToString(ret, /* is_encoder= */ true));
+                    is_lzma ? "LZMA" : "xz", lzmaErrorToString(status, /* is_encoder= */ true));
 
             /// The input is consumed, and the encoder has no more output for now.
-            if (action == LZMA_RUN && !stream.avail_in && stream.avail_out)
+            if (action == LZMA::Action::Run && input_pos == input_end && output_pos != output_end)
                 return;
         }
     }
@@ -439,7 +440,7 @@ private:
     }
 
     const bool is_lzma;
-    lzma_stream stream = LZMA_STREAM_INIT;
+    LZMA::CoderPtr encoder;
     Memory<> scratch;
     /// How many bytes of the header of the `.lzma` format the encoder has produced.
     size_t encoded_header_pos = 0;
@@ -528,7 +529,7 @@ std::unique_ptr<WriteBuffer> createCompressingWriteBuffer(std::unique_ptr<WriteB
             return std::make_unique<RawDeflateWriteBuffer>(std::move(out), level == DEFAULT_LEVEL ? DEFLATE_DEFAULT_LEVEL : level);
         case ZipFormat::METHOD_LZMA:
         case ZipFormat::METHOD_XZ:
-            return std::make_unique<LZMAWriteBuffer>(std::move(out), method, level == DEFAULT_LEVEL ? LZMA_PRESET_DEFAULT : static_cast<UInt32>(level));
+            return std::make_unique<LZMAWriteBuffer>(std::move(out), method, level == DEFAULT_LEVEL ? LZMA::PRESET_DEFAULT : static_cast<UInt32>(level));
         case ZipFormat::METHOD_ZSTD:
             return std::make_unique<ZstdDeflatingWriteBuffer>(std::move(out), level == DEFAULT_LEVEL ? ZSTD_CLEVEL_DEFAULT : level);
 #if USE_BZIP2
