@@ -141,7 +141,7 @@ public:
       * computed from the parameters. The factory is responsible for slicing the arguments list before
       * calling transformArguments.
       */
-    virtual size_t getNumberOfNestedArguments(const DataTypes & arguments, const Array & /*parameters*/) const
+    [[nodiscard]] virtual size_t getNumberOfNestedArguments(const DataTypes & arguments, const Array & /*parameters*/) const
     {
         return arguments.size();
     }

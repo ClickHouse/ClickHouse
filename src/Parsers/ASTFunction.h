@@ -52,9 +52,9 @@ public:
     /// The fields are kept compact, because every function in every query has them.
     ASTPtr order_by_combinator_columns;
 
-    bool hasOrderByCombinator() const { return order_by_combinator_columns != nullptr; }
+    [[nodiscard]] bool hasOrderByCombinator() const { return order_by_combinator_columns != nullptr; }
 
-    std::optional<UInt64> getOrderByCombinatorLimit() const
+    [[nodiscard]] std::optional<UInt64> getOrderByCombinatorLimit() const
     {
         if (flags<ASTFunctionFlags>().has_order_by_combinator_limit)
             return order_by_combinator_limit;

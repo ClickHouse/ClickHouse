@@ -34,10 +34,10 @@ struct OrderByArrayNode
     UInt64 size;
 
     char * data() { return reinterpret_cast<char *>(this) + sizeof(OrderByArrayNode); }
-    const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(OrderByArrayNode); }
+    [[nodiscard]] const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(OrderByArrayNode); }
 
     /// Allocates a new node with the same payload as *this in the given arena.
-    OrderByArrayNode * clone(Arena * arena) const
+    [[nodiscard]] OrderByArrayNode * clone(Arena * arena) const
     {
         char * place = arena->alignedAlloc(sizeof(OrderByArrayNode) + size, alignof(OrderByArrayNode));
         auto * node = reinterpret_cast<OrderByArrayNode *>(place);
@@ -181,7 +181,7 @@ public:
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
     /// Types of the sort keys: the trailing arguments, one per element of the sort description.
-    DataTypes getSortKeyTypes() const
+    [[nodiscard]] DataTypes getSortKeyTypes() const
     {
         return DataTypes(this->argument_types.end() - sort_description.size(), this->argument_types.end());
     }

@@ -128,12 +128,12 @@ public:
     /** Check whether the function has an ORDER BY combinator clause.
       * Example: groupArray(x ORDER BY y LIMIT 10) — the ORDER BY clause is stored as a sort list child.
       */
-    bool hasOrderByCombinator() const { return children.size() > order_by_columns_child_index; }
+    [[nodiscard]] bool hasOrderByCombinator() const { return children.size() > order_by_columns_child_index; }
 
     /** Get the ORDER BY combinator sort list (a ListNode of SortNode children).
       * Valid only when hasOrderByCombinator() is true.
       */
-    const QueryTreeNodePtr & getOrderByColumnsNode() const { return children.at(order_by_columns_child_index); }
+    [[nodiscard]] const QueryTreeNodePtr & getOrderByColumnsNode() const { return children.at(order_by_columns_child_index); }
 
     /** Set the ORDER BY combinator sort list.
       * The child is appended only when the clause is present, so that the tree hash of
@@ -156,7 +156,7 @@ public:
     /** Get the LIMIT N value of the ORDER BY combinator, if specified.
       * Example: groupArray(x ORDER BY y LIMIT 10) returns 10.
       */
-    std::optional<UInt64> getOrderByLimit() const { return order_by_limit; }
+    [[nodiscard]] std::optional<UInt64> getOrderByLimit() const { return order_by_limit; }
 
     /** Set the LIMIT N value of the ORDER BY combinator.
       */
