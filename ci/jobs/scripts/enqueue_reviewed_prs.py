@@ -12,7 +12,7 @@ script runs on a schedule and enqueues every open PR that, at the time of the ru
 - has at most `MAX_CHANGED_LINES` changed lines;
 - does not change submodules;
 - changes only test cases (see `is_test_case`);
-- is ready to merge (`mergeStateStatus` is `CLEAN`).
+- is ready to merge (`mergeStateStatus` is `CLEAN`, see `merge_state` about `UNKNOWN`).
 
 Everything is evaluated for the current head commit, and the entry is created with
 `expectedHeadOid`, so a later commit is never merged on an earlier approval: GitHub
@@ -36,6 +36,9 @@ APP_LOGIN = "clickhouse-gh"
 MAX_CHANGED_LINES = 100
 # Do not flood the merge queue in one run; the rest wait for the next run.
 MAX_ENQUEUES_PER_RUN = 10
+# How many times, and how often, to read a merge state that is still `UNKNOWN`, see `merge_state`.
+MERGE_STATE_ATTEMPTS = 5
+MERGE_STATE_DELAY_SECONDS = 5
 
 # Candidates: open PRs reviewed by the app whose head commit has all commit statuses green.
 SEARCH = f"repo:{REPO} is:pr is:open -is:draft reviewed-by:app/{APP_LOGIN} status:success"
@@ -77,6 +80,14 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
         nodes { author { __typename login } commit { oid } }
       }
     }
+  }
+}
+"""
+
+_MERGE_STATE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { mergeStateStatus }
   }
 }
 """
@@ -169,9 +180,30 @@ def cheap_blockers(pr):
     )
     if negative:
         blockers.append(f"changes requested by {', '.join(negative)}")
-    if pr["mergeStateStatus"] != "CLEAN":
+    # `UNKNOWN` is not a verdict: `merge_state` reads it again for a PR that passes the other checks.
+    if pr["mergeStateStatus"] not in ("CLEAN", "UNKNOWN"):
         blockers.append(f"merge state {pr['mergeStateStatus']}")
     return blockers
+
+
+def merge_state(pr):
+    """The merge state of the PR, read again while it is `UNKNOWN`.
+
+    GitHub computes the merge state in the background, on the first request after the PR
+    or its base branch has changed, and answers `UNKNOWN` until it is done, which takes
+    seconds. Every commit in the base branch resets it for all open PRs, so the search
+    returns `UNKNOWN` for almost every candidate when the base branch has moved since
+    the previous run, and that request is what starts the computation."""
+    owner, name = REPO.split("/")
+    state = pr["mergeStateStatus"]
+    for attempt in range(MERGE_STATE_ATTEMPTS):
+        if state != "UNKNOWN":
+            break
+        if attempt:
+            time.sleep(MERGE_STATE_DELAY_SECONDS)
+        data = graphql(_MERGE_STATE_QUERY, owner=owner, name=name, number=pr["number"])
+        state = data["repository"]["pullRequest"]["mergeStateStatus"]
+    return state
 
 
 def head_approved_by_app(pr):
@@ -244,6 +276,11 @@ def main():
             blockers.append(f"head {pr['headRefOid'][:12]} is not approved by {APP_LOGIN}")
         if not blockers:
             blockers = file_blockers(pr, submodules)
+        if not blockers:
+            # The last check, so that only the PRs that are about to be enqueued wait for it.
+            state = merge_state(pr)
+            if state != "CLEAN":
+                blockers.append(f"merge state {state}")
         if blockers:
             # Most candidates are large; print the details only for the small ones.
             if pr["additions"] + pr["deletions"] <= MAX_CHANGED_LINES:
