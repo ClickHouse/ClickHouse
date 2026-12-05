@@ -1,0 +1,8 @@
+--- the sampling key decides a tie between String keys, whichever order the rows arrive in ---
+[('b',[1])]
+[('b',[1])]
+[('b',[1])]
+--- without the sampling key the smaller key wins ---
+[('a',[1])]
+--- the key and the sampling key survive a State/Merge round-trip ---
+[('b',[1])]
