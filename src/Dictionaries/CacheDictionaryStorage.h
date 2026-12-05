@@ -164,12 +164,13 @@ private:
 
     struct FetchedKey
     {
-        FetchedKey(size_t element_index_, bool is_default_)
-            : element_index(element_index_)
+        FetchedKey(size_t value_index_, bool is_default_)
+            : value_index(value_index_)
             , is_default(is_default_)
         {}
 
-        size_t element_index;
+        /// Index into the request defaults for a cached miss, or into the attribute storage for a hit.
+        size_t value_index;
         bool is_default;
     };
 
@@ -209,7 +210,7 @@ private:
             result.expired_keys_size += static_cast<size_t>(key_state == KeyState::expired);
 
             result.key_index_to_state[key_index] = {key_state, fetched_columns_index};
-            fetched_keys[fetched_columns_index] = FetchedKey(cell.element_index, cell.is_default);
+            fetched_keys[fetched_columns_index] = FetchedKey(cell.is_default ? key_index : cell.element_index, cell.is_default);
             ++fetched_columns_index;
 
             result.key_index_to_state[key_index].setDefaultValue(cell.is_default);
@@ -679,7 +680,7 @@ private:
 
             if (unlikely(fetched_key.is_default))
             {
-                auto default_value = default_value_provider.getDefaultValue(fetched_key_index);
+                Field default_value = default_value_provider.getDefaultValue(fetched_key.value_index);
 
                 if constexpr (std::is_same_v<ValueType, Field>)
                 {
@@ -697,7 +698,7 @@ private:
             }
             else
             {
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
@@ -726,7 +727,7 @@ private:
             else
             {
                 default_mask[fetched_key_index] = 0;
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
