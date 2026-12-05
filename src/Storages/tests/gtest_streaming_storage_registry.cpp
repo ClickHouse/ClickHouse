@@ -149,20 +149,13 @@ public:
     std::atomic<UInt64> shutdown_count{0};
 };
 
-/// Many tables, so that in the buggy variant (the range-for variable captured by reference) the
-/// callbacks observe only a few table ids — the loop keeps rebinding the variable while the pool
-/// threads read it, and the variable is destroyed after the loop — and most of the tables are
-/// skipped or shut down several times.
+/// Many tables, so any callback operating on the wrong id (dangling or another table's) is
+/// caught by the exactly-once check below.
 constexpr size_t tables_num = 1024;
 }
 
-/// `StreamingStorageRegistry::shutdown` snapshots the registered tables into a local vector and
-/// enqueues one callback per table on a thread pool. The callbacks must not depend on the lifetime
-/// of that local snapshot (or of the enqueue-loop variable): if the callback captured the id by
-/// reference, the code would be correct only as long as the pool join happens before the snapshot
-/// is destroyed (a lifetime assumption the code does not state), and it would use-after-free the
-/// snapshot the moment the shutdown is allowed to outlive the local. The callbacks own their ids,
-/// and every registered table is shut down exactly once.
+/// `StreamingStorageRegistry::shutdown` enqueues one callback per registered table; the callbacks
+/// own their `StorageID` copies, and every registered table must be shut down exactly once.
 TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
 {
     const ContextMutablePtr context = getContext().context;
