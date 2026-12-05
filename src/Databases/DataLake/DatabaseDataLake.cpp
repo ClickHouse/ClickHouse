@@ -1294,6 +1294,12 @@ void DatabaseDataLake::checkInheritedEngineArguments(
     storage_settings->loadFromSettingsChanges(settings.allChanged());
     const auto configuration = getConfiguration(table_engine_args.storage_type, storage_settings, DataLake::DataLakeTableFormat::ICEBERG);
 
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    /// A table on a native GCS disk takes none of these arguments: `tryGetTableImpl` passes it only its path on the disk.
+    if (configuration->getType() == ObjectStorageType::GCS)
+        return;
+#endif
+
     ContextMutablePtr context_copy = Context::createCopy(context_);
     Settings settings_copy = context_copy->getSettingsCopy();
     settings_copy[Setting::use_hive_partitioning] = false;
