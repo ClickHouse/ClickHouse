@@ -165,9 +165,22 @@ public:
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Clone method is not supported for {}", getName());
     }
 
-    [[nodiscard]] virtual std::shared_ptr<IJoin> cloneNoParallel(const std::shared_ptr<TableJoin> & table_join_,
+    /// Whether the join can be executed by shards: as independent joins of the shards of its inputs, each
+    /// by its own join made by `cloneForShard` (see `QueryPipelineBuilder::joinPipelinesByShards`).
+    /// It is weaker than `isCloneSupported`, which the query plan optimizations ask before they replace
+    /// the join of a step with its clone: a join can be made anew for a shard and still not be replaceable.
+    [[nodiscard]] virtual bool isCloneForShardSupported() const { return isCloneSupported(); }
+
+    /// A new empty join for one of the `num_shards` shards of this join. The joins of the shards run at
+    /// the same time, so what this join may use as a whole, such as memory, is divided between them.
+    [[nodiscard]] virtual std::shared_ptr<IJoin> cloneForShard(
+        const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
-        SharedHeader right_sample_block_) const { return clone(table_join_, left_sample_block_, right_sample_block_); }
+        SharedHeader right_sample_block_,
+        size_t /*num_shards*/) const
+    {
+        return clone(table_join_, left_sample_block_, right_sample_block_);
+    }
 
     /// Add block of data from right hand of JOIN.
     /// `num_rows` is the number of rows in `block`. It differs from `Block::rows` only for a block
