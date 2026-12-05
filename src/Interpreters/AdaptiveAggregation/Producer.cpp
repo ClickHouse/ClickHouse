@@ -362,7 +362,6 @@ namespace
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
 
-
     /// Stages the rows from `begin` to `end` of a block whose probe is bypassed while the tails are closed (see
     /// `Aggregator::executeFrozenBypassed`), with the records that the frozen kernel stages for them through an
     /// `AdaptiveRunCombiner`: every row misses, a repeat of the previous row's key combines into its record,
@@ -514,7 +513,7 @@ bool NO_INLINE Aggregator::executeFrozenBypassedImpl(
         if constexpr (requires { local_find_state.skipRowsBefore(row_begin); })
             local_find_state.skipRowsBefore(row_begin);
 
-        size_t started_rows;
+        size_t started_rows = 0;
         if constexpr (MapAggregationMethod<LocalMethod>)
             started_rows = is_simple_count
                 ? stageBypassedRuns</*counts=*/true, RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end)
