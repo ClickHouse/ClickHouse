@@ -222,6 +222,8 @@ StorageNATS::StorageNATS(
 
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    nats_context->forbidExpressionsInInputData();
 
     event_loop_thread = std::make_unique<ThreadFromGlobalPool>([this] { event_handler.runLoop(); });
 
