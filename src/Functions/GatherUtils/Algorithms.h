@@ -17,7 +17,6 @@ namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_ARRAY_SIZE;
-    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace DB::GatherUtils
@@ -390,26 +389,13 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
 
         if (size < 0)
         {
-            Int64 abs_size = 0;
-            if (common::subOverflow(Int64(0), size, abs_size))
-                throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Overflow in length argument of substring-like function: {}", size);
-            Int64 adjustment = 0;
-            if (offset > 0)
-            {
-                adjustment = static_cast<Int64>(src.getElementSize()) - (offset - 1);
-            }
-            else
-            {
-                if (common::subOverflow(Int64(0), offset, adjustment))
-                    throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                        "Overflow in offset argument of substring-like function: {}", offset);
-            }
-            Int64 new_size = 0;
-            if (common::addOverflow(size, adjustment, new_size))
-                throw Exception(DB::ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Overflow when computing slice size in substring-like function: size={}, adjustment={}", size, adjustment);
-            size = new_size;
+            /// Compute in 128 bits and saturate: a negative length reaching past the start gives an empty slice
+            /// instead of an overflow error.
+            Int128 adjustment = offset > 0
+                ? static_cast<Int128>(src.getElementSize()) - (static_cast<Int128>(offset) - 1)
+                : -static_cast<Int128>(offset);
+            Int128 new_size = static_cast<Int128>(size) + adjustment;
+            size = new_size < 0 ? 0 : new_size > std::numeric_limits<Int64>::max() ? std::numeric_limits<Int64>::max() : static_cast<Int64>(new_size);
         }
 
         if (offset != 0 && size > 0)
@@ -688,9 +674,18 @@ void NO_INLINE arrayAllAny(FirstSource && first, SecondSource && second, UInt8 *
     }
 }
 
+[[noreturn]] inline NO_INLINE void throwTooLargeArraySize(size_t size)
+{
+    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}", size, MAX_ARRAY_SIZE);
+}
+
+/// `resizeDynamicSize` and `resizeConstantSize` are not inlined into their callers, which are specific to the type
+/// of the sink: the code of these functions is the same for the element types of the same size, and the linker
+/// keeps one copy of identical functions. For the same reason they throw the exception in a separate function:
+/// the linker does not merge the functions that have exception tables.
 template <typename ArraySource, typename ValueSource, typename Sink>
 NO_SANITIZE_UNSIGNED_OVERFLOW
-void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
+void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
     const NullMap * size_null_map = size_nullable ? &size_nullable->getNullMapData() : nullptr;
@@ -710,8 +705,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             {
                 size_t length = static_cast<size_t>(size);
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -726,8 +720,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             {
                 size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -749,7 +742,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
 }
 
 template <typename ArraySource, typename ValueSource, typename Sink>
-void resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
+void NO_INLINE resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
 {
     while (!sink.isEnd())
     {
@@ -759,8 +752,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         {
             size_t length = static_cast<size_t>(size);
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {
@@ -775,8 +767,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         {
             size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {
