@@ -378,7 +378,7 @@ private:
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
             /// Generic variant is using IColumn::compare function that only allows to compare columns of identical types.
-            if (typeid(data) != typeid(target))
+            if (!typeidEquals(typeid(data), typeid(target)))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Columns {} and {} cannot be compared", data.getName(), target.getName());
         }
 

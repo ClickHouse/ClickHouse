@@ -1,5 +1,4 @@
 #include <Parsers/ASTDataType.h>
-#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -7,7 +6,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserDataType.h>
@@ -668,24 +666,6 @@ void collectLambdaNamesImpl(const IAST & ast, LambdaNames & lambda_names, Identi
             identifier_aliases.emplace_back(std::move(alias), identifier->name());
     }
 
-    /// The same nodes owning expressions outside of `children` as in `substituteBareUUIDInPlace`.
-    if (const auto * ttl_element = ast.as<ASTTTLElement>())
-    {
-        for (const auto & expression : ttl_element->group_by_key)
-            if (expression)
-                collectLambdaNamesImpl(*expression, lambda_names, identifier_aliases);
-        for (const auto & assignment : ttl_element->group_by_assignments)
-            if (assignment)
-                collectLambdaNamesImpl(*assignment, lambda_names, identifier_aliases);
-    }
-    else if (const auto * apply_transformer = ast.as<ASTColumnsApplyTransformer>())
-    {
-        if (apply_transformer->parameters)
-            collectLambdaNamesImpl(*apply_transformer->parameters, lambda_names, identifier_aliases);
-        if (apply_transformer->lambda)
-            collectLambdaNamesImpl(*apply_transformer->lambda, lambda_names, identifier_aliases);
-    }
-
     for (const auto & child : ast.children)
         if (child)
             collectLambdaNamesImpl(*child, lambda_names, identifier_aliases);
@@ -730,24 +710,6 @@ bool substituteBareUUIDInPlace(IAST & ast, bool in_table_function_position, std:
     /// substituted only when the view is used, and the type is then resolved from the stored definition.
     if (auto * query_parameter = ast.as<ASTQueryParameter>())
         substituted |= substituteBareUUIDInTypeNameString(query_parameter->type, replacement);
-
-    /// Some nodes own expressions that are not stored in `children`.
-    if (auto * ttl_element = ast.as<ASTTTLElement>())
-    {
-        for (const auto & expression : ttl_element->group_by_key)
-            if (expression)
-                substituted |= substituteBareUUIDInPlace(*expression, false, replacement, lambda_names);
-        for (const auto & assignment : ttl_element->group_by_assignments)
-            if (assignment)
-                substituted |= substituteBareUUIDInPlace(*assignment, false, replacement, lambda_names);
-    }
-    else if (auto * apply_transformer = ast.as<ASTColumnsApplyTransformer>())
-    {
-        if (apply_transformer->parameters)
-            substituted |= substituteBareUUIDInPlace(*apply_transformer->parameters, false, replacement, lambda_names);
-        if (apply_transformer->lambda)
-            substituted |= substituteBareUUIDInPlace(*apply_transformer->lambda, false, replacement, lambda_names);
-    }
 
     auto * function = ast.as<ASTFunction>();
     if (function && !(lambda_names && lambda_names->contains(function->name)))

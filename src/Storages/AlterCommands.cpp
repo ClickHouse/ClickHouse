@@ -1380,38 +1380,48 @@ void AlterCommand::apply(
             return;
         metadata.columns.rename(column_name, rename_to);
         RenameColumnData rename_data{column_name, rename_to};
-        RenameColumnVisitor rename_visitor(rename_data);
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
-        RenameColumnVisitor key_rename_visitor(key_rename_data);
+
+        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
+        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
+        /// that did not have the check, and the replica has to store the same expressions as the initiator.
+        const bool is_secondary_replay = isSecondaryDDLReplay(context);
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        {
+            if (is_secondary_replay)
+                RenameColumnVisitor(data).visit(expression);
+            else
+                renameColumnInStoredExpression(expression, data);
+        };
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
                 if (column_to_modify.default_desc.expression)
-                    rename_visitor.visit(column_to_modify.default_desc.expression);
+                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_visitor.visit(column_to_modify.ttl);
+                    rename_in(column_to_modify.ttl, rename_data);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_visitor.visit(metadata.table_ttl.definition_ast);
+            rename_in(metadata.table_ttl.definition_ast, rename_data);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
-            rename_visitor.visit(constraint);
+            rename_in(constraint, rename_data);
         metadata.constraints = ConstraintsDescription(constraints_data);
 
         if (metadata.isSortingKeyDefined())
-            key_rename_visitor.visit(metadata.sorting_key.definition_ast);
+            rename_in(metadata.sorting_key.definition_ast, key_rename_data);
 
         if (metadata.isPrimaryKeyDefined())
-            key_rename_visitor.visit(metadata.primary_key.definition_ast);
+            rename_in(metadata.primary_key.definition_ast, key_rename_data);
 
         if (metadata.isSamplingKeyDefined())
-            key_rename_visitor.visit(metadata.sampling_key.definition_ast);
+            rename_in(metadata.sampling_key.definition_ast, key_rename_data);
 
         if (metadata.isPartitionKeyDefined())
-            key_rename_visitor.visit(metadata.partition_key.definition_ast);
+            rename_in(metadata.partition_key.definition_ast, key_rename_data);
 
         if (metadata.secondary_indices.has(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + rename_to))
             metadata.dropImplicitIndicesForColumn(column_name);
@@ -1430,7 +1440,7 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_visitor.visit(index.definition_ast);
+                rename_in(index.definition_ast, rename_data);
         }
     }
     else if (type == MODIFY_SQL_SECURITY)

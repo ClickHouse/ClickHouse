@@ -2,7 +2,6 @@
 
 #include <Interpreters/Aliases.h>
 #include <Interpreters/InDepthNodeVisitor.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -12,7 +11,6 @@ namespace DB
 {
 
 class ASTFunction;
-class ASTColumnsApplyTransformer;
 
 /** Visits ASTFunction nodes and if it is user-defined function replace it with function body.
   * Example:
@@ -31,44 +29,44 @@ public:
     static void visit(ASTPtr & ast, ContextPtr context_);
 
 private:
-    /// `lambda_names` are the names of the lambdas declared in the whole query (see `collectLambdaNames`).
+    /// The type of `collectLambdaNames`.
+    using LambdaNames = std::unordered_set<String>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+
+    /// What the names of the parameters of a SQL function mean in a part of its body.
+    struct Scope;
+
+    /// The lambdas that take precedence over the SQL functions of the same name. The analyzer resolves a lambda before
+    /// a SQL function of the same name in the expressions of an `APPLY` transformer, which used not to be expanded here.
+    struct LambdaPrecedence
+    {
+        /// The names of the lambdas declared in the whole query (see `collectLambdaNames`).
+        const LambdaNames & query_lambda_names;
+        /// If not null, the names of the functions that are not expanded here, because a lambda of the same name
+        /// takes precedence over them: inside `APPLY`.
+        const LambdaNames * shadowed_names = nullptr;
+        /// The names of the functions that are not expanded in the expressions of an `APPLY` transformer in this place.
+        const LambdaNames & apply_shadowed_names;
+    };
+
     /// `inside_apply` tells whether `ast` is in the expression of an `APPLY` transformer.
-    static void visitImpl(ASTPtr & ast, ContextPtr context_, const std::unordered_set<String> & lambda_names, bool inside_apply); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-    /// `shadowed_names`, if not null, are the names of the functions that are not expanded in the bodies of UDFs,
-    /// because a lambda of the same name declared in the query takes precedence over them (inside `APPLY`).
-    /// `query_lambda_names` are the names of the lambdas declared in the whole query (see `collectLambdaNames`).
+    static void visitImpl(ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply);
+
+    /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
+    /// `precedence` is for the place of the call.
     static ASTPtr tryToReplaceFunction(
         const ASTFunction & function,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
         ContextPtr context_,
-        const std::unordered_set<String> & query_lambda_names, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-        const std::unordered_set<String> * shadowed_names); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+        const LambdaPrecedence & precedence,
+        const Scope * outer_scope = nullptr);
 
-    using ArgumentSubstitutions = UnorderedMapWithMemoryTracking<std::string, ASTPtr>;
-
-    /// Expands the SQL UDFs in the expressions under `expression_list` (the body of a UDF being expanded)
-    /// and substitutes the arguments of that UDF for the identifiers of its parameters.
-    /// `apply_shadowed_names` are the names of the functions that are not expanded in the expressions of `APPLY`
-    /// transformers in the body, because a lambda of the same name takes precedence over them.
-    static void expandFunctionBody(
-        const ASTPtr & expression_list,
-        const ArgumentSubstitutions & substitutions,
+    /// Replaces the parameters with the arguments and the calls of SQL functions with their bodies in the children of `node`.
+    static void replaceInChildren(
+        const ASTPtr & node,
+        const Scope & scope,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
         ContextPtr context_,
-        const std::unordered_set<String> & query_lambda_names, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-        const std::unordered_set<String> * shadowed_names, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-        const std::unordered_set<String> & apply_shadowed_names); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-
-    /// The expressions of an `APPLY` transformer in the body of a UDF are not among the children of the transformer,
-    /// so `expandFunctionBody` handles them here, like `visitImpl` does for the query itself.
-    static void expandApplyTransformerInFunctionBody(
-        ASTColumnsApplyTransformer & apply_transformer,
-        const ArgumentSubstitutions & substitutions,
-        UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
-        ContextPtr context_,
-        const std::unordered_set<String> & query_lambda_names, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-        const std::unordered_set<String> & apply_shadowed_names); /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
-
+        const LambdaPrecedence & precedence);
 };
 
 }
