@@ -210,11 +210,28 @@ static DataTypePtr refreshImplicitDateTimeTimeZones(const DataTypePtr & type)
         type,
         [](const DataTypePtr & node) -> DataTypePtr
         {
-            if (const auto * dt = typeid_cast<const DataTypeDateTime *>(node.get()); dt && !dt->hasExplicitTimeZone())
+            const bool is_implicit_dt = [&]()
+            {
+                if (const auto * dt = typeid_cast<const DataTypeDateTime *>(node.get()))
+                    return !dt->hasExplicitTimeZone();
+                if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(node.get()))
+                    return !dt64->hasExplicitTimeZone();
+                return false;
+            }();
+            if (!is_implicit_dt)
+                return node;
+
+            /// Re-parse through `DataTypeFactory::get` when customized (e.g. `SimpleAggregateFunction(any, DateTime)`)
+            /// so custom names and serializations are preserved while the underlying implicit `DateTime` /
+            /// `DateTime64` picks up the active `DateLUT::instance()`.
+            if (node->hasCustomName())
+                return DataTypeFactory::instance().get(node->getName());
+            if (node->getCustomSerialization())
+                return node;
+
+            if (typeid_cast<const DataTypeDateTime *>(node.get()))
                 return std::make_shared<DataTypeDateTime>();
-            if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(node.get()); dt64 && !dt64->hasExplicitTimeZone())
-                return std::make_shared<DataTypeDateTime64>(dt64->getScale());
-            return node;
+            return std::make_shared<DataTypeDateTime64>(assert_cast<const DataTypeDateTime64 &>(*node).getScale());
         },
         CustomizationPolicy::Keep);
 }

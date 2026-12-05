@@ -1200,9 +1200,15 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     projection_columns.reserve(referenced_columns.size());
 
     /// Skip when a referenced right-side column's declared type contains an implicit-timezone
-    /// `DateTime` / `DateTime64`: serializing it via `col.type->getName()` drops the timezone
-    /// captured by the declared type, so the shard's `DataTypeFactory::get` would reconstruct it
-    /// under `session_timezone` instead of matching `RemoteQueryExecutor::adaptBlockStructure`.
+    /// `DateTime` / `DateTime64` or a dynamic structure (`Dynamic`, `JSON`/`Object`, or containers
+    /// thereof):
+    /// - For implicit-timezone `DateTime` / `DateTime64`, serializing via `col.type->getName()` drops
+    ///   the captured timezone so the shard's `DataTypeFactory::get` would reconstruct it under
+    ///   `session_timezone` instead of matching `RemoteQueryExecutor::adaptBlockStructure`.
+    /// - For declared dynamic types (`hasDynamicStructure`), the unoptimized `GLOBAL JOIN` sends
+    ///   the materialized column across a second network boundary (initiator -> shard), reconstructing
+    ///   runtime `DateTime` alternatives under the receiving shard's timezone; localizing would skip
+    ///   that second boundary and could diverge for downstream consumers such as `toDate`/`toString`.
     auto has_implicit_timezone = [](const IDataType & type)
     {
         return anyInTypeTree(type, [](const IDataType & node)
@@ -1224,7 +1230,7 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     {
         const auto * col_desc = right_declared_columns.tryGet(col.name);
         if (!col_desc || col_desc->default_desc.expression || !right_declared_columns.hasPhysical(col.name)
-            || has_implicit_timezone(*col.type))
+            || has_implicit_timezone(*col.type) || col.type->hasDynamicStructure())
             return query_tree;
         auto col_node = std::make_shared<ColumnNode>(col, local_table);
         auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());

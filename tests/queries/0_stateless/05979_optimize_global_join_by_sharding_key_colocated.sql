@@ -192,8 +192,10 @@ SELECT
     __castColumn(CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic(max_types=0)), 'Date', 'America/Los_Angeles'),
     __castColumn(CAST([CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic)] AS Dynamic(max_types=0)), 'Array(Date)', 'America/Los_Angeles');
 
--- Identity conversion of `Dynamic` containing implicit `DateTime` (and mixed implicit `DateTime`
--- + explicit `DateTime('UTC')`) must keep `dynamicType` and `dynamicElement` intact without colliding.
+-- Declared `Dynamic` right-side columns must skip localization so runtime `DateTime` / customized
+-- `SimpleAggregateFunction(any, DateTime)` variants retain exact remote-boundary semantics (type names,
+-- `dynamicElement` lookup, and shard-side timezone reconstruction). Also verify `__castColumn` directly
+-- preserves customized implicit `DateTime` names.
 SELECT 'dynamic_identity_preserves_implicit_datetime_type_name';
 DROP TABLE IF EXISTS shard_0.r_local_dyn_id_05979;
 DROP TABLE IF EXISTS shard_1.r_local_dyn_id_05979;
@@ -202,17 +204,32 @@ CREATE TABLE shard_0.r_local_dyn_id_05979 (k UInt64, d Dynamic) ENGINE = Memory;
 CREATE TABLE shard_1.r_local_dyn_id_05979 AS shard_0.r_local_dyn_id_05979 ENGINE = Memory;
 CREATE TABLE r_dist_dyn_id_05979 (k UInt64, d Dynamic)
 ENGINE = Distributed(test_cluster_two_shards_different_databases, '', r_local_dyn_id_05979, k);
-INSERT INTO r_dist_dyn_id_05979 VALUES (1, toDateTime('2026-12-01 00:00:00')), (2, toDateTime('2026-12-01 00:00:00', 'UTC'));
+INSERT INTO r_dist_dyn_id_05979
+SELECT number, CAST(anySimpleState(toDateTime('2026-12-01 00:00:00')) AS Dynamic)
+FROM numbers(1, 3) GROUP BY number;
 
-SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'DateTime'), dynamicElement(r.d, 'DateTime(\'UTC\')')
+SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'SimpleAggregateFunction(any, DateTime)')
 FROM r_dist_dyn_id_05979 AS l GLOBAL INNER ALL JOIN r_dist_dyn_id_05979 AS r ON l.k = r.k
+WHERE l.k <= 2
 ORDER BY l.k
 SETTINGS optimize_global_join_by_sharding_key = 0, session_timezone = 'UTC';
 
-SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'DateTime'), dynamicElement(r.d, 'DateTime(\'UTC\')')
+SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'SimpleAggregateFunction(any, DateTime)')
 FROM r_dist_dyn_id_05979 AS l GLOBAL INNER ALL JOIN r_dist_dyn_id_05979 AS r ON l.k = r.k
+WHERE l.k <= 2
 ORDER BY l.k
-SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'UTC', max_rows_to_transfer = 1;
+SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'UTC';
+
+-- Declared Dynamic column skips localization when referenced, so max_rows_to_transfer = 1 still fires.
+SELECT count(), any(dynamicType(r.d))
+FROM r_dist_dyn_id_05979 AS l GLOBAL INNER ALL JOIN r_dist_dyn_id_05979 AS r ON l.k = r.k
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Direct `__castColumn` on Dynamic with customized `SimpleAggregateFunction(any, DateTime)` preserves name.
+SELECT dynamicType(c), dynamicElement(c, 'SimpleAggregateFunction(any, DateTime)')
+FROM (
+    SELECT __castColumn(CAST(anySimpleState(toDateTime('2026-12-01 00:00:00')) AS Dynamic), 'Dynamic', 'UTC') AS c
+);
 
 DROP TABLE r_dist_dyn_id_05979;
 DROP TABLE shard_0.r_local_dyn_id_05979;
