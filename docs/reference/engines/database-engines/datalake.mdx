@@ -64,19 +64,6 @@ The following settings are supported:
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
 
-Named collections could also be used:
-
-```sql
-CREATE NAMED COLLECTION unity_catalog_settings AS
-   url = 'http://localhost:8080/api/2.1/unity-catalog',
-   warehouse = 'unity',
-   catalog_type = 'unity',
-   catalog_credential = 'my_token';
-
-CREATE DATABASE delta_lake_catalog_database_name
-ENGINE = DataLakeCatalog(unity_catalog_settings);
-```
-
 ## Table settings {#table-settings}
 
 The catalog does not store ClickHouse settings, so they cannot be set for one table, except `iceberg_format_version` in `CREATE TABLE`.
