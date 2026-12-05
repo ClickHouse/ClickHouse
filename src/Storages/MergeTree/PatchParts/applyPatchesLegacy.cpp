@@ -514,7 +514,8 @@ void applyPatchesToBlockLegacy(
     Block & result_block,
     Block & versions_block,
     const std::vector<PatchReadResultToApply> & patch_read_results,
-    UInt64 source_data_version)
+    UInt64 source_data_version,
+    NameSet * patched_columns)
 {
     /// Combine patches that update the same set of columns.
     std::unordered_map<Names, PatchesIndices, NamesHash> patches_indices;
@@ -561,6 +562,9 @@ void applyPatchesToBlockLegacy(
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchesMicroseconds);
         NameSet updated_columns_set(updated_columns.begin(), updated_columns.end());
         auto updated_header = getUpdatedHeader(patches, &updated_columns_set);
+
+        if (patched_columns)
+            addPatchedColumns(result_block, patches, *patched_columns, &updated_columns_set);
 
         if (canApplyPatchesRaw(patches))
             applyPatchesIndices(result_block, versions_block, patches, updated_header, source_data_version);
