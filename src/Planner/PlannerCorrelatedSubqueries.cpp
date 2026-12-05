@@ -89,6 +89,7 @@ namespace Setting
 extern const SettingsBool correlated_subqueries_substitute_equivalent_expressions;
 extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
+extern const SettingsBool make_distributed_plan;
 extern const SettingsBool use_variant_as_common_type;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
 extern const SettingsMaxThreads max_threads;
@@ -205,6 +206,8 @@ struct DecorrelationContext
     /// Whether the correlated columns of the decorrelated plan may come from the distinct outer values, where `NULL`
     /// is a value. Otherwise they are equal inner columns, which the retained `equals` filter never lets be `NULL`.
     bool uses_correlated_domain = false;
+    /// Whether a scalar subquery adds the missing groups of its aggregates (see canRestoreEmptyGroupsOfScalarSubquery).
+    bool restores_empty_groups_of_scalar_subquery = false;
 };
 
 /// How to convert an equivalent column to exactly the correlated column type.
@@ -415,6 +418,22 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
         || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()->getSettingsRef()));
 }
 
+/// Whether the referenced outer input is certainly read once from an in-memory buffer by every reference, in either
+/// context. Otherwise a reference may clone and execute the outer plan again, which can produce different rows
+/// (`rand`) or fail for a source that cannot be cloned.
+bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    const auto top_level_context = context.planner_context->getQueryContext();
+    return buffers(top_level_context->getSettingsRef())
+        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+}
+
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
 /// read through a reference to the outer plan. Simulates the Duplicate Eliminating Join. Runs with the
 /// default-constructed step settings: internal unbounded limits, so that a user's `max_rows_in_distinct` /
@@ -545,6 +564,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     output_columns.insert_range(lhs_plan_header->getNames());
     output_columns.insert_range(rhs_plan_header->getNames());
 
+    /// The sorts of a merge join must not drop rows: a dropped group would be restored as an empty one.
+    SortingStep::Settings sorting_settings(settings);
+    sorting_settings.size_limits = {};
+
     /// `use_nulls` is false regardless of `join_use_nulls`: the filler rows must get the default `0` in the
     /// marker column, and their other inner columns are never read by the `-If` aggregates.
     auto domain_join = std::make_unique<JoinStepLogical>(
@@ -556,9 +579,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*use_nulls_=*/false,
         JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        std::move(sorting_settings));
     domain_join->setStepDescription("JOIN to restore the empty groups of the correlated aggregate");
     makeInternalDecorrelationJoinUnbounded(*domain_join);
+    /// An internal join, so the user's `join_algorithm` list must not decide whether it can run (like in buildLogicalJoin).
+    auto & domain_join_settings = domain_join->getJoinSettings();
+    if (!JoinCommon::canBeExecutedByEnabledAlgorithm(domain_join_settings, join_kind, JoinStrictness::All))
+        domain_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
     QueryPlan result_plan;
     QueryPlanPtrs plans;
@@ -566,6 +593,64 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
     result_plan.unitePlans(std::move(domain_join), {std::move(plans)});
     return result_plan;
+}
+
+/// An aggregate that counts (`count`, `uniq`, which `aggregate_functions_null_for_empty` keeps non-Nullable) into a
+/// number, which is 0, the default of its type, over an empty input (`quantiles` gives an array `[nan]`).
+bool countsToDefaultOverEmptyInput(const AggregateDescription & aggregate)
+{
+    if (!isNumber(aggregate.function->getResultType()))
+        return false;
+    auto properties = AggregateFunctionFactory::instance().tryGetProperties(aggregate.function->getName(), NullsAction::EMPTY);
+    if (properties && properties->returns_default_when_only_null)
+        return true;
+
+    /// `uniqCombined*` (targets of `count_distinct_implementation`, also under combinators like `-If`) lack the
+    /// property, because it would change their result type for a Nullable argument, but also count 0 over an empty input.
+    auto base_function = aggregate.function;
+    while (base_function->getNestedFunction())
+        base_function = base_function->getNestedFunction();
+    return base_function->getName() == "uniqCombined" || base_function->getName() == "uniqCombined64";
+}
+
+/// For a scalar subquery the missing groups are added after the aggregation, so the domain join reads the groups
+/// instead of the input rows. A missing group gets the type defaults as its aggregate values.
+QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & context, QueryPlan aggregate_plan)
+{
+    auto header = aggregate_plan.getCurrentHeader();
+    String marker_name = "__correlated_aggregate_result_marker_" + context.correlated_subquery.action_node_name;
+    auto result_plan = addMissingCorrelatedGroupsToAggregateInput(context, std::move(aggregate_plan), marker_name);
+
+    ActionsDAG dag(result_plan.getCurrentHeader()->getNamesAndTypesList());
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & column : *header)
+        outputs.push_back(&dag.findInOutputs(column.name));
+    dag.getOutputs() = std::move(outputs);
+
+    auto step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
+    step->setStepDescription("Keep the columns of the correlated aggregate");
+    result_plan.addStep(std::move(step));
+    return result_plan;
+}
+
+/// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
+/// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
+/// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+{
+    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+        return false;
+    for (const auto & [node, is_correlated] : context.correlated_plan_steps)
+    {
+        const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
+        if (!is_correlated || !aggregating_step)
+            continue;
+        const auto & params = aggregating_step->getAggregatorParameters();
+        if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
+            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            return false;
+    }
+    return true;
 }
 
 QueryPlan decorrelateQueryPlan(
@@ -1066,11 +1151,13 @@ QueryPlan decorrelateQueryPlan(
         /// An aggregate without user keys yields one row per outer row even over an empty input (see
         /// addMissingCorrelatedGroupsToAggregateInput). With `empty_result_for_aggregation_by_empty_set` the
         /// user asked for no row over an empty input, which is what the plain `GROUP BY correlated_columns`
-        /// already produces. Only `LATERAL` joins restore the groups: for a scalar subquery the missing
-        /// group is rendered as NULL and for `EXISTS` as false, and that behaviour predates this code.
-        bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
-            && original_aggregator_params.keys.empty()
+        /// already produces. A scalar subquery restores them only when all its aggregates count; otherwise the missing
+        /// group stays NULL, like it stays false for `EXISTS`.
+        bool yields_row_over_empty_input = original_aggregator_params.keys.empty()
             && !original_aggregator_params.empty_result_for_aggregation_by_empty_set;
+        bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
+            && yields_row_over_empty_input;
+        bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input;
         if (restore_empty_groups)
         {
             String marker_name = "__correlated_aggregate_input_marker_" + context.correlated_subquery.action_node_name;
@@ -1170,6 +1257,9 @@ QueryPlan decorrelateQueryPlan(
         result_step->setStepDescription(*aggeregating_step);
 
         decorrelated_query_plan.addStep(std::move(result_step));
+
+        if (restore_empty_groups_after_aggregation)
+            decorrelated_query_plan = addMissingCorrelatedGroupsToAggregateResult(context, std::move(decorrelated_query_plan));
 
         return decorrelated_query_plan;
     }
@@ -1862,6 +1952,7 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 
