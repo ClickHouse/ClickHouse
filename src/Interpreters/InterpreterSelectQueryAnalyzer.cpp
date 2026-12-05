@@ -14,7 +14,6 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/stripQuerySettings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -140,7 +139,7 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
 /// Only `considerEnablingParallelReplicas` calls the builder, and only when the mode it reads from this same context is on.
 bool needsQueryPlanWithParallelReplicasBuilder(const Context & context)
 {
-    return Context::getAutomaticParallelReplicasMode(context.getSettingsRef()) != 0;
+    return context.getAutomaticParallelReplicasMode() != 0;
 }
 
 ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOptions & select_query_options)
@@ -225,13 +224,14 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         LOG_TRACE(logger, "The query is a secondary query. Skipping building query plan with parallel replicas.");
         return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
     }
-    // We shouldn't apply heuristic since this plan is meant to be a plan with enforced parallel replicas usage
-    ctx->setSetting("automatic_parallel_replicas_mode", Field{0});
-    // We don't want to analyze primaty key at all, see `query_plan_optimize_primary_key` below.
-    ctx->setSetting("force_primary_key", false);
+    /// Every context of this plan inherits this mark. The plan is meant to use parallel replicas, so the automatic mode
+    /// is off in it (`Context::getAutomaticParallelReplicasMode`). It does not analyze the primary key (see
+    /// `query_plan_optimize_primary_key` below), so it does not check `force_primary_key` (`Context::forcesPrimaryKey`).
     /// The automatic mode decides with its own cost model, and the row estimate that
     /// `parallel_replicas_min_number_of_rows_per_replica` asks for is a full index analysis of the read, repeated on
-    /// every build of this plan. Every context of the plan inherits this mark, and the planner skips the estimate there.
+    /// every build of this plan, so the planner skips the estimate here. The settings themselves stay the query's: the
+    /// plan can replace the single-node plan as a whole, and what it computes must not change, such as
+    /// `getSetting('automatic_parallel_replicas_mode')` in its `HAVING` or in a condition the replicas evaluate.
     ctx->setIsAutomaticParallelReplicasProbe(true);
 
     /// Building the plan below re-analyzes and re-plans the query from scratch, and for a query parallel
@@ -285,22 +285,6 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         }
     }
 
-    /// Setting them on the context is not enough: the nested interpreter re-applies the query's own
-    /// `SETTINGS` clause on top of the context it is handed (`QueryTreeBuilder::buildSelectExpression`),
-    /// which would put `automatic_parallel_replicas_mode` back and make `buildContext` clear
-    /// `enable_parallel_replicas` for the nested build. The nested plan would then contain no read from
-    /// the other replicas and the optimization would give up. Settings written after `FORMAT` land on
-    /// `ASTQueryWithOutput` and are not re-applied, which is why the very same query used to be
-    /// optimized or not depending on where its `SETTINGS` clause was written. Drop the overridden
-    /// settings from the top-level `SETTINGS` carriers of the (cloned) AST so that the overrides above
-    /// actually hold. A subquery's `SETTINGS` clause is part of its query-node tree hash, and that hash
-    /// is the identity its prepared set and its read step are matched by against the single-node plan.
-    static constexpr std::array settings_overridden_for_this_plan{
-        std::string_view{"automatic_parallel_replicas_mode"},
-        std::string_view{"force_primary_key"},
-    };
-    removeSettingsFromQueryTopLevel(ast, settings_overridden_for_this_plan);
-
     InterpreterSelectQueryAnalyzer interpreter(ast, ctx, select_options, std::forward<Args>(interpreter_args)...);
 
     /// This plan exists to be costed and is usually thrown away. Shipping a `GLOBAL IN` / `GLOBAL JOIN`
@@ -320,8 +304,7 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     /// This has to stay below the interpreter. The answer turns on `distributed_product_mode`,
     /// `prefer_global_in_and_join` and `parallel_replicas_prefer_local_join`, and a query carries its
     /// own `SETTINGS` for those. `QueryTreeBuilder::buildSelectExpression` applies them to the context
-    /// it is handed - `ctx` - while building the tree above, which is the same mechanism
-    /// `removeSettingsFromQueryTopLevel` had to counteract. Asking before that would read pre-query settings
+    /// it is handed - `ctx` - while building the tree above. Asking before that would read pre-query settings
     /// and could answer no for a query that does materialize.
     if (shippingQueryMaterializesSubqueries(interpreter.getQueryTree(), ctx))
     {
