@@ -110,6 +110,7 @@ namespace ServerSetting
 {
     extern const ServerSettingsUInt64 keeper_multiread_batch_size;
     extern const ServerSettingsBool s3queue_disable_streaming;
+    extern const ServerSettingsBool s3queue_remove_empty_database_node;
 }
 
 namespace ObjectStorageQueueSetting
@@ -687,6 +688,14 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
         }
 
         ObjectStorageQueueMetadataFactory::instance().remove(zookeeper_name, zk_path, getStorageID(), is_drop, keep_data_in_keeper);
+
+        /// The default `keeper_path` is `<s3queue_default_zookeeper_path>/<database UUID>/<table UUID>`.
+        /// Remove the per-database node once the last table under it is dropped, otherwise it stays in Keeper forever.
+        /// It is guarded by a server setting, because older servers fail to create a table under the node if it is removed
+        /// at the same moment: they create it only once, before the retries in `ObjectStorageQueueMetadata::syncWithKeeper`.
+        if (is_drop && !keep_data_in_keeper && !can_be_moved_between_databases
+            && getContext()->getServerSettings()[ServerSetting::s3queue_remove_empty_database_node])
+            tryRemoveEmptyDatabaseNode();
     }
 
     /// The table does not consume anymore: remove its gauges, so they do not show stale values.
@@ -694,6 +703,25 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
     removeGaugeMetrics(getStorageID(), metadata.get());
 
     LOG_TRACE(log, "Shut down storage");
+}
+
+void StorageObjectStorageQueue::tryRemoveEmptyDatabaseNode() const
+{
+    const auto database_path = zk_path.parent_path();
+    try
+    {
+        /// Fails with ZNOTEMPTY while other tables of the database still use the node, which is expected.
+        /// A table created concurrently under the same node recreates it (see `ObjectStorageQueueMetadata::syncWithKeeper`).
+        auto code = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryRemove(database_path);
+        if (code == Coordination::Error::ZOK)
+            LOG_TRACE(log, "Removed empty keeper node {}", database_path.string());
+        else if (code != Coordination::Error::ZNOTEMPTY && code != Coordination::Error::ZNONODE)
+            LOG_WARNING(log, "Cannot remove keeper node {}: {}", database_path.string(), code);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot remove keeper node {}", database_path.string()));
+    }
 }
 
 void StorageObjectStorageQueue::removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata)
