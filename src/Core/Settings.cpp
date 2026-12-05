@@ -6782,6 +6782,29 @@ Possible values:
     DECLARE(Bool, materialize_ttl_after_modify, true, R"(
 Apply TTL for old data, after ALTER MODIFY TTL query
 )", 0) \
+    DECLARE(Bool, freeze_column_defaults_on_alter, true, R"(
+Keep the values of a column in the existing rows when `ALTER TABLE ... MODIFY COLUMN` changes its `DEFAULT` or `MATERIALIZED` expression (including `REMOVE DEFAULT` and `REMOVE MATERIALIZED`) in a `MergeTree` table.
+
+A data part that was written before the column was added does not store the column, and the rows of such a part take the values of the column from its default expression when they are read. Without this setting, a change of the default expression changes the values in these rows as well.
+
+When the setting is enabled, the `ALTER` creates a mutation that records the previous default of the column in every data part that does not store the column, so the existing rows keep the values they had before the `ALTER` and only the rows inserted after it get the new default. The mutation does not write the column: it only updates the metadata of the data parts (data parts in the `Compact` format are rewritten). A later merge or a mutation of the column writes the recorded values to the data part. Because the `ALTER` creates a mutation, it is refused when the setting `allow_non_metadata_alters` is disabled, and for a table with a `UNIQUE KEY`, which does not support mutations yet.
+
+The previous default is recorded if it is the default value of the data type (the column had no default expression) or a deterministic expression that does not read other columns, such as `'Hello'` or `toDate('2020-01-01') + 1`. A default expression that reads other columns or calls a non-deterministic function, such as `now`, is not recorded, and the values of the existing rows follow the new default expression, as they do when the setting is disabled. The same applies to the columns of a `Nested` data structure (such as `n.a`), whose arrays share their sizes with the other columns of the structure.
+
+If a `Nullable` column is changed to a data type that is not `Nullable`, a recorded value other than NULL is converted to the new data type, and a recorded NULL is replaced with the default expression of the column, the same way as the NULL values that the data parts store.
+
+Like other mutations, this one applies to the data parts that the table has when the `ALTER` is executed. A data part that is detached at that time, or is attached to the table before the mutation has processed it, gets no record, and its rows that do not store the column take the default expression that the table has when they are read.
+
+`ALTER TABLE ... MATERIALIZE COLUMN` writes the recorded values of a column with a `DEFAULT` expression, and calculates the values of a column with a `MATERIALIZED` expression anew, the same way as for the values that the data parts store.
+
+ClickHouse versions older than 26.12 can read neither the mutation nor the data parts with a recorded default expression. A replica of an older version cannot parse the mutation and stops processing the replication queue of the table until it is upgraded, and a downgrade is not possible for a table that has such a mutation or data part. Disable the setting during a rolling upgrade until all replicas are upgraded, and as long as a downgrade is possible.
+
+Possible values:
+
+- 1 — The previous default of the column is recorded in the existing data parts.
+- 0 — The existing rows that do not store the column take the new default.
+)", 0, \
+        {"26.12", false, true, "New setting. The existing rows keep the values of a column when its default expression is changed."}) \
     DECLARE(Bool, data_type_default_nullable, false, R"(
 Allows data types without explicit modifiers [NULL or NOT NULL](/reference/statements/create/table#null-or-not-null-modifiers) in column definition will be [Nullable](/reference/data-types/nullable).
 It applies to `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `ALTER TABLE ... MODIFY COLUMN`.

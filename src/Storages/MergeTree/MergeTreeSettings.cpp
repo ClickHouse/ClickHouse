@@ -374,10 +374,20 @@ This makes settings like `string_serialization_version` effective.
 - `with_missing_columns` - Everything `with_types` records, plus a `missing_columns` field
 listing omitted columns and the type whose default represents their values.
 Required to enable `skip_empty_columns_on_insert`.
+- `with_frozen_defaults` - Everything `with_missing_columns` records, plus a `default_expression`
+of an omitted column: the values of such a column are the result of this expression,
+whatever the `DEFAULT` of the column in the table is.
+
+A data part that has omitted columns is always written with the version that can describe them,
+even if this setting is lower: for example, a part where `ALTER TABLE ... MODIFY COLUMN ... DEFAULT`
+has frozen the previous default of a column (see the `freeze_column_defaults_on_alter` setting),
+and the parts mutated from it while the column stays omitted.
+The setting itself decides only whether the server starts omitting columns on its own,
+which it does for `skip_empty_columns_on_insert`.
 
 During rolling upgrades, set this to `basic` so that new servers produce
 data parts compatible with old servers. After the upgrade completes,
-switch to `with_types` (or `with_missing_columns`) to enable the corresponding features.
+switch to `with_types` (or a later version) to enable the corresponding features.
 )", 0, \
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \

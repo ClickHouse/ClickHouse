@@ -545,6 +545,29 @@ static bool rewritesAllPartColumns(
         || (interpreter && interpreter->isAffectingAllColumns());
 }
 
+/// The defaults that the pending `FREEZE COLUMN DEFAULT` commands freeze for the columns the part does not provide and
+/// that the part does not record yet (see `tryGetFrozenColumnDefault`), under the names the part knows the columns by.
+/// The mutated part records them, unless the mutation writes the column.
+static SerializationInfoByName::MissingColumns getPendingFrozenDefaults(
+    const MergeTreeData::DataPartPtr & part, const AlterConversions & alter_conversions, bool share_nested_offsets)
+{
+    SerializationInfoByName::MissingColumns res;
+    const auto & serialization_infos = part->getSerializationInfos();
+
+    for (const auto & [name_in_part, frozen] : alter_conversions.getFrozenDefaults(share_nested_offsets))
+    {
+        const bool dropped = alter_conversions.isColumnDropped(name_in_part, share_nested_offsets);
+
+        /// The part provides the column: it stores it or it has recorded a default, which was frozen earlier.
+        if (!dropped && (part->tryGetColumn(name_in_part) || serialization_infos.isMissingColumn(name_in_part)))
+            continue;
+
+        res.push_back({name_in_part, frozen.type->getName(), frozen.default_expression});
+    }
+
+    return res;
+}
+
 static bool canRecalculateTTLWithoutRewritingData(
     const MergeTreeData::DataPartPtr & source_part,
     const MergeTreeDataPartFormat & future_format,
@@ -656,10 +679,10 @@ static NameSet collectIndicesRebuiltByMutation(
 {
     NameSet rebuilt;
 
-    /// A column the part does not store may still be described by a missing-column marker in its
-    /// serialization infos, which records the type it was inserted with. `MutationsInterpreter::prepare`
-    /// reads the old type from that marker when the column files are absent, by the name the part knows
-    /// the column under, so a rename this mutation applies on top is translated back first.
+    /// A column the part does not store may still have a frozen default (see `tryGetFrozenColumnDefault`),
+    /// which records the type the column had. `MutationsInterpreter::prepare` reads the old type from it
+    /// when the column files are absent, by the name the part knows the column under, so a rename this
+    /// mutation applies on top is translated back first.
     const auto & serialization_infos = part->getSerializationInfos();
     auto markerName = [&](String name)
     {
@@ -713,9 +736,10 @@ static NameSet collectIndicesRebuiltByMutation(
             DataTypePtr old_type;
             if (auto part_column = part->tryGetColumn(command.column_name))
                 old_type = part_column->type;
-            else if (const auto * missing = serialization_infos.getMissingColumnInfo(markerName(command.column_name));
-                     missing && !missing->type_name.empty())
-                old_type = DataTypeFactory::instance().get(missing->type_name);
+            else if (const auto frozen = tryGetFrozenColumnDefault(
+                         serialization_infos, alter_conversions.get(), markerName(command.column_name),
+                         (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets]))
+                old_type = DataTypeFactory::instance().get(frozen->type_name);
 
             if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 type_changed_columns.insert(command.column_name);
@@ -913,6 +937,7 @@ static void splitAndModifyMutationCommands(
     MergeTreeData::DataPartPtr part,
     StorageMetadataPtr metadata_snapshot,
     AlterConversionsPtr alter_conversions,
+    const SerializationInfoByName::MissingColumns & pending_frozen_defaults,
     const MutationCommands & commands,
     MutationCommands & for_interpreter,
     MutationCommands & for_file_renames,
@@ -931,6 +956,27 @@ static void splitAndModifyMutationCommands(
         if (alter_conversions->isColumnRenamed(name))
             name = alter_conversions->getColumnOldName(name);
         return name;
+    };
+
+    /// The part does not store the column and its rows have a frozen default for it: recorded in the part, or frozen
+    /// by a pending command and recorded by this mutation (see `getPendingFrozenDefaults`). A command that writes the
+    /// column writes the frozen values.
+    auto hasFrozenDefault = [&](const String & name_in_part)
+    {
+        return part->getSerializationInfos().isMissingColumn(name_in_part)
+            || std::ranges::any_of(pending_frozen_defaults, [&](const auto & frozen) { return frozen.name == name_in_part; });
+    };
+
+    /// Whether a `DROP COLUMN` or `CLEAR COLUMN` of a column that the part does not store discards a default recorded
+    /// in the part. The part records the default under the name of the command: a drop after a rename of the column
+    /// is not found here, and its default is discarded by `getColumnsForNewDataPart` all the same. The name is not
+    /// translated with the pending renames: a rename to the name of the command comes after the drop (`DROP COLUMN m,
+    /// RENAME COLUMN x TO m`) and gives the name to another column.
+    auto dropsRecordedDefault = [&](const MutationCommand & command)
+    {
+        const bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+        return part->getSerializationInfos().isMissingColumn(command.column_name)
+            && alter_conversions->isColumnDropped(command.column_name, share_nested);
     };
 
     /// `a.b.x` can be a subcolumn of `a.b` even when a column `a` exists, so resolve by type, not by prefix.
@@ -967,10 +1013,19 @@ static void splitAndModifyMutationCommands(
             if (command.isClearOfBlockColumns(*metadata_snapshot))
                 continue;
 
+            /// Writes no data, see `getColumnsForNewDataPart`.
+            if (command.type == MutationCommand::Type::FREEZE_COLUMN_DEFAULT)
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
+
+                /// A frozen default stands for stored values. `MATERIALIZE COLUMN` does not override the stored values
+                /// of an ordinary column, so it writes the frozen ones. The values of a `MATERIALIZED` column are
+                /// computed anew, the same as the stored ones.
+                if (column_ordinary && hasFrozenDefault(marker_name))
                 {
                     auto materialize_frozen = command;
                     materialize_frozen.type = MutationCommand::Type::READ_COLUMN;
@@ -980,14 +1035,10 @@ static void splitAndModifyMutationCommands(
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
                 /// So we only mutate column if `command.column_name` is a default/materialized column or if the part does not have physical column file
-                else
+                else if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
                 {
-                    auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
-                    {
-                        for_interpreter.push_back(command);
-                        mutated_columns.emplace(command.column_name);
-                    }
+                    for_interpreter.push_back(command);
+                    mutated_columns.emplace(command.column_name);
                 }
 
                 /// Materialize column in case of complex data types like tuple can remove some nested columns
@@ -999,7 +1050,7 @@ static void splitAndModifyMutationCommands(
             {
                 const auto name_in_part = nameInPart(command.column_name);
                 bool has_column = part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
-                    || part->getSerializationInfos().isMissingColumn(name_in_part);
+                    || hasFrozenDefault(name_in_part);
                 if (has_column || command.read_for_patch)
                 {
                     for_interpreter.push_back(command);
@@ -1108,8 +1159,7 @@ static void splitAndModifyMutationCommands(
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR must still update metadata and dependencies.
-                String marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                if (dropsRecordedDefault(command))
                 {
                     if (command.clear)
                     {
@@ -1305,10 +1355,19 @@ static void splitAndModifyMutationCommands(
             if (command.isClearOfBlockColumns(*metadata_snapshot))
                 continue;
 
+            /// Writes no data, see `getColumnsForNewDataPart`.
+            if (command.type == MutationCommand::Type::FREEZE_COLUMN_DEFAULT)
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
+
+                /// A frozen default stands for stored values. `MATERIALIZE COLUMN` does not override the stored values
+                /// of an ordinary column, so it writes the frozen ones. The values of a `MATERIALIZED` column are
+                /// computed anew, the same as the stored ones.
+                if (column_ordinary && hasFrozenDefault(marker_name))
                 {
                     auto materialize_frozen = command;
                     materialize_frozen.type = MutationCommand::Type::READ_COLUMN;
@@ -1317,14 +1376,10 @@ static void splitAndModifyMutationCommands(
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
                 /// So we only mutate column if `command.column_name` is a default/materialized column or if the part does not have physical column file
-                else
+                else if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
                 {
-                    auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
-                    {
-                        for_interpreter.push_back(command);
-                        mutated_columns.emplace(command.column_name);
-                    }
+                    for_interpreter.push_back(command);
+                    mutated_columns.emplace(command.column_name);
                 }
 
                 /// Materialize column in case of complex data types like tuple can remove some nested columns
@@ -1389,7 +1444,7 @@ static void splitAndModifyMutationCommands(
             {
                 const auto name_in_part = nameInPart(command.column_name);
                 if (part_columns.has(name_in_part)
-                    || part->getSerializationInfos().isMissingColumn(name_in_part)
+                    || hasFrozenDefault(name_in_part)
                     || command.read_for_patch)
                 {
                     for_interpreter.push_back(command);
@@ -1412,8 +1467,7 @@ static void splitAndModifyMutationCommands(
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.
-                String marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                if (dropsRecordedDefault(command))
                 {
                     if (command.clear)
                         for_interpreter.push_back(command);
@@ -1557,6 +1611,8 @@ getColumnsForNewDataPart(
     NamesAndTypesList storage_columns,
     NamesAndTypesList persistent_virtuals,
     const SerializationInfoByName & serialization_infos,
+    const SerializationInfoByName::MissingColumns & pending_frozen_defaults,
+    const AlterConversions & alter_conversions,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
@@ -1623,15 +1679,15 @@ getColumnsForNewDataPart(
         }
     }
 
-    /// Resolve marker-only drops after the complete rename chain is known.
+    /// A drop of a column that the part does not store and records a default for (see `dropsRecordedDefault` in
+    /// `splitAndModifyMutationCommands`) removes the name from the new part, unless another column is renamed to the
+    /// name: such a rename comes after the drop (`DROP COLUMN m, RENAME COLUMN x TO m`), so the name is in use.
     for (const auto & command : all_commands)
     {
         if (command.type != MutationCommand::DROP_COLUMN || part_columns.has(command.column_name))
             continue;
 
-        auto it = renamed_columns_to_from.find(command.column_name);
-        const String & original_name = it != renamed_columns_to_from.end() ? it->second : command.column_name;
-        if (serialization_infos.isMissingColumn(original_name))
+        if (serialization_infos.isMissingColumn(command.column_name) && !renamed_columns_to_from.contains(command.column_name))
             removed_columns.insert(command.column_name);
     }
 
@@ -1780,21 +1836,50 @@ getColumnsForNewDataPart(
 
     /// Preserve markers for columns that remain absent after this mutation.
     {
+        /// What the pending drops and renames do to a recorded default is taken from `AlterConversions`, the same as
+        /// for a read of the source part. It applies the commands in their order: a drop discards the default of the
+        /// column that has the dropped name at that point, and a rename gives the default the new name. The names of
+        /// the commands alone do not tell it: in `DROP COLUMN m, RENAME COLUMN x TO m` the default of `m` is dropped
+        /// and the name is given to `x`, and in `DROP COLUMN r, RENAME COLUMN m TO r` the default of `m` is kept
+        /// under the name `r`, which a stored column had.
+        const bool share_nested_offsets = (*source_part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+
         SerializationInfoByName::MissingColumns new_missing;
         for (const auto & mc : serialization_infos.getMissingColumns())
         {
-            auto it = renamed_columns_from_to.find(mc.name);
-            auto new_name = it == renamed_columns_from_to.end() ? mc.name : it->second;
-
-            if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name))
+            if (alter_conversions.isColumnDropped(mc.name, share_nested_offsets))
                 continue;
-            if (updated_header.has(new_name))
+
+            const auto & new_name = alter_conversions.columnHasNewName(mc.name) ? alter_conversions.getColumnNewName(mc.name) : mc.name;
+
+            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
                 continue;
 
             auto entry = mc;
             entry.name = new_name;
             new_missing.push_back(std::move(entry));
         }
+
+        /// Record the defaults frozen by the pending `FREEZE COLUMN DEFAULT` commands for the columns that the new
+        /// part does not store. They were frozen after every pending drop of their columns, so a column this mutation
+        /// removes is among them.
+        for (const auto & frozen : pending_frozen_defaults)
+        {
+            const auto & new_name = alter_conversions.columnHasNewName(frozen.name)
+                ? alter_conversions.getColumnNewName(frozen.name)
+                : frozen.name;
+
+            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
+                continue;
+
+            /// The part stores a stale column under the name, and a later mutation removes it.
+            if (part_columns.has(frozen.name) && !removed_columns.contains(frozen.name))
+                continue;
+
+            std::erase_if(new_missing, [&](const auto & mc) { return mc.name == new_name; });
+            new_missing.push_back({new_name, frozen.type_name, frozen.default_expression});
+        }
+
         if (!new_missing.empty())
         {
             new_serialization_infos.setMissingColumns(std::move(new_missing));
@@ -1937,6 +2022,16 @@ getColumnsForNewDataPart(
                         /// RENAME xxx TO zzz + RENAME yyy TO xxx).
                         auto renamed_from = renamed_columns_to_from.at(it->name);
                         auto maybe_name_and_type = source_columns.tryGetByName(renamed_from);
+
+                        /// The part does not store the renamed column and records a default for it, which takes the
+                        /// name (see the entries of `missing_columns` above). The column that had the name is renamed
+                        /// away or dropped, so the new part stores no column with this name.
+                        if (!maybe_name_and_type && serialization_infos.isMissingColumn(renamed_from))
+                        {
+                            it = storage_columns.erase(it);
+                            continue;
+                        }
+
                         if (!maybe_name_and_type)
                             throw Exception(
                                 ErrorCodes::LOGICAL_ERROR,
@@ -5425,8 +5520,23 @@ bool MutateTask::prepare()
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
 
+    const auto pending_frozen_defaults = MutationHelpers::getPendingFrozenDefaults(
+        ctx->source_part, *alter_conversions, (*ctx->data->getSettings())[MergeTreeSetting::share_nested_offsets]);
+
     for (const auto & command : *ctx->commands)
     {
+        /// `FREEZE COLUMN DEFAULT` records a default in a part that does not provide the column. A part that stores the
+        /// column, or has recorded a default for it, is not touched by the command.
+        if (command.type == MutationCommand::FREEZE_COLUMN_DEFAULT)
+        {
+            const auto & name_in_part = alter_conversions->isColumnRenamed(command.column_name)
+                ? alter_conversions->getColumnOldName(command.column_name)
+                : command.column_name;
+
+            if (std::ranges::none_of(pending_frozen_defaults, [&](const auto & frozen) { return frozen.name == name_in_part; }))
+                continue;
+        }
+
         if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
@@ -5628,6 +5738,7 @@ bool MutateTask::prepare()
             ctx->source_part,
             ctx->metadata_snapshot,
             alter_conversions,
+            pending_frozen_defaults,
             ctx->commands_for_part,
             ctx->for_interpreter,
             ctx->for_file_renames,
@@ -5648,6 +5759,7 @@ bool MutateTask::prepare()
             ctx->source_part,
             ctx->metadata_snapshot,
             alter_conversions,
+            pending_frozen_defaults,
             *commands_for_execution,
             ctx->for_interpreter,
             unused_file_renames,
@@ -5762,7 +5874,8 @@ bool MutateTask::prepare()
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
-            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
+            ctx->source_part->getSerializationInfos(), pending_frozen_defaults, *alter_conversions,
+            ctx->for_interpreter, ctx->for_file_renames,
             ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
 
     /// A part cannot be left with no columns: it could not be loaded or read.

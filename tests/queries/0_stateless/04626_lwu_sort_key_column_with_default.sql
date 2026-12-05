@@ -19,7 +19,8 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 INSERT INTO t_lwu_key_column_default SELECT intDiv(number, 100), 'foo' FROM numbers(10000);
 
 ALTER TABLE t_lwu_key_column_default ADD COLUMN b UInt64, MODIFY ORDER BY (a, b);
-ALTER TABLE t_lwu_key_column_default MODIFY COLUMN b UInt64 DEFAULT a + 100;
+-- With `freeze_column_defaults_on_alter = 0` the rows of the old parts take the new default expression.
+ALTER TABLE t_lwu_key_column_default MODIFY COLUMN b UInt64 DEFAULT a + 100 SETTINGS freeze_column_defaults_on_alter = 0;
 
 UPDATE t_lwu_key_column_default SET v = 'bar' WHERE a >= 50;
 

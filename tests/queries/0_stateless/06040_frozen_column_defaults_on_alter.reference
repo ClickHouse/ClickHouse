@@ -1,0 +1,91 @@
+-- The example from the issue, a part in the Wide format
+1	10	Hello
+1	10	Hello
+2	20	World
+parts that store y	1
+mutation	(FREEZE COLUMN DEFAULT `y` String DEFAULT \'Hello\')
+-- The frozen default is read with filters, in PREWHERE and in aggregation
+1
+2
+Hello	1
+World	1
+-- It is stored in the part
+1	10	Hello
+2	20	World
+-- The first frozen default wins
+1	10	Hello
+2	20	World
+3	30	Again
+-- An unrelated mutation keeps it
+1	11	Hello
+2	21	World
+3	31	Again
+-- A merge writes the frozen values
+1	11	Hello
+2	21	World
+3	31	Again
+parts	1	parts that store y	1
+1	11	Hello
+2	21	World
+3	31	Again
+-- The example from the issue, a part in the Compact format
+1	10	Hello
+2	20	World
+parts that store y	1
+1	11	Hello
+2	21	World
+1	11	Hello
+2	21	World
+-- A column without a default expression: the default of the type is frozen
+1	0
+2	7
+mutation	(FREEZE COLUMN DEFAULT `y` UInt32)
+-- REMOVE DEFAULT
+1	5
+2	0
+-- MATERIALIZED, and a change of the kind of the default
+1	10
+2	20
+1	10
+2	20
+3	30
+-- The frozen expression is converted to the type the column had
+1	2020-01-02	[1,2,3]	3	(4,'four')	ab
+2	2021-03-04	[]	\N	(0,'')	c
+-- Subcolumns
+1	3	0	4	four
+2	0	1	0	
+1
+-- The type is changed together with the default, and later
+1	5	42	UInt64	String
+2	6	43	UInt64	String
+1	5	42	UInt64	UInt16
+2	6	43	UInt64	UInt16
+3	6	43	UInt64	UInt16
+-- RENAME COLUMN keeps the frozen default
+1	Hello
+2	World
+-- MATERIALIZE COLUMN writes the frozen values
+1	Hello
+2	World
+parts	2	parts that store z	2
+-- CLEAR COLUMN and DROP COLUMN discard the frozen default
+1	Hello	Hello
+1	World	New
+-- An UPDATE of the column itself starts from the frozen values
+1	Hello
+2	Updated
+-- A default that reads other columns or is not deterministic is not frozen
+1	101	6
+mutations	0
+-- Neither is a default of a column of a Nested data structure: its arrays take the sizes of the other columns
+1	[1,2]	['','']
+1	[1,2]	['b','b']
+mutations	0
+-- The setting is disabled
+1	World
+mutations	0
+-- The ALTER creates a mutation, which allow_non_metadata_alters = 0 forbids
+1	Hello
+-- The command of the mutation cannot be used in a query
+ALTER TABLE t (FREEZE COLUMN DEFAULT `y` String DEFAULT concat(\'a\', \'b\')), (FREEZE COLUMN DEFAULT `z z` Array(Nullable(UInt8)))

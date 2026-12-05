@@ -355,6 +355,59 @@ TEST(SerializationInfoByNameJSON, RejectsInvalidMissingColumnType)
     EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
 }
 
+TEST(SerializationInfoByNameJSON, FrozenDefaultExpressionPromotesVersion)
+{
+    SerializationInfoSettings settings;
+    settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
+
+    const String expression = R"(concat('a', '"b\\'))";
+
+    SerializationInfoByName infos(settings);
+    infos.setMissingColumns({
+        {.name = "plain", .type_name = "UInt64"},
+        {.name = "expr", .type_name = "String", .default_expression = expression},
+    });
+    EXPECT_EQ(infos.getVersion(), MergeTreeSerializationInfoVersion::WITH_FROZEN_DEFAULTS);
+
+    WriteBufferFromOwnString out;
+    infos.writeJSON(out);
+    auto restored = SerializationInfoByName::readJSONFromString({}, out.str());
+
+    EXPECT_EQ(restored.getVersion(), MergeTreeSerializationInfoVersion::WITH_FROZEN_DEFAULTS);
+    ASSERT_EQ(restored.getMissingColumns().size(), 2);
+    EXPECT_EQ(restored.getMissingColumns()[0].name, "expr");
+    EXPECT_EQ(restored.getMissingColumns()[0].type_name, "String");
+    EXPECT_EQ(restored.getMissingColumns()[0].default_expression, expression);
+    EXPECT_EQ(restored.getMissingColumns()[1].name, "plain");
+    EXPECT_TRUE(restored.getMissingColumns()[1].default_expression.empty());
+}
+
+TEST(SerializationInfoByNameJSON, MissingColumnsWithoutExpressionsKeepTheirFormatVersion)
+{
+    SerializationInfoSettings settings;
+    settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
+
+    SerializationInfoByName infos(settings);
+    infos.setMissingColumns({{.name = "plain", .type_name = "UInt64"}});
+    EXPECT_EQ(infos.getVersion(), MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
+}
+
+TEST(SerializationInfoByNameJSON, RejectsDefaultExpressionBeforeItsFormatVersion)
+{
+    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64","default_expression":"1"}],"version":2})";
+    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
+}
+
+TEST(SerializationInfoByNameJSON, RejectsInvalidDefaultExpression)
+{
+    for (const String expression : {"", "1 +", "1; 2"})
+    {
+        const String json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64","default_expression":")"
+            + expression + R"("}],"version":3})";
+        EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception) << expression;
+    }
+}
+
 TEST(SerializationInfoSettings, OnlyWithTypesCanDowngradeToBasic)
 {
     SerializationInfoSettings with_types;

@@ -260,8 +260,16 @@ def test_old_parts_use_current_default(started_cluster):
     old_node writes a part (no missing_columns support).
     node1 (new binary) reads it via replication.
     ALTER ADD COLUMN + ALTER MODIFY DEFAULT.
-    Old parts (without missing_columns marker) use the CURRENT default
-    — this is the backward-compat fallback.
+
+    While a replica of the old version exists, the default is changed with
+    `freeze_column_defaults_on_alter = 0`: the old version cannot parse the
+    mutation that records the previous default, and its replica would stop
+    processing the replication queue of the table. Old parts (without
+    missing_columns marker) then use the CURRENT default — this is the
+    backward-compat fallback.
+
+    Once the old replica is gone, a change of the default records the previous
+    default in the part that the old version wrote.
     """
     db = "test_t4"
     table = f"{db}.t_compat"
@@ -304,17 +312,29 @@ def test_old_parts_use_current_default(started_cluster):
     # Old part has no missing_columns → fallback: use CURRENT default (42)
     assert q(node1, f"SELECT b FROM {table}") == "42"
 
-    # Modify default to 999
+    # Modify default to 999 without the mutation that the old replica cannot parse
     node1.query(
         f"ALTER TABLE {table} MODIFY COLUMN b UInt64 DEFAULT 999",
-        settings={"mutations_sync": "2"},
+        settings={"mutations_sync": "2", "freeze_column_defaults_on_alter": "0"},
     )
+
+    # The old replica still processes its replication queue
+    sync(old_node, db, "t_compat")
 
     # Backward compat: old parts follow the CURRENT default → now 999
     assert q(node1, f"SELECT b FROM {table}") == "999"
+    assert q(old_node, f"SELECT b FROM {table}") == "999"
 
+    # Only the new version is left: the previous default (999) is recorded in
+    # the part that the old version wrote, and a new row gets the new default
+    old_node.query(f"DROP TABLE {table} SYNC")
+    node1.query(f"ALTER TABLE {table} MODIFY COLUMN b UInt64 DEFAULT 1000")
+    node1.query(f"INSERT INTO {table} (key, a) VALUES (2, 200)")
+
+    assert q(node1, f"SELECT key, b FROM {table} ORDER BY key") == "1\t999\n2\t1000"
+
+    node1.query(f"DROP TABLE {table} SYNC")
     for n in (old_node, node1):
-        n.query(f"DROP TABLE {table} SYNC")
         n.query(f"DROP DATABASE {db}")
 
 

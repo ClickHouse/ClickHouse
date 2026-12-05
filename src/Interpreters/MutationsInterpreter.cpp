@@ -1665,13 +1665,15 @@ void MutationsInterpreter::prepare(bool dry_run)
                     old_type = column->type;
                 else
                 {
+                    /// The part does not store the column: it is read with the type of its frozen default, if it has one.
                     const auto & infos = merge_tree_data_part->getSerializationInfos();
+                    const auto & alter_conversions = source.getAlterConversions();
                     auto marker_name = command.column_name;
-                    if (const auto & alter_conversions = source.getAlterConversions();
-                        alter_conversions && alter_conversions->isColumnRenamed(marker_name))
+                    if (alter_conversions && alter_conversions->isColumnRenamed(marker_name))
                         marker_name = alter_conversions->getColumnOldName(marker_name);
-                    if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
-                        old_type = DataTypeFactory::instance().get(missing->type_name);
+                    const bool share_nested_offsets = (*merge_tree_data_part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+                    if (const auto frozen = tryGetFrozenColumnDefault(infos, alter_conversions.get(), marker_name, share_nested_offsets))
+                        old_type = DataTypeFactory::instance().get(frozen->type_name);
                 }
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))

@@ -111,7 +111,8 @@ SETTINGS auto_statistics_types = 'basic', min_bytes_for_wide_part = 0;
 INSERT INTO t_late_column SELECT number FROM numbers(4);
 ALTER TABLE t_late_column ADD COLUMN c Int32 DEFAULT 5;
 ALTER TABLE t_late_column MATERIALIZE STATISTICS ALL;
-ALTER TABLE t_late_column MODIFY COLUMN c Int32 DEFAULT 7;
+-- With `freeze_column_defaults_on_alter = 0` the rows of the old part take the new default, so its statistics are stale.
+ALTER TABLE t_late_column MODIFY COLUMN c Int32 DEFAULT 7 SETTINGS freeze_column_defaults_on_alter = 0;
 SYSTEM STOP MERGES t_late_column;
 INSERT INTO t_late_column SELECT number, 100 FROM numbers(2);
 SELECT sum(c), avg(c) FROM t_late_column;

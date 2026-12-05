@@ -925,6 +925,50 @@ bool MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(const Para
     return false;
 }
 
+MutationCommands MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(
+    const MutationCommands & commands, const String & partition_id, bool share_nested_offsets)
+{
+    MutationCommands result;
+
+    /// The names that the columns of the commands in `result` have after the commands looked through.
+    VectorWithMemoryTracking<String> current_names;
+
+    for (const auto & command : commands)
+    {
+        if (command.type == MutationCommand::FREEZE_COLUMN_DEFAULT)
+        {
+            result.push_back(command);
+            current_names.push_back(command.column_name);
+        }
+        else if (command.type == MutationCommand::RENAME_COLUMN)
+        {
+            for (auto & name : current_names)
+            {
+                if (name == command.column_name)
+                    name = command.rename_to;
+            }
+        }
+        else if (command.type == MutationCommand::DROP_COLUMN)
+        {
+            /// A command that names a partition applies to that partition alone (see `filterCommandsOutsidePartition`).
+            if (command.has_partition && (!command.partition_ids || !command.partition_ids->contains(partition_id)))
+                continue;
+
+            /// The mutation discards the default it has frozen for the column.
+            for (size_t i = result.size(); i > 0; --i)
+            {
+                if (AlterConversions::isColumnDroppedBy(current_names[i - 1], command.column_name, share_nested_offsets))
+                {
+                    result.erase(result.begin() + (i - 1));
+                    current_names.erase(current_names.begin() + (i - 1));
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
 MergeTreeData::MutationsSnapshotBase::MutationsSnapshotBase(Params params_, MutationCounters counters_, DataPartsVector patches_)
     : params(std::move(params_))
     , counters(std::move(counters_))
@@ -6534,6 +6578,18 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                     "ALTER DELETE / ALTER UPDATE is not supported on tables with UNIQUE KEY. "
                     "Use DELETE FROM, which the unique key implements through its delete bitmaps.");
+
+            /// The command of `MODIFY COLUMN` that changes a default expression. It writes parts like any mutation.
+            /// Without it, the `ALTER` would change the values of the column in the rows of the parts that do not
+            /// store it, which the setting promises not to do, so the `ALTER` is refused instead of doing that silently.
+            case MutationCommand::FREEZE_COLUMN_DEFAULT:
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "ALTER MODIFY COLUMN that changes the default expression of column {} is not supported on tables "
+                    "with UNIQUE KEY while the setting `freeze_column_defaults_on_alter` is enabled: it needs a mutation "
+                    "that records the previous default in the data parts that do not store the column, and mutations "
+                    "are not supported on such tables yet. If the setting is disabled, the default expression is "
+                    "changed and the rows of these data parts take the new default",
+                    backQuoteIfNeed(command.column_name));
 
             default:
                 break;
@@ -13449,12 +13505,18 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
                     ? conversions.getColumnOldName(column_name)
                     : column_name;
 
+                /// A drop of the name the table has now, when the part knows the column under another name, is a
+                /// drop of another column (see `tryGetFrozenColumnDefault`).
                 bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
-                /// A marker is invalidated by a drop of the name the table has now as well.
-                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
 
-                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
-                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                bool stored_in_source = part_columns.contains(name_in_part) && !dropped_in_part;
+                bool recorded_in_source = serialization_infos.isMissingColumn(name_in_part) && !dropped_in_part;
+
+                /// A default frozen by a pending command is not recorded in the part, so the clone would lose it.
+                if (!stored_in_source && !recorded_in_source && conversions.tryGetFrozenDefault(name_in_part, share_nested))
+                    return true;
+
+                bool read_in_source = stored_in_source || recorded_in_source;
                 bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
 
                 return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);
