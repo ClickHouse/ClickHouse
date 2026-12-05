@@ -147,6 +147,10 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
 endif()
 
 add_headers_and_sources(clickhouse_common_io Common)
+# The userspace dynamic loader understands only ELF on Linux, for x86-64 and AArch64.
+if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64))
+    add_headers_and_sources(clickhouse_common_io Common/DynamicLoader)
+endif()
 # Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
 # invalidate the ThinLTO cache entries of the modules that use them.
 clickhouse_add_no_lto_sources(clickhouse_common_io

@@ -1,0 +1,978 @@
+#include <gtest/gtest.h>
+
+/// The loader is built only on Linux for x86-64 and AArch64 (see `src/CMakeLists.txt`).
+#if defined(OS_LINUX) && (defined(__x86_64__) || defined(__aarch64__))
+
+#include <Common/DynamicLoader/DynamicLoader.h>
+#include <Common/Exception.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <base/scope_guard.h>
+
+/** These tests exercise the userspace dynamic loader by compiling tiny freestanding shared objects
+  * (with -nostdlib, so they depend on nothing) at run time and loading them. If no C compiler is
+  * available, or the platform is not supported, the tests skip rather than fail.
+  */
+
+namespace
+{
+
+namespace fs = std::filesystem;
+using DB::DynamicLinker::DynamicLoader;
+using DB::DynamicLinker::LoadedLibrary;
+
+/// Run a shell command, discarding its output, and tell whether it succeeded.
+bool runCommand(const std::string & command)
+{
+    /// The command is composed by the test itself, so going through the command processor is fine here.
+    return std::system((command + " > /dev/null 2>&1").c_str()) == 0; // NOLINT(bugprone-command-processor,cert-env33-c,concurrency-mt-unsafe)
+}
+
+std::string findCompiler()
+{
+    for (const char * compiler : {"cc", "gcc", "clang"})
+        if (runCommand(std::string("command -v ") + compiler))
+            return compiler;
+    return {};
+}
+
+/// Compile `source` into a freestanding shared object `name`.so in `directory`, returning whether it succeeded.
+/// `dependencies` are the shared objects to link against (recorded in DT_NEEDED); they go after the source
+/// file, because a linker defaulting to `--as-needed` drops the libraries that precede their users.
+bool compileSharedObject(
+    const std::string & compiler, const fs::path & directory, const std::string & name,
+    const std::string & source, const std::string & extra_flags = {}, const std::string & dependencies = {})
+{
+    fs::path source_path = directory / (name + ".c");
+    fs::path output_path = directory / (name + ".so");
+    {
+        std::ofstream stream(source_path);
+        stream << source;
+    }
+    return runCommand(compiler + " -O1 -nostdlib -shared -fPIC " + extra_flags + " "
+        + source_path.string() + " " + dependencies + " -o " + output_path.string());
+}
+
+/// Records what the loaded libraries report through the `host_record` symbol the tests provide to them.
+std::vector<int> recorded_events;
+
+void hostRecord(int event)
+{
+    recorded_events.push_back(event);
+}
+
+/// The TLS dialect flag differs by architecture; the loader implements the traditional general-dynamic model.
+std::string traditionalTLSFlag()
+{
+#if defined(__aarch64__)
+    return "-ftls-model=global-dynamic -mtls-dialect=trad";
+#else
+    return "-ftls-model=global-dynamic";
+#endif
+}
+
+}
+
+
+TEST(DynamicLoader, SelfContainedLibrary)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_simple";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        static const char * message = "hello";
+        const char * get_message(void) { return message; }
+        int add(int a, int b) { return a + b; }
+    )";
+    if (!compileSharedObject(compiler, directory, "self_contained", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "self_contained.so").string());
+
+    auto add = loader.getSymbol<int (*)(int, int)>(library, "add");
+    auto get_message = loader.getSymbol<const char * (*)()>(library, "get_message");
+
+    ASSERT_NE(add, nullptr);
+    ASSERT_NE(get_message, nullptr);
+    EXPECT_EQ(add(2, 3), 5);
+    EXPECT_STREQ(get_message(), "hello");
+    EXPECT_EQ(loader.getSymbol(library, "does_not_exist"), nullptr);
+
+    loader.close(library);
+}
+
+
+TEST(DynamicLoader, DependencyResolution)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_deps";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// The provider exports a function (reached via JUMP_SLOT), a variable (GLOB_DAT), and an indirect
+    /// function (IRELATIVE), so the consumer exercises all three cross-module relocation kinds.
+    const std::string provider_source = R"(
+        int provided_value(void) { return 42; }
+        int provided_global = 55;
+        static int real_choice(void) { return 7; }
+        static void * choose(void) { return (void *) real_choice; }
+        int chosen(void) __attribute__((ifunc("choose")));
+    )";
+    if (!compileSharedObject(compiler, directory, "provider", provider_source, "-Wl,-soname,provider.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// The consumer references those symbols and links against provider.so, recording it in DT_NEEDED.
+    std::string consumer_source = R"(
+        extern int provided_value(void);
+        extern int provided_global;
+        extern int chosen(void);
+        int consume(void) { return provided_value() + provided_global + chosen(); }
+    )";
+    fs::path consumer_source_path = directory / "consumer.c";
+    {
+        std::ofstream stream(consumer_source_path);
+        stream << consumer_source;
+    }
+    std::string command = compiler + " -O1 -nostdlib -shared -fPIC -Wl,-soname,consumer.so "
+        + consumer_source_path.string() + " " + (directory / "provider.so").string()
+        + " -o " + (directory / "consumer.so").string();
+    if (!runCommand(command))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * library = loader.open((directory / "consumer.so").string());
+    auto consume = loader.getSymbol<int (*)()>(library, "consume");
+    ASSERT_NE(consume, nullptr);
+    EXPECT_EQ(consume(), 42 + 55 + 7);
+
+    loader.close(library);
+}
+
+
+TEST(DynamicLoader, ThreadLocalStorage)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __thread int counter = 100;
+        int increment(void) { return ++counter; }
+        int get(void) { return counter; }
+    )";
+    if (!compileSharedObject(compiler, directory, "tls", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "tls.so").string());
+
+    auto increment = loader.getSymbol<int (*)()>(library, "increment");
+    auto get = loader.getSymbol<int (*)()>(library, "get");
+    ASSERT_NE(increment, nullptr);
+    ASSERT_NE(get, nullptr);
+
+    EXPECT_EQ(get(), 100);
+    EXPECT_EQ(increment(), 101);
+    EXPECT_EQ(increment(), 102);
+
+    /// A separate thread must see its own, independent copy starting from the template value.
+    int other_thread_value = 0;
+    std::thread worker([&] { other_thread_value = increment(); });
+    worker.join();
+    EXPECT_EQ(other_thread_value, 101);
+    EXPECT_EQ(get(), 102);
+
+    loader.close(library);
+}
+
+
+/// An indirect function resolver is code of the library that defines the function. It must see that library
+/// relocated, even when the reference that triggers it comes from an object that is earlier in the scope.
+TEST(DynamicLoader, IndirectFunctionResolverSeesRelocatedProvider)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_ifunc_order";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// The resolver reads a table of function pointers: the table is filled by a relative relocation, and it is
+    /// reached through the GOT (it is a preemptible global), which is filled by another relocation.
+    const std::string provider_source = R"(
+        static int first(void) { return 7; }
+        static int second(void) { return 8; }
+        int (*selection_table[2])(void) = { first, second };
+        int selected_index = 1;
+        static void * choose(void) { return (void *) selection_table[selected_index]; }
+        int chosen(void) __attribute__((ifunc("choose")));
+    )";
+    if (!compileSharedObject(compiler, directory, "ifunc_provider", provider_source, "-Wl,-soname,ifunc_provider.so"))
+        GTEST_SKIP() << "cannot compile a shared object with an indirect function on this platform";
+
+    const std::string consumer_source = R"(
+        extern int chosen(void);
+        int (*chosen_pointer)(void) = chosen;
+        int consume(void) { return chosen() + chosen_pointer(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "ifunc_consumer", consumer_source,
+            "-Wl,-soname,ifunc_consumer.so", (directory / "ifunc_provider.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * library = loader.open((directory / "ifunc_consumer.so").string());
+    auto consume = loader.getSymbol<int (*)()>(library, "consume");
+    ASSERT_NE(consume, nullptr);
+    EXPECT_EQ(consume(), 8 + 8);
+
+    /// The lookup by name goes through the resolver as well.
+    auto chosen = loader.getSymbol<int (*)()>(library, "chosen");
+    ASSERT_NE(chosen, nullptr);
+    EXPECT_EQ(chosen(), 8);
+
+    loader.close(library);
+}
+
+
+/// A reference from an object to its own protected symbol binds to that symbol, even if an object that is
+/// earlier in the scope defines a symbol with the same name.
+TEST(DynamicLoader, ProtectedSymbolIsNotPreempted)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_protected";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// Depending on the toolchain, the function may reach the protected variable without any symbolic relocation;
+    /// the pointer to it in the data always needs one (`GLOB_DAT` or an absolute relocation against the symbol).
+    const std::string dependency_source = R"(
+        __attribute__((visibility("protected"))) int protected_value = 2;
+        int preemptible_value = 20;
+        int * protected_value_pointer = &protected_value;
+        int read_protected_value(void) { return protected_value; }
+        int read_protected_value_through_pointer(void) { return *protected_value_pointer; }
+        int read_preemptible_value(void) { return preemptible_value; }
+    )";
+    if (!compileSharedObject(compiler, directory, "protected_dependency", dependency_source, "-Wl,-soname,protected_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// The root object comes first in the scope and defines both names too.
+    const std::string root_source = R"(
+        extern int read_protected_value(void);
+        extern int read_protected_value_through_pointer(void);
+        extern int read_preemptible_value(void);
+        int protected_value = 1;
+        int preemptible_value = 10;
+        int read_all(void)
+        {
+            return read_protected_value() * 10000 + read_protected_value_through_pointer() * 100 + read_preemptible_value();
+        }
+    )";
+    if (!compileSharedObject(compiler, directory, "protected_root", root_source,
+            "-Wl,-soname,protected_root.so", (directory / "protected_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * library = loader.open((directory / "protected_root.so").string());
+    auto read_all = loader.getSymbol<int (*)()>(library, "read_all");
+    ASSERT_NE(read_all, nullptr);
+    /// The protected symbol is the dependency's own; the ordinary one is preempted by the root object.
+    EXPECT_EQ(read_all(), 2 * 10000 + 2 * 100 + 10);
+
+    loader.close(library);
+}
+
+
+/// Two plugins, each with its own library of the same name next to it, must each get their own.
+TEST(DynamicLoader, SameNameDependenciesInDifferentDirectories)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_same_name";
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    for (const char * variant : {"1", "2"})
+    {
+        fs::path subdirectory = directory / variant;
+        fs::create_directories(subdirectory);
+
+        const std::string codec_source = std::string("int codec_version(void) { return ") + variant + "; }";
+        if (!compileSharedObject(compiler, subdirectory, "libcodec", codec_source, "-Wl,-soname,libcodec.so"))
+            GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+        const std::string plugin_source = R"(
+            extern int codec_version(void);
+            int plugin_codec_version(void) { return codec_version(); }
+        )";
+        if (!compileSharedObject(compiler, subdirectory, "plugin", plugin_source,
+                "-Wl,-rpath,'$ORIGIN'", (subdirectory / "libcodec.so").string()))
+            GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+    }
+
+    DynamicLoader loader;
+    LoadedLibrary * first = loader.open((directory / "1" / "plugin.so").string());
+    LoadedLibrary * second = loader.open((directory / "2" / "plugin.so").string());
+
+    auto first_version = loader.getSymbol<int (*)()>(first, "plugin_codec_version");
+    auto second_version = loader.getSymbol<int (*)()>(second, "plugin_codec_version");
+    ASSERT_NE(first_version, nullptr);
+    ASSERT_NE(second_version, nullptr);
+    EXPECT_EQ(first_version(), 1);
+    EXPECT_EQ(second_version(), 2);
+
+    loader.close(second);
+    loader.close(first);
+}
+
+
+/// A failed `open` leaves nothing behind, so it can be retried once the reason of the failure is gone.
+TEST(DynamicLoader, FailedOpenIsRolledBack)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_rollback";
+    fs::path dependencies_directory = directory / "dependencies";
+    fs::create_directories(dependencies_directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    recorded_events.clear();
+
+    /// The first dependency is found and initialized; the second one is not on the search path at first.
+    const std::string present_source = R"(
+        extern void host_record(int);
+        __attribute__((constructor)) static void initialize(void) { host_record(1); }
+        __attribute__((destructor)) static void finalize(void) { host_record(-1); }
+        int present_value(void) { return 30; }
+    )";
+    if (!compileSharedObject(compiler, directory, "present", present_source, "-Wl,-soname,present.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string missing_source = "int missing_value(void) { return 12; }";
+    if (!compileSharedObject(compiler, dependencies_directory, "missing", missing_source, "-Wl,-soname,missing.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern int present_value(void);
+        extern int missing_value(void);
+        int plugin_value(void) { return present_value() + missing_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "rollback_plugin", plugin_source,
+            {}, (directory / "present.so").string() + " " + (dependencies_directory / "missing.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+    loader.addSearchPath(directory.string());
+
+    const std::string plugin_path = (directory / "rollback_plugin.so").string();
+    EXPECT_THROW(loader.open(plugin_path), DB::Exception);
+    /// Nothing was initialized, because the failure happened before the initializers.
+    EXPECT_TRUE(recorded_events.empty());
+
+    /// The retry must notice the dependency that could not be found the first time.
+    loader.addSearchPath(dependencies_directory.string());
+    LoadedLibrary * library = loader.open(plugin_path);
+    auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+    ASSERT_NE(plugin_value, nullptr);
+    EXPECT_EQ(plugin_value(), 30 + 12);
+    EXPECT_EQ(recorded_events, (std::vector<int>{1}));
+
+    loader.close(library);
+    EXPECT_EQ(recorded_events, (std::vector<int>{1, -1}));
+}
+
+
+/// Finalizers of a dependent run while its dependencies are still mapped and not yet finalized - both on
+/// `close` and when the loader is destroyed with libraries still open.
+TEST(DynamicLoader, DependentsAreFinalizedBeforeDependencies)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_teardown";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// The dependency is named so that it sorts before its dependent by path.
+    const std::string dependency_source = R"(
+        extern void host_record(int);
+        static int state = 0;
+        __attribute__((constructor)) static void initialize(void) { state = 5; host_record(1); }
+        __attribute__((destructor)) static void finalize(void) { state = 0; host_record(-1); }
+        int dependency_state(void) { return state; }
+    )";
+    if (!compileSharedObject(compiler, directory, "a_dependency", dependency_source, "-Wl,-soname,a_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// The dependent calls into the dependency from both its initializer and its finalizer.
+    const std::string dependent_source = R"(
+        extern void host_record(int);
+        extern int dependency_state(void);
+        __attribute__((constructor)) static void initialize(void) { host_record(2 + 10 * dependency_state()); }
+        __attribute__((destructor)) static void finalize(void) { host_record(-2 - 10 * dependency_state()); }
+        int dependent_value(void) { return dependency_state(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "z_dependent", dependent_source,
+            "-Wl,-soname,z_dependent.so", (directory / "a_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    const std::vector<int> expected_events{1, 52, -52, -1};
+
+    /// An explicit `close`.
+    {
+        recorded_events.clear();
+        DynamicLoader loader;
+        loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+        loader.addSearchPath(directory.string());
+        LoadedLibrary * library = loader.open((directory / "z_dependent.so").string());
+        loader.close(library);
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+
+    /// The loader is destroyed while the library is still open.
+    {
+        recorded_events.clear();
+        {
+            DynamicLoader loader;
+            loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+            loader.addSearchPath(directory.string());
+            loader.open((directory / "z_dependent.so").string());
+        }
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+}
+
+
+namespace
+{
+
+/// The global owns the loader, so that the initializer never reaches a loader that lives on the stack of a test.
+std::unique_ptr<DynamicLoader> reentrant_loader;
+std::string reentrant_path;
+
+/// Called from an initializer: try to open a library through the loader that is running the initializer.
+void hostReenter()
+{
+    try
+    {
+        reentrant_loader->open(reentrant_path);
+        recorded_events.push_back(1);
+    }
+    catch (const DB::Exception &)
+    {
+        recorded_events.push_back(-1);
+    }
+}
+
+}
+
+/// An initializer that calls back into the loader must not observe, or tear down, objects of the `open` in
+/// progress: the nested call is rejected, and the outer `open` completes normally.
+TEST(DynamicLoader, NestedOpenFromInitializerIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_reentrant";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string dependency_source = "int dependency_value(void) { return 7; }";
+    if (!compileSharedObject(compiler, directory, "reentrant_dependency", dependency_source, "-Wl,-soname,reentrant_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern void host_reenter(void);
+        extern int dependency_value(void);
+        __attribute__((constructor)) static void initialize(void) { host_reenter(); }
+        int plugin_value(void) { return dependency_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "reentrant_plugin", plugin_source,
+            {}, (directory / "reentrant_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    recorded_events.clear();
+    reentrant_loader = std::make_unique<DynamicLoader>();
+    SCOPE_EXIT({ reentrant_loader.reset(); });
+    DynamicLoader & loader = *reentrant_loader;
+    reentrant_path = (directory / "reentrant_dependency.so").string();
+    loader.provideSymbol("host_reenter", reinterpret_cast<void *>(&hostReenter));
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * library = loader.open((directory / "reentrant_plugin.so").string());
+    EXPECT_EQ(recorded_events, (std::vector<int>{-1}));
+
+    auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+    ASSERT_NE(plugin_value, nullptr);
+    EXPECT_EQ(plugin_value(), 7);
+
+    /// Outside of an initializer, the loader is usable again.
+    LoadedLibrary * dependency = loader.open(reentrant_path);
+    loader.close(dependency);
+    loader.close(library);
+}
+
+
+/// A loadable segment that claims more bytes in the file than in memory would be mapped with `MAP_FIXED` past
+/// the reserved address range. Such a file is rejected before anything is mapped.
+TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_malformed";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// Patch the first PT_LOAD header in place: make its file size exceed its memory size.
+    const fs::path path = directory / "malformed.so";
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        DB::DynamicLinker::ElfHeader header{};
+        stream.read(reinterpret_cast<char *>(&header), sizeof(header));
+        ASSERT_TRUE(stream.good());
+        bool patched = false;
+        for (size_t i = 0; i < header.program_header_count && !patched; ++i)
+        {
+            const auto offset = static_cast<std::streamoff>(header.program_header_offset) + static_cast<std::streamoff>(i * sizeof(DB::DynamicLinker::ProgramHeader));
+            DB::DynamicLinker::ProgramHeader segment{};
+            stream.seekg(offset);
+            stream.read(reinterpret_cast<char *>(&segment), sizeof(segment));
+            ASSERT_TRUE(stream.good());
+            if (segment.type != static_cast<uint32_t>(DB::DynamicLinker::SegmentType::Load))
+                continue;
+            segment.file_size = segment.memory_size + 16 * 4096;
+            stream.seekp(offset);
+            stream.write(reinterpret_cast<const char *>(&segment), sizeof(segment));
+            patched = true;
+        }
+        ASSERT_TRUE(patched);
+    }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+namespace
+{
+
+/// Read a value of type `T` at `offset` of the file, or write it there.
+template <typename T>
+T readAt(std::fstream & stream, uint64_t offset)
+{
+    T value{};
+    stream.seekg(static_cast<std::streamoff>(offset));
+    stream.read(reinterpret_cast<char *>(&value), sizeof(value));
+    if (!stream.good())
+        throw std::runtime_error("cannot read the shared object");
+    return value;
+}
+
+template <typename T>
+void writeAt(std::fstream & stream, uint64_t offset, const T & value)
+{
+    stream.seekp(static_cast<std::streamoff>(offset));
+    stream.write(reinterpret_cast<const char *>(&value), sizeof(value));
+    if (!stream.good())
+        throw std::runtime_error("cannot write the shared object");
+}
+
+std::vector<DB::DynamicLinker::ProgramHeader> readProgramHeaders(std::fstream & stream)
+{
+    auto header = readAt<DB::DynamicLinker::ElfHeader>(stream, 0);
+    std::vector<DB::DynamicLinker::ProgramHeader> result;
+    for (size_t i = 0; i < header.program_header_count; ++i)
+        result.push_back(readAt<DB::DynamicLinker::ProgramHeader>(
+            stream, header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader)));
+    return result;
+}
+
+/// The file offset of the program header of the first segment of `type`.
+uint64_t programHeaderOffset(std::fstream & stream, DB::DynamicLinker::SegmentType type)
+{
+    auto header = readAt<DB::DynamicLinker::ElfHeader>(stream, 0);
+    for (size_t i = 0; i < header.program_header_count; ++i)
+    {
+        uint64_t offset = header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader);
+        if (readAt<DB::DynamicLinker::ProgramHeader>(stream, offset).type == static_cast<uint32_t>(type))
+            return offset;
+    }
+    throw std::runtime_error("no segment of the requested type");
+}
+
+/// Translate a link-time address into the file offset holding its bytes.
+uint64_t fileOffsetOfAddress(std::fstream & stream, uint64_t address)
+{
+    for (const auto & segment : readProgramHeaders(stream))
+        if (segment.type == static_cast<uint32_t>(DB::DynamicLinker::SegmentType::Load)
+            && address >= segment.virtual_address && address < segment.virtual_address + segment.file_size)
+            return segment.file_offset + (address - segment.virtual_address);
+    throw std::runtime_error("the address is not backed by the file");
+}
+
+}
+
+
+/// A dynamic section without a terminating `DT_NULL` within its segment is rejected instead of being read past.
+TEST(DynamicLoader, UnterminatedDynamicSectionIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_unterminated_dynamic";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const fs::path path = directory / "malformed.so";
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        uint64_t offset = programHeaderOffset(stream, DB::DynamicLinker::SegmentType::Dynamic);
+        auto segment = readAt<DB::DynamicLinker::ProgramHeader>(stream, offset);
+        /// Shrink the segment to its first entry, which is not `DT_NULL`.
+        segment.memory_size = sizeof(DB::DynamicLinker::DynamicEntry);
+        writeAt(stream, offset, segment);
+    }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+/// A relocation whose target lies outside of the object is rejected instead of being written through.
+TEST(DynamicLoader, RelocationOutsideOfObjectIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bad_relocation";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// A pointer initialized with an address needs a relative relocation; keep them in the `RELA` table.
+    const std::string source = R"(
+        int target = 1;
+        int * pointer = &target;
+        int value(void) { return *pointer; }
+    )";
+    if (!compileSharedObject(compiler, directory, "malformed", source, "-Wl,-z,nopack-relative-relocs")
+        && !compileSharedObject(compiler, directory, "malformed", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const fs::path path = directory / "malformed.so";
+    bool patched = false;
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        auto dynamic = readAt<DB::DynamicLinker::ProgramHeader>(
+            stream, programHeaderOffset(stream, DB::DynamicLinker::SegmentType::Dynamic));
+        for (uint64_t offset = dynamic.file_offset; offset < dynamic.file_offset + dynamic.file_size;
+             offset += sizeof(DB::DynamicLinker::DynamicEntry))
+        {
+            auto entry = readAt<DB::DynamicLinker::DynamicEntry>(stream, offset);
+            if (entry.tag == static_cast<int64_t>(DB::DynamicLinker::DynamicTag::Null))
+                break;
+            if (entry.tag != static_cast<int64_t>(DB::DynamicLinker::DynamicTag::RelocationsWithAddend))
+                continue;
+            /// Point the first relocation far past the end of the object.
+            uint64_t relocation_offset = fileOffsetOfAddress(stream, entry.value);
+            auto relocation = readAt<DB::DynamicLinker::RelocationWithAddend>(stream, relocation_offset);
+            relocation.offset += 1ULL << 40;
+            writeAt(stream, relocation_offset, relocation);
+            patched = true;
+            break;
+        }
+    }
+    if (!patched)
+        GTEST_SKIP() << "the shared object has no RELA relocations";
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+/// `getSymbol` on a thread-local variable returns the instance of the calling thread, as `dlsym` does.
+TEST(DynamicLoader, ThreadLocalSymbolAddress)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls_symbol";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __thread int tls_variable = 100;
+        int * tls_variable_address(void) { return &tls_variable; }
+    )";
+    if (!compileSharedObject(compiler, directory, "tls_symbol", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "tls_symbol.so").string());
+
+    auto address_function = loader.getSymbol<int * (*)()>(library, "tls_variable_address");
+    ASSERT_NE(address_function, nullptr);
+    auto * variable = loader.getSymbol<int *>(library, "tls_variable");
+    ASSERT_NE(variable, nullptr);
+    EXPECT_EQ(variable, address_function());
+    EXPECT_EQ(*variable, 100);
+
+    int * other_thread_variable = nullptr;
+    int * other_thread_expected = nullptr;
+    std::thread worker([&]
+    {
+        other_thread_variable = loader.getSymbol<int *>(library, "tls_variable");
+        other_thread_expected = address_function();
+    });
+    worker.join();
+    EXPECT_EQ(other_thread_variable, other_thread_expected);
+    EXPECT_NE(other_thread_variable, variable);
+
+    loader.close(library);
+}
+
+
+/// A run path is a colon-separated list of directories; a dependency may be in any of them.
+TEST(DynamicLoader, RunPathWithSeveralDirectories)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_run_path_list";
+    fs::create_directories(directory / "first");
+    fs::create_directories(directory / "second");
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory / "second", "libvalue", "int value(void) { return 5; }", "-Wl,-soname,libvalue.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern int value(void);
+        int plugin_value(void) { return value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "plugin", plugin_source,
+            "-Wl,--enable-new-dtags -Wl,-rpath,'$ORIGIN/first:$ORIGIN/second'", (directory / "second" / "libvalue.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "plugin.so").string());
+    auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+    ASSERT_NE(plugin_value, nullptr);
+    EXPECT_EQ(plugin_value(), 5);
+    loader.close(library);
+}
+
+
+/// A reference to `foo@V1` must not be bound to a definition `foo@@V2` of a different version.
+TEST(DynamicLoader, VersionedReferenceIsNotBoundToAnotherVersion)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_versions";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    {
+        std::ofstream(directory / "v1.map") << "V1 { global: versioned_value; local: *; };";
+        std::ofstream(directory / "v2.map") << "V2 { global: versioned_value; local: *; };";
+    }
+
+    const std::string provider_source = "int versioned_value(void) { return 1; }";
+    if (!compileSharedObject(compiler, directory, "libversioned", provider_source,
+            "-Wl,-soname,libversioned.so -Wl,--version-script=" + (directory / "v1.map").string()))
+        GTEST_SKIP() << "cannot compile a versioned shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern int versioned_value(void);
+        int plugin_value(void) { return versioned_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "plugin", plugin_source,
+            "-Wl,-rpath,'$ORIGIN'", (directory / "libversioned.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    {
+        DynamicLoader loader;
+        LoadedLibrary * library = loader.open((directory / "plugin.so").string());
+        auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+        ASSERT_NE(plugin_value, nullptr);
+        EXPECT_EQ(plugin_value(), 1);
+        loader.close(library);
+    }
+
+    /// Replace the provider with one that only defines `versioned_value@@V2`.
+    if (!compileSharedObject(compiler, directory, "libversioned", provider_source,
+            "-Wl,-soname,libversioned.so -Wl,--version-script=" + (directory / "v2.map").string()))
+        GTEST_SKIP() << "cannot compile a versioned shared object on this platform";
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open((directory / "plugin.so").string()), DB::Exception);
+}
+
+
+/// An unresolved weak thread-local reference does not fail the load, and its address is null.
+TEST(DynamicLoader, UnresolvedWeakThreadLocalReference)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_weak_tls";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __attribute__((weak)) extern __thread int maybe;
+        int * maybe_address(void) { return &maybe; }
+    )";
+    if (!compileSharedObject(compiler, directory, "weak_tls", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "weak_tls.so").string());
+
+    auto maybe_address = loader.getSymbol<int * (*)()>(library, "maybe_address");
+    ASSERT_NE(maybe_address, nullptr);
+    EXPECT_EQ(maybe_address(), nullptr);
+
+    loader.close(library);
+}
+
+
+/// An absolute (`SHN_ABS`) symbol is not relocated by the load address of the object that defines it.
+TEST(DynamicLoader, AbsoluteSymbol)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_absolute";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string provider_source = R"(
+        int provided_value(void) { return 1; }
+    )";
+    if (!compileSharedObject(compiler, directory, "absolute_provider", provider_source,
+            "-Wl,-soname,absolute_provider.so -Wl,--defsym,absolute_answer=0x1234"))
+        GTEST_SKIP() << "cannot compile a shared object with an absolute symbol on this platform";
+
+    const std::string consumer_source = R"(
+        extern char absolute_answer;
+        char * answer_address(void) { return &absolute_answer; }
+    )";
+    if (!compileSharedObject(compiler, directory, "absolute_consumer", consumer_source,
+            "-Wl,-soname,absolute_consumer.so", (directory / "absolute_provider.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+    LoadedLibrary * provider = loader.open((directory / "absolute_provider.so").string());
+    LoadedLibrary * consumer = loader.open((directory / "absolute_consumer.so").string());
+
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(loader.getSymbol(provider, "absolute_answer")), 0x1234u);
+
+    auto answer_address = loader.getSymbol<char * (*)()>(consumer, "answer_address");
+    ASSERT_NE(answer_address, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(answer_address()), 0x1234u);
+
+    loader.close(consumer);
+    loader.close(provider);
+}
+
+
+#if defined(__aarch64__)
+/// On AArch64 an indirect function resolver gets the hardware capabilities tagged with `_IFUNC_ARG_HWCAP`
+/// and a pointer to a populated `__ifunc_arg_t`, as the system dynamic linker passes them.
+TEST(DynamicLoader, IndirectFunctionResolverArgumentsOnAArch64)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_ifunc_arguments";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        struct ifunc_arg { unsigned long size; unsigned long hwcap; unsigned long hwcap2; };
+        static int slow(void) { return 1; }
+        static int fast(void) { return 2; }
+        static void * choose(unsigned long hwcap, const struct ifunc_arg * arg)
+        {
+            const unsigned long flag = 1UL << 62;
+            if ((hwcap & flag) && arg && arg->size >= sizeof(*arg) && arg->hwcap == (hwcap & ~flag))
+                return (void *) fast;
+            return (void *) slow;
+        }
+        int chosen(void) __attribute__((ifunc("choose")));
+        int call_chosen(void) { return chosen(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "ifunc_arguments", source))
+        GTEST_SKIP() << "cannot compile a shared object with an indirect function on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "ifunc_arguments.so").string());
+
+    auto call_chosen = loader.getSymbol<int (*)()>(library, "call_chosen");
+    ASSERT_NE(call_chosen, nullptr);
+    EXPECT_EQ(call_chosen(), 2);
+
+    auto chosen = loader.getSymbol<int (*)()>(library, "chosen");
+    ASSERT_NE(chosen, nullptr);
+    EXPECT_EQ(chosen(), 2);
+
+    loader.close(library);
+}
+#endif
+
+#endif
