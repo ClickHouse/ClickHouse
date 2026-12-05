@@ -37,6 +37,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesCache.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/JSONUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -249,22 +250,17 @@ class JSONPathsFilter
 public:
     JSONPathsFilter(const DataTypeObject & type_, bool use_partial_match_)
         : type(type_)
-        , sorted_paths_to_skip(type.getPathsToSkip().begin(), type.getPathsToSkip().end())
+        , skip_path_prefixes(JSONUtils::getSkipPathPrefixes(type.getPathsToSkip()))
         , use_partial_match(use_partial_match_)
         , typed_paths_have_trivial_defaults(type.isDefaultInsertTrivial())
     {
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
         for (const auto & regexp : type.getPathRegexpsToSkip())
             path_regexps_to_skip.emplace_back(regexp);
     }
 
     [[nodiscard]] bool shouldSkip(const String & path) const
     {
-        if (type.getPathsToSkip().contains(path))
-            return true;
-
-        auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-        if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
+        if (type.getPathsToSkip().contains(path) || (!skip_path_prefixes.empty() && JSONUtils::matchesSkipPathPrefix(path, skip_path_prefixes)))
             return true;
 
         for (const auto & regexp : path_regexps_to_skip)
@@ -286,7 +282,7 @@ public:
 
 private:
     const DataTypeObject & type;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
+    VectorWithMemoryTracking<String> skip_path_prefixes;
     ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
     bool use_partial_match;
     bool typed_paths_have_trivial_defaults;
