@@ -917,6 +917,7 @@
             "reference/formats/LineAsString/LineAsStringWithNamesAndTypes"
           ]
         },
+        "reference/formats/LaTeX",
         "reference/formats/Markdown",
         "reference/formats/MsgPack",
         "reference/formats/MySQLDump",
