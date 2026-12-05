@@ -255,29 +255,30 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
 namespace
 {
 
-/// The names the function writes into its result for its arguments, index-aligned with them; an empty name is not written.
-Names getWrittenArgumentNames(const FunctionNode & function_node)
+/// The names written for the arguments, index-aligned with them; the ones before `first_named_argument` and empty ones are not written.
+const Names * getWrittenArgumentNames(const FunctionNode & function_node, size_t & first_named_argument)
 {
     auto function = function_node.getFunction();
     if (!function)
-        return {};
+        return nullptr;
 
     if (const auto * format_row_names = tryGetFormatRowArgumentNames(*function))
     {
-        Names names = *format_row_names;
-        if (!names.empty())
-            names[0].clear(); /// The format name.
-        return names;
+        first_named_argument = 1;
+        return format_row_names;
     }
 
     if (function->getName() == "tuple")
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
         if (tuple_type && tuple_type->hasExplicitNames())
-            return tuple_type->getElementNames();
+        {
+            first_named_argument = 0;
+            return &tuple_type->getElementNames();
+        }
     }
 
-    return {};
+    return nullptr;
 }
 
 }
@@ -335,13 +336,14 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 
     if (options.argument_name_aliases)
     {
-        const auto argument_names = getWrittenArgumentNames(*this);
+        size_t first_named_argument = 0;
+        const auto * argument_names = getWrittenArgumentNames(*this, first_named_argument);
         auto & argument_asts = function_ast->arguments->children;
-        if (argument_names.size() == argument_asts.size())
+        if (argument_names && argument_names->size() == argument_asts.size())
         {
-            for (size_t i = 0; i < argument_asts.size(); ++i)
+            for (size_t i = first_named_argument; i < argument_asts.size(); ++i)
             {
-                const auto & name = argument_names[i];
+                const auto & name = (*argument_names)[i];
                 auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(argument_asts[i].get());
                 if (name.empty() || !argument_with_alias || !argument_with_alias->alias.empty())
                     continue;

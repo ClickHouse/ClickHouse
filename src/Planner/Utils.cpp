@@ -279,27 +279,40 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+/// An identifier named after a parameter of an enclosing lambda binds to it before any alias outside that lambda, and an
+/// argument name alias inside the lambda with such a name could hide it, so it is removed.
 void collectIdentifierNames(
-    const IAST & ast, UnorderedSetWithMemoryTracking<String> & names, const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
+    const ASTPtr & ast,
+    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    UnorderedSetWithMemoryTracking<String> & names,
+    const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
 {
-    if (const auto * function = ast.as<ASTFunction>();
+    if (const auto * function = ast->as<ASTFunction>();
         function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
     {
         const auto * parameters_tuple = function->arguments->children[0]->as<ASTFunction>();
         if (parameters_tuple && parameters_tuple->name == "tuple" && parameters_tuple->arguments)
         {
-            /// The receiver binds an identifier of a lambda body to the parameters of that lambda first.
             UnorderedSetWithMemoryTracking<String> parameters;
+            if (lambda_parameters)
+                parameters = *lambda_parameters;
             for (const auto & parameter : parameters_tuple->arguments->children)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
                     parameters.insert(parameter_identifier->name());
 
-            collectIdentifierNames(*function->arguments->children[1], names, &parameters);
+            collectIdentifierNames(function->arguments->children[1], injected, names, &parameters);
             return;
         }
     }
 
-    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast);
+    if (lambda_parameters && injected.contains(ast.get()))
+    {
+        auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get());
+        if (with_alias && lambda_parameters->contains(with_alias->alias))
+            with_alias->setAlias(String());
+    }
+
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(ast.get());
         identifier && !(lambda_parameters && lambda_parameters->contains(identifier->name_parts.front())))
     {
         names.insert(identifier->name());
@@ -307,8 +320,8 @@ void collectIdentifierNames(
             names.insert(identifier->name_parts.front());
     }
 
-    for (const auto & child : ast.children)
-        collectIdentifierNames(*child, names, lambda_parameters);
+    for (const auto & child : ast->children)
+        collectIdentifierNames(child, injected, names, lambda_parameters);
 }
 
 /// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
@@ -394,7 +407,7 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
             injected.insert(node.get());
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
-        collectIdentifierNames(*ast, identifier_names, /*lambda_parameters=*/nullptr);
+        collectIdentifierNames(ast, injected, identifier_names, /*lambda_parameters=*/nullptr);
         removeConflictingArgumentNameAliasesRecursive(ast, injected, identifier_names);
     }
 

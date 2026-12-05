@@ -37,6 +37,8 @@ SELECT formatRowNoNewline('TSKV', v AS x) FROM tv_06037;
 SELECT formatRowNoNewline('TSKV', n AS x) FROM d_06037 SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
 SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM t_06037;
+SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> arrayMap(y -> x + y, [1]), [1]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> arrayMap(y -> x + y, [1]), [1]) FROM t_06037;
 
 SELECT '-- names without an alias';
 SELECT n + 1 AS y, formatRowNoNewline('TSKV', y) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
@@ -86,6 +88,8 @@ SELECT formatRowNoNewline('TSKV', k, b.n) FROM du_06037 AS a JOIN u_06037 AS b U
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0;
 SELECT formatRowNoNewline('TSKV', k, b.n) FROM u_06037 AS a JOIN u_06037 AS b USING (k) ORDER BY 1
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1;
+SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM t_06037;
 
 DROP TABLE d_06037;
 DROP TABLE t_06037;
