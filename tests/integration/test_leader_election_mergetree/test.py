@@ -4531,6 +4531,15 @@ def test_moved_parts_followed_by_follower_refresh(started_cluster):
             "Precondition: the follower must start out holding the partition on the source disk"
         )
 
+        # The count of all the rows of the table, with the rows of the probes of `is_leader`
+        # (`x = 0`): only a count without a filter is answered from the metadata of the parts,
+        # so it is the one that does not read the files that are gone from `s3` after the move.
+        # Nothing is inserted from here to the failover, and the follower has every part.
+        rows_in_table = node1.query(f"SELECT count() FROM {table}")
+        assert _wait_until(
+            lambda: follower.query(f"SELECT count() FROM {table}") == rows_in_table
+        ), "The follower did not load all the parts written by the leader"
+
         # The first refresh of the follower that replaces the part by its copy fails. The part
         # must stay in place then, and the next refresh replaces it.
         follower.query("SYSTEM ENABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
@@ -4540,9 +4549,8 @@ def test_moved_parts_followed_by_follower_refresh(started_cluster):
         def follower_follows_the_move():
             # The rows of the moved part are in the table all the time, so the follower must
             # never answer without them: it keeps the part until the copy on the new disk is
-            # loaded, and replaces the part by the copy at once. The count is answered from the
-            # metadata of the parts, so it does not read the files that are gone from `s3`.
-            assert follower.query(f"SELECT count() FROM {table}") == "4\n", (
+            # loaded, and replaces the part by the copy at once.
+            assert follower.query(f"SELECT count() FROM {table}") == rows_in_table, (
                 "The follower answers without the rows of the part that the leader moved"
             )
             return _active_partition_disk(follower, table, "1") == "s3_move"
