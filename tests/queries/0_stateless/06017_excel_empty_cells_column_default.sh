@@ -32,11 +32,12 @@ $CLICKHOUSE_CLIENT --input_format_null_as_default 1 --input_format_defaults_for_
 $CLICKHOUSE_CLIENT -q "SELECT * FROM t_excel_defaults ORDER BY y"
 
 # The same through `clickhouse-local` with `INFILE`, the scenario from the review.
+# The columns are matched by position, so the table has the same first columns as the file; the rest are ignored.
 $CLICKHOUSE_LOCAL -q "
-    SET input_format_null_as_default = 1, input_format_defaults_for_omitted_fields = 1, input_format_skip_unknown_fields = 1;
-    CREATE TABLE t (x UInt64 DEFAULT y + 10, y UInt64) ENGINE = Memory;
+    SET input_format_null_as_default = 1, input_format_defaults_for_omitted_fields = 1;
+    CREATE TABLE t (y UInt64, x UInt64 DEFAULT y + 10) ENGINE = Memory;
     INSERT INTO t FROM INFILE '$WORK_DIR/empty_cells.xlsx' FORMAT XLSX;
-    SELECT * FROM t ORDER BY y, x;
+    SELECT x, y FROM t ORDER BY y;
 " 2>&1
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_excel_defaults"
