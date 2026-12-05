@@ -828,6 +828,7 @@ public:
         size_t output_streams_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_,
         AdaptiveAggregationSessionPtr adaptive_session_,
+        size_t adaptive_buckets_per_claim_,
         Aggregator::ParallelMergeThreshold parallel_merge_)
         : IProcessor({}, {params_->getHeader()})
         , params(std::move(params_))
@@ -837,6 +838,7 @@ public:
         , output_streams(output_streams_)
         , updater(std::move(updater_))
         , adaptive_session(std::move(adaptive_session_))
+        , adaptive_buckets_per_claim(adaptive_buckets_per_claim_)
         , parallel_merge(parallel_merge_)
     {
     }
@@ -1296,6 +1298,7 @@ private:
     /// The session of an adaptive aggregation whose tables take the adaptive bucket merge (see
     /// `AdaptiveAggregationSession::mergesByBuckets`).
     AdaptiveAggregationSessionPtr adaptive_session;
+    size_t adaptive_buckets_per_claim;
     /// When the states of one group merge together on the pool (see `Aggregator::mergeSourceStates`), in the merge by
     /// partitions and in the adaptive merge. The sources complete it with their progress.
     Aggregator::ParallelMergeThreshold parallel_merge;
@@ -1448,7 +1451,7 @@ private:
                     updater,
                     adaptive_session,
                     parallel_merge,
-                    params->aggregator.adaptiveMergeBucketsPerClaim(*adaptive_session, params->final)));
+                    adaptive_buckets_per_claim));
                 continue;
             }
 
@@ -2083,9 +2086,13 @@ void AggregatingTransform::initGenerate()
             /// `ConvertingAggregatedToChunksTransform::planPartitionMerge`), so it takes the merge threads of the
             /// step, up to one per partition.
             size_t merge_threads = many_data->num_producers;
+            size_t buckets_per_claim = 1;
             if (bucket_merge)
-                merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS
-                    / params->aggregator.adaptiveMergeBucketsPerClaim(*adaptive_context->session, params->final);
+            {
+                buckets_per_claim = params->aggregator.adaptiveMergeBucketsPerClaim(
+                    *adaptive_context->session, params->final, std::min(max_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS));
+                merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim;
+            }
             else if (!prepared_data_ptr->empty() && params->aggregator.mergesByCellIndex(*prepared_data_ptr))
                 merge_threads = prepared_data_ptr->front()->cellIndex().numPartitions();
             merge_threads = std::min(max_threads, merge_threads);
@@ -2098,6 +2105,7 @@ void AggregatingTransform::initGenerate()
                 output_streams,
                 updater,
                 bucket_merge ? adaptive_context->session : nullptr,
+                buckets_per_claim,
                 params->aggregator.parallelMergeThreshold(session, merge_threads)));
         }
         else
