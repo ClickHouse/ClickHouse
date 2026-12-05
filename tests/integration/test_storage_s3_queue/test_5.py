@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 import time
@@ -3208,16 +3209,24 @@ def test_committing_select_detach_recreate_same_keeper_path(started_cluster):
     on q1 parks 5s inside a.csv (the one-shot object_storage_queue_sleep_in_generate failpoint;
     the instance is reset before every test, so the failpoint is unconsumed here). While it is
     parked, q1 is DETACHed (returns while the reader is still inside the file) and the queue is
-    recreated as q2 (fresh metadata, same keeper path, MV to a Memory table). Point-in-time
-    (while the reader is still inside a.csv): q2's fresh metadata must have claimed nothing
-    (after the DETACH only q2's object is visible in the factory-backed
-    system.s3queue_metadata_cache) and the /processed pointer must not have advanced past
-    a.csv. The reader then commits a.csv (its scan ends at the DETACH shutdown) and q2 takes
-    over from the pointer (b.csv only). Invariants in every variant: every row lands exactly
-    once in total (the SELECT's count + the MV destination), the queue keeps ingesting after
-    the churn (d.csv), no LOGICAL_ERROR. Pre-fix: q2's background saw the fresh object's fresh
-    lock state, claimed and committed a.csv while the reader was still inside it, and the
-    destination ended up with both files' rows.
+    recreated as q2 (fresh metadata, same keeper path, MV to a Memory table). The
+    discriminating invariant is which commit WRITES the shared /processed pointer first:
+    the engine creates the pointer node (Keeper data version 0) on the first commit, so
+    under the fix the reader's commit of a.csv is the first write and q2's commit of b.csv
+    can only land at data version >= 1; pre-fix, q2's fresh object could commit [a.csv,
+    b.csv] as the first write and the node was created straight at b.csv (version 0). The
+    test polls the node's (value, data version) and records the version at which b.csv was
+    first observed — a fixed-time pointer sample is deliberately NOT used: the reader's
+    commit lands before its result is delivered to the client, so a sample in that
+    commit-to-return window looks like a bypass although every ordering guarantee held.
+    The reader then commits a.csv (its scan ends at the DETACH shutdown) and q2 takes over
+    from the pointer (b.csv only). Invariants in every variant: every row lands exactly
+    once in total (the SELECT's count + the MV destination); q2's fresh metadata never
+    claimed a.csv (after the DETACH only q2's object is visible in the factory-backed
+    system.s3queue_metadata_cache); the queue keeps ingesting after the churn (d.csv); no
+    LOGICAL_ERROR. Pre-fix: q2's background saw the fresh object's fresh lock state and
+    committed b.csv while the reader was still inside a.csv — the pointer jumped from
+    empty straight to b.csv — and the destination ended up with both files' rows.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     suffix = generate_random_string()
@@ -3254,6 +3263,17 @@ def test_committing_select_detach_recreate_same_keeper_path(started_cluster):
         res_a["done"] = True
 
     node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    # Baseline of the shared pointer's Keeper data version before any commit: the engine
+    # creates the node (version 0) on the first commit, so a not-yet-created node is -1.
+    baseline_row = node.query(
+        f"SELECT value, version FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'"
+    ).strip()
+    baseline_version = -1
+    if baseline_row:
+        try:
+            baseline_version = int(baseline_row.rsplit("\t", 1)[-1])
+        except ValueError:
+            baseline_version = -1
     try:
         th = threading.Thread(target=run_a, daemon=True)
         th.start()
@@ -3270,23 +3290,72 @@ def test_committing_select_detach_recreate_same_keeper_path(started_cluster):
         create_table(started_cluster, node, q2, "ordered", files_path, format="x UInt32", additional_settings=common_settings)
         node.query(f"CREATE TABLE {dst2} (x UInt32) ENGINE = Memory")
         node.query(f"CREATE MATERIALIZED VIEW {mv2} TO {dst2} AS SELECT * FROM {q2}")
-        # Give q2's background time to act if it were NOT waiting for the reader's unit.
-        time.sleep(3)
-        if not res_a["done"]:
-            # The reader is still inside a.csv (holding the unit for the path): q2's fresh
-            # metadata has claimed nothing and the shared pointer has not advanced past a.csv.
-            claimed = node.query(
-                f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' "
-                f"AND file_name LIKE '%a.csv' AND status IN ('Processing', 'Processed')")
-            assert claimed == "0\n", (
-                f"churned q2 claimed a.csv into its fresh metadata while the reader still holds "
-                f"the unit of the path (lock bypassed): {claimed!r}")
-            pointer = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'")
-            assert "b.csv" not in pointer, (
-                f"/processed pointer advanced past a.csv ({pointer!r}) while the reader still "
-                f"holds the unit of the path (lock bypassed)")
+
+        # Poll the shared pointer and record, for each file it points at, the Keeper data
+        # VERSION of the node when the file was first observed: the engine creates the
+        # node (version 0) on the first commit, then SETs it with a version check (1, 2,
+        # ...). Under the fix the reader's commit is the first write, so q2's commit of
+        # b.csv can only land at version >= 1 — pre-fix, q2's fresh object could commit
+        # [a.csv, b.csv] as the FIRST write: the node was created straight at b.csv
+        # (version 0) while the reader was still inside a.csv. (The node's value is
+        # LastProcessedFileInfo JSON; the writer escapes slashes in the raw text.) A plain
+        # point-in-time pointer sample is racy by itself: the reader's commit lands before
+        # its result is delivered, so a sample in that commit-to-return window looks like a
+        # bypass although every ordering guarantee held — the data version has no such
+        # window: the version of the write that put b.csv there is immutable Keeper state.
+        seen = []
+        b_version = None
+        deadline = time.time() + 180
+        stable = 0
+        last_raw = None
+        while time.time() < deadline:
+            row = node.query(
+                f"SELECT value, version FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'"
+            ).strip()
+            raw = ""
+            version = -1
+            if row:
+                parts = row.rsplit("\t", 1)
+                raw = parts[0].strip()
+                try:
+                    version = int(parts[-1])
+                except ValueError:
+                    version = -1
+            base = ""
+            if raw:
+                try:
+                    base = json.loads(raw).get("file_path", "").rsplit("/", 1)[-1]
+                except ValueError:
+                    base = raw.rsplit("/", 1)[-1]
+            if base and base not in seen:
+                seen.append(base)
+                if base == "b.csv":
+                    b_version = version
+                stable = 0
+            if raw != last_raw:
+                last_raw = raw
+                stable = 0
+            else:
+                stable += 1
+            if "b.csv" in seen or (res_a["done"] and stable >= 100):
+                break
+            time.sleep(0.1)
+        if b_version is not None:
+            assert b_version >= baseline_version + 1, (
+                f"the shared /processed pointer was written straight at b.csv (node data "
+                f"version {b_version} vs {baseline_version} before the reader started; values "
+                f"first observed in order: {seen!r}) while the reader still holds the unit of "
+                f"the path: the churned q2 bypassed the lock and committed before the "
+                f"reader's commit")
         th.join(300)
         assert res_a["err"] is None, f"the committing SELECT errored: {res_a['err']}"
+        # Final state: q2's fresh metadata never claimed a.csv from the reader (the claim is
+        # exclusive; the unit gates q2's claim until the reader's reading ends).
+        claimed = node.query(
+            f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' "
+            f"AND file_name LIKE '%a.csv' AND status IN ('Processing', 'Processed')")
+        assert claimed == "0\n", (
+            f"churned q2 claimed a.csv into its fresh metadata (lock bypassed): {claimed!r}")
         # Let q2's background take over from the pointer (b.csv) and settle, then measure.
         dst2_prev = -1
         for _ in range(24):
@@ -3704,6 +3773,14 @@ def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cl
         # returns the queried node's children, so read the node through its parent.
         return node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'")
 
+    def pointer_file(zk_path):
+        # The node's value is LastProcessedFileInfo JSON; the writer escapes slashes in the
+        # raw text (`\/`), so a plain substring match would never hit — parse it instead.
+        raw = pointer_value(zk_path).strip()
+        if not raw:
+            return ""
+        return json.loads(raw)["file_path"]
+
     def partition_children(zk_path):
         ans = node.query(f"SELECT name FROM system.zookeeper WHERE path = '{zk_path}/processed'")
         return [name for name in ans.split() if name]
@@ -3734,17 +3811,19 @@ def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cl
     put_s3_file_content(started_cluster, f"{files_path}/a9_001.csv", csv10(100))
 
     assert 20 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
-    # The bucket pointer sits at the keyless max, in the processed node itself.
-    assert "data/nomatch.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    # The bucket pointer sits at the keyless max, in the processed node itself (its
+    # file_path is the full object key, relative to the bucket root).
+    assert pointer_file(zk_path) == f"{files_path}/nomatch.csv", pointer_value(zk_path)
     # Only the keyed file has a partition child; no phantom child for the keyless file.
     assert partition_children(zk_path) == ["a9"], partition_children(zk_path)
 
     # A new keyed file beyond the keyless max: only it may be re-delivered.
     put_s3_file_content(started_cluster, f"{files_path}/z9_001.csv", csv10(200))
     assert 10 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
-    assert "data/z9_001.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    assert pointer_file(zk_path) == f"{files_path}/z9_001.csv", pointer_value(zk_path)
+    # The partition child node holds the plain path (no JSON wrapper, no escaping).
     a9_value = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/processed' AND name = 'a9'")
-    assert a9_value.strip() == "data/a9_001.csv", a9_value
+    assert a9_value.strip() == f"{files_path}/a9_001.csv", a9_value
 
     # A reload must treat the keyless file as hidden behind the pointer (pre-fix: unread).
     node.query(f"DETACH TABLE {table_name} SYNC")
@@ -3777,7 +3856,7 @@ def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cl
     put_s3_file_content(started_cluster, f"{files_path}/host=a/f1.csv", csv10(100))
 
     assert 20 == int(node.query(f"SELECT count() FROM {table_name}", timeout=120))
-    assert "z_root.csv" in pointer_value(zk_path), pointer_value(zk_path)
+    assert pointer_file(zk_path) == f"{files_path}/z_root.csv", pointer_value(zk_path)
     assert partition_children(zk_path) == ["host=a"], partition_children(zk_path)
 
     node.query(f"DETACH TABLE {table_name} SYNC")
