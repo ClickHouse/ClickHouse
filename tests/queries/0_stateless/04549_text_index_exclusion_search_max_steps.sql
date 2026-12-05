@@ -153,6 +153,29 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549
 SELECT count(), sum(id) FROM t_text_index_marks_array WHERE s IN ('needle', 'word77')
 SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_11_search';
 
+-- The `keyValuePairs` tokenizer folds `m['key'] IN (...)` into one search the same way.
+DROP TABLE IF EXISTS t_text_index_marks_map;
+
+CREATE TABLE t_text_index_marks_map
+(
+    id UInt64,
+    m Map(String, String),
+    INDEX idx_m (m) TYPE text(tokenizer = 'keyValuePairs')
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8;
+
+INSERT INTO t_text_index_marks_map
+SELECT number, map('k', if(number IN (10, 4096, 9990), 'needle', concat('word', toString(number))))
+FROM numbers(10000);
+
+OPTIMIZE TABLE t_text_index_marks_map FINAL;
+
+SELECT count(), sum(id) FROM t_text_index_marks_map WHERE m['k'] IN ('needle', 'word77')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_12_postings';
+SELECT count(), sum(id) FROM t_text_index_marks_map WHERE m['k'] IN ('needle', 'word77')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_12_search';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -183,3 +206,4 @@ ORDER BY c, side;
 
 DROP TABLE t_text_index_exclusion_steps;
 DROP TABLE t_text_index_marks_array;
+DROP TABLE t_text_index_marks_map;

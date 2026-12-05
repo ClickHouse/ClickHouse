@@ -71,6 +71,8 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0;
 2	4106
 4	14173
 4	14173
+4	14173
+4	14173
 1	1	2
 2	1	2
 3	1	2
@@ -82,6 +84,7 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0;
 9	1	2
 10	1	2
 11	1	2
+12	1	2
 1	postings	1	0
 1	search	0	1
 2	postings	1	0
@@ -104,3 +107,5 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0;
 10	search	0	1
 11	postings	1	0
 11	search	0	1
+12	postings	1	0
+12	search	0	1
