@@ -1523,7 +1523,7 @@ bool constColumnsEqual(const ColumnConstPtr & a, const ColumnConstPtr & b)
         return false;
     const IColumn & a_inner = a->getDataColumn();
     const IColumn & b_inner = b->getDataColumn();
-    if (typeid(a_inner) != typeid(b_inner))
+    if (!typeidEquals(typeid(a_inner), typeid(b_inner)))
         return false;
     return a_inner.compareAt(0, 0, b_inner, /* nan_direction_hint */ 1) == 0;
 }
