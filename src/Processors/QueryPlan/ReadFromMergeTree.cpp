@@ -78,6 +78,7 @@
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/IndexReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadPoolInOrder.h>
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicas.h>
@@ -753,6 +754,74 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
         return nullptr;
 
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
+}
+
+/// Looks through aliases. Functions must be the same object: one with the same name may have captured other settings.
+static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
+{
+    while (lhs->type == ActionsDAG::ActionType::ALIAS)
+        lhs = lhs->children.front();
+    while (rhs->type == ActionsDAG::ActionType::ALIAS)
+        rhs = rhs->children.front();
+
+    if (lhs->type != rhs->type || !lhs->result_type->equals(*rhs->result_type))
+        return false;
+
+    switch (lhs->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::COLUMN:
+            return lhs->getHash() == rhs->getHash();
+        case ActionsDAG::ActionType::FUNCTION:
+            if (!lhs->function_base || lhs->function_base != rhs->function_base || lhs->children.size() != rhs->children.size())
+                return false;
+            for (size_t i = 0; i < lhs->children.size(); ++i)
+                if (!isSameCondition(lhs->children[i], rhs->children[i]))
+                    return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
+static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
+    const ReadFromMergeTree & read_step, UInt64 settings_salt)
+{
+    const auto & query_info = read_step.getQueryInfo();
+    const auto & filter_actions_dag = query_info.filter_actions_dag;
+    if (!query_info.prewhere_info || !filter_actions_dag || query_info.isFinal() || filter_actions_dag->getOutputs().size() != 1
+        || !VirtualColumnUtils::isDeterministic(filter_actions_dag->getOutputs().front()))
+        return {};
+
+    const auto & prewhere_info = *query_info.prewhere_info;
+    const auto * prewhere_node = prewhere_info.prewhere_actions.tryFindInOutputs(prewhere_info.prewhere_column_name);
+    if (!prewhere_node || VirtualColumnUtils::isDeterministic(prewhere_node))
+        return {};
+
+    const auto where_conjuncts = ActionsDAG::extractConjunctionAtoms(filter_actions_dag->getOutputs().front());
+
+    bool has_runtime_filter = false;
+    bool has_query_conjunct = false;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(prewhere_node))
+    {
+        if (isDynamicRuntimePrewhereFilter(atom))
+        {
+            has_runtime_filter = true;
+            continue;
+        }
+        if (!VirtualColumnUtils::isDeterministic(atom)
+            || !std::ranges::any_of(where_conjuncts, [&](const auto * where_atom) { return isSameCondition(atom, where_atom); }))
+            return {};
+        has_query_conjunct = true;
+    }
+
+    if (!has_runtime_filter || !has_query_conjunct)
+        return {};
+
+    return std::make_pair(
+        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), settings_salt), filter_actions_dag->getNames()[0]);
 }
 
 /// A parallel replicas read pool reads what the coordinator assigns: let this replica's query condition cache narrow it.
@@ -6321,6 +6390,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (top_k_filter_info)
         reader_settings.top_k_filter_rows_equal_to_threshold_dropped = top_k_filter_info->rows_equal_to_threshold_dropped;
+
+    if (reader_settings.use_query_condition_cache && !top_k_filter_info)
+        reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
 
     /// Push down substring search conditions from PREWHERE into the column scan: the readers check
     /// every value of the corresponding String columns and read non-matching values as empty strings.
