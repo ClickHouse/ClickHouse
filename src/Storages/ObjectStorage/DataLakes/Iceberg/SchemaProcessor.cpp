@@ -36,6 +36,7 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -610,6 +611,15 @@ Field parseIcebergDefaultValue(
             auto micros = parseIcebergTime(text);
             if (!micros)
                 throwInvalidDefault(value, iceberg_type, field_name);
+            /// Iceberg `time` is read as `Time64(6)`, or as `Int64` microseconds with setting `iceberg_time_as_int64`.
+            if (const auto * time64_type = typeid_cast<const DataTypeTime64 *>(nested_type.get()))
+            {
+                const UInt32 scale = time64_type->getScale();
+                if (scale != 6)
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR, "Iceberg time field {} is mapped to {}, expected Time64(6)", field_name, type->getName());
+                return DecimalField<Time64>(Time64(*micros), scale);
+            }
             return Field(*micros);
         }
         if (type_name == f_timestamp || type_name == f_timestamptz || type_name == f_timestamp_ns || type_name == f_timestamptz_ns)
