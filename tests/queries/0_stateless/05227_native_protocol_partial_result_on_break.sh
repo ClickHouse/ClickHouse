@@ -37,3 +37,8 @@ echo "-- break: all the small blocks that were already produced are returned"
 ${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_small_blocks" \
     --max_execution_time 1 --timeout_overflow_mode break --max_block_size 100 \
     --query "SELECT number FROM numbers(10000)" | wc -l
+
+echo "-- break: blocks larger than 8 MiB still wait two at a time"
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_large_blocks" \
+    --max_execution_time 1 --timeout_overflow_mode break --max_block_size 10 \
+    --query "SELECT repeat(toString(number % 10), 1000000) FROM numbers(100)" | wc -l
