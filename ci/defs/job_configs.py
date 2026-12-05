@@ -201,7 +201,12 @@ fast_test_digest_config = Job.CacheDigestConfig(
 # must schedule the job (the shared digest above does not cover it).
 darwin_fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=fast_test_digest_config.include_paths
-    + ["./ci/jobs/scripts/fast_test_darwin.sh"],
+    + [
+        "./ci/jobs/scripts/fast_test_darwin.sh",
+        "./ci/jobs/tart_fast_test_job.py",
+        "./ci/jobs/scripts/darwin_tart.py",
+        "./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
+    ],
 )
 
 # The limited clang-tidy check is configured exactly like the full tidy build, so
@@ -440,30 +445,15 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
         runs_on=None,  # from parametrize()
-        # macOS needs 127.0.0.2+ aliased on lo0 (it does not auto-route 127.0.0.0/8)
-        # so remote()/cluster() tests are reachable, and the aliases must be removed
-        # afterwards or the reused runner leaks them into later jobs. That setup and
-        # fail-closed teardown live in a wrapper script (not pre/post hooks, whose
-        # exit codes praktika does not propagate to job status). The script path is
-        # the whole command: an inlined shell command tripped str.format() braces and
-        # the run-command file-path validator. See ci/jobs/scripts/fast_test_darwin.sh.
-        command="./ci/jobs/scripts/fast_test_darwin.sh",
+        command="python3 ./ci/jobs/tart_fast_test_job.py",
         digest_config=darwin_fast_test_digest_config,
         result_name_for_cidb="Tests",
-        pre_hooks=[
-            "sudo rm -rf /Library/Logs/DiagnosticReports/*",
-        ],
-        post_hooks=[
-            # Timeout safety net only: a timed-out command is killed before its
-            # teardown runs, so drop any leaked aliases here (best-effort: a hook
-            # cannot fail the job, and a timed-out job already fails).
-            "./ci/jobs/scripts/fast_test_darwin.sh --remove-aliases || true",
-            "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
-            "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
-        ],
+        timeout=3600,
+        post_hooks=["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"],
     ).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.ARM_DARWIN,

@@ -1085,6 +1085,25 @@ Possible values:
 Timeout in seconds for a single Arrow Flight request. It bounds the whole request: for a read that is the entire result stream, not just the wait for the first record batch. Zero means no timeout, in which case a Flight server that accepts a request and never answers blocks the query until the connection is closed.
 )", 0, \
         {"26.10", 0, 300, "New setting bounding a single Arrow Flight request. No timeout was set before, so a Flight server that accepted a request and never answered blocked the query indefinitely; 0 restores that behavior."}) \
+    DECLARE(Bool, bigquery_use_storage_read_api, false, R"(
+Read from BigQuery (the `bigquery` table function and the `BigQuery` table engine) through the [BigQuery Storage Read API](https://cloud.google.com/bigquery/docs/reference/storage) instead of the `tabledata.list` method of the REST API.
+
+The Storage Read API returns the rows as Arrow record batches over several streams that are read in parallel, at most as many as the query has threads for. Only the columns the query uses are read, and the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse are sent to BigQuery (see `bigquery_storage_read_api_filter_push_down`), which uses them to skip partitions and clustered blocks. It is much faster than `tabledata.list`, which returns the rows as JSON through one sequential cursor.
+
+The Storage Read API has requirements that `tabledata.list` does not have:
+- The credentials need the permission `bigquery.readsessions.create` (the role `roles/bigquery.readSessionUser`) on the project the read session is created in. It is the billing project: the `billing_project` argument, by default the project of the service account, or else the project of the table.
+- The data read is billed to that project, while `tabledata.list` is free of charge.
+- `INTERVAL` and `RANGE` columns cannot be read.
+
+The number of read sessions, the number of streams and the size of the data that BigQuery estimates the sessions to scan are available as the profile events `BigQueryStorageReadSessions`, `BigQueryStorageReadStreams` and `BigQueryStorageReadEstimatedBytesScanned`.
+)", 0, \
+        {"26.12", false, false, "New setting to read from BigQuery through the Storage Read API (parallel streams of Arrow record batches with projection and filter pushdown) instead of `tabledata.list`."}) \
+    DECLARE(Bool, bigquery_storage_read_api_filter_push_down, true, R"(
+When reading from BigQuery through the Storage Read API (`bigquery_use_storage_read_api`), send the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse to BigQuery as the row restriction of the read session, so that BigQuery returns only the rows that satisfy them and skips the partitions and clustered blocks that have none.
+
+These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
+)", 0, \
+        {"26.12", true, true, "New setting to push the filter of a query down to BigQuery when reading through the Storage Read API."}) \
     DECLARE(UInt64, hsts_max_age, 0, R"(
 Expired time for HSTS. 0 means disable HSTS.
 )", 0) \
@@ -3158,7 +3177,9 @@ Possible values:
     DECLARE(Int64, http_zlib_compression_level, 3, R"(
 Sets the level of data compression in the response to an HTTP request if [enable_http_compression = 1](#enable_http_compression).
 
-The setting applies only to the zlib-based methods: `gzip` and `deflate`. The level for other methods (such as `zstd`, `lz4`, `br`, `xz`) is set by [output_format_compression_level](/reference/settings/formats/output-format#output_format_compression_level).
+The setting applies only to the zlib-based methods: `gzip` and `deflate`. Other methods (such as `zstd`, `lz4`, `br`, `xz`) use a fixed level, which is not configurable.
+
+The setting does not apply to the response body compressed by the [compression](#compression) setting or by a file extension in the URL path: its level is set by [output_format_compression_level](/reference/settings/formats/output-format#output_format_compression_level).
 
 Possible values: Numbers from 1 to 12.
 )", 0) \
@@ -3420,7 +3441,9 @@ Execute a JOIN of two `MergeTree` tables partition by partition if both tables a
 
 The partitions are split into at most `max_threads` groups, and each group is read and joined by one thread. So the join uses fewer threads than usual if the tables have fewer partitions to read than `max_threads`.
 
-Supported for `hash` and `parallel_hash` algorithms and `INNER`, `LEFT`, `RIGHT` and `FULL` joins with a single disjunct of equality conditions. Every element of the partition key must be a function of one column, which is a join key. Not applied if the partition key depends on a floating-point column or on a `DateTime` without an explicit time zone, or applies a function to an `Int8` or `Int16` column (the column could be an `Enum` when the parts were written), to a join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`), and to a table with a part whose partition is not the one the current partition key gives for the values in the part, which is possible after `ALTER TABLE ... MODIFY COLUMN` of a partition key column.
+A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided equally between the groups, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB, or the whole threshold if it is less.
+
+Supported for `hash` and `parallel_hash` algorithms and `INNER`, `LEFT`, `RIGHT` and `FULL` joins with a single disjunct of equality conditions. Every element of the partition key must be a function of one column, which is a join key. Not applied if the partition key depends on a floating-point column or on a `DateTime` without an explicit time zone, or applies a function to an `Int8` or `Int16` column (the column could be an `Enum` when the parts were written), and to a table with a part whose partition is not the one the current partition key gives for the values in the part, which is possible after `ALTER TABLE ... MODIFY COLUMN` of a partition key column.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     \
@@ -6153,6 +6176,23 @@ Possible values:
 - 1 - The truncated parts are removed at once.
 )", 0, \
         {"26.12", true, false, "New setting. `TRUNCATE` of a `MergeTree` table keeps the removed parts for `old_parts_lifetime` seconds instead of removing them at once"}) \
+    DECLARE(Bool, drop_partition_removes_parts_immediately, false, R"(
+If enabled, these queries remove the parts they drop from disk at once:
+
+- `DROP PARTITION` and `DROP PART`
+- `DETACH PARTITION` and `DETACH PART`
+- `REPLACE PARTITION`
+
+This applies to non-replicated `MergeTree` tables. Replicated tables always remove the parts at once. So does `REPLACE PARTITION` of a table created with the deprecated `MergeTree(date_column, ...)` syntax.
+
+Otherwise the dropped parts become inactive and are removed after `old_parts_lifetime` seconds, like the source parts of a merge. Running queries and readers with a stale list of parts can still read them.
+
+Possible values:
+
+- 0 - The dropped parts are removed after `old_parts_lifetime` seconds.
+- 1 - The dropped parts are removed at once.
+)", 0, \
+        {"26.12", true, false, "New setting. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` and `REPLACE PARTITION` of a `MergeTree` table keep the removed parts for `old_parts_lifetime` seconds instead of removing them at once"}) \
     DECLARE(Bool, enable_scalar_subquery_optimization, true, R"(
 If it is set to true, prevent scalar subqueries from (de)serializing large scalar values and possibly avoid running the same subquery more than once.
 )", 0, \
@@ -6923,6 +6963,40 @@ Note that this is a compatibility setting for the analyzer to allow running some
         {"25.6", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.5", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.4", true, true, "New setting for backward compatibility with the old analyzer."}) \
+    DECLARE(Bool, implicit_merge_of_aggregate_function_states, true, R"(
+If an aggregate function is called with a single argument that is a state of the same aggregate function (a value of type [`AggregateFunction`](/reference/data-types/aggregatefunction)), the function merges the states, as if it was called with the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator: `sum(state)` is the same as `sumMerge(state)`.
+
+It also applies under other combinators: `sumIf(state, cond)` is the same as `sumMergeIf(state, cond)`, and `sumState(state)` is the same as `sumMergeState(state)`. Under the `-Tuple` combinator, the states are merged if every element of the tuple is a state of the function: `sumTuple((state1, state2))` is the same as `sumMergeTuple((state1, state2))`.
+
+The state must be compatible with the function, as for the `-Merge` combinator: `quantile(0.9)(state)` merges states of type `AggregateFunction(quantile(0.5), UInt64)`, while `uniqCombined(12)(state)` throws an exception for a state of type `AggregateFunction(uniqCombined(17), String)`.
+A state of another aggregate function is not merged: it is processed as an ordinary value by the functions that support it, or the query fails.
+To merge states regardless of the function, use the aggregate function [`merge`](/reference/functions/aggregate-functions/merge).
+
+The setting applies to the calls of aggregate functions in a query, including window functions. Functions that take the name of an aggregate function as an argument, such as `arrayReduce` and `initializeAggregation`, use the function exactly as it is named: pass `'sumMerge'` or `'merge'` to them to merge states.
+The setting does not apply to the query of a [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) either, because the parts store the result of this query: use the `-Merge` combinator in it. A query with `sum(state)` uses a projection with `sumMerge(state)`.
+
+If the setting is disabled, a state is always processed as an ordinary value, as in ClickHouse versions before 26.12.
+It makes a difference for the functions that accept values of any type: for a state of type `AggregateFunction(count)`, `count(state)` returns the merged count if the setting is enabled, and the number of rows if it is disabled.
+
+**Example**
+
+```sql
+SELECT sum(s), uniq(u), quantileExact(0.9)(q)
+FROM
+(
+    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+);
+```
+
+```text
+┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
+│   4950 │       7 │                    90 │
+└────────┴─────────┴───────────────────────┘
+```
+)", 0, \
+        {"26.12", false, true, "New setting: an aggregate function merges the states of the same aggregate function passed as its single argument, so `sum(state)` is the same as `sumMerge(state)`. Previously, a state was always processed as an ordinary value, which is restored by `compatibility` below 26.12."}) \
     DECLARE(Bool, aggregate_functions_null_for_empty, false, R"(
 Enables or disables rewriting all aggregate functions in a query, adding [-OrNull](/reference/functions/aggregate-functions/combinators#-ornull) suffix to them. Enable it for SQL standard compatibility.
 It is implemented via query rewrite (similar to [count_distinct_implementation](#count_distinct_implementation) setting) to get consistent results for distributed queries.
@@ -10990,14 +11064,49 @@ snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics
 or Unity catalog throws.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
+    DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
+An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
+previous snapshot, the way `MergeAppend` of Iceberg Java does, instead of only adding new manifest files. This bounds the
+number of manifest files that many small inserts leave behind, which otherwise grows with every insert and slows down
+reading until `OPTIMIZE TABLE ... MANIFEST` is run.
+
+The new manifest file of a partition takes over the entries of the newest manifest files of the previous snapshot with the
+same single partition, up to [iceberg_insert_manifest_target_size_bytes](#iceberg_insert_manifest_target_size_bytes) bytes
+of them, once there are at least [iceberg_insert_manifest_min_count_to_merge](#iceberg_insert_manifest_min_count_to_merge)
+manifest files together with the new one. Only manifest files with the partition spec, the schema and the file format of the
+insert are merged, and only of a single partition, so that `ALTER TABLE ... DROP PARTITION` keeps working. Nothing is merged
+with [iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+)", 0, \
+        {"26.12", false, true, "New setting."}) \
+    DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 20, R"(
+The minimum number of manifest files of a partition, the new manifest file of an `INSERT` into an Iceberg table included,
+before they are merged, see [iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests).
+)", 0, \
+        {"26.12", 20, 20, "New setting."}) \
+    DECLARE(UInt64, iceberg_insert_manifest_target_size_bytes, 8388608, R"(
+The maximum total size of the manifest files of the previous snapshot that the new manifest file of an `INSERT` into an
+Iceberg table takes over, see
+[iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests).
+)", 0, \
+        {"26.12", 8388608, 8388608, "New setting."}) \
     DECLARE(Bool, iceberg_insert_single_manifest_for_all_partitions, false, R"(
 An `INSERT` into a partitioned Iceberg table writes one manifest file for all the partitions it touches, like Spark
-and PyIceberg, instead of one manifest file per partition. This holds per insert stream: every stream commits its own
-snapshot with its own manifest, so an `INSERT` writes exactly one manifest only with `max_insert_threads = 1`.
+and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
+per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_minutes`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
 `ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
+    DECLARE(Float, iceberg_insert_snapshot_interval_minutes, 0, R"(
+How often, in minutes, an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible
+before the `INSERT` ends. A fraction of a minute is allowed. Every insert stream commits the data files it has written
+in a snapshot of their own at the first block it consumes once this interval has passed since it began or started its
+last commit, and the rest are committed at the end. So with `max_insert_threads` greater than `1`, every stream commits
+its own snapshots. With `0`, the `INSERT` commits one snapshot. An incremental refresh of a materialized view always
+commits one snapshot. A failure of the `INSERT` does not roll back the snapshots it has committed, and once the commit
+of a snapshot fails, the `INSERT` commits no more snapshots.
+)", 0, \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_partitions, 100, R"(
 Max allowed partitions count per one insert operation for Iceberg table engine.
 )", 0, \
@@ -11268,9 +11377,19 @@ Use hash tables that store the join keys alone, without a reference to a right r
 )", 0, \
         {"26.9", false, true, "New setting to store the join keys alone, without a reference to a right row, in the hash tables of joins whose result can never contain a value taken from a right row (`LEFT ANTI`, and `LEFT SEMI` when no right column is selected)."}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
-Allow the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) to switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
+Makes the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
+
+When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect. A join with a smaller right table then spills to disk or fails as it would without the Robin Hood mode.
 )", 0, \
         {"26.11", true, false, "New setting. In 26.10 the hash tables of the `parallel_hash` join used the Robin Hood mode when they became large, which saves memory but can make large joins slower."}) \
+    DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
+Lets a hash join stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`, and return the same result. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). To do so, the join switches the parts to the Robin Hood mode. A part in that mode holds up to about 1.8 times more keys in the same memory, but its lookups can be slower.
+
+A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). If the join reaches its spill threshold anyway, it first rebuilds its parts in the Robin Hood mode in half their memory, when that is enough to stay in memory. The parts it did not rebuild switch when they next grow.
+
+It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
+)", 0, \
+        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit. At its spill threshold, it rebuilds them in that mode in half their memory."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 
