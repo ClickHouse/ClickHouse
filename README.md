@@ -19,5 +19,8 @@ The numbers are in the description and in the comments of the pull request, whic
   the codec in C++ with the levels 4 to 7 (blocks with entropy coding) added to the levels -1, 1 and 2; the hollow
   points are the levels 4 to 7 of the Rust library, measured in the first version of the pull request.
   These are the current ones for Graviton4.
+- `minlz_entropy_x86_compression_speed_vs_ratio.png`, `minlz_entropy_x86_decompression_speed_vs_ratio.png`: the same
+  on x86-64 (AWS c7i.16xlarge, Intel Xeon Platinum 8488C), with the kernels with AVX2 of the entropy coder; the
+  hollow points are the levels 4 to 7 of the Rust library, which has kernels with AVX-512.
 
 This branch holds only the images and is not meant to be merged.
