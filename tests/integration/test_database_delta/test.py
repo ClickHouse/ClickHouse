@@ -10,7 +10,6 @@ from helpers.config_cluster import minio_access_key, minio_secret_key
 import pytest
 
 from helpers.test_tools import TSV
-from helpers.unity_catalog import start_unity_catalog
 
 UC_LOG = "/var/lib/clickhouse/user_files/unitycatalog/uc.log"
 

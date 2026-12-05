@@ -613,7 +613,7 @@ def test_create_database_datalake():
     for toggle in [0, 1]:
         assert (
             node_unity.query(f"SHOW CREATE DATABASE datalake_db_b0 {show_secrets}={toggle}")
-            == f"CREATE DATABASE datalake_db_b0\\nENGINE = DataLakeCatalog(datalake_nc_secrets)\n"
+            == "CREATE DATABASE datalake_db_b0\\nENGINE = DataLakeCatalog(datalake_nc_secrets)\n"
         )
         assert (
             node_unity.query(
