@@ -1,3 +1,4 @@
+#include <Columns/ColumnAggregateFunction.h>
 #include <Compression/CompressionFactory.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterCompact.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
@@ -330,6 +331,10 @@ std::vector<size_t> MergeTreeDataPartWriterCompact::getGranulesBytes(
     /// of a row of the block would underestimate a few granules of big rows followed by many small rows, and the stripe
     /// with these granules could exceed `compact_parts_max_bytes_to_buffer`. The total stays `block_bytes`, which,
     /// unlike `IColumn::byteSizeAt`, includes the states of `AggregateFunction` columns.
+    ///
+    /// `ColumnAggregateFunction::byteSizeAt` is the same for every row regardless of the size of its state, so a
+    /// granule of a column with `AggregateFunction` states (at any depth) is weighed by the serialized size of its
+    /// own states, the same way as `getBlockSizeForGranularity` counts the whole block.
     std::vector<size_t> weights(granules.size(), 0);
     size_t total_weight = 0;
     for (const auto & column : block)
@@ -338,13 +343,27 @@ std::vector<size_t> MergeTreeDataPartWriterCompact::getGranulesBytes(
             continue;
 
         const IColumn & col = *column.column;
-        bool fixed_size = col.valuesHaveFixedSize();
+        bool has_aggregate_states = false;
+        auto check_aggregate_states = [&](const IColumn & subcolumn)
+        {
+            if (typeid_cast<const ColumnAggregateFunction *>(&subcolumn))
+                has_aggregate_states = true;
+        };
+        check_aggregate_states(col);
+        col.forEachSubcolumnRecursively(check_aggregate_states);
+
+        bool fixed_size = !has_aggregate_states && col.valuesHaveFixedSize();
         size_t value_size = fixed_size ? col.sizeOfValueIfFixed() : 0;
         for (size_t i = 0; i < granules.size(); ++i)
         {
             const auto & granule = granules[i];
             size_t weight = 0;
-            if (fixed_size)
+            if (has_aggregate_states)
+            {
+                Block granule_block({ColumnWithTypeAndName(col.cut(granule.start_row, granule.rows_to_write), column.type, column.name)});
+                weight = getBlockSizeForGranularity(granule_block);
+            }
+            else if (fixed_size)
             {
                 weight = granule.rows_to_write * value_size;
             }
@@ -362,7 +381,8 @@ std::vector<size_t> MergeTreeDataPartWriterCompact::getGranulesBytes(
         return granules_bytes;
 
     for (size_t i = 0; i < granules.size(); ++i)
-        granules_bytes[i] = static_cast<size_t>(static_cast<long double>(block_bytes) * weights[i] / total_weight);
+        granules_bytes[i] = static_cast<size_t>(
+            static_cast<long double>(block_bytes) * static_cast<long double>(weights[i]) / static_cast<long double>(total_weight));
 
     return granules_bytes;
 }
