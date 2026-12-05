@@ -149,6 +149,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsBool use_persistent_processing_nodes;
     extern const ObjectStorageQueueSettingsBool commit_on_select;
     extern const ObjectStorageQueueSettingsBool deduplication_v2;
+    extern const ObjectStorageQueueSettingsBool deduplication_token_with_path;
     extern const ObjectStorageQueueSettingsUInt32 persistent_processing_node_ttl_seconds;
     extern const ObjectStorageQueueSettingsUInt32 processing_state_cache_ttl_seconds;
     extern const ObjectStorageQueueSettingsUInt32 after_processing_retries;
@@ -2221,6 +2222,9 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::tracked_file_ttl_sec] = table_metadata.tracked_files_ttl_sec;
     settings[ObjectStorageQueueSetting::tracked_files_limit] = table_metadata.tracked_files_limit;
     settings[ObjectStorageQueueSetting::buckets] = table_metadata.buckets;
+    /// The scheme is fixed in Keeper when the queue is created, so report the one the queue actually uses.
+    settings[ObjectStorageQueueSetting::deduplication_token_with_path]
+        = table_metadata.deduplication_token_version == ObjectStorageQueueTableMetadata::DEDUPLICATION_TOKEN_VERSION_PATH_AND_ETAG;
 
     auto cleanup_interval_ms = metadata->getCleanupIntervalMS();
     settings[ObjectStorageQueueSetting::cleanup_interval_min_ms] = static_cast<UInt32>(cleanup_interval_ms.first);
