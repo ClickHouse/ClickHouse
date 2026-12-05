@@ -611,7 +611,7 @@ std::vector<std::string> serializeKeysToRawString(
     {
         std::string & serialized_key = result.emplace_back();
         WriteBufferFromString wb(serialized_key);
-        key_column_type->getDefaultSerialization()->serializeBinary(*it, wb, {});
+        key_column_type->getDefaultSerialization()->serializeBinary(*it, wb, getDefaultFormatSettings());
 
         ++it;
         ++rows_processed;
@@ -638,7 +638,7 @@ std::vector<std::string> serializeKeysToRawString(
         if (key_column_types.size() == 1)
         {
             // Single column: field is a plain value
-            key_column_types[0]->getDefaultSerialization()->serializeBinary(*it, wb, {});
+            key_column_types[0]->getDefaultSerialization()->serializeBinary(*it, wb, getDefaultFormatSettings());
         }
         else
         {
@@ -651,7 +651,7 @@ std::vector<std::string> serializeKeysToRawString(
                 size_t num_elements = std::min(tuple.size(), key_column_types.size());
                 for (size_t i = 0; i < num_elements; ++i)
                 {
-                    key_column_types[i]->getDefaultSerialization()->serializeBinary(tuple[i], wb, {});
+                    key_column_types[i]->getDefaultSerialization()->serializeBinary(tuple[i], wb, getDefaultFormatSettings());
                 }
             }
             else
@@ -684,7 +684,7 @@ std::vector<std::string> serializeKeysToRawString(const ColumnWithTypeAndName & 
         Field field;
         keys.column->get(i, field);
         /// TODO(@vdimir): use serializeBinaryBulk
-        keys.type->getDefaultSerialization()->serializeBinary(field, wb, {});
+        keys.type->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
     }
     return result;
 }
@@ -719,7 +719,7 @@ std::vector<std::string> serializeKeysToRawString(
             /// Leave `serialized_key` empty; the lookup will not match any stored key.
             continue;
         }
-        serialization->serializeBinary(field, wb, {});
+        serialization->serializeBinary(field, wb, getDefaultFormatSettings());
     }
     return result;
 }
