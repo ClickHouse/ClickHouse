@@ -29,6 +29,7 @@
 
 #if USE_SSL
 #include <Common/OpenSSLHelpers.h>
+#include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/err.h>
@@ -213,6 +214,34 @@ String getTypeName(UInt8 type)
 }
 
 
+#if USE_SSL
+namespace
+{
+
+/** OpenSSL calls it for every certificate of the chain, with `ok` set if it has found no errors.
+  *
+  * The callback that Poco installs asks the handler of invalid certificates of the server configuration
+  * (`openSSL.client.invalidCertificateHandler`) about a certificate that has failed the verification, and with
+  * a handler that accepts everything the setting `verify_certificate` would mean nothing. This one takes the result
+  * of OpenSSL as it is and adds the check of the list of distrusted certificates, which Poco does in its callback.
+  */
+int verifyCertificate(int ok, X509_STORE_CTX * store)
+{
+    if (X509 * certificate = X509_STORE_CTX_get_current_cert(store))
+    {
+        const int distrusted = Poco::Net::checkDistrustedCertificate(certificate);
+        if (distrusted != X509_V_OK)
+        {
+            X509_STORE_CTX_set_error(store, distrusted);
+            ok = 0;
+        }
+    }
+    return ok;
+}
+
+}
+#endif
+
 void prepareTLSContext(ConnectionSettings & settings)
 {
     if (!settings.secure)
@@ -227,6 +256,9 @@ void prepareTLSContext(ConnectionSettings & settings)
 
     /// The host name in the certificate is checked only when the certificate is verified at all.
     context->enableExtendedCertificateVerification(settings.verify_certificate);
+
+    if (settings.verify_certificate)
+        SSL_CTX_set_verify(context->sslContext(), SSL_VERIFY_PEER, verifyCertificate);
 
     if (settings.verify_certificate && !settings.ca_certificates_pem.empty())
     {
