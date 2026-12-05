@@ -57,6 +57,9 @@ public:
     void flushAndPrepareForShutdown() override;
     void shutdown(bool is_drop) override;
 
+    /// Whether `shutdown` was called at least once; the latch is idempotent by design.
+    bool isShutdownCalled() const { return shutdown_called.load(std::memory_order_acquire); }
+
     ~StorageMergeTree() override;
 
     std::string getName() const override { return merging_params.getModeName() + "MergeTree"; }
