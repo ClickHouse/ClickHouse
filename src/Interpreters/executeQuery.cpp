@@ -3223,7 +3223,6 @@ static BlockIO executeQueryImpl(
 
             const auto client_interface = context->getClientInfo().interface;
 
-            /// Over HTTP the result of `INTO OUTFILE` is the file itself, so it is never framed.
             if (client_interface == ClientInfo::Interface::HTTP
                 && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
             {
@@ -4118,8 +4117,7 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
-    /// Like the client, take the `INTO OUTFILE` format from the file extension. For `stdin`,
-    /// `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
+    /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
     if (ast_query_with_output && ast_query_with_output->out_file)
     {
         const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
@@ -5003,8 +5001,7 @@ void executeQuery(
     });
 
     ASTPtr ast;
-    /// The compression of an `INTO OUTFILE` result over HTTP; declared before the pipeline and the
-    /// output format, which write into it, so it outlives them.
+    /// Declared before the pipeline and the output format that write into it, so it outlives them.
     std::unique_ptr<WriteBuffer> out_file_buf;
     WriteBuffer * out_file_forwarding_buf = nullptr;
     BlockIO streams;
@@ -5256,7 +5253,6 @@ void executeQuery(
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)
             {
-                /// Over HTTP the response is the file; the server itself never writes one.
                 if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
                     throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
 
