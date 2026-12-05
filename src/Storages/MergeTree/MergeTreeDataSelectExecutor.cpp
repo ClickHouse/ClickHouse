@@ -2880,6 +2880,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     if (exact_ranges && key_condition.mayClaimNestedNullOrNaN(primary_key.data_types))
         exact_ranges = nullptr;
 
+    /// It is released after `index_columns`, because its columns are the server's and must be freed with it, see `makeServerOwned`.
+    const auto index = part.getIndexPtr();
     /// The columns are unnamed, because `KeyCondition` names the function results it caches in this block.
     auto index_columns = std::make_shared<ColumnsWithTypeAndName>();
 
@@ -2887,7 +2889,6 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const KeyOrder & key_order = key_condition.getKeyOrder();
     chassert(key_order.matchesPrefix(metadata_snapshot->getSortingKey().reverse_flags, primary_key.column_names.size()));
 
-    const auto index = part.getIndexPtr();
     const bool use_sparse_pk_representation
         = settings[Setting::use_lightweight_primary_key_index_analysis];
 

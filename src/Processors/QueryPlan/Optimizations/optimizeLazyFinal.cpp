@@ -325,7 +325,7 @@ static SplitResult trySplitNonIntersectingParts(
         }
     }
 
-    auto split = splitPartsRanges(reading_step->getParts(), in_reverse_order, getLogger("optimizeLazyFinal"));
+    auto split = splitPartsRanges(reading_step->getParts(), in_reverse_order, *reading_step->getContext(), getLogger("optimizeLazyFinal"));
 
     if (split.intersecting_parts_ranges.empty())
     {

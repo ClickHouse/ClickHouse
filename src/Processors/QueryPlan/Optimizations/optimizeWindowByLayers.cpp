@@ -149,7 +149,8 @@ void tryReadWindowByLayers(QueryPlan::Node & node)
         return;
 
     analysis_result->split_parts = splitIntersectingPartsRangesIntoLayers(
-        analysis_result->parts_with_ranges, num_layers, prefix_size, in_reverse_order, getLogger("optimizeWindowByLayers"));
+        analysis_result->parts_with_ranges, num_layers, prefix_size, in_reverse_order, *reading->getContext(),
+        getLogger("optimizeWindowByLayers"));
     analysis_result->split_parts.in_reverse_order = in_reverse_order;
 
     /// Every layer is merged by itself, without the virtual rows of a merge across all the parts.
