@@ -124,6 +124,7 @@ public:
         size_t num_streams) const override;
 
     IBlocksStreamPtr getDelayedBlocks() override;
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
     /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
     bool hasDelayedBlocks() const override { return can_spill && !keep_left_block_order; }

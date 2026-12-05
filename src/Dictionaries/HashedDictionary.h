@@ -18,6 +18,7 @@
 
 #include <Common/ArenaUtils.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
@@ -1094,16 +1095,24 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
 
     if (unlikely(attributes_size == 0))
     {
+        auto & container = no_attributes_containers[shard];
+
         for (size_t key_index = 0; key_index < keys_size; ++key_index)
         {
             auto key = keys_extractor.extractCurrentKey();
 
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                key = copyStringInArena(*string_arenas[shard], key);
+            /// A key that the source returns more than once is one element, as in a dictionary with attributes,
+            /// and it is copied to the arena only when it is inserted.
+            typename std::remove_reference_t<decltype(container)>::LookupResult it;
+            bool inserted = false;
 
-            no_attributes_containers[shard].insert(key);
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted);
+            else
+                container.emplace(key, it, inserted);
+
+            new_element_count += inserted;
             keys_extractor.rollbackCurrentKey();
-            ++new_element_count;
         }
 
         element_count += new_element_count;
