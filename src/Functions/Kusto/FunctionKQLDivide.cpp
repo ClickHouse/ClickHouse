@@ -105,15 +105,8 @@ private:
                     getName(),
                     arguments[0].type->getName(),
                     arguments[1].type->getName());
-            const auto in_nanoseconds = [&](size_t slot, const IntervalKind & kind)
-            {
-                if (kind.toAvgNanoseconds() == 1)
-                    return slot;
-                const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
-                return plan.step("multiply", {slot, ticks});
-            };
-            value_slot = in_nanoseconds(value_slot, value_kind);
-            divisor_slot = in_nanoseconds(divisor_slot, divisor_kind);
+            value_slot = plan.toNanoseconds(value_slot, value_kind);
+            divisor_slot = plan.toNanoseconds(divisor_slot, divisor_kind);
         }
 
         /// A timespan ratio keeps floating-point semantics regardless of integer SQL division settings.
