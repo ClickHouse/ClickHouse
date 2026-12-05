@@ -157,7 +157,7 @@ bool filterReachesJoinInputAbove(
                 std::swap(lhs, rhs);
             else if (!lhs.fromLeft() || !rhs.fromRight())
                 continue;
-            if (!lhs.getType()->equals(*rhs.getType()))
+            if (!areTypesIdentical(*lhs.getType(), *rhs.getType()))
                 continue;
             add_equal_keys(lhs, rhs);
             ++equalities;

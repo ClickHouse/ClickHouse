@@ -411,9 +411,7 @@ struct JoinActionRefPairHash
     }
 };
 
-/// `IDataType::equals` ignores the time zone of `DateTime` and custom names such as `Bool`, but functions
-/// over the key do not, so one key can stand in for another only if the full type names match.
-static bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
+bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
 {
     return lhs.getName() == rhs.getName();
 }

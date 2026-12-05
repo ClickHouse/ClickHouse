@@ -54,16 +54,25 @@ DROP TABLE IF EXISTS key_path_p;
 DROP TABLE IF EXISTS key_path_b;
 DROP TABLE IF EXISTS key_path_s;
 DROP TABLE IF EXISTS key_path_a;
+DROP TABLE IF EXISTS key_path_p_tz;
+DROP TABLE IF EXISTS key_path_b_tz;
+DROP TABLE IF EXISTS key_path_s_tz;
 
 CREATE TABLE key_path_p (x Int32, y Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE key_path_b (x Int32, z Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE key_path_s (y Int32, z Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE key_path_a (k Int32, v Int32) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE key_path_p_tz (x DateTime('UTC'), y Int32) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE key_path_b_tz (x DateTime('Asia/Tokyo'), z Int32) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE key_path_s_tz (y DateTime('Asia/Tokyo'), z Int32) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO key_path_p SELECT number, number FROM numbers(100);
 INSERT INTO key_path_b SELECT number, number FROM numbers(10);
 INSERT INTO key_path_s SELECT number, number FROM numbers(50);
 INSERT INTO key_path_a SELECT number % 10, number FROM numbers(100);
+INSERT INTO key_path_p_tz SELECT number, number FROM numbers(100);
+INSERT INTO key_path_b_tz SELECT number, number FROM numbers(10);
+INSERT INTO key_path_s_tz SELECT number, number FROM numbers(50);
 
 SET use_statistics = 0;
 SET send_logs_level = 'error';
@@ -72,7 +81,10 @@ SET param__internal_join_table_stat_hints = '
     "key_path_p": { "cardinality": 100000, "distinct_keys": { "x": 100000, "y": 100000 } },
     "key_path_b": { "cardinality": 10, "distinct_keys": { "x": 10, "z": 10 } },
     "key_path_s": { "cardinality": 500, "distinct_keys": { "y": 500, "z": 500 } },
-    "key_path_a": { "cardinality": 100000, "distinct_keys": { "k": 100 } }
+    "key_path_a": { "cardinality": 100000, "distinct_keys": { "k": 100 } },
+    "key_path_p_tz": { "cardinality": 100000, "distinct_keys": { "x": 100000, "y": 100000 } },
+    "key_path_b_tz": { "cardinality": 10, "distinct_keys": { "x": 10, "z": 10 } },
+    "key_path_s_tz": { "cardinality": 500, "distinct_keys": { "y": 500, "z": 500 } }
 }';
 
 SELECT 'key from a larger input below' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
@@ -118,6 +130,10 @@ FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JO
 
 SELECT 'key of a smaller input below' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
 FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JOIN key_path_s s ON b.z = s.z);
+
+-- Only a key of the same type, time zone included, is replaced.
+SELECT 'key equal to a key of a larger input below in another time zone' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
+FROM (EXPLAIN SELECT count() FROM key_path_p_tz p JOIN key_path_b_tz b ON p.x = b.x JOIN key_path_s_tz s ON b.x = s.y);
 
 -- A key equal to two keys or expressions of the other input is not followed, as it is not known which of them the filter is
 -- pushed down with.
@@ -200,3 +216,6 @@ DROP TABLE key_path_p;
 DROP TABLE key_path_b;
 DROP TABLE key_path_s;
 DROP TABLE key_path_a;
+DROP TABLE key_path_p_tz;
+DROP TABLE key_path_b_tz;
+DROP TABLE key_path_s_tz;

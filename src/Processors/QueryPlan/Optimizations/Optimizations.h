@@ -164,6 +164,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 /// including those made equal by its equivalence classes of keys, which also span the inner joins below.
 VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquivalentJoinKeys(const QueryPlan::Node & join_node);
 
+/// `IDataType::equals` ignores the time zone of `DateTime` and custom names such as `Bool`, but functions
+/// over the key do not, so one key can stand in for another only if the full type names match.
+bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs);
+
 /// Fuse a FilterStep directly above an ArrayJoinStep: element-only conjuncts become the ArrayJoinStep's
 /// element filter, applied before expansion so filtered elements are never expanded or replicated.
 size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
