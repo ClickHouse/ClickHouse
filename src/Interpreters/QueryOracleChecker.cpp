@@ -663,13 +663,14 @@ bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & a
     {
         if (!ident->isParam())
         {
-            if (aliases.contains(ident->name()) || aliases.contains(ident->shortName()))
+            if (aliases.contains(ident->name()) || aliases.contains(ident->name_parts.front()) || aliases.contains(ident->shortName()))
                 return true;
         }
         else
         {
             const auto parts = substitutedNameParts(ast, query_parameters);
-            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->back()))
+            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->front())
+                || aliases.contains(parts->back()))
                 return true;
         }
     }
@@ -845,6 +846,19 @@ bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr
         if (referencesAnyAlias(child, aliases, query_parameters))
             return true;
     }
+    return false;
+}
+
+/// True if any of `parts` references a SELECT-list alias, which rebinds to a table column once the SELECT list is replaced.
+bool referencesSelectAlias(const ASTSelectQuery & select, const ASTs & parts, const NameToNameMap & query_parameters)
+{
+    std::unordered_set<String> select_aliases;
+    collectAliases(select.select(), select_aliases);
+    if (select_aliases.empty())
+        return false;
+    for (const auto & part : parts)
+        if (referencesAnyAlias(part, select_aliases, query_parameters))
+            return true;
     return false;
 }
 
@@ -1929,18 +1943,6 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
-    /// The `countIf` rewrite drops the SELECT list. If the predicate
-    /// references an alias defined there (the fuzzer produces e.g.
-    /// `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`), the
-    /// reference silently rebinds to the table column in the rewritten
-    /// query — different semantics, false mismatch.
-    {
-        std::unordered_set<String> select_aliases;
-        collectAliases(select.select(), select_aliases);
-        if (!select_aliases.empty() && referencesAnyAlias(select.where(), select_aliases, context->getQueryParameters()))
-            return false;
-    }
-
     /// The rewrite also drops the WITH clause; an alias defined there can be
     /// referenced by the predicate even invisibly (through `*` expansion), so
     /// any WITH disqualifies the rewrite.
@@ -1970,6 +1972,11 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     auto new_select_list = make_intrusive<ASTExpressionList>();
     new_select_list->children.push_back(std::move(count_if));
     unopt_select.setExpression(ASTSelectQuery::Expression::SELECT, std::move(new_select_list));
+
+    /// The `countIf` rewrite drops the SELECT list, so a reference to an alias defined there (the fuzzer produces
+    /// e.g. `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`) rebinds to the table column: a false mismatch.
+    if (referencesSelectAlias(select, unopt_select.children, context->getQueryParameters()))
+        return false;
 
     String unopt_sql = formatAST(unopt_ast);
     if (unopt_sql.size() > MAX_ORACLE_QUERY_LENGTH)
@@ -2540,6 +2547,16 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     }
 
     inner_select.setExpression(ASTSelectQuery::Expression::SELECT, std::move(new_inner_select_list));
+
+    /// The partition queries no longer define the SELECT aliases. WHERE is safe: the partitions cover every row.
+    {
+        ASTs kept_parts;
+        for (const auto & child : inner_select.children)
+            if (child != inner_select.where())
+                kept_parts.push_back(child);
+        if (referencesSelectAlias(select, kept_parts, context->getQueryParameters()))
+            return false;
+    }
 
     /// Build three partitioned inner queries.
     auto inner1 = inner_ast->clone();
