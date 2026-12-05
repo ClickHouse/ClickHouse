@@ -203,6 +203,12 @@ elseif (SANITIZE STREQUAL "address" OR SANITIZE STREQUAL "address,undefined")
     list(APPEND RUSTFLAGS "-Zsanitizer=address")
 endif()
 
+# The standard library is rebuilt with these flags too (see above): the prebuilt one lacks the BTI property, which
+# would disable BTI for the whole executable.
+if (USE_BTI)
+    list(APPEND RUSTFLAGS "-Zbranch-protection=bti,pac-ret")
+endif()
+
 if (ENABLE_FUZZING)
     # Match CMakeLists.txt:1017 (`-fsanitize=fuzzer-no-link -fno-sanitize-coverage=pc-table`):
     # C++ targets omit `pc-table` to stay within the 2 GiB small code model, and libFuzzer
