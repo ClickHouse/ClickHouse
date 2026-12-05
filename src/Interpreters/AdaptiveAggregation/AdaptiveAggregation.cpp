@@ -229,7 +229,23 @@ bool Aggregator::advanceAdaptiveProducer(
     /// A frozen producer whose staged stream repeats its misses thaws for good, and the baseline's checks
     /// apply, unless the top-K pruning is expected to free most of what it stages.
     if (adaptive.isFrozen() && adaptiveStagingRepeats(adaptive) && !adaptiveTopKPruningFreesStaging(result, adaptive))
+    {
         thawAdaptive(result, adaptive);
+        adaptive.session->self_thawed_producers.fetch_add(1);
+    }
+
+    /// A frozen producer follows once half of the frozen producers thawed on their own records, the share at which the
+    /// run's verdict is repeat-dominated (see `adaptiveStagingVerdict`). A follower's thaw does not count toward the half.
+    if (adaptive.isFrozen() && params.adaptiveMayThaw() && !params.adaptiveTopKPrunes() && !adaptive.session->hasLoneProducer())
+    {
+        /// Sequentially consistent, own thaws first: a newer frozen count only makes the quorum stricter.
+        const size_t self_thawed = adaptive.session->self_thawed_producers.load();
+        const size_t frozen_count = adaptive.session->frozen_producers.load();
+        const auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+        if (self_thawed && 2 * self_thawed >= frozen_count && frozen.staged_records >= adaptive_thaw_together_min_staged_records
+            && frozen.staged_records > 2 * frozen.getEstimatedStagedKeyCount())
+            thawAdaptive(result, adaptive);
+    }
     if (adaptive.isBaseline())
     {
         /// A thawed producer stages no more keys, and its table takes back the staged keys as they repeat.
@@ -321,6 +337,7 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
     /// A table that was written to disk freezes again with the records and the bins it already has.
     if (!adaptive.partitions)
     {
+        adaptive.session->frozen_producers.fetch_add(1);
         const auto & layout = adaptive.session->layout;
         adaptive.partitions = std::make_unique<PartitionedRecordBuffer>(
             layout.numPartitions(),
@@ -432,7 +449,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
         shared.top_k_null_key.addProducerRank(*null_key_rank);
     if (froze)
     {
-        ++shared.frozen_producers;
         /// Only a thaw puts a producer that froze back on the baseline path (see `thawAdaptive`).
         shared.thawed_producers += adaptive.isBaseline();
         shared.spillable_handed_over_bytes.fetch_add(adaptive.partitions->allocatedChunkBytes(), std::memory_order_relaxed);
