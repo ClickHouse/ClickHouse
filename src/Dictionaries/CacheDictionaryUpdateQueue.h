@@ -74,6 +74,7 @@ private:
     mutable std::condition_variable is_update_finished;
 
     bool is_done{false};
+    bool is_discarded{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
@@ -123,7 +124,7 @@ public:
     /// Is queue finished
     bool isFinished() const { return update_queue.isFinished(); }
 
-    /// Synchronous wait for update queue to stop
+    /// Synchronous wait for update queue to stop. Can be called more than once.
     void stopAndWait();
 
     /** Try to add update unit into queue.
