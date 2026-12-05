@@ -1,0 +1,64 @@
+Monday to Friday
+10
+0
+1
+1
+0
+1
+Start after end
+-10
+Holidays
+7
+on a weekend, repeated, unsorted, outside of the range
+7
+the start is a holiday, the end is a holiday
+1
+2
+start after end
+-7
+empty, Date32, from a subquery
+10
+9
+8
+Weekend
+10
+12
+14
+0
+a holiday on Sunday counts when Sunday is a workday
+9
+Types
+10
+10
+Int64
+\N
+the date is taken in the time zone of the argument
+0
+1
+counting the end date too
+1
+1
+1
+before 1970
+5
+4
+Non-constant dates
+0	9
+1	8
+2	7
+3	6
+4	5
+5	5
+6	5
+7	5
+0	0
+1	1
+2	2
+3	3
+4	4
+5	4
+6	4
+7	4
+Same as counting day by day
+0	0	0	0
+Errors
