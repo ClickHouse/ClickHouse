@@ -1,0 +1,19 @@
+-- enabled: the stored definition carries the marker, the schema is exposed
+1
+n	UInt64
+-- the marker survives reload, whatever the setting is
+1
+n	UInt64
+0
+1
+2
+-- disabled: the list is dropped from the stored definition, no marker
+0	0
+0
+0
+1
+2
+-- the marker cannot be written by hand while the feature is disabled
+-- the marker is only for a parameterized view
+-- formatting round trip
+CREATE VIEW v (`n` UInt64) ENFORCED AS SELECT number AS n FROM numbers({p:UInt64})
