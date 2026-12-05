@@ -1597,6 +1597,7 @@ struct FunctionCandidate
 {
     const ActionsDAG::Node * representative;
     std::vector<const ActionsDAG::Node *> arg_classes;
+    UInt128 captured_hash;
 };
 
 EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
@@ -1646,6 +1647,11 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         if (!factory_handle)
             continue;
 
+        /// Calls built under different values of a setting they capture compute different values, see `IFunctionBase::updateHash`
+        SipHash captured;
+        node.function_base->updateHash(captured);
+        const UInt128 captured_hash = captured.get128();
+
         /// for name-sensitive functions keep raw children so siblings already merged by ec
         /// do not drag the parent into the same class
         const bool look_through_aliases = node.function_base->isNameInsensitive();
@@ -1686,6 +1692,8 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         {
             if (!cand.representative->result_type->equals(*node.result_type))
                 continue;
+            if (cand.captured_hash != captured_hash)
+                continue;
             if (!same_arg_classes(cand.arg_classes))
                 continue;
             ec.unite(cand.representative, &node);
@@ -1693,7 +1701,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
             break;
         }
         if (!merged)
-            candidates.push_back({&node, std::move(arg_classes)});
+            candidates.push_back({&node, std::move(arg_classes), captured_hash});
     }
 
     return ec;
