@@ -29,7 +29,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
-        const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
+        const ColumnPtr col_array_holder = arguments[0].column->convertToFullColumnIfConst();
+        const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(col_array_holder.get());
         if (!col_array)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected array column for function {}", getName());
 
