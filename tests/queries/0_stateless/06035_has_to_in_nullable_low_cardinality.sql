@@ -207,7 +207,7 @@ DROP TABLE IF EXISTS t_has_in_bool;
 CREATE TABLE t_has_in_bool (id UInt64, b LowCardinality(Bool))
 ENGINE = MergeTree
 ORDER BY b
-SETTINGS index_granularity = 1, index_granularity_bytes = 0;
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
 
 INSERT INTO t_has_in_bool
 SELECT number, toLowCardinality(reinterpret(unhex(if(number = 0, '02', if(number = 1, '01', '00'))), 'Bool'))
