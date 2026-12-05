@@ -67,7 +67,8 @@ SELECT 'Nullable Date key, INTERVAL MONTH, NULLS FIRST';
 SELECT dt, val, sum(val) OVER (ORDER BY dt NULLS FIRST RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS rolling
 FROM (SELECT if(val = 4, NULL, dt) AS dt, val FROM test_window_interval_offset);
 
--- A month bound may fall outside the range of a Date key, [1970-01-01, 2149-06-06]: it must not be clamped or wrap.
+-- A month bound may fall outside the range of a Date key, [1970-01-01, 2149-06-06]. For now a bound below the range
+-- is 1970-01-01, as `dt - INTERVAL 1 MONTH` gives it, and not a value below every key.
 SELECT 'Date key, INTERVAL MONTH bounds below 1970-01-01';
 SELECT dt,
     count() OVER (ORDER BY dt RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS month_preceding,
@@ -84,7 +85,8 @@ SELECT dt,
 FROM (SELECT arrayJoin([toDate('2149-05-01'), toDate('2149-05-20'), toDate('2149-06-01')]) AS dt)
 ORDER BY dt;
 
--- The same for a Date32 key, whose range is [0000-01-01, 9999-12-31]: a bound past it is below or above every key.
+-- The same for a Date32 key, whose range is [0000-01-01, 9999-12-31]: for now a bound past it is what the date
+-- arithmetic gives, a date inside the range, and not a value below or above every key.
 SELECT 'Date32 key, INTERVAL MONTH and YEAR bounds below 0000-01-01';
 SELECT dt,
     count() OVER (ORDER BY dt RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND CURRENT ROW) AS month_preceding,

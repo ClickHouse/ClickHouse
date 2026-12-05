@@ -1051,6 +1051,15 @@ const ActionsDAG::Node * ActionsDAG::tryFindInOutputs(const std::string & name) 
     return nullptr;
 }
 
+const ActionsDAG::Node * ActionsDAG::tryFindInInputs(const std::string & name) const
+{
+    for (const auto & node : inputs)
+        if (node->result_name == name)
+            return node;
+
+    return nullptr;
+}
+
 ActionsDAG::NodeRawConstPtrs ActionsDAG::findInOutputs(const Names & names) const
 {
     NodeRawConstPtrs required_nodes;

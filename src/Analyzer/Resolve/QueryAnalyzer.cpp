@@ -4163,7 +4163,7 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
                 frame_end_offset_projection_names.size());
     }
 
-    window_node.getWindowFrame().checkValid();
+    assertWindowFrameIsValid(window_node, scope.context);
 
     if (result_projection_name.empty())
     {

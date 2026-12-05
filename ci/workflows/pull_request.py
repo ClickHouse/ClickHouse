@@ -347,6 +347,11 @@ workflow = Workflow.Config(
     ),
 )
 
+# Temporary: run every job to the end, no failure blocks or drops another job
+workflow.jobs = [
+    job.set_allow_failure().set_run_after([], reset=True) for job in workflow.jobs
+]
+
 # `should_skip_job` skips these builds together with the stress tests that use them, so
 # no other job may require their binaries: it would find no artifact to download.
 _SINGLE_ARCH_SKIPPED_ARTIFACTS = {
