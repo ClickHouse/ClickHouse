@@ -1,4 +1,4 @@
--- Tests for https://github.com/ClickHouse/ClickHouse/issues/128267
+-- Tests for https://github.com/ClickHouse/ClickHouse/issues/128267 and https://github.com/ClickHouse/ClickHouse/issues/135498
 
 SELECT '-- 1. Issue reproducer';
 SELECT parseDateTime('2026-10-25 Sun 12:00:00', '%Y-%m-%d %a %H:%i:%s', 'UTC');
@@ -87,3 +87,47 @@ SELECT '-- 14. Time zones';
 SELECT parseDateTime('2026-10-25 Sun 12:00:00', '%Y-%m-%d %a %H:%i:%s', 'Europe/Berlin');
 SELECT parseDateTime('2026-10-25 Sun 12:00:00', '%Y-%m-%d %a %H:%i:%s', 'Asia/Kolkata');
 SELECT parseDateTimeInJodaSyntax('2026-10-25 Sun 12:00:00', 'yyyy-MM-dd EEE HH:mm:ss', 'America/New_York');
+
+SELECT '-- 15. ISO week-year with a calendar date';
+SELECT parseDateTime('2025-12-29 2026-01-1', '%Y-%m-%d %G-%V-%u', 'UTC');
+SELECT parseDateTime('2026-01-1 2025-12-29', '%G-%V-%u %Y-%m-%d', 'UTC');
+SELECT parseDateTime('2025-12-29 2026', '%Y-%m-%d %G', 'UTC');
+SELECT parseDateTime('2021-01-01 2020 Fri', '%Y-%m-%d %G %a', 'UTC');
+SELECT parseDateTime('2026-01-1', '%G-%V-%u', 'UTC');
+SELECT parseDateTime('2026', '%G', 'UTC');
+SELECT parseDateTime('26', '%g', 'UTC');
+
+SELECT '-- 16. Joda week-year';
+SELECT parseDateTimeInJodaSyntax('10-25 2026', 'MM-dd xxxx', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2026-10-25 2026 Sun', 'yyyy-MM-dd xxxx EEE', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2026 Sun 2026-10-25', 'xxxx EEE yyyy-MM-dd', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2025 2026 12-29 01 1', 'yyyy xxxx MM-dd ww e', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2026 43 7', 'xxxx ww e', 'UTC');
+SELECT parseDateTimeInJodaSyntax('298 2026', 'D xxxx', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2025', 'xxxx', 'UTC');
+
+SELECT '-- 17. Day of year with a calendar date: month and day win';
+SELECT parseDateTime('2026-03-01 298', '%Y-%m-%d %j', 'UTC');
+SELECT parseDateTime('2026 298 03-01', '%Y %j %m-%d', 'UTC');
+SELECT parseDateTime('2026 10 298', '%Y %m %j', 'UTC');
+SELECT parseDateTime('2026 298 10', '%Y %j %m', 'UTC');
+
+SELECT '-- 18. Century';
+SELECT parseDateTime('20 26-10-25', '%C %g-%m-%d', 'UTC');
+SELECT parseDateTime('20 2026', '%C %G', 'UTC');
+SELECT parseDateTime('2026 20', '%G %C', 'UTC');
+SELECT parseDateTime('20-10-25', '%C-%m-%d', 'UTC');
+
+SELECT '-- 19. Contradicting or invalid fields';
+SELECT parseDateTime('2026 2030', '%Y %G', 'UTC');
+SELECT parseDateTime('2030 2026', '%G %Y', 'UTC');
+SELECT parseDateTime('2025-06-01 53', '%Y-%m-%d %V', 'UTC');
+SELECT parseDateTime('53 2025-06-01', '%V %Y-%m-%d', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2026 2025', 'xxxx yyyy', 'UTC');
+SELECT parseDateTime('2026-02-30 Mon', '%Y-%m-%d %a', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT parseDateTime('Mon 2026-02-30', '%a %Y-%m-%d', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT parseDateTimeOrNull('2026-02-30 Mon', '%Y-%m-%d %a', 'UTC');
+
+SELECT '-- 20. Joda time zone name';
+SELECT parseDateTimeInJodaSyntax('2026-10-25 Sun 12:00:00 Europe/Berlin', 'yyyy-MM-dd EEE HH:mm:ss z', 'UTC');
+SELECT parseDateTimeInJodaSyntax('2026 43 7 12:00:00 Europe/Berlin', 'xxxx ww e HH:mm:ss z', 'UTC');
