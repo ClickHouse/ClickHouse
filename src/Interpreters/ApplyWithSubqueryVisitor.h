@@ -30,6 +30,10 @@ public:
         /// element is not substituted into a subquery whose settings hide it.
         ContextPtr context;
         ExpandedASTBudget * budget = nullptr;
+        /// Set on the way from a `WITH` element with `USING KEY` down to the operands of its body. The
+        /// recursive members, which are the operands after the first one, read the accumulated state as
+        /// a table with this name, so a common table expression of the same name is not substituted there.
+        String settled_table_name;
     };
 
     /// Each overload throws `TOO_BIG_AST` when the substituted copies exceed `max_expanded_ast_elements`
@@ -45,6 +49,7 @@ private:
     static void visit(ASTPtr & ast, const Data & data);
     static void visit(ASTSelectQuery & ast, const Data & data);
     static void visit(ASTSelectWithUnionQuery & ast, const Data & data);
+    static void visitSetOperationOperands(ASTs & operands, const Data & data);
     static void visit(ASTTableExpression & table, const Data & data);
     static void visit(ASTFunction & func, const Data & data);
 };

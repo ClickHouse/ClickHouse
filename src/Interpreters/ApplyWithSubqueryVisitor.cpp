@@ -115,8 +115,7 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
         Data operand_data = data;
         if (data.context)
             operand_data.context = getSetOperationContext(node_intersect_except->getListOfSelects(), nullptr, data.context);
-        for (auto & child : ast->children)
-            visit(child, operand_data);
+        visitSetOperationOperands(ast->children, operand_data);
     }
     else
     {
@@ -131,6 +130,15 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
 
 void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
 {
+    /// A body that is a single select query is not recursive, so nothing in it reads the accumulated state.
+    if (!data.settled_table_name.empty())
+    {
+        Data select_data = data;
+        select_data.settled_table_name.clear();
+        visit(ast, select_data);
+        return;
+    }
+
     /// The elements this select declares itself are registered below either way: only the inherited
     /// ones are out of scope here.
     std::optional<Data> scope_data;
@@ -160,8 +168,17 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
     {
         for (auto & child : with->children)
         {
-            visit(child, new_data ? *new_data : scope);
             auto * ast_with_elem = child->as<ASTWithElement>();
+            if (ast_with_elem && ast_with_elem->key_columns)
+            {
+                /// The recursive members of the body read the accumulated state as the table `<name>_settled`.
+                Data keyed_body_data = new_data ? *new_data : scope;
+                keyed_body_data.settled_table_name = ast_with_elem->name + "_settled";
+                visit(child, keyed_body_data);
+            }
+            else
+                visit(child, new_data ? *new_data : scope);
+
             auto child_alias = child->tryGetAlias();
             if (ast_with_elem || !child_alias.empty())
             {
@@ -196,7 +213,35 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & ast, const Data &
     if (data.context && ast.list_of_selects)
         operand_data.context = getSetOperationContext(ast.list_of_selects->children, ast.settings_ast, data.context);
     for (auto & child : ast.children)
-        visit(child, operand_data);
+    {
+        if (child == ast.list_of_selects)
+            visitSetOperationOperands(child->children, operand_data);
+        else
+            visit(child, operand_data);
+    }
+}
+
+/// The operands of a set operation are visited alike, unless it is the body of a common table expression with
+/// `USING KEY`. Then, by the rule of `QueryTreeBuilder`, the first operand is the seed and the others are the
+/// recursive members. Only the recursive members read the accumulated state as the table `<name>_settled`, which
+/// hides a common table expression of the same name there, like the analyzer resolves it.
+void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const Data & data)
+{
+    /// A single operand is a body in parentheses: look for the operands inside it.
+    if (data.settled_table_name.empty() || operands.size() == 1)
+    {
+        for (auto & operand : operands)
+            visit(operand, data);
+        return;
+    }
+
+    Data operand_data = data;
+    operand_data.settled_table_name.clear();
+    visit(operands.front(), operand_data);
+
+    operand_data.subqueries[data.settled_table_name] = nullptr;
+    for (size_t i = 1; i < operands.size(); ++i)
+        visit(operands[i], operand_data);
 }
 
 void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & data)
