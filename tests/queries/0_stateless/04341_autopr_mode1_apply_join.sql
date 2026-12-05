@@ -57,7 +57,7 @@ SET query_plan_optimize_join_order_randomize=0, enable_join_runtime_filters=1, j
 -- Small blocks so enough are fed to the statistics collector.
 SET max_threads=4, max_block_size=128;
 -- Don't let the min-bytes gate or remote-read task sizing disable parallel replicas for this data.
-SET automatic_parallel_replicas_min_bytes_per_replica=0, merge_tree_min_bytes_per_task_for_remote_reading=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1, merge_tree_min_bytes_per_task_for_remote_reading=0;
 -- External aggregation is not supported, i.e. no statistics would be reported.
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
 

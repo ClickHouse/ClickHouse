@@ -21,7 +21,7 @@ SET parallel_replicas_for_queries_with_multiple_tables = 1;
 SET parallel_replicas_min_number_of_rows_per_replica = 0;
 SET max_parallel_replicas = 3;
 SET cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 
 -- The identical subqueries have the same boundary hash. The first match is the left

@@ -40,7 +40,7 @@ SET use_statistics = 1;
 SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 -- Under load the columns cache decides per stripe whether a read takes it as one block, and the byte estimates
 -- compared below depend on how the read is cut into blocks.
 SET use_columns_cache = 0;

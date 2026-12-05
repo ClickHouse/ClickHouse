@@ -14,7 +14,7 @@ SET max_threads=4;
 -- so there is no read on the replicas to collect statistics for: https://github.com/ClickHouse/ClickHouse/issues/131858
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 -- `value` is incompressible so the input and output byte estimators agree; the check rests on their ratio.
 INSERT INTO t SELECT number, rand64() FROM numbers(1e6) SETTINGS max_insert_threads = 1;

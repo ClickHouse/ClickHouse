@@ -41,9 +41,9 @@ SET max_parallel_replicas = 3;
 -- here as ineligibility.
 SET automatic_parallel_replicas_mode = 2;
 SET parallel_replicas_for_non_replicated_merge_tree = 1;
--- The byte pre-gate rejects a read this small before the eligibility check is reached; 0 disables it
+-- The byte pre-gate rejects a read this small before the eligibility check is reached; 1 disables it
 -- so that every query below actually exercises the check.
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 -- Without a local plan no candidate plan is built at all, and the plan-based implementation decides
 -- eligibility from the plan rather than from the query tree. Either would make the counts vacuous.
 SET parallel_replicas_local_plan = 1;

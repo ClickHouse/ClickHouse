@@ -495,6 +495,14 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
     automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    /// 0 is automatic. What a read has to give a replica grows with the threads the replica reads with: below about
+    /// this much for each of them, distributing the read costs more than it saves.
+    /// 1 is no threshold, not even for a read of no bytes.
+    if (automatic_parallel_replicas_min_bytes_per_replica == 0)
+        automatic_parallel_replicas_min_bytes_per_replica
+            = automatic_parallel_replicas_min_bytes_per_replica_thread * std::max<size_t>(max_threads, 1);
+    else if (automatic_parallel_replicas_min_bytes_per_replica == 1)
+        automatic_parallel_replicas_min_bytes_per_replica = 0;
     automatic_parallel_replicas_max_duplicated_read_ratio = from[Setting::automatic_parallel_replicas_max_duplicated_read_ratio];
     automatic_parallel_replicas_statistics_drift_ratio = from[Setting::automatic_parallel_replicas_statistics_drift_ratio];
     automatic_parallel_replicas_remember_boundary = from[Setting::automatic_parallel_replicas_remember_boundary];

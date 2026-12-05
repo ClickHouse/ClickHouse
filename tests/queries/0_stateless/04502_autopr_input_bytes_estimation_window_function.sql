@@ -17,7 +17,7 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_rep
 
 SET max_threads=4;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 INSERT INTO t SELECT number, number * 2 FROM numbers(1e6);
 

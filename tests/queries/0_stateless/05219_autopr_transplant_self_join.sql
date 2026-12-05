@@ -40,7 +40,7 @@ SET query_plan_optimize_join_order_randomize = 0;
 -- is what makes the optimization actually apply rather than decline.
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 
 -- Baseline: the same query planned for a single node.
 SELECT sum(l.v), sum(r.v)

@@ -87,7 +87,7 @@ SELECT count() FROM t_empty_ttl WHERE p = 3 AND m['k'] = 'v';
 -- Automatic parallel replicas.
 SELECT count() FROM t_empty_wide WHERE m['k'] = 'v'
 SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 2, parallel_replicas_local_plan = 1,
-    automatic_parallel_replicas_min_bytes_per_replica = 0, max_parallel_replicas = 2,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, max_parallel_replicas = 2,
     cluster_for_parallel_replicas = 'parallel_replicas', parallel_replicas_for_non_replicated_merge_tree = 1;
 
 DROP TABLE t_empty_wide;

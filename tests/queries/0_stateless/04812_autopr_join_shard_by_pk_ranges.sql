@@ -21,7 +21,7 @@ SET parallel_replicas_prefer_local_join=1;
 -- Keep the parallelized side oriented as written (the randomizer may flip this).
 SET query_plan_join_swap_table='false';
 
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 SET merge_tree_min_bytes_per_task_for_remote_reading=0;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
 -- Several streams, so that the sharding produces more than one layer.

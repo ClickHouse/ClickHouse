@@ -46,11 +46,11 @@ SELECT v FROM t_usable_pk WHERE k >= 10 ORDER BY v
 SETTINGS force_primary_key = 1, max_rows_to_read = 3, log_comment = '05233_case_D'; -- { serverError TOO_MANY_ROWS }
 
 -- E. Same as A through automatic_parallel_replicas_mode = 1.
--- automatic_parallel_replicas_min_bytes_per_replica = 0 switches the pre-planning size gate off, so
+-- automatic_parallel_replicas_min_bytes_per_replica = 1 switches the pre-planning size gate off, so
 -- the probe plan is built for this tiny fixture.
 SET enable_parallel_replicas = 1;
 SET automatic_parallel_replicas_mode = 1;
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 SELECT v FROM t_unusable_pk WHERE startsWith(CAST(s, 'FixedString(40)'), '11') ORDER BY v
 SETTINGS force_primary_key = 1, max_rows_to_read = 3, log_comment = '05233_case_E'; -- { serverError INDEX_NOT_USED }
 

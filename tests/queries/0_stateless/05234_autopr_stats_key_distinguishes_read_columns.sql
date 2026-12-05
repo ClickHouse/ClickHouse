@@ -42,7 +42,7 @@ SET max_threads=4, max_block_size=128;
 
 -- Otherwise the cheap pre-check rejects these tables before the probe plan is built and nothing
 -- collects statistics at all.
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 INSERT INTO t_autopr_stats_key SELECT number, number % 7, repeat('x', 200) FROM numbers(20000);
 INSERT INTO t_autopr_stats_key_sampled SELECT number, number FROM numbers(20000);

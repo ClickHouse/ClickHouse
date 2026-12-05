@@ -23,7 +23,7 @@ INSERT INTO t_undecided_wt SELECT number, 10000 + number % 20000, number FROM nu
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, serialize_query_plan = 0,
     automatic_parallel_replicas_undecided_retry_after_executions = 3;
 -- What the joins below are ordered by, and whether their hash tables are measured, must not vary.
 SET join_algorithm = 'parallel_hash', collect_hash_table_stats_during_joins = 1, use_hash_table_stats_for_join_reordering = 1,

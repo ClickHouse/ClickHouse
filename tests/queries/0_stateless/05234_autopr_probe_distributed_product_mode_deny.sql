@@ -18,7 +18,7 @@ CREATE TABLE dist_05234 AS data_05234
 
 SET enable_parallel_replicas = 1, parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_local_plan = 1,
-    automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 0;
+    automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 1;
 
 -- The default, spelled out: the query below reads a `Distributed` table and nothing else, so nothing
 -- about it is denied and nothing about it is materialized.
