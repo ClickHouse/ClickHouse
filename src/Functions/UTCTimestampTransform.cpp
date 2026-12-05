@@ -106,7 +106,7 @@ namespace
                 for (size_t i = 0; i < input_rows_count; ++i)
                 {
                     UInt32 date_time_val = date_time_col.getElement(i);
-                    auto time_zone_offset = time_zone.timezoneOffset(date_time_val);
+                    auto time_zone_offset = to_utc ? time_zone.timezoneOffsetAtLocalTime(date_time_val) : time_zone.timezoneOffset(date_time_val);
                     UInt32 abs_offset = static_cast<UInt32>(std::abs(time_zone_offset));
 
                     if (to_utc)
@@ -144,7 +144,7 @@ namespace
                     DateTime64 date_time_val = date_time_col.getElement(i);
                     Int64 seconds = date_time_val.value / scale_multiplier;
                     Int64 micros = date_time_val.value % scale_multiplier;
-                    auto time_zone_offset = time_zone.timezoneOffset(seconds);
+                    auto time_zone_offset = to_utc ? time_zone.timezoneOffsetAtLocalTime(seconds) : time_zone.timezoneOffset(seconds);
                     Int64 time_val = seconds;
                     if (to_utc)
                         time_val -= time_zone_offset;
@@ -168,6 +168,7 @@ REGISTER_FUNCTION(UTCTimestampTransform)
 {
     FunctionDocumentation::Description description_toUTCTimestamp = R"(
 Converts a date or date with time value from one time zone to UTC timezone timestamp. This function is mainly included for compatibility with Apache Spark and similar frameworks.
+A local time that happens twice or does not exist because of a daylight saving time change is converted as `toDateTime` does.
     )";
     FunctionDocumentation::Syntax syntax_toUTCTimestamp = R"(
 toUTCTimestamp(datetime, time_zone)
