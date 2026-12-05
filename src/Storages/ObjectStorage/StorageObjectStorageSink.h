@@ -18,7 +18,7 @@ public:
         ObjectStoragePtr object_storage,
         const std::optional<FormatSettings> & format_settings_,
         SharedHeader sample_block_,
-        ContextPtr context,
+        ContextPtr context_,
         const String & format,
         const String & compression_method,
         FormatFilterInfoPtr format_filter_info = nullptr,
@@ -39,6 +39,8 @@ public:
 private:
     const String path;
     SharedHeader sample_block;
+    /// The output format keeps only a weak pointer to the context, which can be a copy made for this insert.
+    const ContextPtr context;
     std::unique_ptr<WriteBuffer> write_buf;
     OutputFormatPtr writer;
     std::optional<size_t> result_file_size;

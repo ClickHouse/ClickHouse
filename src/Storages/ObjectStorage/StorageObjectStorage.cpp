@@ -1039,8 +1039,23 @@ SinkToStoragePtr StorageObjectStorage::write(
         configuration->update(object_storage, local_context);
     }
 
+    /// If the insert, its session or its profile sets `<type>_truncate_on_insert` or `<type>_create_new_file_on_insert`,
+    /// its values take precedence over both of the table's.
+    ContextPtr insert_context = local_context;
+    if (!insert_settings_from_definition.empty())
+    {
+        const auto & settings = local_context->getSettingsRef();
+        const String type_name = configuration->getTypeName();
+        if (!settings.isChanged(type_name + "_truncate_on_insert") && !settings.isChanged(type_name + "_create_new_file_on_insert"))
+        {
+            auto context_with_insert_settings = Context::createCopy(local_context);
+            context_with_insert_settings->applySettingsChanges(insert_settings_from_definition);
+            insert_context = std::move(context_with_insert_settings);
+        }
+    }
+
     return createSink(
-        configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
+        configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, insert_context,
         getPartitionedWriteAccessCheck());
 }
 

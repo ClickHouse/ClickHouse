@@ -20,6 +20,7 @@
 #include <mutex>
 
 #include <Common/MultiVersion.h>
+#include <Common/SettingsChanges.h>
 #include <Storages/IPartitionStrategy.h>
 namespace DB
 {
@@ -84,6 +85,9 @@ public:
     StoragePtr getStorageForParallelReplicasRead(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const override;
 
     void setHasClusterVariant() { has_cluster_variant = true; }
+
+    /// Settings of an insert kept in the definition of the table, e.g. `s3_create_new_file_on_insert`.
+    void setInsertSettingsFromDefinition(SettingsChanges settings) { insert_settings_from_definition = std::move(settings); }
 
     SinkToStoragePtr write(
         const ASTPtr & query,
@@ -311,6 +315,8 @@ protected:
     bool supports_tuple_elements = false;
     bool is_table_function = false;
     bool has_cluster_variant = false;
+    /// Apply to an insert that sets neither of them.
+    SettingsChanges insert_settings_from_definition;
 
     /// `PARTITION BY` and `ORDER BY` of a data lake table as in its stored definition. The partitioning and the sorting
     /// of a data lake are in its own metadata, which refers to the columns by id, so they are not in the in-memory
