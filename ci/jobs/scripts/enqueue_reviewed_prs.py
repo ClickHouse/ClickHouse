@@ -189,11 +189,15 @@ def cheap_blockers(pr):
 def merge_state(pr):
     """The merge state of the PR, read again while it is `UNKNOWN`.
 
-    GitHub computes the merge state in the background, on the first request after the PR
-    or its base branch has changed, and answers `UNKNOWN` until it is done, which takes
-    seconds. Every commit in the base branch resets it for all open PRs, so the search
-    returns `UNKNOWN` for almost every candidate when the base branch has moved since
-    the previous run, and that request is what starts the computation."""
+    GitHub computes the merge state in the background after the PR or its base branch has
+    changed, and answers `UNKNOWN` until it is done. Every commit in the base branch resets
+    it for all open PRs, so the search returns `UNKNOWN` for almost every candidate when
+    the base branch has moved since the previous run. The first read of a single PR
+    usually returns `UNKNOWN` as well, even a minute after the search, and the next one,
+    a few seconds later, returns the state.
+
+    The state stays `UNKNOWN` for a PR that is in the merge queue or is already merged
+    (the search index lags behind), and such a PR is skipped."""
     owner, name = REPO.split("/")
     state = pr["mergeStateStatus"]
     for attempt in range(MERGE_STATE_ATTEMPTS):
