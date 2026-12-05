@@ -140,6 +140,10 @@ struct ObjectMetadata
 {
     uint64_t size_bytes = 0;
     bool is_size_known = true;
+    /// The server removed the `Content-Encoding: gzip` of the object while serving it (GCS decompressive
+    /// transcoding), so the `gzip` implied by the file extension is already undone when reading. Detected only from
+    /// `HeadObject` responses; metadata coming from bucket listings cannot carry this information.
+    bool is_server_side_decompressed = false;
     /// True if this metadata was obtained from a real object-storage request (HEAD/listing).
     /// False for the skip_object_metadata placeholder and for metadata made by `fromTableRecords`.
     bool is_fetched = true;

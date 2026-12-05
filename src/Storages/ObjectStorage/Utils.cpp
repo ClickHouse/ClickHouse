@@ -20,7 +20,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <IO/ReadBuffer.h>
 #include <Poco/UUIDGenerator.h>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -150,6 +152,43 @@ void validateSupportedColumns(
             "Special columns like MATERIALIZED, ALIAS or EPHEMERAL are not supported for {} storage.",
             configuration.getTypeName());
     }
+}
+
+CompressionMethod chooseCompressionMethodForRead(
+    RelativePathWithMetadata & object,
+    const IObjectStorage & object_storage,
+    ReadBuffer & read_buf,
+    const std::string & file_name,
+    const std::string & compression_hint)
+{
+    const auto compression_method = chooseCompressionMethod(file_name, compression_hint);
+
+    /// GCS decompressive transcoding removes only the `Content-Encoding: gzip` layer of an object, so only the `gzip`
+    /// implied by the file extension may be the one already undone by the server. Other compression of the file
+    /// (e.g. `data.csv.bz2` stored with `Content-Encoding: gzip`) stays, and an explicit `compression_hint` is always
+    /// applied, so the remaining compression can still be requested.
+    const bool is_inferred_from_file_name = compression_hint.empty() || boost::iequals(compression_hint, "auto");
+    if (compression_method != CompressionMethod::Gzip || !is_inferred_from_file_name)
+        return compression_method;
+
+    /// The `skip_object_metadata` placeholder says nothing about the object, so ask the storage.
+    if (object.metadata && !object.metadata->is_fetched && !object.metadata->is_from_table_records
+        && object_storage.getType() == ObjectStorageType::S3)
+        object.metadata = getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
+
+    if (!object.metadata || !object.metadata->is_server_side_decompressed)
+        return compression_method;
+
+    /// The server already removed one `gzip` layer while serving the object. The file under it may be gzip-compressed
+    /// itself (stored as `gzip(gzip(data))`), and nothing in the headers says so, so look at the served bytes:
+    /// only a stream that starts with the gzip magic number is decompressed again.
+    /// https://cloud.google.com/storage/docs/transcoding#using_gzip_on_compressed_objects
+    if (!read_buf.eof() && read_buf.available() >= 2
+        && static_cast<unsigned char>(read_buf.position()[0]) == 0x1f
+        && static_cast<unsigned char>(read_buf.position()[1]) == 0x8b)
+        return CompressionMethod::Gzip;
+
+    return CompressionMethod::None;
 }
 
 void validateLakeSchemaColumnNames(const NamesAndTypesList & schema, std::string_view lake_name)

@@ -3927,6 +3927,7 @@ def test_gcs_decompressive_transcoding(started_cluster):
     )
     assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
+
 def test_query_condition_cache(started_cluster):
     instance = started_cluster.instances["dummy"]
     bucket = started_cluster.minio_bucket
@@ -4144,6 +4145,96 @@ def test_row_policy_over_csv(started_cluster):
     finally:
         run_query(instance, "DROP ROW POLICY test_row_policy_csv_p ON test_row_policy_csv")
         run_query(instance, "DROP TABLE test_row_policy_csv")
+
+
+def test_gcs_decompressive_transcoding_gz(started_cluster):
+    """Same mock but with .log.gz extension. The server signals transcoding via
+    x-goog-stored-content-encoding: gzip + no Content-Encoding + no Content-Length,
+    so ClickHouse skips auto-decompression
+    See https://github.com/ClickHouse/ClickHouse/issues/47980"""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT count() FROM s3("
+        "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == "3"
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    # A cluster function does not fetch the metadata of an object before the read,
+    # so the transcoding has to be found out when the object is read.
+    for validate_etag in (0, 1):
+        result = instance.query(
+            "SELECT * FROM s3Cluster('cluster', "
+            "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String') "
+            f"ORDER BY line SETTINGS s3_validate_etag_on_read = {validate_etag}"
+        )
+        assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_not_transcoded_content_encoding_present(started_cluster):
+    """Negative case: x-goog-stored-content-encoding: gzip alone must not disable
+    decompression. The mock keeps Content-Encoding: gzip and serves gzip bytes
+    (still no Content-Length), so extension-based decompression must be applied."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_encoded.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_decompressive_transcoding_keeps_file_compression(started_cluster):
+    """Decompressive transcoding removes only the `Content-Encoding: gzip` layer:
+    a bzip2 file stored with it is served as bzip2 bytes, which must still be
+    decompressed, both by the file extension and by an explicit compression method."""
+    instance = started_cluster.instances["dummy"]
+
+    for compression in ("auto", "bz2"):
+        result = instance.query(
+            "SELECT * FROM s3("
+            "'http://resolver:8084/bucket/data.log.bz2', NOSIGN, 'LineAsString', 'line String', "
+            f"'{compression}')"
+        )
+        assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_decompressive_transcoding_of_gzip_file(started_cluster):
+    """A gzip file stored with `Content-Encoding: gzip` is served by GCS with only
+    the outer layer removed, so the served gzip stream must still be decompressed.
+    Also check schema inference: the transcoded object has no known size, which
+    must not be taken for an empty file."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_double.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    result = instance.query(
+        "SELECT id FROM s3("
+        "'http://resolver:8084/bucket/data_infer.json.gz', NOSIGN, 'JSONEachRow') ORDER BY id"
+    )
+    assert result.strip() == "1\n2\n3"
+
+
+def test_gcs_transcoding_marker_in_object_metadata(started_cluster):
+    """An ordinary object with `Content-Length` and the user-defined metadata key used
+    as the internal marker of transcoding is read with the compression of its name."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_forged.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
 
 def test_hive_partition_key_named_headers_with_map_value(started_cluster):
