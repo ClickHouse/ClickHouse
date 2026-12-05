@@ -115,6 +115,10 @@ endif()
 if (ENABLE_GOOGLE_CLOUD_CPP_KMS)
     set(USE_GOOGLE_CLOUD_KMS 1)
 endif()
+# The BigQuery Storage Read API returns Arrow record batches over gRPC, with TLS.
+if (TARGET ch_contrib::bigquery_storage_protos AND TARGET ch_contrib::arrow_ipc_metadata AND TARGET OpenSSL::SSL)
+    set(USE_BIGQUERY_STORAGE_API 1)
+endif()
 # The MySQL client is implemented in `src/Common/mysqlxx` and does not need third-party libraries besides OpenSSL.
 if ((OS_LINUX OR OS_DARWIN) AND TARGET OpenSSL::SSL)
     option(ENABLE_MYSQL "Enable the MySQL integrations" ${ENABLE_LIBRARIES})

@@ -101,9 +101,6 @@
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
-[submodule "contrib/xz"]
-	path = contrib/xz
-	url = https://github.com/tukaani-project/xz
 [submodule "contrib/abseil-cpp"]
 	path = contrib/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp.git
@@ -356,7 +353,7 @@
 	url = https://github.com/kaniini/libucontext
 [submodule "contrib/Jieba-CPP"]
 	path = contrib/Jieba-CPP
-	url = https://github.com/amosbird/Jieba-CPP
+	url = https://github.com/ClickHouse/Jieba-CPP
 [submodule "contrib/MeCab"]
 	path = contrib/MeCab
 	url = https://github.com/taku910/mecab
