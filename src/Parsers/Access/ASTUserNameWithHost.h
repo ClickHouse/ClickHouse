@@ -20,6 +20,7 @@ public:
     explicit ASTUserNameWithHost(const String & name_);
     explicit ASTUserNameWithHost(ASTPtr && name_ast_, String && host_pattern_ = "");
 
+    String getBaseName() const;
     String getHostPattern() const;
     String toString() const;
     String getBaseName() const;
