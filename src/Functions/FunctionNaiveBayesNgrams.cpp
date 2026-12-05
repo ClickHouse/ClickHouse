@@ -44,12 +44,12 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeUInt), &isColumnConst, "const UInt"},
-            {"mode", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeUInt), &isConstArgumentColumn, "const UInt"},
+            {"mode", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"start_token", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
-            {"end_token", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+            {"start_token", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"end_token", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
