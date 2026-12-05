@@ -715,6 +715,12 @@ IBlocksStreamPtr SpillingHashJoin::getDelayedBlocks()
     return chosen_join->getDelayedBlocks();
 }
 
+DelayedBlocksBuildPtr SpillingHashJoin::getDelayedBlocksBuild(size_t num_streams)
+{
+    chassert(chosen_join);
+    return chosen_join->getDelayedBlocksBuild(num_streams);
+}
+
 bool SpillingHashJoin::isDelayedBlocksProcessingEnabled() const
 {
     /// `hasDelayedBlocks` is false under the left-order pin: the pipeline is then built without
