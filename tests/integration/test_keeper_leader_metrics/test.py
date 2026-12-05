@@ -5,6 +5,7 @@ import pytest
 
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import ClickHouseCluster
+from helpers.network import PartitionManager
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
@@ -151,3 +152,140 @@ def test_leader_failover_metrics(started_cluster):
         if old_leader is not None:
             old_leader.start_clickhouse()
         wait_nodes()
+
+
+def get_keeper_config(node):
+    zk = keeper_utils.get_fake_zk(cluster, node.name, timeout=5.0)
+    try:
+        return zk.get("/keeper/config")[0].decode().split("\n")
+    finally:
+        zk.stop()
+        zk.close()
+
+
+def wait_until(condition, timeout, message):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if condition():
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise AssertionError(message)
+
+
+def wait_for_config_line(node, line, timeout):
+    config = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            config = get_keeper_config(node)
+            if line in config:
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise AssertionError(f"{node.name} does not show {line}, last config: {config}")
+
+
+def test_priority_change_from_config_survives_leader_loss(started_cluster):
+    nodes = [node1, node2, node3]
+    wait_nodes()
+    leader = keeper_utils.get_leader(cluster, nodes)
+    followers = [node for node in nodes if node.name != leader.name]
+
+    current = [
+        line for line in get_keeper_config(leader) if line.startswith("server.3=")
+    ]
+    assert len(current) == 1, current
+    old_priority = int(current[0].rsplit(";", 1)[1])
+    new_priority = 6 if old_priority == 5 else 5
+
+    def change_priority(node):
+        node.replace_in_config(
+            f"/etc/clickhouse-server/config.d/enable_keeper{node.name[-1]}.xml",
+            f"<priority>{old_priority}</priority>",
+            f"<priority>{new_priority}</priority>",
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+
+    for follower in followers:
+        change_priority(follower)
+
+    with PartitionManager() as pm:
+        for follower in followers:
+            pm.partition_instances(leader, follower)
+
+        # The isolated leader asks for the change, but cannot commit it
+        change_priority(leader)
+
+        # Leadership moves before the partition heals, so the new leader never saw that request
+        wait_until(
+            lambda: any(keeper_utils.is_leader(cluster, node) for node in followers),
+            60,
+            "No new leader was elected while the old leader was isolated",
+        )
+
+    for node in nodes:
+        wait_for_config_line(
+            node, f"server.3=node3:9234;participant;{new_priority}", 90
+        )
+
+
+def get_priority(node, server_id):
+    lines = [
+        line
+        for line in get_keeper_config(node)
+        if line.startswith(f"server.{server_id}=")
+    ]
+    assert len(lines) == 1, lines
+    return int(lines[0].rsplit(";", 1)[1])
+
+
+def test_leader_own_zero_priority_from_config(started_cluster):
+    nodes = [node1, node2, node3]
+    wait_nodes()
+    # A reload queues priority changes in server order, so server 1 leads to put its own 0 ahead of the other change
+    deadline = time.monotonic() + 60
+    while not keeper_utils.is_leader(cluster, node1):
+        assert time.monotonic() < deadline, "node1 did not become leader"
+        keeper_utils.send_4lw_cmd(cluster, node1, cmd="rqld")
+        time.sleep(2)
+    leader = node1
+    leader_id, other_id = 1, 2
+    leader_priority = get_priority(leader, leader_id)
+    other_priority = get_priority(leader, other_id)
+    new_other_priority = 8 if other_priority == 7 else 7
+
+    def line(server_id, priority):
+        return f"server.{server_id}=node{server_id}:9234;participant;{priority}"
+
+    def set_priority(old, new):
+        for node in nodes:
+            node.replace_in_config(
+                f"/etc/clickhouse-server/config.d/enable_keeper{node.name[-1]}.xml",
+                f"<priority>{old}</priority>",
+                f"<priority>{new}</priority>",
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+
+    try:
+        set_priority(leader_priority, 0)
+
+        # NuRaft refuses the leader's own 0, so the leader's later changes must still apply
+        set_priority(other_priority, new_other_priority)
+        for node in nodes:
+            wait_for_config_line(node, line(other_id, new_other_priority), 30)
+
+        # The members that kept the change apply it once another member leads
+        keeper_utils.send_4lw_cmd(cluster, leader, cmd="ydld")
+        for node in nodes:
+            wait_for_config_line(node, line(leader_id, 0), 60)
+    finally:
+        set_priority(0, leader_priority)
+        set_priority(new_other_priority, other_priority)
+
+    for node in nodes:
+        wait_for_config_line(node, line(leader_id, leader_priority), 60)
+        wait_for_config_line(node, line(other_id, other_priority), 60)

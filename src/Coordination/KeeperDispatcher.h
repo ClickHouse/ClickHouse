@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <Coordination/KeeperServer.h>
 #include <Coordination/Keeper4LWInfo.h>
@@ -40,6 +41,11 @@ private:
         ClusterUpdateAction action;
         /// Set by `clusterUpdateThread` once the update is accepted, if the producer waits for that.
         std::shared_ptr<std::atomic<bool>> accepted;
+        /// For a priority change nobody waits for: the server's priority in the configuration before it was first asked of Raft
+        std::optional<int> priority_when_requested = {};
+        UInt64 changes_requested = 0;
+        /// For a config-file change: the config file's servers at the reload that queued it
+        nuraft::ptr<nuraft::cluster_config> local_config = {};
     };
     using ClusterUpdateQueue = ConcurrentBoundedQueue<QueuedClusterUpdate>;
 
