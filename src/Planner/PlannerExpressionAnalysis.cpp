@@ -457,6 +457,14 @@ std::optional<WindowAnalysisResult> analyzeWindow(
         }
     }
 
+    for (const auto & window_function_node : window_function_nodes)
+    {
+        const auto & window_node = window_function_node->as<FunctionNode &>().getWindowNode();
+        const auto window_name = calculateWindowNodeActionName(window_node, *planner_context);
+        const auto window_description = std::ranges::find(window_descriptions, window_name, &WindowDescription::window_name);
+        addRangeBounds(before_window_actions->dag, *window_description, window_node->as<WindowNode &>(), planner_context->getQueryContext());
+    }
+
     ColumnsWithTypeAndName window_functions_additional_columns;
 
     for (auto & window_description : window_descriptions)
