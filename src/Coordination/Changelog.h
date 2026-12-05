@@ -589,6 +589,9 @@ public:
     /// Remove log files with to_log_index <= up_to_log_index.
     void compact(uint64_t up_to_log_index);
 
+    /// Remove all entries and log files; the next entry gets index last_log_index + 1.
+    void discardAllEntries(uint64_t last_log_index);
+
     uint64_t getNextEntryIndex() const;
 
     uint64_t getStartIndex() const;
@@ -743,6 +746,7 @@ private:
     const String changelogs_detached_dir;
     const uint64_t rotate_interval;
     const bool compress_logs;
+    const bool force_sync;
     const uint64_t startup_read_max_streams;
     const uint64_t startup_read_buffer_size;
     LoggerPtr log;
@@ -768,6 +772,8 @@ private:
     {
         uint64_t index;
         std::shared_ptr<bool> failed;
+        /// `durable_idx_epoch` when the flush was requested
+        uint64_t epoch;
     };
 
     using WriteOperation = std::variant<AppendLog, Flush>;
@@ -790,6 +796,8 @@ private:
     mutable std::mutex durable_idx_mutex;
     std::condition_variable durable_idx_cv;
     uint64_t last_durable_idx{0};
+    /// Incremented by `discardAllEntries`: a flush requested before a discard does not set `last_durable_idx`
+    uint64_t durable_idx_epoch{0};
 
     nuraft::wptr<nuraft::raft_server> raft_server;
 

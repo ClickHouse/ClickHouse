@@ -195,6 +195,23 @@ bool KeeperLogStore::compact(uint64_t last_log_index)
     return true;
 }
 
+bool KeeperLogStore::discard_all(uint64_t last_log_index)
+{
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        changelog.discardAllEntries(last_log_index);
+    }
+
+    if (discard_all_callback)
+        discard_all_callback(last_log_index);
+    return true;
+}
+
+void KeeperLogStore::setDiscardAllCallback(std::function<void(uint64_t)> callback)
+{
+    discard_all_callback = std::move(callback);
+}
+
 bool KeeperLogStore::flush()
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);

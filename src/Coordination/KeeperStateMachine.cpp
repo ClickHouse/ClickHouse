@@ -518,6 +518,47 @@ bool conflictsWithRemovedSubtree(std::string_view path, RequestPathKind kind, st
 
 }
 
+bool KeeperStateMachine::discardLogNotContinuingSnapshot()
+{
+    auto snapshot = last_snapshot();
+    if (!log_store || !snapshot)
+        return false;
+
+    const uint64_t snapshot_idx = snapshot->get_last_log_idx();
+    const uint64_t snapshot_term = snapshot->get_last_log_term();
+    const uint64_t start_idx = log_store->start_index();
+    const uint64_t next_slot = log_store->next_slot();
+
+    uint64_t checked_idx = 0;
+    if (snapshot_idx >= start_idx && snapshot_idx < next_slot)
+    {
+        if (log_store->term_at(snapshot_idx) == snapshot_term)
+            return false;
+        checked_idx = snapshot_idx;
+    }
+    else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
+    {
+        /// Terms never decrease along a log, so a log continuing the snapshot starts with a term >= the snapshot's.
+        if (log_store->term_at(start_idx) >= snapshot_term)
+            return false;
+        checked_idx = start_idx;
+    }
+    else
+        return false;
+
+    LOG_WARNING(
+        log,
+        "Log entry {} has term {}, so the log does not continue the snapshot at index {} with term {}, discarding logs {} - {}",
+        checked_idx,
+        log_store->term_at(checked_idx),
+        snapshot_idx,
+        snapshot_term,
+        start_idx,
+        next_slot - 1);
+    log_store->discard_all(snapshot_idx);
+    return true;
+}
+
 std::optional<KeeperStateMachine::OrphanLogTailConflict>
 KeeperStateMachine::findOrphanConflictInLogTail(uint64_t start_idx, uint64_t end_idx)
 {
@@ -1739,6 +1780,11 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
                             snapshot_deserialization_result.snapshot_meta->get_last_log_term());
 
                     snapshot_buf = nullptr;
+                    {
+                        /// Batches of entries replaced by the snapshot are never committed or rolled back.
+                        std::lock_guard cache_lock(request_cache_mutex);
+                        parsed_batch_cache.clear();
+                    }
                     preprocess_uncommitted_entries(last_uncommitted_log_idx);
                     /// An apply may legitimately target an index at or below the mark — never regress.
                     advanceLatestSnapshotMeta(snapshot_deserialization_result.snapshot_meta);

@@ -7,6 +7,8 @@
 #include <Coordination/Keeper4LWInfo.h>
 #include <base/defines.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -63,6 +65,12 @@ public:
     /// Entries from last_log_index can be removed from memory and from disk
     bool compact(uint64_t last_log_index) override;
 
+    /// Remove all entries, the next one gets index last_log_index + 1
+    bool discard_all(uint64_t last_log_index) override;
+
+    /// Called with the argument of every `discard_all` after the entries are removed
+    void setDiscardAllCallback(std::function<void(uint64_t)> callback);
+
     /// Call fsync to the stored data
     bool flush() override;
 
@@ -102,6 +110,7 @@ private:
     mutable SharedMutex changelog_lock;
     LoggerPtr log;
     Changelog changelog TSA_GUARDED_BY(changelog_lock);
+    std::function<void(uint64_t)> discard_all_callback;
 };
 
 }

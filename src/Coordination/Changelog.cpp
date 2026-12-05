@@ -3634,6 +3634,7 @@ Changelog::Changelog(
     : changelogs_detached_dir("detached")
     , rotate_interval(log_file_settings.rotate_interval)
     , compress_logs(log_file_settings.compress_logs)
+    , force_sync(log_file_settings.force_sync)
     , startup_read_max_streams(
           log_file_settings.startup_read_max_streams == 0 ? getNumberOfCPUCoresToUse() : log_file_settings.startup_read_max_streams)
     , startup_read_buffer_size(log_file_settings.startup_read_buffer_size)
@@ -4274,7 +4275,8 @@ void Changelog::writeThread()
 
         {
             std::lock_guard lock{durable_idx_mutex};
-            last_durable_idx = flush.index;
+            if (flush.epoch == durable_idx_epoch)
+                last_durable_idx = flush.index;
         }
 
         pending_appends = 0;
@@ -4529,6 +4531,69 @@ void Changelog::compact(uint64_t up_to_log_index)
     LOG_INFO(log, "Compaction up to {} finished new min index {}, new max index {}", up_to_log_index, getStartIndex(), max_log_id.load(std::memory_order_relaxed));
 }
 
+void Changelog::discardAllEntries(uint64_t last_log_index)
+{
+    if (!initialized)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before discarding records");
+
+    /// wait for all appends to finish before removing the files they write to
+    flush();
+
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        ++durable_idx_epoch;
+        last_durable_idx = std::min(last_durable_idx, last_log_index);
+    }
+
+    std::vector<ChangelogFileDescriptionPtr> changelogs_to_remove;
+
+    {
+        std::lock_guard lock(writer_mutex);
+        LOG_WARNING(
+            log,
+            "Discarding all logs, the next log index will be {}, our max log id is {}",
+            last_log_index + 1,
+            max_log_id.load(std::memory_order_relaxed));
+
+        for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
+        {
+            it->second->marked_as_deleted = true;
+            changelogs_to_remove.push_back(it->second);
+        }
+        existing_changelogs.clear();
+        max_log_id.store(last_log_index, std::memory_order_relaxed);
+    }
+
+    /// Newest first, each removal durable before the next one, so an interrupted discard leaves a prefix of the log.
+    /// The new changelog can have the same path as a removed one.
+    for (const auto & changelog_description : changelogs_to_remove)
+    {
+        LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+        auto op = removeChangelogAsync(changelog_description);
+        op->done.wait(false);
+        if (auto error = op->getError())
+        {
+            tryLogException(
+                std::move(error),
+                log,
+                fmt::format(
+                    "Failed to remove a changelog while discarding all logs up to {}. Terminating to avoid an inconsistent changelog state",
+                    last_log_index),
+                LogsLevel::fatal);
+            std::terminate();
+        }
+
+        if (force_sync)
+            changelog_description->withReadLock([&] { syncParentDirectory(changelog_description->disk, changelog_description->path); });
+    }
+
+    entry_storage.cleanUpTo(last_log_index + 1);
+    entry_storage.cleanAfter(last_log_index);
+
+    std::lock_guard lock(writer_mutex);
+    current_writer->rotate(last_log_index + 1);
+}
+
 uint64_t Changelog::getNextEntryIndex() const
 {
     return max_log_id.load(std::memory_order_relaxed) + 1;
@@ -4696,7 +4761,12 @@ std::shared_ptr<bool> Changelog::flushAsync()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before flushing records");
 
     auto failed = std::make_shared<bool>(false);
-    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed});
+    uint64_t epoch = 0;
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        epoch = durable_idx_epoch;
+    }
+    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed, epoch});
 
     if (!pushed)
     {
