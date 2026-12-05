@@ -2821,11 +2821,24 @@ void JoinStepLogical::buildPhysicalJoin(
         if (join_step->right_relation.estimated_rows)
             join_step->join_algorithm_params->rhs_size_estimation = join_step->right_relation.estimated_rows;
 
+        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
+        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+        const auto & probe = join_step->left_relation;
+        const auto & build = join_step->right_relation;
+        const auto & op = join_step->getJoinOperator();
+        join_step->join_algorithm_params->keep_probe_width = (probe.estimated_rows
+            && (*probe.estimated_rows <= 1
+                || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
+                    && *probe.estimated_rows <= join_settings.max_block_size)))
+            || (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness));
+
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;
 
         if (join_step->result_rows_estimation)
             join_step->join_algorithm_params->result_rows_estimation = join_step->result_rows_estimation;
+
+        join_step->join_algorithm_params->inputs_sorted_by_join_key = join_step->inputs_sorted_by_key;
 
         if (hash_table_key_hash)
         {
@@ -3219,6 +3232,8 @@ void JoinStepLogical::serialize(Serialization & ctx) const
             optimizer_flags |= 8;
         if (has_runtime_filters)
             optimizer_flags |= 16;
+        if (inputs_sorted_by_key)
+            optimizer_flags |= 32;
         writeIntBinary(optimizer_flags, ctx.out);
     }
 }
@@ -3297,6 +3312,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
             step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
         step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
         step->has_runtime_filters = bool(optimizer_flags & 16);
+        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     }
     return step;
 }
@@ -3357,6 +3373,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->table_stats_hint = table_stats_hint;
     result_step->disjunctions_optimization_applied = disjunctions_optimization_applied;
     result_step->planned_algorithm = planned_algorithm;
+    result_step->inputs_sorted_by_key = inputs_sorted_by_key;
     result_step->planned_merge_order = planned_merge_order;
 
     return result_step;

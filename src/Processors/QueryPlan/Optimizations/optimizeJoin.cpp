@@ -880,6 +880,8 @@ static size_t addChildQueryGraph(
         /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
+        /// A previous run's count, not necessarily this one's.
+        stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
     }
 
@@ -1460,6 +1462,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .estimated_rows = rel.estimated_rows,
             .source = rel.source,
             .imprecise_estimate = rel.imprecise_estimate,
+            .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 
@@ -2019,6 +2022,46 @@ static bool joinGraphHasOverlappingColumnNames(
             return true;
     }
     return false;
+}
+
+void markJoinInputsSortedByKey(QueryPlan::Node & node)
+{
+    auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+    if (!join_step || node.children.size() != 2)
+        return;
+
+    /// Whether the input can be read in the order of its column: the sorting key of its table starts with it, possibly after
+    /// columns that a filter fixes.
+    auto is_sorted_by = [&](QueryPlan::Node & input, const String & column)
+    {
+        auto * reading_node = findReadingStepForReadInOrder(input, /*read_in_order_through_join=*/ false);
+        auto * reading = reading_node ? typeid_cast<ReadFromMergeTree *>(reading_node->step.get()) : nullptr;
+        if (!reading)
+            return false;
+        SortDescription sort_description;
+        sort_description.emplace_back(column);
+        SortingStep sorting(input.step->getOutputHeader(), std::move(sort_description), 0, join_step->getSortingSettings());
+        auto order = getInputOrderIfReadInOrderIsUseful(sorting, reading->getStorageMetadata()->getSortingKey(), input);
+        return order && !order->sort_description_for_merging.empty();
+    };
+
+    for (const auto & condition : join_step->getJoinOperator().expression)
+    {
+        auto [op, lhs, rhs] = condition.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals)
+            continue;
+        if (lhs.fromRight())
+            std::swap(lhs, rhs);
+        lhs = lhs.resolveAliases();
+        rhs = rhs.resolveAliases();
+        if (lhs.fromLeft() && rhs.fromRight() && lhs.getNode()->type == ActionsDAG::ActionType::INPUT
+            && rhs.getNode()->type == ActionsDAG::ActionType::INPUT
+            && is_sorted_by(*node.children[0], lhs.getColumnName()) && is_sorted_by(*node.children[1], rhs.getColumnName()))
+        {
+            join_step->setInputsSortedByKey(true);
+            return;
+        }
+    }
 }
 
 void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)

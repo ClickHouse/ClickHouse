@@ -31,7 +31,7 @@ static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory
     return available;
 }
 
-static std::optional<UInt64> getAvailableMemoryForSpilling()
+std::optional<UInt64> getAvailableMemoryForSpilling()
 {
     auto * memory_tracker = DB::CurrentThread::getMemoryTracker();
     while (memory_tracker && memory_tracker->level == VariableContext::Thread)
@@ -78,23 +78,6 @@ size_t getMaxBytesBeforeExternalProcessing(size_t max_bytes, double max_bytes_ra
     }
 
     return threshold.value_or(0);
-}
-
-std::optional<UInt64> getCurrentQueryHardLimit()
-{
-    Int64 hard_limit = std::numeric_limits<Int64>::max();
-    MemoryTracker * memory_tracker = DB::CurrentThread::getMemoryTracker();
-    while (memory_tracker)
-    {
-        if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
-        {
-            hard_limit = std::min(hard_limit, tracker_limit);
-        }
-        memory_tracker = memory_tracker->getParent();
-    }
-    if (hard_limit == std::numeric_limits<Int64>::max())
-        return {};
-    return hard_limit;
 }
 
 std::optional<UInt64> getCurrentQueryAvailableMemory()
