@@ -1,0 +1,17 @@
+-- equal CTEs in contexts with different settings do not share the result
+1
+2
+1
+2
+-- the same for a CTE declared as MATERIALIZED
+1
+2
+-- equal CTEs in contexts with the same settings share the result
+1
+-- a subquery of IN inside a query to a remote table is calculated on the shards
+1
+1
+-- a CTE that reads a remote table is still materialized
+1
+0	2	2
+1	2	2

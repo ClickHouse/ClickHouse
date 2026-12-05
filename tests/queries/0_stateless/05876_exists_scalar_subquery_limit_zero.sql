@@ -7,6 +7,8 @@ INSERT INTO t SELECT number, number % 30000 FROM numbers(100000);
 DROP TABLE IF EXISTS t_dist;
 CREATE TABLE t_dist AS t ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t);
 
+-- A CTE referenced twice would be materialized automatically and read the table regardless of LIMIT 0.
+SET enable_automatic_cte_materialization = 0;
 SET execute_exists_as_scalar_subquery = 1, exact_rows_before_limit = 0, enable_parallel_replicas = 0;
 
 SELECT * FROM (WITH s AS (SELECT c2 AS k, count() AS c FROM t GROUP BY k HAVING c > 1) SELECT k, c FROM s UNION ALL SELECT 0 AS k, 0 AS c WHERE NOT exists((SELECT 1 FROM s))) LIMIT 0
