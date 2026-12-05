@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
+#include <Storages/MergeTree/projectionPartCanFillDefault.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -355,14 +356,14 @@ size_t filterPartsByProjection(
 /// For each required column there are four cases:
 ///   (1) the projection part stores the column:
 ///       usable, keep checking.
-///   (2) the column is virtual:
+///   (2) the column is virtual and not shadowed by a parent TABLE column:
 ///       usable, it is synthesized by the reading step and never stored.
-///   (3) the projection part lacks it, and either the parent part still stores it or it is not a
-///       parent TABLE column at all (a drifted alias-derived or aggregate-state column):
+///   (3) the projection part lacks it, and either the parent part still stores it, or it is not a
+///       parent TABLE column at all (a drifted alias-derived or aggregate-state column), or it is not a
+///       projection column (one shadowing a virtual name, which the projection reads as the virtual):
 ///       drift, read from the parent instead.
 ///   (4) the projection part lacks it, the parent part lacks it too, and it is a parent TABLE column:
-///       legitimate, the column was added after the part was written, so the default fill is correct
-///       and identical on either read path (see 04412).
+///       a late-added column, usable only if its default can be filled from the projection part.
 static bool projectionPartHasRequiredColumns(
     const IMergeTreeDataPart & projection_part,
     const IMergeTreeDataPart & parent_part,
@@ -379,16 +380,20 @@ static bool projectionPartHasRequiredColumns(
             continue;
 
         /// (2) Virtual column, provided by the reading step.
-        if (projection.metadata->virtuals.has(name))
+        if (projection.metadata->virtuals.has(name)
+            && !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             continue;
 
-        /// (3) Drift: the parent part still stores the column, or it is not a stored table column,
-        /// so the projection part is stale for it and must not be read.
-        if (parent_part.tryGetColumn(name)
-            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+        /// (3) Drift: the parent part still stores the column, it is not a stored table column, or the
+        /// projection does not have it, so the projection part is stale for it and must not be read.
+        if (partStoresColumn(parent_part, parent_table_columns, name)
+            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)
+            || !projection.metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
-        /// (4) Legitimate late-added table column, missing from both parts; the default fill matches.
+        /// (4) Late-added table column, missing from both parts.
+        if (!projectionPartCanFillDefault(projection_part, parent_part, projection, parent_table_columns, name))
+            return false;
     }
 
     return true;
