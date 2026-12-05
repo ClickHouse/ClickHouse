@@ -865,7 +865,7 @@ void applyPatchesToBlock(
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version)
 {
-    applyPatchesToBlockLegacy(result_block, versions_block, patch_read_results, source_data_version);
+    applyPatchesToBlockLegacy(result_block, versions_block, key_columns, patch_read_results, source_data_version);
     std::vector<MergeOnKeyGroup> merge_on_key_groups;
 
     for (const auto & [patch, read_result, updated_columns] : patch_read_results)
