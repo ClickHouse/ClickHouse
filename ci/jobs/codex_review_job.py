@@ -619,6 +619,7 @@ def _review_threads_gate(info):
     if review_threads_gate_bypassed(fetch_live_labels(info)):
         return False, "review threads gate bypassed by CI label"
     count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
+    assert count < 5, "unexpectedly many unresolved review threads"
     if count > 0:
         return True, f"{count} unresolved review thread(s)"
     return False, "all review threads resolved"
