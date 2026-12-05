@@ -275,8 +275,6 @@ StorageNATS::StorageNATS(
 
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
-    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
-    nats_context->forbidExpressionsInInputData();
 
     try
     {

@@ -1957,9 +1957,11 @@ void TCPHandler::processTablesStatusRequest()
         /// Only a replicated MergeTree engine has a delay to report, so only such a table is loaded if it is deferred.
         /// `supportsReplication` is also true for the data lake engines, which have no delay, so the engine
         /// registration is checked instead, without loading the table, like in `ReplicasStatusHandler`.
+        /// A table function is not executed for that: it can take as long as its remote source answers,
+        /// and the initiator asks while it connects, before every query to the table.
         const auto * features = StorageFactory::instance().tryGetStorageFeatures(table->getName());
         if (auto * replicated_table = features && features->supports_replication
-                ? castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get()
+                ? castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get()
                 : nullptr)
         {
             status.is_replicated = true;

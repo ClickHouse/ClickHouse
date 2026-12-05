@@ -36,6 +36,8 @@ public:
         setInMemoryMetadata(cached_metadata);
     }
 
+    /// Does not take `nested_mutex`, which `getNestedImpl` holds while the table function is executed:
+    /// a query that looks at every table must not wait for a remote source that another query waits for.
     StoragePtr tryGetNested() const override
     {
         return nestedIfResolved();
@@ -364,7 +366,8 @@ public:
 private:
     /// The nested storage if the table function has already been resolved, otherwise null.
     /// Never forward while holding `nested_mutex`: a nested size query can read remote metadata,
-    /// and every read and write of this table takes the same mutex.
+    /// and every read and write of this table takes the same mutex. Do not wait for it either:
+    /// it is held while the table function is executed.
     /// Takes only `resolved_nested_mutex`, not `nested_mutex`: callers may hold the database mutex
     /// (`RENAME` does), while `getNestedImpl` holds `nested_mutex` when the table function looks up
     /// a table in the same database (`view` analyzes its query), so taking it here inverts the lock order.
