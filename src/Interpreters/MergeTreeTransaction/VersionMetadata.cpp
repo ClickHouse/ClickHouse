@@ -774,6 +774,7 @@ bool VersionMetadata::validateAgainstPersistedMetadata(const VersionInfo & curre
     /// but only once the creating transaction is itself rolled back. `MergeTreeTransaction::rollback` sets `csn`
     /// to RolledBack before it stores, and the txn stays in `running_list` until rollback returns, so the lookup
     /// covers that window whatever the session version (`getCSN` misses it after a session change).
+    /// `current_info` may predate the read; a txn gone from `running_list` has set memory, so look up first, then re-read.
     /// A live txn's `csn` is never RolledBack, so a stray RolledBack write is still rejected.
     if (current_info.creation_csn != persisted_info.creation_csn && current_info.creation_csn != Tx::RolledBackCSN
         && persisted_info.creation_csn != Tx::UnknownCSN
@@ -781,7 +782,7 @@ bool VersionMetadata::validateAgainstPersistedMetadata(const VersionInfo & curre
              && [&]
              {
                  auto txn = TransactionManager::instance().tryGetRunningTransaction(current_info.creation_tid.getHash());
-                 return txn && txn->getCSN() == Tx::RolledBackCSN;
+                 return txn ? txn->getCSN() == Tx::RolledBackCSN : getInfo().creation_csn == Tx::RolledBackCSN;
              }()))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
