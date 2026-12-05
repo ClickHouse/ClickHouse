@@ -1467,7 +1467,7 @@ static bool decideAtBoundary(
                 source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
             const size_t tasks = analysis->selected_marks / min_marks_per_task;
             const bool enough_tasks
-                = optimization_settings.automatic_parallel_replicas_ignore_thresholds || tasks / num_replicas >= max_threads;
+                = optimization_settings.automatic_parallel_replicas_ignore_thresholds || tasks >= num_replicas * max_threads;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
