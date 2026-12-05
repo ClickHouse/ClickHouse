@@ -410,7 +410,7 @@ public:
         typename T1::const_iterator it1;
     };
 
-    ConstValueCursor valueCursor() const
+    [[nodiscard]] ConstValueCursor valueCursor() const
     requires(!is_set)
     {
         return ConstValueCursor(*this);

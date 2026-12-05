@@ -242,7 +242,7 @@ public:
         typename Base::Ts::const_iterator its;
     };
 
-    ConstValueCursor valueCursor() const { return ConstValueCursor(*this); }
+    [[nodiscard]] ConstValueCursor valueCursor() const { return ConstValueCursor(*this); }
 
     template <typename Func>
     void ALWAYS_INLINE forEachValue(Func && func)
