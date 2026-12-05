@@ -85,13 +85,10 @@ const Block & PullingAsyncPipelineExecutor::getHeader() const
     return lazy_format->getPort(IOutputFormat::PortKind::Main).getHeader();
 }
 
-static void threadFunction(
-    PullingAsyncPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
+static void threadFunction(PullingAsyncPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
 {
     try
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::PULLING_ASYNC_EXECUTOR);
-
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -129,12 +126,12 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
         data->executor->setExceptionCallback(exception_callback);
         data->lazy_format = lazy_format.get();
 
-        auto func = [&, thread_group = CurrentThread::getGroup()]()
+        auto func = [&]()
         {
-            threadFunction(*data, thread_group, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
+            threadFunction(*data, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
         };
 
-        data->thread = ThreadFromGlobalPool(std::move(func));
+        data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::PULLING_ASYNC_EXECUTOR, std::move(func)));
 
         /// Simulates a consumer that is slow to pull the first chunks, so that the time limit is exceeded while
         /// the result is already sitting in the lazy format. Only a query whose id starts with the prefix is
@@ -197,7 +194,12 @@ bool PullingAsyncPipelineExecutor::pull(Block & block, uint64_t milliseconds)
         return true;
     }
 
+    const size_t num_rows = chunk.getNumRows();
     block = lazy_format->getPort(IOutputFormat::PortKind::Main).getHeader().cloneWithColumns(chunk.detachColumns());
+
+    /// A block takes its number of rows from its columns, so without them it has to be told.
+    if (block.columns() == 0)
+        block.setRowsWithoutColumns(num_rows);
 
     if (auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {
