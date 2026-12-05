@@ -20,9 +20,8 @@ namespace DB
   * it is one row also where no row came.
   *
   * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
-  * `GPU::IGroupByStrategy`, and once all are done, its buckets are finalized each on its own: `CucoGroupBy`, one hash table
-  * of all the streams, for keys of integers, at most 8 bytes together, with aggregates it takes; `CudfGroupBy`, groups of
-  * each stream merged by buckets, otherwise.
+  * `GPU::IGroupByStrategy`, and once all are done, its buckets are finalized each on its own. `GPU::makeGroupByStrategy`
+  * chooses how.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -52,7 +51,7 @@ public:
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
-    /// What `CudfGroupBy` groups: the element types of the keys, of each column an aggregate is of, once, and the
+    /// What the `GROUP BY` groups: the element types of the keys, of each column an aggregate is of, once, and the
     /// aggregates of them; and where in the input the keys and those columns are.
     struct Layout
     {
@@ -74,7 +73,7 @@ private:
     const std::optional<Columns> result_over_no_rows;
     /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupsStatistics`.
     const StatsCollectingParams stats_collecting_params;
-    /// Whether keys `CucoGroupBy` takes go into its hash table: `gpu_aggregation_hash_table`.
+    /// See `GPU::GroupByOptions::allow_hash_table`.
     const bool use_hash_table;
     Layout layout;
 };

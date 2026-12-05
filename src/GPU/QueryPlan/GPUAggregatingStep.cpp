@@ -2,8 +2,7 @@
 
 #if USE_GPU
 
-#include <GPU/CucoGroupBy.cuh>
-#include <GPU/CudfGroupBy.cuh>
+#include <GPU/IGroupByStrategy.cuh>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUMemory.h>
@@ -54,8 +53,8 @@ constexpr size_t max_aggregating_streams = 8;
 
 using Layout = GPUAggregatingStep::Layout;
 
-/** Of a `GROUP BY` on the GPU: the groups it had, by the key of the aggregation it replaces, to make the hash table of
-  * `CucoGroupBy` that large at once rather than grow it, which waits for the streams that fill it and moves every group. Kept as
+/** Of a `GROUP BY` on the GPU: the groups it had, by the key of the aggregation it replaces, for its strategy to expect that
+  * many at once rather than grow to them, see `GPU::GroupByOptions::expected_groups`. Kept as
   * `HashTablesStatistics` keeps those of the CPU, apart from them, as those are of the hash tables of the threads.
   */
 class GPUGroupsStatistics
@@ -117,12 +116,12 @@ struct GPUManyAggregatedData
     GPUManyAggregatedData(size_t num_streams, size_t num_buckets_, StatsCollectingParams stats_collecting_params_)
         : num_buckets(num_buckets_)
         , stats_collecting_params(std::move(stats_collecting_params_))
-        , own_stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
+        , own_stream(GPU::GPUDevice::instance().nextStream())
     {
         for (size_t i = 0; i < num_streams; ++i)
-            streams.push_back(std::make_shared<GPU::StreamPtr>(GPU::createStream()));
+            streams.push_back(GPU::GPUDevice::instance().nextStream());
         for (size_t i = 0; i < num_buckets; ++i)
-            bucket_streams.push_back(std::make_shared<GPU::StreamPtr>(GPU::createStream()));
+            bucket_streams.push_back(GPU::GPUDevice::instance().nextStream());
     }
 
     /// Of a merged bucket: once every bucket is, the groups of all of them are remembered for the next run of the query.
@@ -136,7 +135,8 @@ struct GPUManyAggregatedData
     const size_t num_buckets;
     const StatsCollectingParams stats_collecting_params;
 
-    /// Every stream that `group_by` takes outlives it.
+    /// Of the pool of the device, which may give one of them to several lanes, buckets and queries. Every stream that
+    /// `group_by` takes outlives it.
     const std::shared_ptr<GPU::StreamPtr> own_stream;
     std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
     std::vector<std::shared_ptr<GPU::StreamPtr>> bucket_streams;
@@ -184,6 +184,7 @@ public:
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
         , layout(std::move(layout_))
         , data(std::move(data_))
+        , lane(index)
         , stream(data->streams.at(index))
     {
     }
@@ -198,6 +199,7 @@ protected:
 
         Stopwatch watch;
         data->group_by->addBatch(
+            lane,
             columnsAt(*device_batch, layout.key_positions),
             columnsAt(*device_batch, layout.value_positions),
             device_batch->filterMask(),
@@ -214,7 +216,7 @@ protected:
         if (!done)
         {
             done = true;
-            data->group_by->finishStream(cuda::stream_ref{stream->get()});
+            data->group_by->finishLane(lane);
             previous.reset();
             is_last = data->num_finished.fetch_add(1) + 1 == data->streams.size();
         }
@@ -229,6 +231,7 @@ protected:
 private:
     const Layout layout;
     const GPUManyAggregatedDataPtr data;
+    const size_t lane;
     const std::shared_ptr<GPU::StreamPtr> stream;
     GPUChunkPtr previous;
     bool done = false;
@@ -363,7 +366,7 @@ GPUAggregatingStep::GPUAggregatingStep(
         if (!key || !key->type->equals(*output_header->getByPosition(i).type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} of a GROUP BY on the GPU is not of the type it emits", keys[i]);
     }
-    /// `CudfGroupBy` groups at least a column of values, and also without keys as it does with them.
+    /// A `GROUP BY` on the device groups at least a column of values, and also without keys as it does with them.
     if (std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys and aggregates of no column", keys.size());
     for (size_t i = 0; i < aggregates.size(); ++i)
@@ -421,26 +424,22 @@ GPUAggregatingStep::GPUAggregatingStep(
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
-    /// With keys, the groups are split into as many buckets as there are streams, and those of the hash table into as many
-    /// slices at most; without, the one group is one bucket.
+    /// With keys, the groups are split into as many buckets as there are streams at most; without, the one group is one bucket.
     const size_t num_buckets = keys.empty() ? 1 : num_streams;
 
     auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_buckets, stats_collecting_params);
-    if (use_hash_table && !keys.empty() && GPU::CucoGroupBy::canGroup(layout.key_types, layout.value_types, layout.aggregates))
+    GPU::GroupByOptions options{
+        .num_lanes = num_streams,
+        .num_buckets = num_buckets,
+        .allow_hash_table = use_hash_table,
+        .stream = cuda::stream_ref{data->own_stream->get()},
+    };
+    if (stats_collecting_params.isCollectionAndUseEnabled())
     {
-        size_t expected_groups = 0;
-        if (stats_collecting_params.isCollectionAndUseEnabled())
-        {
-            if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
-                expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
-        }
-        data->group_by = std::make_unique<GPU::CucoGroupBy>(
-            layout.key_types, layout.value_types, layout.aggregates, expected_groups, num_buckets, cuda::stream_ref{data->own_stream->get()});
+        if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
+            options.expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
     }
-    else
-    {
-        data->group_by = std::make_unique<GPU::CudfGroupBy>(layout.key_types, layout.value_types, layout.aggregates, num_buckets);
-    }
+    data->group_by.reset(GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options));
 
     pipeline.resize(num_streams);
     size_t index = 0;
