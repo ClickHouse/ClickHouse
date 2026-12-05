@@ -35,6 +35,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -1356,9 +1357,10 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
 /// the numbers. The set also accepts a key that is not comparable for equality, such as an `AggregateFunction`
 /// state, while `equals` rejects it, even inside a `Variant`. So the rewrite keeps the semantics only when every
 /// key has the type of its column, holds only types comparable for equality, is neither a tuple nor a
-/// `Variant`, holds no floating-point type, and its column is not `Bool`. A `Nullable` element of the left
-/// tuple is fine, unlike a `Nullable` left operand: the set never matches a NULL element, neither does
-/// `equals`, and `IN` of a plain tuple returns 0 rather than NULL.
+/// `Variant`, holds no floating-point type, and its column is neither `Bool` nor
+/// `SimpleAggregateFunction(f, Bool)`. A `Nullable` element of the left tuple is fine, unlike a `Nullable` left
+/// operand: the set never matches a NULL element, neither does `equals`, and `IN` of a plain tuple returns 0
+/// rather than NULL.
 static bool existsRewriteKeepsInSemantics(const DataTypePtr & left_type, const NamesAndTypes & subquery_columns)
 {
     if (left_type->hasDynamicStructure() || isNullableOrLowCardinalityNullable(left_type))
@@ -1374,7 +1376,8 @@ static bool existsRewriteKeepsInSemantics(const DataTypePtr & left_type, const N
         const DataTypePtr & column_type = subquery_columns[i].type;
         if (isTuple(key_type_without_nullable) || isVariant(key_type_without_nullable) || !key_types[i]->equals(*column_type)
             || anyInTypeTree(*column_type, [](const IDataType & node) { return !node.isComparableForEquality(); })
-            || hasTypeThatCanContainFloat(column_type) || isBool(removeNullable(removeLowCardinality(column_type))))
+            || hasTypeThatCanContainFloat(column_type) || isBool(removeNullable(removeLowCardinality(column_type)))
+            || isSimpleAggregateFunctionOfBool(*removeNullable(removeLowCardinality(column_type))))
             return false;
     }
     return true;
