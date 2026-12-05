@@ -139,6 +139,7 @@ namespace Setting
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
+    extern const SettingsBool enable_table_namespaces;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 }
 
@@ -1569,7 +1570,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         IdentifierLookup alias_identifier_lookup{identifier, identifier_lookup.lookup_context};
         if (alias_node->hasOriginalAST())
             alias_identifier_lookup.original_ast_node = alias_node->getOriginalAST();
-        auto lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
+        /// The restriction applies to the looked up identifier, not to the identifier its alias stands for.
+        auto alias_identifier_resolve_context = identifier_resolve_context;
+        alias_identifier_resolve_context.allow_to_check_enclosing_queries = true;
+        auto lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, alias_identifier_resolve_context);
 
         scope_to_resolve_alias_expression->popExpressionNode();
 
@@ -1739,6 +1743,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
         return {};
 
     bool initial_scope_is_query = scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY;
+    if (initial_scope_is_query && !identifier_resolve_context.allow_to_check_enclosing_queries)
+        return {};
 
     identifier_resolve_context.resolveAliasesAt(&scope);
 
@@ -2015,6 +2021,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     if (!resolve_result.resolved_identifier
         && identifier_lookup.isExpressionLookup()
         && identifier_resolve_context.isInitialContext()
+        && identifier_resolve_context.allow_to_check_enclosing_queries
         && identifier_resolve_context.allow_to_resolve_niladic_functions)
     {
         const auto & function_factory = FunctionFactory::instance();
@@ -2501,14 +2508,38 @@ static void checkSemiAntiJoinTableAccess(
   * match its column names using matcher `isMatchingColumn` method. If the matched expression is not compound, or the
   * qualified identifier did not match any expression in the query tree, try to lookup qualified identifier in table context.
   * Only if neither a compound expression nor a table expression matches, throw an exception.
+  * An expression of an enclosing query is considered only when the qualifier names no table of the current query.
   */
 QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
     chassert(matcher_node_typed.isQualified());
 
+    IdentifierResolveContext table_identifier_resolve_settings;
+    table_identifier_resolve_settings.allow_to_check_cte = false;
+    table_identifier_resolve_settings.allow_to_check_database_catalog = false;
+
+    auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
+    IdentifierResolveResult table_identifier_resolve_result;
+
+    IdentifierResolveContext current_query_identifier_resolve_settings;
+    current_query_identifier_resolve_settings.allow_to_check_enclosing_queries = false;
+
     auto expression_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::EXPRESSION};
-    auto expression_identifier_resolve_result = tryResolveIdentifier(expression_identifier_lookup, scope);
+    auto expression_identifier_resolve_result = tryResolveIdentifier(expression_identifier_lookup, scope, current_query_identifier_resolve_settings);
+    if (!expression_identifier_resolve_result.resolved_identifier)
+    {
+        /// A longer qualifier names a table only with table namespaces, otherwise the table lookup rejects it.
+        if (table_identifier_lookup.identifier.getPartsSize() <= 2 || scope.context->getSettingsRef()[Setting::enable_table_namespaces])
+        {
+            auto current_query_table_identifier_resolve_settings = table_identifier_resolve_settings;
+            current_query_table_identifier_resolve_settings.allow_to_check_enclosing_queries = false;
+            table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, current_query_table_identifier_resolve_settings);
+        }
+
+        if (!table_identifier_resolve_result.resolved_identifier)
+            expression_identifier_resolve_result = tryResolveIdentifier(expression_identifier_lookup, scope);
+    }
     auto expression_query_tree_node = expression_identifier_resolve_result.resolved_identifier;
 
     /// Try to resolve unqualified matcher for query expression.
@@ -2546,14 +2577,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
             /// which also runs the SEMI/ANTI access check.
             bool prefer_table_expression = false;
             if (scope.context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
-            {
-                IdentifierResolveContext identifier_resolve_settings;
-                identifier_resolve_settings.allow_to_check_cte = false;
-                identifier_resolve_settings.allow_to_check_database_catalog = false;
-
-                auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
-                prefer_table_expression = tryResolveIdentifier(table_identifier_lookup, scope, identifier_resolve_settings).resolved_identifier != nullptr;
-            }
+                prefer_table_expression = tryResolveIdentifier(table_identifier_lookup, scope, table_identifier_resolve_settings).resolved_identifier != nullptr;
 
             if (!prefer_table_expression)
             {
@@ -2586,13 +2610,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
     }
 
     /// Try to resolve qualified matcher for table expression
-
-    IdentifierResolveContext identifier_resolve_settings;
-    identifier_resolve_settings.allow_to_check_cte = false;
-    identifier_resolve_settings.allow_to_check_database_catalog = false;
-
-    auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
-    auto table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, identifier_resolve_settings);
+    if (!table_identifier_resolve_result.resolved_identifier)
+        table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, table_identifier_resolve_settings);
     auto table_expression_node = table_identifier_resolve_result.resolved_identifier;
 
     if (!table_expression_node)

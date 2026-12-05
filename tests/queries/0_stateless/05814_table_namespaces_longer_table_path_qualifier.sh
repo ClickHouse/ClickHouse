@@ -69,3 +69,6 @@ both -q "SELECT ns.t.x FROM ${db}.ns.t JOIN ${db}.ns.t.deep ON 1"
 
 echo '-- 12. subcolumn when the longer table path has no such column'
 both -q "SELECT m.t.deep.x FROM ${db}.m.t JOIN ${db}.m.t.deep ON 1"
+
+echo '-- 13. an alias of the enclosing query does not hide a longer table path of the subquery'
+both -q "SELECT CAST(tuple(tuple(tuple(5))), 'Tuple(t Tuple(deep Tuple(x UInt8)))') AS ns, * FROM (SELECT ns.t.deep.* FROM ${db}.ns.t.deep)"

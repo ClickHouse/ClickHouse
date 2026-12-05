@@ -34,3 +34,6 @@ Code: 47
 -- 12. subcolumn when the longer table path has no such column
 10
 10
+-- 13. an alias of the enclosing query does not hide a longer table path of the subquery
+(((5)))	2
+(((5)))	2
