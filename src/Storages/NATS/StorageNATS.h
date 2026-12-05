@@ -42,6 +42,11 @@ public:
 
     bool isMessageQueue() const override { return true; }
 
+    /// A streaming query reads a JetStream stream with its own ephemeral consumer, see `NATSStreamSource`.
+    /// The core NATS has no persistence, so there is nothing to stream from with a cursor.
+    bool supportsStreaming() const override { return !getStreamName().empty(); }
+    bool reportsStreamingCursor() const override { return supportsStreaming(); }
+
     bool noPushingToViewsOnInserts() const override { return true; }
 
     void startup() override;
@@ -108,6 +113,11 @@ private:
     std::vector<INATSConsumerPtr> created_consumers TSA_GUARDED_BY(created_consumers_mutex);
     std::vector<INATSConsumerPtr> getCreatedConsumers();
 
+    /// The connections of the streaming reads (`STREAM`), which `idleConsumersFunc` keeps alive.
+    std::mutex stream_connections_mutex;
+    std::vector<std::weak_ptr<NATSStreamConnection>> stream_connections TSA_GUARDED_BY(stream_connections_mutex);
+    std::vector<NATSStreamConnectionPtr> getStreamConnections();
+
     /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
     std::atomic<bool> consumers_connected{false};
 
@@ -117,7 +127,7 @@ private:
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;
-    /// Keep the connections of all consumers alive (`INATSConsumer::keepAlive`), and connect again the lost ones
+    /// Keep the connections of all consumers (`INATSConsumer::keepAlive`) and of the streaming reads alive, and connect again the lost ones
     /// (`INATSConsumer::reconnectIfNeeded`), also while the streaming task or a source is busy. Separate, so that a slow
     /// reconnect does not hold back the keepalive of the other connections.
     BackgroundSchedulePoolTaskHolder idle_consumers_task;
@@ -169,6 +179,13 @@ private:
     static Names parseList(const String & list, char delim);
     static String getTableBasedName(String name, const StorageID & table_id);
     static VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
+
+    void readStream(
+        QueryPlan & query_plan,
+        const Names & column_names,
+        const StorageSnapshotPtr & storage_snapshot,
+        const SelectQueryInfo & query_info,
+        ContextPtr local_context);
 
     ContextMutablePtr addSettings(ContextPtr context) const;
     size_t getMaxBlockSize() const;

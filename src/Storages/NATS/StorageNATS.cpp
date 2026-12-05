@@ -32,6 +32,7 @@
 #include <Storages/NATS/NATSSettings.h>
 #include <Storages/NATS/NATSSource.h>
 #include <Storages/NATS/StorageNATS.h>
+#include <Storages/NATS/NATSStreamSource.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
@@ -51,6 +52,7 @@ namespace DB
 {
 namespace Setting
 {
+extern const SettingsMilliseconds stream_poll_timeout_ms;
 extern const SettingsNonZeroUInt64 max_insert_block_size;
 extern const SettingsMilliseconds rabbitmq_max_wait_ms;
 extern const SettingsMilliseconds stream_flush_interval_ms;
@@ -97,6 +99,7 @@ static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
 namespace ErrorCodes
 {
+extern const int NOT_IMPLEMENTED;
 extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -585,13 +588,30 @@ std::vector<INATSConsumerPtr> StorageNATS::getCreatedConsumers()
     return created_consumers;
 }
 
+std::vector<NATSStreamConnectionPtr> StorageNATS::getStreamConnections()
+{
+    std::lock_guard lock(stream_connections_mutex);
+    std::vector<NATSStreamConnectionPtr> result;
+    std::erase_if(stream_connections, [&](const auto & weak)
+    {
+        auto connection = weak.lock();
+        if (!connection)
+            return true;
+        result.push_back(std::move(connection));
+        return false;
+    });
+    return result;
+}
+
 void StorageNATS::idleConsumersFunc()
 {
     if (shutdown_called)
         return;
-    /// Does not wait for anything: a consumer that is used or reconnecting is locked and skipped.
+    /// Does not wait for anything: a consumer or a streaming read that is used or reconnecting is locked and skipped.
     for (const auto & consumer : getCreatedConsumers())
         consumer->keepAlive();
+    for (const auto & connection : getStreamConnections())
+        connection->keepAlive();
     idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
@@ -625,6 +645,52 @@ size_t StorageNATS::getMaxBlockSize() const
 }
 
 
+void StorageNATS::readStream(
+    QueryPlan & query_plan,
+    const Names & column_names,
+    const StorageSnapshotPtr & storage_snapshot,
+    const SelectQueryInfo & query_info,
+    ContextPtr local_context)
+{
+    const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
+    if (stream_settings.watermark)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine NATS");
+
+    /// A read with an empty block would never fetch a message and never finish.
+    const size_t max_block_size = getMaxBlockSize();
+    if (max_block_size == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The block size of a table with engine NATS must not be zero for STREAM, check the setting `nats_max_block_size`");
+
+    auto modified_context = addSettings(local_context);
+
+    auto connection = std::make_shared<NATSStreamConnection>(configuration, log);
+    {
+        std::lock_guard lock(stream_connections_mutex);
+        stream_connections.push_back(connection);
+    }
+
+    NATSStreamSource::Params params{
+        .connection = std::move(connection),
+        .stream_name = getStreamName(),
+        .subjects = subjects,
+        .format_name = format_name,
+        .handle_error_mode = (*nats_settings)[NATSSetting::nats_handle_error_mode],
+        .max_block_size = max_block_size,
+        .poll_timeout_ms = std::max<size_t>(100, modified_context->getSettingsRef()[Setting::stream_poll_timeout_ms].totalMilliseconds()),
+        .table_name = getStorageID().getTableName(),
+    };
+
+    auto source = std::make_shared<NATSStreamSource>(
+        std::move(params), storage_snapshot, modified_context, column_names, stream_settings, log);
+    source->setStorageLimits(query_info.storage_limits);
+
+    auto step = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
+    step->setStepDescription("Read from NATS STREAM");
+    query_plan.addStep(std::move(step));
+    query_plan.addInterpreterContext(modified_context);
+}
+
 void StorageNATS::read(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -635,6 +701,12 @@ void StorageNATS::read(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
+    if (query_info.isStream())
+    {
+        readStream(query_plan, column_names, storage_snapshot, query_info, local_context);
+        return;
+    }
+
     if (num_created_consumers == 0)
         throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "NATS consumers setup not finished. Connection might be not established");
 
@@ -748,6 +820,9 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
 
 void StorageNATS::startup()
 {
+    /// Also keeps the connections of the streaming reads (`STREAM`) alive, which do not depend on the streaming to views.
+    idle_consumers_task->activateAndSchedule();
+
     if (getContext()->getMessageQueueDisableInsertion())
     {
         LOG_INFO(log, "Streaming to views is disabled");
@@ -755,7 +830,6 @@ void StorageNATS::startup()
     }
 
     initialize_consumers_task->activateAndSchedule();
-    idle_consumers_task->activateAndSchedule();
     reconnect_consumers_task->activateAndSchedule();
 }
 
@@ -1684,6 +1758,16 @@ ATTACH TABLE consumer;
 ```
 
 If you want to change the target table by using `ALTER`, we recommend disabling the material view to avoid discrepancies between the target table and the data from the view.
+
+## Streaming queries {#streaming-queries}
+
+A streaming query (`SELECT ... FROM nats_table STREAM`, an experimental feature enabled by `enable_streaming_queries`) is supported for a table that reads a JetStream stream (`nats_stream`). It reads the subjects of the table with its own connection and ephemeral pull consumer without acknowledgements, so it does not affect the durable consumer of the table. A stream with the retention policy `WorkQueue` is not supported, because its messages can be read only by one consumer. The cursor is a map from the stream name to the stream sequence of the last read message:
+
+```sql
+SELECT * FROM nats_table STREAM CURSOR {'events_stream': 41}
+```
+
+Without the cursor, the stream is read from the beginning. A cursor after the last sequence of the stream is rejected: it belongs to a previous stream with the same name. `STREAM BOUNDED` finishes once it has read the messages pending at its start, so such a table can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`). The core NATS keeps no messages, so a table without `nats_stream` does not support `STREAM`. `WATERMARK` is not supported.
 
 ## Virtual columns {#virtual-columns}
 

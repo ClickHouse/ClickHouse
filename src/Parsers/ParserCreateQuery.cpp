@@ -3561,7 +3561,7 @@ Periodically runs the corresponding query and stores its result into a table.
 
 Differences from regular non-refreshable materialized views:
 * No insert trigger. When new data is inserted into the table specified in `SELECT`, it's *not* automatically pushed to the refreshable materialized view. Instead, data insertion only takes place during the periodic or manual refresh runs.
-* No restrictions on the `SELECT` query. Table functions (e.g. `url()`), views, UNION, JOIN, are all allowed. `APPEND INCREMENTAL` is the one exception: it requires a single plain `MergeTree` source table with `enable_block_number_column = 1` and `enable_block_offset_column = 1`, and rejects `JOIN`, `UNION`, subqueries, views, and table functions.
+* No restrictions on the `SELECT` query. Table functions (e.g. `url()`), views, UNION, JOIN, are all allowed. `APPEND INCREMENTAL` is the one exception: it requires a single source table, and rejects `JOIN`, `UNION`, subqueries, views, table functions, and `LIMIT` and `OFFSET` (also `LIMIT UNTIL`). The source table is a plain `MergeTree` table with `enable_block_number_column = 1` and `enable_block_offset_column = 1`, or a `NATS` table that reads a JetStream stream (`nats_stream`), which resumes after the stream sequence of the last read message.
 
 <Note>
 The settings in the `REFRESH ... SETTINGS` part of the query are refresh settings (e.g. `refresh_retries`), distinct from regular settings (e.g. `max_threads`). Regular settings can be specified using `SETTINGS` at the end of the query.
