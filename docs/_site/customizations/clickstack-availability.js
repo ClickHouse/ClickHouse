@@ -645,6 +645,12 @@
       "/clickstack/observability/integration-examples/kubernetes"
     ]
   ],
+  "/clickstack/integration-examples/loom": [
+    [
+      "Open Source",
+      "/clickstack/integration-examples/loom"
+    ]
+  ],
   "/clickstack/integration-examples/mongodb-logs": [
     [
       "Open Source",
@@ -805,6 +811,12 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
+  "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless"
+    ]
+  ],
   "/clickstack/managed-onboarding/instrument-application": [
     [
       "ClickHouse Observability",
@@ -869,6 +881,12 @@
     [
       "ClickHouse Observability",
       "/clickstack/managed-onboarding/tuning-clickstack-schema"
+    ]
+  ],
+  "/clickstack/managed-onboarding/using-the-mcp-server-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/using-the-mcp-server-serverless"
     ]
   ],
   "/clickstack/managing/config": [
@@ -2514,7 +2532,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-09-24"
+        "/clickstack/observability/demo-days/2026/2026-09-24"
       ]
     ]
   },
@@ -2528,7 +2546,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-10-01"
+        "/clickstack/observability/demo-days/2026/2026-10-01"
       ]
     ]
   },
@@ -2542,7 +2560,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-10-08"
+        "/clickstack/observability/demo-days/2026/2026-10-08"
       ]
     ]
   },
@@ -2558,7 +2576,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-10-15"
+        "/clickstack/observability/demo-days/2026/2026-10-15"
       ]
     ]
   },
@@ -2572,7 +2590,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-10-22"
+        "/clickstack/observability/demo-days/2026/2026-10-22"
       ]
     ]
   },
@@ -2591,7 +2609,24 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/demo-days/2026/2026-11-12"
+        "/clickstack/observability/demo-days/2026/2026-11-12"
+      ]
+    ]
+  },
+  "/clickstack/demo-days/2026/2026-11-20": {
+    "observabilityOnly": [
+      "version-aware-app-builder",
+      "faster-app-builds-with-fewer-tokens"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-11-20"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-11-20"
       ]
     ]
   },
@@ -2932,6 +2967,114 @@
       [
         "ClickHouse Observability",
         "/clickstack/observability/demo-days/2026/2026-09-17"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-09-24": {
+    "observabilityOnly": [],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-09-24"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-09-24"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-10-01": {
+    "observabilityOnly": [],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-10-01"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-10-01"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-10-08": {
+    "observabilityOnly": [],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-10-08"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-10-08"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-10-15": {
+    "observabilityOnly": [
+      "source-level-access-control-for-promql-sources"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-10-15"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-10-15"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-10-22": {
+    "observabilityOnly": [],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-10-22"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-10-22"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-11-12": {
+    "observabilityOnly": [
+      "mcp-server-connections-without-custom-headers",
+      "datadog-agent-setup-in-getting-started"
+    ],
+    "openSourceOnly": [
+      "organization-api-keys"
+    ],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-11-12"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-11-12"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-11-20": {
+    "observabilityOnly": [
+      "version-aware-app-builder",
+      "faster-app-builds-with-fewer-tokens"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-11-20"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-11-20"
       ]
     ]
   }

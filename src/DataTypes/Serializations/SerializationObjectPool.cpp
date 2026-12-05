@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationObjectPool.h>
 #include <Common/CacheLine.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
 #include <absl/container/flat_hash_map.h>
@@ -71,6 +72,9 @@ SerializationPtr getOrCreate(UInt128 key, SerializationCreator creator)
     auto tmp = std::unique_ptr<const ISerialization>(creator());
     auto allocated_bytes = static_cast<Int64>(tmp->allocatedBytes());
 
+    /// No allocation under the lock may throw: Abseil corrupts the table if growing it throws,
+    /// and if the control block of `ret` throws, its deleter takes the lock again.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::lock_guard write_lock(shard.mutex);
     size_t capacity_before = shard.map.capacity();
     auto [it, inserted] = shard.map.emplace(key, std::weak_ptr<const ISerialization>());

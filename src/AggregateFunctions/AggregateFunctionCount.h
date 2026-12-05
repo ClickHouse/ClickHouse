@@ -24,11 +24,11 @@ struct AggregateFunctionCountData
 
 
 /// Simply count number of calls.
-class AggregateFunctionCount final : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCount>
+class AggregateFunctionCount final : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCount>
 {
 public:
     explicit AggregateFunctionCount(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper(argument_types_, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8(argument_types_, {}, createResultType())
     {}
 
     String getName() const override { return "count"; }
@@ -142,6 +142,11 @@ public:
     /// The merged count is the modular `UInt64` sum of the partial counts, which never exceeds
     /// their saturating sum - see `MergedValueBound::Subadditive`.
     MergedValueBound getMergedValueBound() const override { return MergedValueBound::Subadditive; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::RowCount};
+    }
 
     /// Reset the state to specified value. This function is not the part of common interface.
     static void set(AggregateDataPtr __restrict place, UInt64 new_count)
