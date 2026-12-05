@@ -55,7 +55,9 @@ CREATE TABLE t_stream_limits_columns (k UInt64, payload String)
 ENGINE = MergeTree ORDER BY k
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0;
 
-INSERT INTO t_stream_limits_columns SELECT number, repeat('x', 10000) FROM numbers(10);
+-- The strings are random, so they do not compress and `payload` is the largest column on disk:
+-- a read that needs no stored column takes the smallest one, and that must not be `payload`.
+INSERT INTO t_stream_limits_columns SELECT number, randomPrintableASCII(10000) FROM numbers(10);
 
 SELECT 'read columns', sum(k) FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw', log_comment = '06017_read_columns';
