@@ -15,7 +15,7 @@ import requests
 import urllib3
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
-from pyiceberg.types import LongType, NestedField, StringType
+from pyiceberg.types import ListType, LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_access_key, minio_secret_key
@@ -872,13 +872,19 @@ def test_table_ddl_rejects_readonly(started_cluster):
 
     response = commit_table(ns, "existing", [], [], auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
-    # A commit is a data change, so `allow_ddl = 0` does not block it.
+    # A commit without schema updates is a data change, so `allow_ddl = 0` does not block it.
     commit_table(ns, "existing", [], [], auth=("no_ddl_user", ""))
 
     change = [table_change(ns, "existing", [], [])]
     response = commit_transaction(change, auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
     commit_transaction(change, auth=("no_ddl_user", ""))
+
+    # A schema update changes the columns, so `allow_ddl = 0` blocks it.
+    schema_update = [{"action": "set-current-schema", "schema-id": 0}]
+    commit_table(ns, "existing", [], schema_update, auth=("no_ddl_user", ""), expected_code=403)
+    change = [table_change(ns, "existing", [], schema_update)]
+    commit_transaction(change, auth=("no_ddl_user", ""), expected_code=403)
 
     assert list_tables(ns) == ["existing"]
 
@@ -1898,7 +1904,7 @@ def test_commit_rejected(started_cluster):
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),
-        ({"action": "add-schema", "schema": DEFAULT_SCHEMA}, "UnsupportedOperationException"),
+        ({"action": "add-spec", "spec": {"fields": []}}, "UnsupportedOperationException"),
         # Snapshot id 100 is taken.
         ({"action": "add-snapshot", "snapshot": fake_snapshot(100, 2)}, "BadRequestException"),
         # Optional snapshot fields keep their spec types.
@@ -2112,6 +2118,18 @@ def test_pyiceberg_append(started_cluster):
     table.transaction().set_properties(owner="alice").commit_transaction()
     assert catalog.load_table(f"{ns}.events").properties["owner"] == "alice"
 
+    # Add a column, then a row that has it. The four rows from before read the new column as null.
+    with table.update_schema() as update:
+        update.add_column("age", LongType())
+    table.append(pa.Table.from_pylist([{"id": 3, "name": "c", "age": 30}], schema=table.schema().as_arrow()))
+    ages = table.scan().to_arrow().sort_by("id").column("age").to_pylist()
+    assert ages == [None, None, None, None, 30]
+
+    # A list column has two field ids: one for the column, and one for its element. PyIceberg assigns 4 and 5.
+    with table.update_schema() as update:
+        update.add_column("tags", ListType(element_id=0, element_type=StringType(), element_required=False))
+    assert catalog.load_table(f"{ns}.events").metadata.last_column_id == 5
+
 
 def test_pyiceberg_transaction_history(started_cluster):
     ns = f"pyiceberg_txn_{uuid.uuid4().hex[:8]}"
@@ -2240,6 +2258,153 @@ def test_clickhouse_expire_snapshots(started_cluster):
         assert [s["snapshot-id"] for s in metadata["snapshots"]] == [snapshots[2]["snapshot-id"]]
         assert metadata["current-snapshot-id"] == snapshots[2]["snapshot-id"]
         assert node.query(f"SELECT count() FROM {table}") == "3\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
+
+
+def test_commit_schema_evolution(started_cluster):
+    ns = f"commit_schema_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    # The table starts with schema 0. It has columns `id` and `name`, with field ids 1 and 2.
+    old_schema = load_table(ns, "events")["metadata"]["schemas"][0]
+    id_column, name_column = old_schema["fields"]
+    age = {"id": 3, "name": "age", "required": False, "type": "int"}
+
+    def schema_of(*columns):
+        return old_schema | {"fields": list(columns)}
+
+    def add_schema(schema):
+        return {"action": "add-schema", "schema": schema}
+
+    def set_current_schema(schema_id):
+        return {"action": "set-current-schema", "schema-id": schema_id}
+
+    # Adds a schema and makes it current.
+    def commit_schema(schema, table="events", expected_code=200):
+        return commit_table(ns, table, [], [add_schema(schema), set_current_schema(-1)], expected_code=expected_code)
+
+    def assert_schema_rejected(schema, table="events"):
+        response = commit_schema(schema, table, expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+
+    # Returns (current-schema-id, ids of all schemas, last-column-id).
+    def schema_state():
+        metadata = load_table(ns, "events")["metadata"]
+        schema_ids = [schema["schema-id"] for schema in metadata["schemas"]]
+        return metadata["current-schema-id"], schema_ids, metadata["last-column-id"]
+
+    assert schema_state() == (0, [0], 2)
+
+    # Add column `age`. The catalog assigns schema id 1 and ignores the id from the client.
+    commit_schema(schema_of(id_column, name_column, age) | {"schema-id": 7})
+    assert schema_state() == (1, [0, 1], 3)
+
+    # Widen `age` from `int` to `long`.
+    commit_schema(schema_of(id_column, name_column, age | {"type": "long"}))
+    assert schema_state() == (2, [0, 1, 2], 3)
+
+    # Send the old schema again. The table already has it, so `-1` has no schema to refer to.
+    assert_schema_rejected(old_schema)
+
+    # Schema 1 has `age` as `int`. Data files can store `age` as `long` now, so schema 1 cannot become current again.
+    response = commit_table(ns, "events", [], [set_current_schema(1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert schema_state() == (2, [0, 1, 2], 3)
+
+    # Select the old schema by its id. The catalog does not add it again, and `last-column-id` does not decrease.
+    commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(0)])
+    assert schema_state() == (0, [0, 1, 2], 3)
+
+    # Schema 1 would bring `age` back as `int`. Schema 2 has `age` as `long`, so data files can store it as `long`.
+    response = commit_table(ns, "events", [], [set_current_schema(1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+    # Invalid schemas. The current schema has `id` and `name`, and `last-column-id` is 3.
+    # Field id 1 is used twice.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 1}))
+    # Data files store `name` as a string.
+    assert_schema_rejected(schema_of(id_column, name_column | {"type": "int"}))
+    # Field id 3 belonged to `age`.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"name": "height"}))
+    # Existing rows have no value for a new column, so it cannot be required.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 4, "required": True}))
+    # Existing rows can have null in `name`, so it cannot become required.
+    assert_schema_rejected(schema_of(id_column, name_column | {"required": True}))
+    # Data files store `name` at the top level, so it cannot move into a new struct.
+    struct_with_name = {"id": 4, "name": "s", "required": False, "type": {"type": "struct", "fields": [name_column]}}
+    assert_schema_rejected(schema_of(id_column, struct_with_name))
+    # Readers use `initial-default` for existing rows, so a default changes values of `name` in rows already written.
+    assert_schema_rejected(schema_of(id_column, name_column | {"initial-default": "x"}))
+    assert_schema_rejected(schema_of(id_column, name_column | {"write-default": "x"}))
+
+    # Add list column `tags`. Its elements have field id 5.
+    tags_type = {"type": "list", "element-id": 5, "element-required": False, "element": "string"}
+    tags = {"id": 4, "name": "tags", "required": False, "type": tags_type}
+    # Add the schema in one commit and select it by its id in the next commit.
+    commit_table(ns, "events", [], [add_schema(schema_of(id_column, name_column, tags))])
+    assert schema_state() == (0, [0, 1, 2, 3], 5)
+    commit_table(ns, "events", [], [set_current_schema(3)])
+    assert schema_state() == (3, [0, 1, 2, 3], 5)
+    # Data files store elements of `tags` with field id 5, so the elements cannot get field id 6.
+    assert_schema_rejected(schema_of(id_column, name_column, tags | {"type": tags_type | {"element-id": 6}}))
+
+    # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
+    for schema_id in [-1, 5]:
+        response = commit_table(ns, "events", [], [set_current_schema(schema_id)], expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+
+    # Add map column `points`. Its key is a struct with columns `a` and `b`.
+    point_a = {"id": 9, "name": "a", "required": True, "type": "int"}
+    point_b = {"id": 10, "name": "b", "required": True, "type": "int"}
+    point_c = {"id": 11, "name": "c", "required": False, "type": "int"}
+
+    def points_with_key(*key_columns):
+        key = {"type": "struct", "fields": list(key_columns)}
+        points_type = {"type": "map", "key-id": 7, "key": key, "value-id": 8, "value": "string", "value-required": False}
+        return {"id": 6, "name": "points", "required": False, "type": points_type}
+
+    commit_schema(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b)))
+    # Data files store whole key of `points`, so the key cannot lose, get or change a column.
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b, point_c)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b | {"type": "long"})))
+    # A schema without `points` is valid. The key goes away with its map.
+    commit_schema(schema_of(id_column, tags))
+
+    # Column `id` has field id 1. One table is partitioned by `id`, and one table is sorted by `id`.
+    partition_by_id = {"fields": [{"source-id": 1, "name": "id_p", "transform": "identity"}]}
+    sort_by_id = {"fields": [{"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}
+    create_table(ns, "partitioned", **{"partition-spec": partition_by_id})
+    create_table(ns, "sorted", **{"write-order": sort_by_id})
+
+    # Both tables still use `id`, so the catalog rejects a schema without `id`.
+    assert_schema_rejected(schema_of(name_column), "partitioned")
+    assert_schema_rejected(schema_of(name_column), "sorted")
+
+
+def test_clickhouse_add_column(started_cluster):
+    ns = f"chalter_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    table = f"rest_tables_db.`{ns}.events`"
+    settings = {"allow_insert_into_iceberg": 1}
+
+    node.query(create_database_query())
+    try:
+        node.query(f"INSERT INTO {table} VALUES (1, 'a')", settings=settings)
+        node.query(f"ALTER TABLE {table} ADD COLUMN age Nullable(Int32)", settings=settings)
+        node.query(f"INSERT INTO {table} VALUES (2, 'b', 20)", settings=settings)
+
+        # The row from before the alter reads the new column as NULL.
+        assert node.query(f"SELECT id, name, age FROM {table} ORDER BY id") == "1\ta\t\\N\n2\tb\t20\n"
+
+        # ClickHouse cannot add a column of a complex type, or change a column to a complex type.
+        error = node.query_and_get_error(f"ALTER TABLE {table} ADD COLUMN tags Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
+        error = node.query_and_get_error(f"ALTER TABLE {table} MODIFY COLUMN name Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
     finally:
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
@@ -2408,8 +2573,8 @@ def test_stage_create_conflicts(started_cluster):
         response = commit_table(ns, "t", ASSERT_CREATE, updates, expected_code=400)
         assert_error_shape(response, "UnsupportedOperationException")
 
-    # The structural updates still apply only to a create.
-    response = commit_table(ns, "existing", [], create_updates[2:4], expected_code=400)
+    # The partition spec and sort order updates still apply only to a create.
+    response = commit_table(ns, "existing", [], create_updates[4:6], expected_code=400)
     assert_error_shape(response, "UnsupportedOperationException")
 
     # Access.
