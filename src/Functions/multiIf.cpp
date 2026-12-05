@@ -1,6 +1,7 @@
 #include <Functions/multiIf.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionIfBase.h>
+#include <Functions/IFunctionWithFixedStringToStringMode.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityOfKnownValues.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -11,6 +12,7 @@
 #include <Columns/MaskOperations.h>
 #include <Core/Settings.h>
 #include <Interpreters/castColumn.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Columns/IColumn.h>
@@ -41,6 +43,7 @@ namespace Setting
     extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool cast_fixed_string_to_string_strip_trailing_zeros;
 }
 
 namespace ErrorCodes
@@ -64,7 +67,7 @@ namespace
 ///
 /// Additionally the arguments, conditions or branches, support nullable types
 /// and the NULL value, with a NULL condition treated as false.
-class FunctionMultiIf final : public FunctionIfBase
+class FunctionMultiIf final : public FunctionIfBase, public IFunctionWithFixedStringToStringMode
 {
 public:
     static constexpr auto name = "multiIf";
@@ -81,6 +84,7 @@ public:
             settings[Setting::allow_execute_multiif_columnar],
             settings[Setting::use_variant_as_common_type],
             settings[Setting::allow_lossy_numeric_supertype],
+            settings[Setting::cast_fixed_string_to_string_strip_trailing_zeros],
             use_low_cardinality_optimisation);
     }
 
@@ -88,14 +92,22 @@ public:
         bool allow_execute_multiif_columnar_,
         bool use_variant_as_common_type_,
         bool allow_lossy_numeric_supertype_ = false,
+        bool cast_fixed_string_to_string_strip_trailing_zeros_ = false,
         bool optimize_if_transform_const_strings_to_lowcardinality_ = false)
         : allow_execute_multiif_columnar(allow_execute_multiif_columnar_)
         , use_variant_as_common_type(use_variant_as_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , cast_fixed_string_to_string_strip_trailing_zeros(cast_fixed_string_to_string_strip_trailing_zeros_)
         , optimize_if_transform_const_strings_to_lowcardinality(optimize_if_transform_const_strings_to_lowcardinality_)
     {}
 
     [[nodiscard]] String getName() const override { return name; }
+
+    /// The captured setting decides the value of a `FixedString` branch converted to `String`.
+    void updateHash(SipHash & hash) const override { hash.update(cast_fixed_string_to_string_strip_trailing_zeros); }
+
+    [[nodiscard]] std::optional<bool> getFixedStringToStringStripTrailingZeros() const override { return cast_fixed_string_to_string_strip_trailing_zeros; }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override
     {
@@ -380,7 +392,7 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
-        CastColumnToType cast_to_return_type(return_type);
+        CastColumnToType cast_to_return_type(return_type, cast_fixed_string_to_string_strip_trailing_zeros);
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
@@ -824,6 +836,7 @@ private:
     const bool allow_execute_multiif_columnar;
     const bool use_variant_as_common_type;
     const bool allow_lossy_numeric_supertype;
+    const bool cast_fixed_string_to_string_strip_trailing_zeros;
     const bool optimize_if_transform_const_strings_to_lowcardinality;
 };
 
@@ -893,12 +906,14 @@ FunctionOverloadResolverPtr createInternalMultiIfOverloadResolver(
     bool allow_execute_multiif_columnar,
     bool use_variant_as_common_type,
     bool allow_lossy_numeric_supertype,
+    bool cast_fixed_string_to_string_strip_trailing_zeros,
     bool optimize_if_transform_const_strings_to_lowcardinality)
 {
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionMultiIf>(
         allow_execute_multiif_columnar,
         use_variant_as_common_type,
         allow_lossy_numeric_supertype,
+        cast_fixed_string_to_string_strip_trailing_zeros,
         optimize_if_transform_const_strings_to_lowcardinality));
 }
 }

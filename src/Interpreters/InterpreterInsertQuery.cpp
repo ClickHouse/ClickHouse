@@ -480,6 +480,7 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
             /*new_names=*/ nullptr,
             /*columns_contain_compiled_function=*/ nullptr,
             /*materialize_constants=*/ true,
+            /*fixed_string_to_string_strip_trailing_zeros=*/ {},
             &nulls_from_source_only);
     auto actions = std::make_shared<ExpressionActions>(std::move(actions_dag), ExpressionActionsSettings(context_, CompileExpressions::yes));
 
