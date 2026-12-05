@@ -165,6 +165,8 @@ struct FixedSizeConverter
     /// If true, we can just memcpy into IColumn::insertRawUninitialized instead of calling
     /// convertColumn.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
+    /// True if convertColumn throws for some values, e.g. the ones the output type can't hold.
+    [[nodiscard]] virtual bool canRejectValues() const { return false; }
 
     virtual void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
     {
@@ -196,6 +198,8 @@ struct StringConverter
 {
     /// If true, the output is ColumnString, and no special conversion is needed.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
+    /// True if convertColumn throws for some values, e.g. the ones the output type can't hold.
+    [[nodiscard]] virtual bool canRejectValues() const { return false; }
 
     /// i-th string is range [offsets[static_cast<ssize_t>(i) - 1], offsets[i]-separator_bytes) in `chars`.
     /// `offsets[-1]` must be valid and is not necessarily 0.
@@ -315,6 +319,7 @@ struct IntConverter : public FixedSizeConverter
     {
         return !output_size.has_value() && date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore;
     }
+    [[nodiscard]] bool canRejectValues() const override { return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw; }
 
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
@@ -436,6 +441,7 @@ struct BigEndianDecimalWideIntegerConverter : public FixedSizeConverter
         input_size = input_size_;
     }
 
+    [[nodiscard]] bool canRejectValues() const override { return true; }
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
@@ -451,6 +457,7 @@ extern template struct BigEndianDecimalWideIntegerConverter<UInt256>;
 template <typename T>
 struct BigEndianDecimalWideIntegerStringConverter : public StringConverter
 {
+    [[nodiscard]] bool canRejectValues() const override { return true; }
     void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
@@ -470,6 +477,7 @@ struct BigEndianDecimalStringConverter : public StringConverter
 
     explicit BigEndianDecimalStringConverter(UInt32 scale_) : scale(scale_) {}
 
+    [[nodiscard]] bool canRejectValues() const override { return true; }
     void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
@@ -489,6 +497,7 @@ struct Int96Converter : public FixedSizeConverter
 
     Int96Converter();
 
+    [[nodiscard]] bool canRejectValues() const override { return true; }
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
 };
 
@@ -500,6 +509,7 @@ struct GeoConverter : public StringConverter
     GeoConverter(const GeoColumnMetadata & geo_metadata_, bool precise_float_parsing_)
         : geo_metadata(geo_metadata_), precise_float_parsing(precise_float_parsing_) {}
 
+    [[nodiscard]] bool canRejectValues() const override { return true; }
     void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
 };
 
