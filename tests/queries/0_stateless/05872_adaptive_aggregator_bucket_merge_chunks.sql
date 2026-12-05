@@ -79,12 +79,23 @@ SELECT 'four threads', round(sum(1 / blockSize()))
 FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, max_threads = 4, log_comment = 'four threads';
 
+-- The shards merge their partial results by bucket: with 200000 and 30000 keys they would span different buckets.
 SELECT 'partial', count(), sum(cityHash64(*))
-FROM (SELECT number AS k, count() FROM remote('127.0.0.1,localhost', numbers(200000)) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 0, distributed_aggregation_memory_efficient = 0;
+FROM
+(
+    SELECT number AS k, count() FROM remote('127.0.0.1,localhost', numbers(200000))
+    WHERE number < if(shardNum() = 1, 200000, 30000) GROUP BY k
+)
+SETTINGS enable_adaptive_aggregator = 0, distributed_aggregation_memory_efficient = 0,
+    enable_memory_bound_merging_of_aggregation_results = 0;
 SELECT 'partial', count(), sum(cityHash64(*))
-FROM (SELECT number AS k, count() FROM remote('127.0.0.1,localhost', numbers(200000)) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1, distributed_aggregation_memory_efficient = 0;
+FROM
+(
+    SELECT number AS k, count() FROM remote('127.0.0.1,localhost', numbers(200000))
+    WHERE number < if(shardNum() = 1, 200000, 30000) GROUP BY k
+)
+SETTINGS enable_adaptive_aggregator = 1, distributed_aggregation_memory_efficient = 0,
+    enable_memory_bound_merging_of_aggregation_results = 0;
 
 SELECT 'top-K', groupArray((k, c))
 FROM (SELECT if(number % 1000 = 0, number % 37, number % 200000) AS k, count() AS c FROM numbers(1000000) GROUP BY k ORDER BY c DESC, k LIMIT 10)
