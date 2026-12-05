@@ -14,10 +14,10 @@ CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ)) ENGINE = MergeTree ORDER BY x; -- {
 
 SET enable_minlz_codec = 1;
 
--- The levels are -1, 1 and 2.
+-- The levels are -1, 1, 2 and from 4 to 7.
 CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(0))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(3))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
-CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(5))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
+CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(8))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(260))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(-2))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_minlz (x UInt64 CODEC(MinLZ(18446744073709551615))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }

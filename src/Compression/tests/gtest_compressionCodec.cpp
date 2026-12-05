@@ -1839,7 +1839,7 @@ TEST(CompressionCodecMultipleTest, DecompressMalformedInputShortBlockHeader)
 TEST(MinLZTest, LevelGivenAsInteger)
 {
     const auto & factory = CompressionCodecFactory::instance();
-    for (const int level : {-1, 1, 2})
+    for (const int level : {-1, 1, 2, 4, 5, 6, 7})
     {
         const auto codec = factory.get("MinLZ", level);
         EXPECT_EQ(codec->getCodecDescription()->formatForErrorMessage(), "MinLZ(" + std::to_string(level) + ")");
@@ -1847,7 +1847,7 @@ TEST(MinLZTest, LevelGivenAsInteger)
         EXPECT_NO_THROW(factory.validateCodec("MinLZ", level, CodecValidationSettings::trusted()));
     }
 
-    for (const int level : {-2, 0, 3})
+    for (const int level : {-2, 0, 3, 8, 260})
         EXPECT_THROW((void)factory.get("MinLZ", level), Exception) << level;
 }
 

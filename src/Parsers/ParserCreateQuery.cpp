@@ -2921,9 +2921,9 @@ This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 
 <ExperimentalBadge/>
 
-`MinLZ[(level)]` — [MinLZ compression algorithm](https://github.com/minio/minlz) with configurable `level`. Possible levels: -1, 1 and 2. Default level: 1.
+`MinLZ[(level)]` — [MinLZ compression algorithm](https://github.com/minio/minlz) with configurable `level`. Possible levels: -1, 1, 2, 4, 5, 6 and 7. Default level: 1.
 
-`MinLZ` is a codec of the same kind as `LZ4`, byte-aligned LZ without entropy coding, made for fast compression. The levels are three compressors: level -1 is the fastest one, and level 2 makes the smallest data. ClickHouse has its own implementation of the block format of MinLZ, so the compressed data is blocks that the MinLZ libraries read. The other levels of those libraries are not available: level 3, which compresses tens of times slower, and levels 4 to 7, which add entropy coding.
+`MinLZ` has levels of two kinds. Levels -1, 1 and 2 are of the same kind as `LZ4`, byte-aligned LZ without entropy coding, made for fast compression: level -1 is the fastest one, and level 2 makes the smallest data of the three. Levels 4 to 7 add entropy coding: the matches and the literals are written to separate streams with Huffman codes, in a layout that is made for decoding with vector instructions. Their data is 27 to 38% smaller than the data of levels -1, 1 and 2, and it is decompressed about as fast as the data of levels 1 and 2. Levels 4, 5 and 6 search for matches as levels -1, 1 and 2 do, and level 7 searches much longer. Where a block without entropy coding is smaller (long runs of equal values, and data of a few kilobytes or less), levels 4 to 7 write such a block. ClickHouse has its own implementation of the block formats of MinLZ, so the compressed data is blocks that the MinLZ libraries read. Level 3 of those libraries is not available: it compresses tens of times slower than level 4 and makes larger data.
 
 The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, with the speed in MB of uncompressed data per second on one CPU core, on two machines of AWS: Graviton4 (aarch64) and Intel Xeon Platinum 8488C (x86-64):
 
@@ -2940,13 +2940,21 @@ The geometric mean over samples of the five tables of the [detailed comparison](
 | `MinLZ(-1)` | 2.79 | 1999 | 6072 | 2023 | 5475 |
 | `MinLZ(1)` | 3.48 | 1204 | 4612 | 1260 | 4412 |
 | `MinLZ(2)` | 3.92 | 666 | 4369 | 682 | 4236 |
+| `MinLZ(4)` | 4.48 | 963 | 4886 | not measured | not measured |
+| `MinLZ(5)` | 5.01 | 737 | 4544 | not measured | not measured |
+| `MinLZ(6)` | 5.39 | 441 | 4385 | not measured | not measured |
+| `MinLZ(7)` | 5.79 | 86.3 | 4506 | not measured | not measured |
 
 - `MinLZ(1)`, the default, makes the data 11% smaller than `LZ4` and is somewhat faster in both directions: it compresses 1.08 times faster on Graviton4 and 1.04 times faster on the Xeon, and it is decompressed 1.17 times faster on Graviton4 and 1.06 times faster on the Xeon. It depends on the table: the data is from 24% smaller to 2% larger, the compression speed is 0.9 to 1.2 of the speed of `LZ4`, and the decompression speed is 0.75 to 0.8 of it on text, 0.8 to 1.0 of it on JSON, the same on a table of web analytics, and 1.3 to 2.0 of it on columns of numbers with many repeated values.
 - `MinLZ(-1)` is the fastest to compress: 1.7 to 1.8 times faster than `LZ4` (1.25 to 2.3 times, depending on the table), with 11% larger data. It is decompressed 1.5 times faster than `LZ4` on Graviton4 and 1.3 times faster on the Xeon.
 - `MinLZ(2)` makes the data 21% smaller than `LZ4`, at 0.6 of its compression speed and with about the same decompression speed (1.11 of it on Graviton4, 1.02 on the Xeon). `ZSTD(1)` compresses as fast as `MinLZ(2)` and makes the data 24% smaller still, so `MinLZ(2)` is a choice only for its decompression, which is 1.9 to 2.15 times faster than the decompression of `ZSTD(1)`.
 - At the same compression ratio (`MinLZ(-1)`, `MinLZ(1)` and `MinLZ(2)` against `ZXC(2)`, `ZXC(4)` and `ZXC(5)`), `MinLZ` compresses 2.4 to 4.5 times faster than `ZXC`, and `ZXC` decompresses 1.6 to 2.1 times faster than `MinLZ`. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data whose compression speed matters as much as the decompression speed.
+- `MinLZ(4)` makes the data 31% smaller than `LZ4` at 0.87 of its compression speed, and it is decompressed 1.24 times faster (0.96 to 1.66 times, depending on the table). On average over the tables it is better than `MinLZ(2)` in everything: the data is 12% smaller, the compression is 1.45 times faster and the decompression is 1.12 times faster.
+- `MinLZ(5)`, `MinLZ(6)` and `MinLZ(7)` are close to `ZSTD(1)`, `ZSTD(3)` and `ZSTD(9)` in the compression ratio and the compression speed, and they are decompressed about twice as fast (1.9 to 2.2 times on average, and at least 1.5 times on every table). `MinLZ(5)` makes the data 3% larger than `ZSTD(1)` and compresses 1.13 times faster. `MinLZ(6)` makes the data 1% larger than `ZSTD(3)` at 0.81 of its compression speed. `MinLZ(7)` makes the data 1% smaller than `ZSTD(9)` at 0.92 of its compression speed; it also makes the data 28% smaller than `LZ4HC` and compresses twice as fast.
+- `ZXC(7)`, whose compression ratio is between the ratios of `MinLZ(5)` and `MinLZ(6)`, is decompressed 1.25 to 1.3 times faster than they are, and it compresses 38 to 64 times slower.
+- The numbers of levels 4 to 7 are from Graviton4 only.
 
-The codec keeps no memory between blocks. The tables of the compressor are allocated for the time of one block: 32 KiB, 128 KiB and 576 KiB for levels -1, 1 and 2, and less for a block of 64 KiB or smaller.
+The codec keeps no memory between blocks. The tables of the compressor are allocated for the time of one block: 32 KiB, 128 KiB and 576 KiB for levels -1, 1 and 2, and less for a block of 64 KiB or smaller. Levels 4, 5 and 6 have the tables of levels -1, 1 and 2, and level 7 has tables of 10 MiB. Levels 4 to 7 also keep the streams of a block in memory for the time of the block: when compressing, 1.1 MB for a block of 64 KiB and 2.1 MB for a block of 1 MiB (3.3 MB at level 7), and when decompressing, at most the size of the block and 0.4 MB.
 
 <Note>
 This codec is experimental and requires `SET enable_minlz_codec = 1` to use.

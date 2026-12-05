@@ -1,4 +1,5 @@
 #include <Compression/MinLZ.h>
+#include <Compression/MinLZSIMDBlock.h>
 
 #include <Common/PODArray.h>
 
@@ -1724,7 +1725,16 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
     if (size == 0)
         return 1;
 
-    if (size >= MIN_COMPRESSIBLE_SIZE)
+    /// The levels from this one write SIMD blocks. (The encoder of the SIMD blocks also has levels
+    /// for its tests, which are above the valid ones.)
+    constexpr int MIN_SIMD_LEVEL = 4;
+    if (size >= MIN_COMPRESSIBLE_SIZE && level >= MIN_SIMD_LEVEL)
+    {
+        const size_t block = SIMDBlock::compress(src, size, dst, level);
+        if (block != 0)
+            return block;
+    }
+    else if (size >= MIN_COMPRESSIBLE_SIZE)
     {
         /// The size of the data as a varint.
         size_t header = 1;
@@ -1748,6 +1758,30 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
 }
 
 
+namespace
+{
+
+/// A block whose header has a block type: `header` is the varint of the header, which ends at `flags`.
+/// It is out of line so that the decoder of the classic blocks stays as it is.
+NO_INLINE bool decompressWithBlockType(
+    UInt64 header, const UInt8 * flags, const UInt8 * src_end, size_t src_size, UInt8 * dst, size_t dst_size)
+{
+    /// The varint fits in 32 bits, the only block type with entropy coding is 1,
+    /// and such a block (without its first byte) is at least `MIN_SAVING` bytes smaller than the data.
+    const size_t size = header & 0xFFFFFF;
+    if (flags == src_end
+        || header > 0xFFFFFFFF
+        || (header >> 24) != SIMDBlock::BLOCK_TYPE
+        || size > MAX_BLOCK_SIZE
+        || size != dst_size
+        || src_size - 1 + SIMDBlock::MIN_SAVING > size)
+        return false;
+    return SIMDBlock::decompress(flags, static_cast<size_t>(src_end - flags), dst, dst_size);
+}
+
+}
+
+
 bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const size_t dst_size)
 {
     if (src_size == 0 || src[0] != 0)
@@ -1758,19 +1792,26 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const siz
     const UInt8 * ip = src + 1;
     const UInt8 * const src_end = src + src_size;
 
-    /// The size of the data.
-    size_t size = 0;
+    /// The size of the data in the lower 24 bits and the type of the block above them, as a varint
+    /// of at most 10 bytes, which does not have to be the shortest one.
+    UInt64 header = 0;
     for (UInt32 shift = 0;; shift += 7)
     {
-        /// The size is at most 8 MiB (four bytes); the bits from 24 are the type of the block.
-        if (ip == src_end || shift > 28)
+        if (ip == src_end)
             return false;
         const UInt8 byte = *ip++;
-        size |= static_cast<size_t>(byte & 0x7f) << shift;
+        /// The tenth byte has one bit.
+        if (shift == 63 && byte > 1)
+            return false;
+        header |= static_cast<UInt64>(byte & 0x7f) << shift;
         if (byte < 0x80)
             break;
     }
 
+    if (unlikely(header >= (1 << 24)))
+        return decompressWithBlockType(header, ip, src_end, src_size, dst, dst_size);
+
+    const size_t size = header;
     if (ip == src_end)
         return false;
 
