@@ -61,7 +61,7 @@ protected:
         registerLimitByStep(registry);
     }
 
-    QueryPlanStepPtr makeStep(size_t fan_in, bool preserve_input_order = false) const
+    [[nodiscard]] QueryPlanStepPtr makeStep(size_t fan_in, bool preserve_input_order = false) const
     {
         auto header = makeHeader("k");
         if (GetParam() == "Distinct" || GetParam() == "PreDistinct")
@@ -110,7 +110,7 @@ protected:
             JoinSettings(plan_settings, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), settings);
     }
 
-    String serializeStep(const IQueryPlanStep & step, UInt64 plan_version, UInt64 step_version) const
+    [[nodiscard]] String serializeStep(const IQueryPlanStep & step, UInt64 plan_version, UInt64 step_version) const
     {
         QueryPlanSerializationSettings settings;
         step.serializeSettings(settings, plan_version);
@@ -124,7 +124,7 @@ protected:
         return out.str();
     }
 
-    QueryPlanStepPtr deserializeStep(
+    [[nodiscard]] QueryPlanStepPtr deserializeStep(
         const String & bytes, const IQueryPlanStep & original, UInt64 plan_version, UInt64 step_version) const
     {
         registry.checkVersionReadable(GetParam(), step_version);
@@ -140,7 +140,7 @@ protected:
         return step;
     }
 
-    UInt64 restoredFanIn(const IQueryPlanStep & step) const
+    [[nodiscard]] UInt64 restoredFanIn(const IQueryPlanStep & step) const
     {
         QueryPlanSerializationSettings settings;
         const auto version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
