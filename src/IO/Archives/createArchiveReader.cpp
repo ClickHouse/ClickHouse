@@ -35,7 +35,7 @@ std::shared_ptr<IArchiveReader> createArchiveReader(
     else if (hasSupportedTarExtension(path_to_archive))
     {
 #if USE_LIBARCHIVE
-        return std::make_shared<TarArchiveReader>(path_to_archive, archive_read_function);
+        return std::make_shared<TarArchiveReader>(path_to_archive, archive_read_function, archive_size);
 #else
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "libarchive library is disabled");
 #endif
