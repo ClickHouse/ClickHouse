@@ -599,6 +599,13 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return true; }
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const override;
+    /// When the selectivity estimator assumes the values of a column to be distinct, from the table settings.
+    AssumeDistinctSettings getAssumeDistinctSettings() const;
+    /// Leaves out of `statistics`, the statistics to build for a part made of the rows of `source_parts`, the implicit uniq
+    /// statistics of the `String` columns whose values the statistics of `source_parts` show to be long on average, see
+    /// `leaveOutImplicitUniqOfLongStrings`. `columns` are the columns of the table.
+    static void leaveOutImplicitUniqOfLongStringsOfParts(
+        ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const DataPartsVector & source_parts);
 
     /// Calls `load_part(part_index)` for every part index in `[0, num_parts)`, using up to `max_threads`
     /// threads, and `consume_part(part_index)` for every part index in their order in the calling thread.

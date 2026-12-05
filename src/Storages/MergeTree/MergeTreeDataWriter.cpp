@@ -97,6 +97,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool assign_part_uuids;
+    extern const MergeTreeSettingsUInt64 auto_statistics_assume_strings_distinct_min_avg_length;
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
@@ -986,6 +987,12 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });
+            if (const UInt64 min_avg_length = (*data.getSettings())[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length])
+            {
+                StringValuesSizes sizes;
+                addStringValuesSizes(sizes, block, getColumnsWithImplicitUniqOfStrings(statistics, all_columns));
+                leaveOutImplicitUniqOfLongStrings(statistics, all_columns, min_avg_length, sizes);
+            }
             statistics.build(block);
         }
     }

@@ -164,6 +164,9 @@ static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStati
     /// as few as the counted ones although a part or file has no statistic.
     if (stats->getNumRows() < described_rows)
         result.addTransformation(PartialStatisticsCoverage);
+    /// A sketch of only some parts, while the values of the other parts are not assumed to be distinct.
+    if (!stats->cardinalityCoversAllRows())
+        result.ndv_provenance.add(PartialStatisticsCoverage);
     return result;
 }
 
@@ -701,8 +704,8 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     return false;
 }
 
-ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_, bool assume_floats_distinct_)
-    : assume_floats_distinct(assume_floats_distinct_)
+ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_, const AssumeDistinctSettings & assume_distinct_)
+    : assume_distinct(assume_distinct_)
     , estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
 {
 }
@@ -734,11 +737,16 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
-        column_estimator.stats->setAssumeAllDistinct(assume_floats_distinct);
+        column_estimator.stats->setAssumeDistinct(assume_distinct);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
         column_estimator.stats->merge(column_stats);
+    }
+    /// Some parts have uniq statistics of the column and others don't, e.g. because their values are long strings.
+    else if (column_estimator.stats->structureEqualsExceptUniq(*column_stats))
+    {
+        column_estimator.stats->mergeWithPartialUniq(column_stats);
     }
     /// else: incompatible statistics (e.g. a concurrent ALTER changed the column type,
     /// shifting the aggregate-function state layout). Skip this part's statistics so the

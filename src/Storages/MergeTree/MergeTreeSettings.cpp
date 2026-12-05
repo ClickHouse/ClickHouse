@@ -2737,9 +2737,36 @@ has one value.
   `auto_statistics_types = 'basic'`.
 - `BFloat16` and `LowCardinality(...)` columns are not affected.
 - Existing parts are rebuilt with the new set of statistics on their next merge, or with
-  `ALTER TABLE ... MATERIALIZE STATISTICS`.
+  `ALTER TABLE ... MATERIALIZE STATISTICS`. If only some of the parts have a sketch, e.g. until then, the number of
+  distinct values is the number the sketches count plus the number assumed for the other parts.
 )", 0, \
         {"26.12", false, true, "Do not build implicit uniq statistics for Float columns; assume distinct values instead"}) \
+    DECLARE(UInt64, auto_statistics_assume_strings_distinct_min_avg_length, 0, R"(
+When it is not zero, a part leaves out the implicit `uniq` and `uniq_v2` statistics from
+[auto_statistics_types](#auto_statistics_types) of a `String` or `Nullable(String)` column whose non-`NULL` values in
+the part are on average at least this number of bytes long, because such values are almost always distinct and hashing
+them for the sketch costs CPU on every insert and merge. Instead, wherever the optimizer needs the number of distinct
+values of such a column and the parts have `basic` statistics but no sketch of it, it assumes that all non-`NULL` values
+of these parts are distinct if they are on average at least this number of bytes long. Zero disables both.
+
+- The average length is taken from the inserted rows on insert, and from the `basic` statistics of the merged parts
+  on merge, so a merged part has the sketch again if the merged values are shorter on average. A merge that drops
+  rows (e.g. of `ReplacingMergeTree`) decides before the rows are dropped.
+- The table still declares the implicit statistics (see `system.columns`); `system.parts_columns` shows which parts
+  have them.
+- If only some of the parts have a sketch, the number of distinct values is the number the sketches count plus the
+  number assumed for the other parts.
+- Only implicit statistics are left out: an explicit `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` on a column still
+  builds a sketch, and the optimizer then uses it.
+- Nothing is left out if `auto_statistics_types` doesn't contain `basic`, which measures the values.
+- The assumption also applies to such a column that has `basic` but no sketch for another reason, e.g. with
+  `auto_statistics_types = 'basic'`.
+- In a column that is not `Nullable`, the empty strings count as one value.
+- `LowCardinality(String)` and `FixedString` columns are not affected.
+- Existing parts are rebuilt with the new set of statistics on their next merge, or with
+  `ALTER TABLE ... MATERIALIZE STATISTICS`.
+)", 0, \
+        {"26.12", 0, 0, "New setting to leave out the implicit uniq statistics of long strings and assume distinct values instead"}) \
     DECLARE(UInt64, packed_skip_index_max_bytes, 1024 * 1024, R"(
 Threshold (serialized on-disk bytes, i.e. after the substream's compression and hashing
 chain) below which a skip-index substream is bundled into a single `skp_idx.packed`

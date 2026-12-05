@@ -419,6 +419,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_uncompressed_bytes_in_patches;
     extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
+    extern const MergeTreeSettingsUInt64 auto_statistics_assume_strings_distinct_min_avg_length;
     extern const MergeTreeSettingsString default_compression_codec;
     extern const MergeTreeSettingsMergeTreeSerializationInfoVersion serialization_info_version;
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
@@ -1328,6 +1329,34 @@ std::map<std::string, DiskPtr> MergeTreeData::getDistinctDisksForParts(const Dat
     return results;
 }
 
+AssumeDistinctSettings MergeTreeData::getAssumeDistinctSettings() const
+{
+    const auto settings = getSettings();
+    return {
+        .floats = (*settings)[MergeTreeSetting::auto_statistics_assume_floats_distinct],
+        .strings_min_avg_length = (*settings)[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length],
+    };
+}
+
+void MergeTreeData::leaveOutImplicitUniqOfLongStringsOfParts(
+    ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const DataPartsVector & source_parts)
+{
+    if (!min_avg_length)
+        return;
+
+    const NameSet column_names = getColumnsWithImplicitUniqOfStrings(statistics, columns);
+    if (column_names.empty())
+        return;
+
+    /// Only the sizes are kept, not the statistics of all parts at once.
+    StringValuesSizes sizes;
+    for (const auto & part : source_parts)
+        if (!part->isEmpty())
+            addStringValuesSizes(sizes, part->loadStatistics(column_names));
+
+    leaveOutImplicitUniqOfLongStrings(statistics, columns, min_avg_length, sizes);
+}
+
 ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator(
     const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const
 {
@@ -1347,8 +1376,7 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     /// The statistics are loaded in parallel, and merged in the order of parts, so that the estimator does not depend on the scheduling.
     /// The statistics of a part are released right after merging, so only the statistics of one batch of parts are held at once.
     std::vector<ColumnsStatistics> parts_statistics(parts.size());
-    ConditionSelectivityEstimatorBuilder estimator_builder(
-        local_context, (*getSettings())[MergeTreeSetting::auto_statistics_assume_floats_distinct]);
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context, getAssumeDistinctSettings());
     loadStatisticsOfPartsInParallel(
         parts.size(),
         local_context->getSettingsRef()[Setting::max_threads],

@@ -105,6 +105,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsAlterColumnSecondaryIndexMode alter_column_secondary_index_mode;
+    extern const MergeTreeSettingsUInt64 auto_statistics_assume_strings_distinct_min_avg_length;
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
@@ -2898,7 +2899,12 @@ static void finalizeMutatedPart(
         written_files.push_back(std::move(out));
     }
 
-    const auto & statistics = all_gathered_data.statistics;
+    /// The statistics carried over from the source part may have uniq statistics that a long `String` column leaves out now.
+    auto statistics = all_gathered_data.statistics;
+    leaveOutImplicitUniqOfLongStrings(
+        statistics,
+        metadata_snapshot->getColumns(),
+        (*new_data_part->storage.getSettings())[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length]);
     new_data_part->setEstimates(statistics.getEstimates());
 
     if (!statistics.empty())
@@ -4180,6 +4186,12 @@ private:
             new_part_columns,
             ctx->metadata_snapshot);
 
+        MergeTreeData::leaveOutImplicitUniqOfLongStringsOfParts(
+            ctx->all_gathered_data.statistics,
+            ctx->metadata_snapshot->getColumns(),
+            (*ctx->data->getSettings())[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length],
+            {ctx->source_part});
+
         ctx->statistics_to_build = ctx->all_gathered_data.statistics;
 
         ctx->out = std::make_shared<MergedBlockOutputStream>(
@@ -4297,6 +4309,12 @@ private:
     {
         ctx->all_gathered_data.statistics = ctx->source_part->loadStatistics();
 
+        /// The values of the source part, before `processStatisticsChanges` replaces the statistics to recalculate.
+        const UInt64 min_avg_length = (*ctx->data->getSettings())[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length];
+        StringValuesSizes source_sizes;
+        if (min_avg_length)
+            addStringValuesSizes(source_sizes, ctx->all_gathered_data.statistics);
+
         MutationHelpers::processStatisticsChanges(
             ctx->files_to_skip,
             ctx->files_to_rename,
@@ -4309,6 +4327,9 @@ private:
             *ctx->source_part,
             ctx->new_data_part->getColumns(),
             ctx->metadata_snapshot);
+
+        /// Also from the statistics carried over from the source part, as `finalizeMutatedPart` would.
+        leaveOutImplicitUniqOfLongStrings(ctx->all_gathered_data.statistics, ctx->metadata_snapshot->getColumns(), min_avg_length, source_sizes);
 
         /// This task rewrites only some of the columns and carries the rest over from the source
         /// part. Only the statistics `processStatisticsChanges` has just replaced with empty

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Core/Range.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -180,6 +181,32 @@ struct Estimate
 
 using Estimates = std::unordered_map<String, Estimate>;
 
+/// When the optimizer assumes that the non-NULL values of a column without a uniq sketch are all distinct, from the
+/// MergeTree settings `auto_statistics_assume_floats_distinct` and `auto_statistics_assume_strings_distinct_min_avg_length`.
+struct AssumeDistinctSettings
+{
+    bool floats = false;
+    /// The minimum average length in bytes of the values of a `String` column; 0 for never.
+    UInt64 strings_min_avg_length = 0;
+};
+
+/// The non-NULL values of a `String` column as `basic` statistics count them: their number and their total size in
+/// memory, which includes an offset of 8 bytes per value.
+struct StringValuesSize
+{
+    UInt64 values = 0;
+    UInt64 bytes = 0;
+
+    void add(const StringValuesSize & other)
+    {
+        values += other.values;
+        bytes += other.bytes;
+    }
+
+    /// The average length of the values in bytes, without the offsets; 0 without values.
+    [[nodiscard]] UInt64 averageLength() const;
+};
+
 /// All statistics objects for a column in a part
 class ColumnStatistics
 {
@@ -208,6 +235,8 @@ public:
     [[nodiscard]] bool hasNullCount() const;
     /// Average byte size of a non-NULL `String` or `FixedString` value when `Basic` statistics are present.
     [[nodiscard]] std::optional<Float64> getAvgStringBytes() const;
+    /// The non-NULL values of a `String` column when `Basic` statistics are present.
+    [[nodiscard]] std::optional<StringValuesSize> getStringValuesSize() const;
     /// True iff loaded statistics include a source of numeric min/max values
     /// (`MinMax`, or `Basic` on a numeric/temporal column).
     [[nodiscard]] bool hasMinMax() const;
@@ -216,16 +245,19 @@ public:
     {
         /// A uniq sketch or `setCardinality`.
         Counted,
+        /// Assumed for all rows, or for the rows that a uniq sketch doesn't count, see `mergeWithPartialUniq`.
         AssumedDistinct,
         Unknown,
     };
     [[nodiscard]] CardinalitySource getCardinalitySource() const;
+    /// Whether `tryEstimateCardinality` counts or assumes the values of all rows: not if only some rows have uniq statistics
+    /// and the others are not assumed to be distinct, see `mergeWithPartialUniq`.
+    [[nodiscard]] bool cardinalityCoversAllRows() const;
 
     /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
     [[nodiscard]] UInt64 estimateCardinality() const;
     [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;
-    /// From the MergeTree setting `auto_statistics_assume_floats_distinct`.
-    void setAssumeAllDistinct(bool value) { assume_all_distinct = value; }
+    void setAssumeDistinct(const AssumeDistinctSettings & value) { assume_distinct = value; }
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
     /// lake metadata).
     void setCardinality(UInt64 value) { external_cardinality = value; }
@@ -249,9 +281,30 @@ public:
 
     [[nodiscard]] const StatsMap & getStats() const { return stats; }
     [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
+    /// Whether `other` has the same structure, except that exactly one of the two has `Uniq` or `UniqV2` statistics.
+    [[nodiscard]] bool structureEqualsExceptUniq(const ColumnStatistics & other) const;
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
+    /// Whether there are `Uniq` or `UniqV2` statistics.
+    [[nodiscard]] bool hasUniq() const;
+    void removeStatistics(StatisticsType type);
+    /// Merges `other` with `structureEqualsExceptUniq`, when only `other` has uniq statistics: they are left out.
+    void mergeIgnoringUniq(const ColumnStatisticsPtr & other);
+    /// Merges `other` with `structureEqualsExceptUniq`, keeping the uniq statistics of whichever of the two has them. They
+    /// count the values of only some rows then, so the statistics of the other rows are kept apart: the values of these
+    /// rows are assumed to be distinct if the statistics of these rows allow it, see `getCardinalitySource`. `other` is
+    /// not changed, so it may be shared.
+    void mergeWithPartialUniq(const ColumnStatisticsPtr & other);
+
 private:
+    /// Merges the statistics of `other` that this one has as well.
+    void mergeCommon(const ColumnStatistics & other);
+    /// Adds `other`, which has no uniq statistics, to `without_uniq`.
+    void addToWithoutUniq(const ColumnStatistics & other);
+
+    /// Whether `settings` assume the non-NULL values of the column to be distinct without a uniq sketch: the column is a
+    /// `Float32` / `Float64` or a `String` column with long enough values, and has `Basic`.
+    [[nodiscard]] bool canAssumeDistinct(const AssumeDistinctSettings & settings) const;
     /// The non-NULL rows, capped using `Basic`: in a column that is not `Nullable`, rows equal to the type default count as
     /// one value, and `min == max` means one value.
     [[nodiscard]] UInt64 estimateAssumedDistinctCardinality() const;
@@ -260,9 +313,11 @@ private:
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
     UInt64 rows = 0; /// the number of rows in the column
-    bool assume_all_distinct = false;
+    AssumeDistinctSettings assume_distinct;
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
+    /// The statistics of the rows that the uniq statistics don't count, see `mergeWithPartialUniq`.
+    std::shared_ptr<ColumnStatistics> without_uniq;
 };
 
 class ColumnsStatistics : public std::map<String, ColumnStatisticsPtr>
@@ -324,6 +379,28 @@ private:
 
 void removeImplicitStatistics(ColumnsDescription & columns);
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
+
+/// The values of `String` columns by the name of the column.
+using StringValuesSizes = std::unordered_map<String, StringValuesSize>;
+
+/// The `String` and `Nullable(String)` columns of `statistics`, the statistics of a part, with the implicit `uniq` or
+/// `uniq_v2` statistics of `columns`, the columns of the table. See `leaveOutImplicitUniqOfLongStrings`.
+NameSet getColumnsWithImplicitUniqOfStrings(const ColumnsStatistics & statistics, const ColumnsDescription & columns);
+
+/// Adds the values that the `basic` statistics in `statistics` count to `sizes`.
+void addStringValuesSizes(StringValuesSizes & sizes, const ColumnsStatistics & statistics);
+/// Adds the values of the columns `column_names` of `block` to `sizes`.
+void addStringValuesSizes(StringValuesSizes & sizes, const Block & block, const NameSet & column_names);
+
+/// Leaves out of `statistics`, the statistics of a part, the implicit `uniq` and `uniq_v2` statistics of the `String`
+/// columns whose values are on average at least `min_avg_length` bytes long according to `sizes`, see the MergeTree setting
+/// `auto_statistics_assume_strings_distinct_min_avg_length`. `columns` are the columns of the table, which tell which
+/// statistics are implicit. The statistics of such a column are replaced with a copy that shares the other statistics
+/// objects, so that the objects in `statistics` are not changed. A column without values keeps its statistics.
+void leaveOutImplicitUniqOfLongStrings(
+    ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const StringValuesSizes & sizes);
+/// The same with the values that the `basic` statistics in `statistics` count.
+void leaveOutImplicitUniqOfLongStrings(ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`
