@@ -6,14 +6,14 @@ SET max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_dist
 SET max_bytes_ratio_before_external_limit_by = 0, max_bytes_before_external_limit_by = 1;
 SET max_execution_time = 20, timeout_overflow_mode = 'break';
 
--- Endless remote streams: both stay in memory, and the outer `LIMIT`, kept on the initiator by the window, ends the query.
-SELECT sum(rn) FROM (SELECT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', system.numbers) LIMIT 1 BY rn LIMIT 3);
-SELECT sum(rn) FROM (SELECT DISTINCT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', system.numbers) LIMIT 3);
+-- Endless remote streams stay in memory; the outer `LIMIT` (on the initiator due to the window, beyond a block) ends the query.
+SELECT sum(rn) FROM (SELECT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', system.numbers) LIMIT 1 BY rn LIMIT 1000);
+SELECT sum(rn) FROM (SELECT DISTINCT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', system.numbers) LIMIT 1000);
 -- A shard that reads remote streams itself cannot know whether they end.
 SELECT sum(rn) FROM
 (
     SELECT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', view(SELECT number FROM remote('127.0.0.{3,4}', system.numbers)))
-    LIMIT 1 BY rn LIMIT 3
+    LIMIT 1 BY rn LIMIT 1000
 );
 
 -- A multiway merge join reads all its inputs together, so its output never ends when one of them never ends.
