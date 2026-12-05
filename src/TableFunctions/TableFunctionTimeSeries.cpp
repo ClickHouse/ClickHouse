@@ -347,7 +347,7 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 | Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
 | Other | `time`, `step`, `range`, `start`, `end`, `pi`, `absent`, `timestamp` |
 
-**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument can be any scalar, including one that varies per step, such as `histogram_quantile(time() / 1000, ...)`.
 
 **Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
@@ -437,7 +437,7 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 | Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
 | Other | `time`, `step`, `range`, `pi`, `absent`, `timestamp` |
 
-**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument can be any scalar, including one that varies per step, such as `histogram_quantile(time() / 1000, ...)`.
 
 **Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
