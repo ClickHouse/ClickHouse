@@ -2804,8 +2804,7 @@ void JoinStepLogical::buildPhysicalJoin(
     UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
     UInt64 query_hash_table_key_hash
         = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getQueryRightHashTableCacheKey() : 0;
-    /// A build that a runtime filter built outside its input reduces keeps its sizes under the key of this join tree, any other
-    /// build under the plain key, and drops what this join tree's reduced builds of the input recorded.
+    /// A build reduced from outside records under the join tree key; any other build under the plain key, dropping the former.
     if (hash_table_key_hash && QueryPlanOptimizations::appliesJoinRuntimeFilterBuiltOutside(*node.children.back()))
     {
         hash_table_key_hash = query_hash_table_key_hash;

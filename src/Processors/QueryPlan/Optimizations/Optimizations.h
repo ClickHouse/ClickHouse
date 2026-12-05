@@ -462,8 +462,7 @@ void calculateHashTableCacheKeys(
 UInt64 calculateJoinStepCacheKeyContribution(
     const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching = false);
 
-/// A key of the join tree under `join_tree`, a topmost join, before its joins are reordered: the sizes of an input that a runtime
-/// filter built in the tree reduced are kept per tree. Zero for query-local data or when the key cannot be computed.
+/// A key of the tree of the topmost join `join_tree`, before reordering. Zero for query-local data or when it cannot be computed.
 UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree);
 
 bool convertLogicalJoinToPhysical(

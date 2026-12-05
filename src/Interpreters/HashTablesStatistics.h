@@ -41,8 +41,7 @@ struct HashJoinStatsCollectingParams
 {
     StatsCollectingParams build;
     StatsCollectingParams match;
-    /// For a build that no runtime filter built outside its input reduces: the entry of this query's reduced builds of the
-    /// input, removed once the build runs.
+    /// Unreduced builds only: the entry of this join tree's reduced builds of the input, removed once the build runs.
     StatsCollectingParams query_build;
 };
 

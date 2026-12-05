@@ -717,8 +717,7 @@ calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_m
     return cache_keys;
 }
 
-/// The raw hash of the tree with what it leaves out and what decides the runtime filters: the kind, strictness, locality and
-/// conditions of each join, and every filter with the values of its constants.
+/// The raw hash plus what it leaves out that decides the runtime filters: each join's kind and conditions, filters with constants.
 static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
@@ -781,7 +780,6 @@ UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree)
     }
     catch (...)
     {
-        /// Like the aggregation keys below: a step that cannot be hashed costs the key, never the query.
         LOG_TRACE(
             getLogger("QueryPlanOptimizations"),
             "Skipping the join tree key of hash table sizes: {}",
