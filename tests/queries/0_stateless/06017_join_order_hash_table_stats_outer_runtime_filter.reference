@@ -32,3 +32,6 @@ after a build of all of bd with as many keys: the size of all of bd
 1	0
 after a build of all of bd that switched to a merge join: the size of all of bd
 1	0
+after an empty build of bd that switched to a grace hash join: the size of all of bd
+1	0
+1	1

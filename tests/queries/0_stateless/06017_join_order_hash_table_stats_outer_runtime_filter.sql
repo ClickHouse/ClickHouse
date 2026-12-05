@@ -179,6 +179,29 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
     WHERE bd.v < 1000 AND bd.w < 1500);
 
+-- A build of `bd` in which no row passes its filter switches to a grace hash join at its end, before any block reaches
+-- the hash join, and still drops this query's size of `bd`. The new rows keep the parts and the ranges of `v` and `w`,
+-- so the plan, its keys and the estimates stay the same.
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500 FORMAT Null;
+TRUNCATE TABLE t_rf_bd;
+INSERT INTO t_rf_bd SELECT 300, number % 20, number, if(number < 1000, 1500 + number % 500, number - 1000) FROM numbers(2000);
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500
+SETTINGS join_runtime_filter_min_probe_rows = 1000000000, max_bytes_before_external_join = 1,
+    grace_hash_join_initial_buckets = 1, hash_join_layout = 'serial', log_comment = '06017_empty_build_switch' FORMAT Null;
+
+SELECT 'after an empty build of bd that switched to a grace hash join: the size of all of bd';
+SELECT countIf(explain LIKE '%bd[cache~500]%') > 0, countIf(explain LIKE '%bd[cache~%' AND explain NOT LIKE '%bd[cache~500]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+    WHERE bd.v < 1000 AND bd.w < 1500);
+SYSTEM FLUSH LOGS query_log;
+SELECT count() > 0, argMax(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'], event_time_microseconds) >= 1
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06017_empty_build_switch'
+    AND type = 'QueryFinish';
+
 DROP TABLE t_rf_bd;
 DROP TABLE t_rf_m;
 DROP TABLE t_rf_a;
