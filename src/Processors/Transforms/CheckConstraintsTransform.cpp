@@ -12,7 +12,6 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 
 
@@ -25,32 +24,16 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
-namespace
-{
-
-/// TODO: analyze constraints with the analyzer and pass the restriction as an argument.
-ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
-{
-    if (!context->isCompoundTableIdentifierQualificationAllowed())
-        return context;
-    auto copy = Context::createCopy(context);
-    copy->setAllowCompoundTableIdentifierQualification(false);
-    return copy;
-}
-
-}
-
 CheckConstraintsTransform::CheckConstraintsTransform(
     const StorageID & table_id_,
     SharedHeader header,
     const ConstraintsDescription & constraints_,
-    ContextPtr context_)
+    ContextMutablePtr context_)
     : ExceptionKeepingTransform(header, header)
     , table_id(table_id_)
     , constraints_to_check(constraints_.filterConstraints(ConstraintsDescription::ConstraintType::CHECK))
-    /// Constraints are stored SQL: read table names in them as written.
-    , context(makeStoredDefinitionContext(context_))
-    , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList()))
+    , context(context_)
+    , expressions(constraints_.getExpressions(context_, header->getNamesAndTypesList(), table_id_))
 {
 }
 
