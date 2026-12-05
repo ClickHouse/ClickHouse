@@ -45,3 +45,32 @@ $CLICKHOUSE_CLIENT -q "
     ROLLBACK;
     SELECT count() FROM t;
 "
+
+# The same for inlined data: with async_insert = 1 the client sends VALUES within the query.
+$CLICKHOUSE_CLIENT -q "
+    SET async_insert = 1, wait_for_async_insert = 1;
+    BEGIN TRANSACTION;
+    INSERT INTO t VALUES (1); -- { serverError NOT_IMPLEMENTED }
+    ROLLBACK;
+    SELECT count() FROM t;
+"
+
+$CLICKHOUSE_CLIENT --async_insert 1 --wait_for_async_insert 1 --implicit_transaction 1 \
+    -q "INSERT INTO t VALUES (1)" 2>&1 \
+    | grep -o -m1 "Async inserts with 'implicit_transaction' are not supported"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t"
+
+# HTTP sends VALUES within the query, and the table setting enables the async insert.
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&async_insert=0&implicit_transaction=1" -d "INSERT INTO t_async VALUES (1)" \
+    | grep -o -m1 "Async inserts with 'implicit_transaction' are not supported"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t_async"
+
+# Red if queued: the flush commits outside the transaction, and ROLLBACK keeps the rows.
+$CLICKHOUSE_CLIENT -q "
+    SET async_insert = 1, wait_for_async_insert = 1, throw_on_unsupported_query_inside_transaction = 0;
+    BEGIN TRANSACTION;
+    INSERT INTO t VALUES (1), (2), (3);
+    SELECT count() FROM t;
+    ROLLBACK;
+    SELECT count() FROM t;
+"
