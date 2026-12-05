@@ -12,8 +12,6 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
-#include <Common/ThreadPool_fwd.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
 #include <limits>
@@ -138,34 +136,21 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
+    /// Create empty join for in-memory processing.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
-    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0, size_t parallel_streams = 0);
+    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0);
 
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     /// `popped` releases its budget share under `hash_join_mutex` once the disk buckets are flushed.
-    /// `parallel_load` is set by the threads of `loadBucketInParallel`.
-    void
-    addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::PoppedStoredBlock * popped = nullptr, bool parallel_load = false);
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::PoppedStoredBlock * popped = nullptr);
 
-    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
-    struct RightPart
-    {
-        size_t position = 0;
-        size_t end = 0;
-        size_t num_blocks = 0;
-    };
-
-    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
-    size_t loadBucketInParallel(const VectorWithMemoryTracking<RightPart> & parts, size_t threads);
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
 
     /// The scatter hash that all rows of `block` share, if they share one and `resident_hash` still needs it.
     std::optional<UInt32> residentHashOf(const Block & block) const;
-    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it. The threads of a
-    /// parallel load call it concurrently.
+    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it.
     void addResidentRows(std::optional<UInt32> block_hash, bool stored);
     /// Whether a split can separate the rows of `hash_join`.
     bool residentRowsCanSplit() const;
@@ -176,12 +161,12 @@ private:
     void recordFailureFromCurrentException();
     void throwIfFailed() const;
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
     /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
-    /// Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
+    /// Caller holds `hash_join_mutex`.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -251,10 +236,6 @@ private:
     std::atomic<UInt64> resident_hash{no_resident_rows};
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
-    /// Taken shared by the inserts of a bucket loaded on several threads, and
-    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
-    SharedMutex load_mutex;
-    std::unique_ptr<ThreadPool> load_pool;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.

@@ -145,17 +145,6 @@ endif ()
 
 include (cmake/add_warning.cmake)
 
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-endif ()
-
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
 # compiler test through `try_compile`, and `FindCUDAToolkit` reaches `find_package(Threads)`,
 # which probes with `check_c_source_compiles`. Both are blocked below, so CUDA gets enabled
@@ -343,20 +332,6 @@ endif()
 
 option(BUILD_STRIPPED_BINARY "Build stripped binary (clickhouse-stripped)" OFF)
 
-cmake_host_system_information(RESULT AVAILABLE_PHYSICAL_MEMORY QUERY AVAILABLE_PHYSICAL_MEMORY) # Not available under freebsd
-
-
-if(NOT AVAILABLE_PHYSICAL_MEMORY OR AVAILABLE_PHYSICAL_MEMORY GREATER 8000)
-    # Less `/tmp` usage, more RAM usage.
-    option(COMPILER_PIPE "-pipe compiler option" ON)
-endif()
-
-if(COMPILER_PIPE)
-    set(COMPILER_FLAGS "${COMPILER_FLAGS} -pipe")
-else()
-    message(STATUS "Disabling compiler -pipe option (have only ${AVAILABLE_PHYSICAL_MEMORY} mb of memory)")
-endif()
-
 include(cmake/cpu_features.cmake)
 
 
@@ -455,7 +430,31 @@ if (OS_LINUX AND ARCH_AARCH64 AND NOT SANITIZE)
     # cores; the compatibility check guards against it.
     # Sanitizer builds are excluded, because the sanitizer runtimes do not strip the signature
     # when they unwind, so their reports would show garbage frames.
-    set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=pac-ret")
+    #
+    # With `ENABLE_BTI`, indirect branches may also land only on BTI landing pads (also hint instructions).
+    # The linker enables BTI for the executable only if every linked object carries the BTI property and
+    # silently drops it otherwise, so it reports the objects that lack it (an error with `--fatal-warnings`).
+    # Supported with musl, whose startup objects and assembly in our fork carry the property, and with glibc
+    # with `GLIBC_COMPATIBILITY`, which replaces the startup objects of the sysroot that lack it (see
+    # base/glibc-compatibility/crt/aarch64/crt1.c).
+    if (USE_MUSL OR GLIBC_COMPATIBILITY)
+        set (ENABLE_BTI_DEFAULT ON)
+    else ()
+        set (ENABLE_BTI_DEFAULT OFF)
+    endif ()
+    option (ENABLE_BTI "Add branch target identification (BTI) to the return address signing on AArch64 Linux" ${ENABLE_BTI_DEFAULT})
+    if (ENABLE_BTI)
+        if (NOT (USE_MUSL OR GLIBC_COMPATIBILITY))
+            message (FATAL_ERROR "ENABLE_BTI requires musl or GLIBC_COMPATIBILITY")
+        endif ()
+        set (USE_BTI 1)
+        set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=standard")
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,bti-report=warning")
+    else ()
+        set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=pac-ret")
+    endif ()
+elseif (ENABLE_BTI)
+    message (FATAL_ERROR "ENABLE_BTI requires AArch64 Linux without sanitizers")
 endif()
 
 # Puts a canary between the locals and the return address and checks it before returning, so that an
@@ -573,13 +572,18 @@ endif ()
 
 # Compress DWARF debug sections (`.debug_*`) in object files with -gz=zlib to shrink the build dir
 # (debug info dominates it). Compile-only via add_compile_options, so binaries stay uncompressed and
-# the symbolizer is unaffected. Defaults on where the compiler supports it (probed above).
-option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
+# the symbolizer is unaffected.
+#
+# The compiler is not probed for zlib. One built with it compresses (the toolchain of CI is:
+# `LLVM_ENABLE_ZLIB=FORCE_ON` in ci/jobs/build_toolchain.py). One built without it ignores -gz and
+# only warns; that warning is turned off, so the same command line works with both and the object
+# files are just larger. The linked binary is the same either way (except for the fuzzers, which
+# are also compressed at link time, see below).
+option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz); a compiler built without zlib ignores it" ON)
 
 if (COMPRESS_DEBUG_SECTIONS)
-    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler rejects the flag.
-    add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib>)
+    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other languages.
+    add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib> $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-Wno-debug-compression-unavailable>)
 endif ()
 
 # Disable omit frame pointer compiler optimization using -fno-omit-frame-pointer
@@ -792,11 +796,7 @@ function (clickhouse_add_no_lto_sources target)
     add_dependencies (check_no_lto_sources ${check}_run)
 endfunction ()
 
-if(COMPILER_PIPE)
-    set(MAX_COMPILER_MEMORY 2500)
-else()
-    set(MAX_COMPILER_MEMORY 1500)
-endif()
+set(MAX_COMPILER_MEMORY 2500)
 set(MAX_LINKER_MEMORY 5000)
 if (ENABLE_FUZZING)
     # Fuzzer builds produce many large ASan-instrumented binaries.
@@ -1103,8 +1103,7 @@ if (FUZZER)
     # Instrument all targets fuzzer and link with libfuzzer
     get_all_targets(all_targets)
     foreach(target ${all_targets})
-        # isa-l contrib uses the nasm compiler, which has no fsanitize options
-        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main" OR target MATCHES ".*isal.*"))
+        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main"))
             get_target_property(target_type ${target} TYPE)
             if (NOT(target_type STREQUAL "INTERFACE_LIBRARY" OR target_type STREQUAL "UTILITY"))
                 # Targets compiled with -fno-sanitize=all must never be instrumented:
@@ -1144,6 +1143,8 @@ if (FUZZER)
                 # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
+                # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
+                # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
                 if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
