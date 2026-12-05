@@ -355,7 +355,7 @@ namespace impl
         if constexpr (is_decimal<RangeStorageType>)
             return RangeStorageType{std::numeric_limits<typename RangeStorageType::NativeType>::min()};
         else
-            return std::numeric_limits<RangeStorageType>::min();
+            return std::numeric_limits<RangeStorageType>::lowest();
     }
 
     template <typename RangeStorageType>
