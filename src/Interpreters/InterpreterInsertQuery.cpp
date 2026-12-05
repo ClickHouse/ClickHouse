@@ -1552,6 +1552,7 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
             predicate = nullptr;
         }
     }
+    ClusterProxy::checkClusterCanSendReadTasks(local_context, *src_cluster);
     auto extension = src_storage_cluster->getTaskIteratorExtension(
         predicate, filter_dag ? &*filter_dag : nullptr, local_context, src_cluster, src_metadata_snapshot);
 

@@ -171,6 +171,7 @@ void ReadFromCluster::createExtension(const ActionsDAG::Node * predicate)
     if (extension)
         return;
 
+    ClusterProxy::checkClusterCanSendReadTasks(context, *cluster);
     extension = storage->getTaskIteratorExtension(
         predicate,
         filter_actions_dag ? filter_actions_dag.get() : query_info.filter_actions_dag.get(),

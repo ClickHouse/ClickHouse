@@ -136,6 +136,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
+    extern const ServerSettingsBool require_cluster_secret_for_read_tasks;
     extern const ServerSettingsBool interserver_tables_status_require_auth;
     extern const ServerSettingsBool process_query_plan_packet;
     extern const ServerSettingsUInt64 tcp_close_connection_after_queries_num;
@@ -176,6 +177,7 @@ namespace ProfileEvents
 namespace DB::ErrorCodes
 {
     extern const int ABORTED;
+    extern const int ACCESS_DENIED;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
@@ -787,9 +789,23 @@ void TCPHandler::runImpl()
 
             if (!query_state->run_query_in_background)
             {
-                /// This callback is needed for requesting read tasks inside pipeline for distributed processing
-                query_state->query_context->setClusterFunctionReadTaskCallback([this, &query_state]() -> ClusterFunctionReadTaskResponsePtr
+                /// Any client can declare a secondary query, but only the cluster secret proves that it is a server.
+                const bool read_tasks_denied = !is_interserver_mode
+                    && server.context()->getServerSettings()[ServerSetting::require_cluster_secret_for_read_tasks];
+                auto check_read_tasks_allowed = [read_tasks_denied]
                 {
+                    if (read_tasks_denied)
+                        throw Exception(
+                            ErrorCodes::ACCESS_DENIED,
+                            "Read tasks are accepted only from a server authenticated with the cluster secret, "
+                            "see the server setting `require_cluster_secret_for_read_tasks`");
+                };
+
+                /// This callback is needed for requesting read tasks inside pipeline for distributed processing
+                query_state->query_context->setClusterFunctionReadTaskCallback([this, &query_state, check_read_tasks_allowed]() -> ClusterFunctionReadTaskResponsePtr
+                {
+                    check_read_tasks_allowed();
+
                     Stopwatch watch;
                     CurrentMetrics::Increment callback_metric_increment(CurrentMetrics::ReadTaskRequestsSent);
 
@@ -825,8 +841,10 @@ void TCPHandler::runImpl()
                 });
 
                 query_state->query_context->setMergeTreeAllRangesCallback(
-                    [this, &query_state](InitialAllRangesAnnouncement announcement) -> std::optional<InitialAllRangesAnnouncementResponse>
+                    [this, &query_state, check_read_tasks_allowed](InitialAllRangesAnnouncement announcement) -> std::optional<InitialAllRangesAnnouncementResponse>
                     {
+                        check_read_tasks_allowed();
+
                         Stopwatch watch;
                         CurrentMetrics::Increment callback_metric_increment(CurrentMetrics::MergeTreeAllRangesAnnouncementsSent);
 
@@ -891,8 +909,10 @@ void TCPHandler::runImpl()
                     });
 
                 query_state->query_context->setMergeTreeReadTaskCallback(
-                    [this, &query_state](ParallelReadRequest request) -> std::optional<ParallelReadResponse>
+                    [this, &query_state, check_read_tasks_allowed](ParallelReadRequest request) -> std::optional<ParallelReadResponse>
                     {
+                        check_read_tasks_allowed();
+
                         Stopwatch watch;
                         CurrentMetrics::Increment callback_metric_increment(CurrentMetrics::MergeTreeReadTaskRequestsSent);
 
