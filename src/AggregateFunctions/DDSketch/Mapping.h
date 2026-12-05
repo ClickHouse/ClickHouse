@@ -129,7 +129,7 @@ public:
         /// serialized gamma defines the bins, so derive accuracy from it (inverse of the constructor)
         /// otherwise value() would mix the stored gamma with the accuracy from the aggregate type
         relative_accuracy = (gamma - 1) / (gamma + 1);
-        /// relative accuracy outside (0,1) will lead to huge gamma which will break on merge
+        /// the accuracy of a huge gamma rounds to 1, a larger one can't come from the constructor
         if (!std::isfinite(relative_accuracy) || relative_accuracy <= 0.0 || relative_accuracy > 1.0)
         {
             throw Exception(
