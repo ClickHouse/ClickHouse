@@ -5,6 +5,7 @@
 #include <optional>
 #include <string_view>
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
@@ -1930,6 +1931,12 @@ void TCPHandler::processTablesStatusRequest()
     for (const QualifiedTableName & table_name: request.tables)
     {
         auto resolved_id = context_to_resolve_table_names->tryResolveStorageID({table_name.database, table_name.table});
+        if (!is_interserver_mode
+            && (!resolved_id || !resolved_id.hasDatabase()
+                || !context_to_resolve_table_names->getAccess()->isGranted(
+                AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName())))
+            continue;
+
         StoragePtr table = DatabaseCatalog::instance().tryGetTable(resolved_id, context_to_resolve_table_names);
         if (!table)
             continue;
