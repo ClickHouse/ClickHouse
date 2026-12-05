@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -23,6 +24,7 @@
 
 #include <Core/UUID.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <Core/Streaming/Settings.h>
 #include <Core/Streaming/CursorTree.h>
 
@@ -39,6 +41,16 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool report_streaming_cursor;
+}
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
 
 namespace
 {
@@ -69,6 +81,25 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     , log(getLogger(fmt::format("MergeTreeCommitOrderSource::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
 {
+    /// A cursor reported by a read for an incremental refresh records the table it belongs to.
+    const bool reports_cursor = !stream_settings.subscribe_for_updates && reading_context.context->getStreamingCursor();
+    if (reports_cursor || (stream_settings.cursor && stream_settings.cursor->hasValue(STREAMING_CURSOR_TABLE_ID_KEY)))
+    {
+        table_id = getStreamingCursorTableID(storage_);
+        checkStreamingCursorTableID(stream_settings.cursor, table_id, storage_.getStorageID());
+
+        /// The read of a shard of a `Distributed` source: the refresh cannot protect this table from being dropped and
+        /// created again, so the cursor must record which table its positions belong to. Without the identity (e.g.
+        /// in an `Ordinary` database), the positions would be applied to another table, silently skipping its rows.
+        if (reports_cursor && table_id == 0 && reading_context.context->getSettingsRef()[Setting::report_streaming_cursor])
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "An incremental refresh from a `Distributed` table is not supported when the underlying table {} on a shard "
+                "has no UUID (e.g. it is in an `Ordinary` database)",
+                storage_.getStorageID().getNameForLogs());
+    }
+
+    if (reports_cursor)
+        pending_report = StreamingCursor::PendingReport(reading_context.context->getStreamingCursor());
 }
 
 IProcessor::Status MergeTreeCommitOrderSource::handleRunningPipeline()
@@ -120,6 +151,43 @@ IProcessor::Status MergeTreeCommitOrderSource::handleShutdown()
     auto & output = outputs.front();
     chassert(output.isFinished());
 
+    /// The query does not need the rest of the rows of the bounded stream (e.g. a `DISTINCT` by constants or a `LIMIT BY`
+    /// without keys already has its result), so it stopped the read. A bounded read for an incremental refresh still has
+    /// to report the cursor after all the rows of its snapshot: these rows are consumed by the query, although they are not
+    /// read, and the next refresh must not get them again. It holds for every parallel stream of the read, including the
+    /// ones whose round did not start yet (or is being built), as the query may be stopped by another stream: otherwise their
+    /// partitions would be missing from the cursor, and the next refresh would read them again. If the query was stopped by
+    /// an exception or was cancelled instead, it fails, and the reported cursor is discarded along with it.
+    if (needsFinalCursor())
+    {
+        if (current_round.has_value())
+        {
+            read_state.finishReadRound(current_round->partitions, current_round->safe_block_numbers);
+        }
+        else if (pending_round.has_value())
+        {
+            read_state.finishReadRound(pending_round->partitions, pending_round->safe_block_numbers);
+        }
+        else
+        {
+            /// The subscription is cancelled: the query fails, and the cursor does not matter.
+            if (subscription->isDisabled())
+                return Status::Finished;
+
+            /// The snapshot of this stream is not assigned yet: wait for it (see `onUpdatePorts`).
+            const auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
+            if (!subscription_updated)
+                return Status::Async;
+
+            const auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+            read_state.updatePartitionSet(classification);
+            read_state.finishReadRound(classification, safe_block_numbers);
+        }
+
+        surfaceFinalCursor();
+        subscription->disable();
+    }
+
     if (inputs.empty() || !inputs.front().isConnected())
         return Status::Finished;
 
@@ -133,8 +201,11 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
 {
     auto & output = outputs.front();
 
+    /// The output can be closed by another thread after the check in `prepare`. It has to be handled in the same way:
+    /// a bounded read for an incremental refresh reports its cursor there, and the processor is not prepared again
+    /// after it returns `Finished`.
     if (output.isFinished())
-        return Status::Finished;
+        return handleShutdown();
 
     if (pending_round.has_value())
         return Status::UpdatePipeline;
@@ -194,9 +265,9 @@ void MergeTreeCommitOrderSource::surfaceFinalCursor()
     if (!cursor)
         return;
 
-    auto local = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
-    std::lock_guard lock(cursor->mutex);
-    mergeCursors(cursor->tree, local);
+    final_cursor_surfaced = true;
+    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors(), table_id));
+    pending_report.finish();
 }
 
 bool MergeTreeCommitOrderSource::needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated)
@@ -230,6 +301,14 @@ IProcessor::Status MergeTreeCommitOrderSource::handleEmitGlobalIdle()
 }
 
 IProcessor::Status MergeTreeCommitOrderSource::prepare()
+{
+    const auto status = prepareImpl();
+    if (status == Status::Finished)
+        pending_report.finish();
+    return status;
+}
+
+IProcessor::Status MergeTreeCommitOrderSource::prepareImpl()
 {
     subscription->drain();
 
@@ -338,14 +417,23 @@ void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)
     }
 }
 
+bool MergeTreeCommitOrderSource::needsFinalCursor() const
+{
+    return !stream_settings.subscribe_for_updates && !final_cursor_surfaced && reading_context.context->getStreamingCursor();
+}
+
 void MergeTreeCommitOrderSource::onUpdatePorts()
 {
-    if (outputs.front().isFinished())
+    /// A bounded read for an incremental refresh keeps the subscription until it gets its snapshot, see `handleShutdown`.
+    if (outputs.front().isFinished() && !needsFinalCursor())
         subscription->disable();
 }
 
 void MergeTreeCommitOrderSource::onCancel() noexcept
 {
+    /// The query fails, so the cursor does not matter.
+    pending_report.finish();
+
     /// disable() notifies through the wakeup pipe and may throw (e.g. on fd corruption);
     /// propagating from noexcept would terminate the server.
     try

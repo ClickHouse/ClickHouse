@@ -40,6 +40,9 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTStreamSettings.h>
+#include <Interpreters/StreamingCursor.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Server/TCPServer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -88,6 +91,7 @@
 #include <Interpreters/ClientInfo.h>
 
 #include <Server/TCPHandler.h>
+#include <Core/Streaming/CursorTree.h>
 #include <Server/ConnectionRegistry.h>
 
 #include <Common/config_version.h>
@@ -105,6 +109,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool report_streaming_cursor;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
@@ -272,6 +277,27 @@ Block convertColumnsToBLOBs(
         res.insert(std::move(column));
     }
     return res;
+}
+
+void collectStreamSettings(const IAST & ast, std::vector<const ASTStreamSettings *> & result)
+{
+    if (const auto * stream_settings = ast.as<ASTStreamSettings>())
+        result.push_back(stream_settings);
+    for (const auto & child : ast.children)
+        collectStreamSettings(*child, result);
+}
+
+void seedStreamingCursorFromQuery(const ASTPtr & query, StreamingCursor & cursor)
+{
+    /// The query of an incremental refresh has exactly one streaming read.
+    std::vector<const ASTStreamSettings *> stream_settings;
+    if (query)
+        collectStreamSettings(*query, stream_settings);
+    if (stream_settings.size() != 1)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The query that reports the cursor of a streaming read must have exactly one STREAM read, but it has {}",
+            stream_settings.size());
+    cursor.seed(stream_settings.front()->cursor);
 }
 
 /// For a query that fails with the exception being handled, `cancel` rethrows the exception of the cancelled execution.
@@ -974,8 +1000,30 @@ void TCPHandler::runImpl()
             connection_handle.setActive(query_state->query_context->getCurrentQueryId());
             SCOPE_EXIT(connection_handle.setIdle());
 
+            /// The initiator of an incremental refresh from a `Distributed` table needs the cursor that the bounded streaming
+            /// read of this shard advances to, see `report_streaming_cursor`.
+            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor])
+            {
+                if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_STREAMING_CURSOR)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "The initiator of the query does not support receiving the cursor of a streaming read (protocol version {})",
+                        client_tcp_protocol_version);
+                /// The settings of the user of this shard (e.g. of its profile) apply here, and the initiator does not see them.
+                checkSettingsOfIncrementalRefresh(query_state->query_context->getSettingsRef());
+                auto cursor = std::make_shared<StreamingCursor>();
+                cursor->tree = std::make_shared<CursorTreeNode>();
+                query_state->query_context->setStreamingCursor(std::move(cursor));
+            }
+
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
+
+            /// The holder of the cursor starts from the cursor that the read of this shard resumes from, as the holder of
+            /// the refresh does on the initiator (see `StreamingCursor::seed`). The query is not executed yet.
+            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor])
+                seedStreamingCursorFromQuery(query_state->parsed_query, *query_state->query_context->getStreamingCursor());
 
             after_check_cancelled.restart();
             after_send_progress.restart();
@@ -1053,6 +1101,7 @@ void TCPHandler::runImpl()
             {
                 std::lock_guard lock(*callback_mutex);
                 sendLogs(*query_state);
+                sendStreamingCursor(*query_state);
                 sendEndOfStream(*query_state);
 
                 if (query_state->run_query_in_background && !query_state->read_all_data)
@@ -2104,6 +2153,24 @@ void TCPHandler::sendInsertProfileEvents(QueryState & state, bool final_report)
     sendProfileEvents(state);
 }
 
+
+void TCPHandler::sendStreamingCursor(QueryState & state)
+{
+    if (query_kind != ClientInfo::QueryKind::SECONDARY_QUERY || !state.query_context->getSettingsRef()[Setting::report_streaming_cursor])
+        return;
+
+    auto cursor = state.query_context->getStreamingCursor();
+    chassert(cursor);
+    CursorTreeNodePtr tree;
+    {
+        std::lock_guard lock(cursor->mutex);
+        tree = cursor->tree;
+    }
+
+    writeVarUInt(Protocol::Server::StreamingCursor, *out);
+    writeFieldBinary(Field(cursorTreeToMap(tree)), *out);
+    out->finishChunk();
+}
 
 void TCPHandler::sendTimezone(QueryState & state)
 {

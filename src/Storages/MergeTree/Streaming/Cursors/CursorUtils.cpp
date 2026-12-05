@@ -10,9 +10,20 @@
 #include <Interpreters/Context.h>
 
 #include <Core/Streaming/CursorTree.h>
+#include <Core/UUID.h>
+
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Interpreters/StorageID.h>
+
+#include <Common/Exception.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INVALID_CURSOR_LOOKUP;
+}
 
 std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNodePtr & cursor)
 {
@@ -23,6 +34,9 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
 
     for (const auto & [partition_id, node] : *cursor)
     {
+        if (partition_id == STREAMING_CURSOR_TABLE_ID_KEY)
+            continue;
+
         const auto & partition_node = std::get<CursorTreeNodePtr>(node);
         merge_tree_cursor[partition_id] = PartitionCursor{
             .block_number = partition_node->getValue("block_number"),
@@ -33,9 +47,11 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
     return merge_tree_cursor;
 }
 
-CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCursor> & merge_tree_cursor)
+CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCursor> & merge_tree_cursor, Int64 table_id)
 {
     auto cursor = std::make_shared<CursorTreeNode>();
+    if (table_id != 0)
+        cursor->setValue(STREAMING_CURSOR_TABLE_ID_KEY, table_id);
     for (const auto & [partition_id, position] : merge_tree_cursor)
     {
         auto & subtree = cursor->getSubtreeOrCreate(partition_id);
@@ -43,6 +59,34 @@ CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCu
         subtree->setValue("block_offset", position.block_offset);
     }
     return cursor;
+}
+
+Int64 getStreamingCursorTableID(const MergeTreeData & storage)
+{
+    /// The replicas of a `ReplicatedMergeTree` table share an ID, which is created along with the table in ZooKeeper.
+    UUID uuid = storage.getStorageID().uuid;
+    if (const String shared_id = storage.getTableSharedID(); !shared_id.empty())
+        uuid = parseFromString<UUID>(shared_id);
+
+    if (uuid == UUIDHelpers::Nil)
+        return 0;
+
+    /// A nonnegative number, as a cursor is formatted in a query (for a shard of a `Distributed` table) and parsed back.
+    const UInt64 id = (UUIDHelpers::getHighBytes(uuid) ^ UUIDHelpers::getLowBytes(uuid)) & static_cast<UInt64>(std::numeric_limits<Int64>::max());
+    return id == 0 ? 1 : static_cast<Int64>(id);
+}
+
+void checkStreamingCursorTableID(const CursorTreeNodePtr & cursor, Int64 table_id, const StorageID & storage_id)
+{
+    if (!cursor || !cursor->hasValue(STREAMING_CURSOR_TABLE_ID_KEY))
+        return;
+
+    const Int64 cursor_table_id = cursor->getValue(STREAMING_CURSOR_TABLE_ID_KEY);
+    if (cursor_table_id != table_id)
+        throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+            "The cursor of the streaming read from {} was reported by another table (ID {} instead of {}), e.g. the table was "
+            "dropped and created again: the positions in it do not belong to this table, and the read cannot resume from them",
+            storage_id.getNameForLogs(), cursor_table_id, table_id);
 }
 
 FilterDAGInfo buildPartitionFilter(

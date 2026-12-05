@@ -192,4 +192,11 @@ private:
     void updateTargetTableId(std::optional<String> database_name, std::optional<String> table_name);
 };
 
+struct Settings;
+
+/// Reject the settings with which the query of an incremental refresh could give a partial result successfully (e.g. an
+/// overflow mode `break`), because the cursor would advance past the rows that are not appended. It is checked on the
+/// initiator, and on every shard of a `Distributed` source with its effective settings (e.g. of the profile of its user).
+void checkSettingsOfIncrementalRefresh(const Settings & query_settings);
+
 }
