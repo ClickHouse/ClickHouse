@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A hash join that can spill sizes its hash tables in a round before it inserts the keys. When the tables of the round do not
+# A hash join sizes its hash tables in a round before it inserts the keys. When the tables of the round do not
 # fit under the spill threshold, but the keys fit in half the cells in the Robin Hood mode, the round takes that mode instead
 # of spilling, and the join returns the same result. `enable_robin_hood_hash_for_joins = 1` puts only much larger buckets in
 # that mode, so a join with it spills, as a join with `enable_robin_hood_hash_under_memory_pressure = 0` does.
@@ -68,5 +68,3 @@ check string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 0" "$DEFA
 check left_anti "SELECT count() FROM $LEFT AS l LEFT ANTI JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 # With room for the usual tables of the round, the join neither spills nor switches.
 PERCENT=120 check room "SELECT count(), sum(r.v) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
-
-$CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"

@@ -6,4 +6,3 @@ packed_string, enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_unde
 string, enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 1: the same result, spilled 0, switched 1
 left_anti, enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 1: the same result, spilled 0, switched 1
 room, enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 1: the same result, spilled 0, switched 0
-compatibility 26.11	false

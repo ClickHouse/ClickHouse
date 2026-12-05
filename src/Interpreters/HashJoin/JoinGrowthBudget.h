@@ -10,8 +10,8 @@ namespace DB
 {
 
 /** Tells the buckets of the hash tables of a `HashJoin` build to stay smaller, in the Robin Hood mode, when growing would take
-  * the join over the memory limit of the query. A join that can spill sizes its buckets in rounds, see `smallerPlan`, and asks
-  * this budget only for a bucket that a round lets grow.
+  * the join over the memory limit of the query. The rounds of the build size the buckets, see `smallerPlan`, so a bucket asks
+  * this budget only when its round lets it grow.
   *
   * A bucket holds the keys whose hash falls into its range, and the hash spreads distinct keys evenly. A repeated key
   * takes one cell, so skewed data adds rows, not cells. The buckets therefore fill at about the same rate and overflow

@@ -1252,7 +1252,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
             return std::make_shared<MergeJoin>(table_join, right_table_expression_header);
     }
 
-    /// Every hash join builds in rounds, which `SpillingHashJoin` runs. It spills only with a threshold and a temporary disk.
+    /// `SpillingHashJoin` inserts the stored right blocks on all build streams, a `HashJoin` alone on one thread.
     auto make_hash_join = [&]
     {
         return std::make_shared<SpillingHashJoin>(

@@ -1,5 +1,5 @@
--- A join with a spill threshold that keeps one row per key inserts its blocks on arrival once an early round finds that new
--- keys stopped coming. A block that fills the tables goes back to waiting, and one that does not fit moves the join to disk.
+-- A join that keeps one row per key inserts its blocks on arrival once an early round finds that new keys stopped coming.
+-- A block that fills the tables goes back to waiting, and one that does not fit moves the join to disk.
 
 SET query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0;
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Gi';

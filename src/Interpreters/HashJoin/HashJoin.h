@@ -44,10 +44,10 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
-struct TwoPhaseBuild;
+struct HashJoinBuildState;
 struct HashJoinRound;
 struct HashJoinWaitingBlock;
-struct HashJoinArrival;
+struct HashJoinPreparedBlock;
 
 namespace JoinStuff
 {
@@ -142,16 +142,16 @@ struct BuildResult
 {
     bool is_inserted = false;
     bool all_values_unique = true;
-    /// In a round, or an insert on arrival: a new key filled its bucket to the limit, and the insert stopped after its row.
+    /// A new key filled its bucket to the limit, and the insert stopped after its row.
     bool full = false;
-    /// In a round, or an insert on arrival: the highest fill of a bucket that the insert added to, in percent.
+    /// The highest fill of a bucket that the insert added to, in percent.
     size_t max_fill_percent = 0;
 };
 
-/// What the arrival of a right block keeps for its insert in a round of a two-phase build, see `HashJoinTable::arrive`.
-struct ArrivedRows
+/// What `addBlockToJoin` saves of the keys of a right block for its insert in a round, see `HashJoinTable::saveKeys`.
+struct SavedKeys
 {
-    /// Saved map hash per row for unpacked `String` and `FixedString` keys (0 for skipped rows), if the arrival kept them.
+    /// Saved map hash per row for unpacked `String` and `FixedString` keys (0 for skipped rows), if they were saved.
     PaddedPODArray<UInt64> hashes;
     /// Prebuilt 128-bit keys for `hashed` and `key_packed_string` key getters.
     PaddedPODArray<UInt128> prebuilt_keys;
@@ -159,13 +159,13 @@ struct ArrivedRows
     [[nodiscard]] size_t allocatedBytes() const { return hashes.allocated_bytes() + prebuilt_keys.allocated_bytes(); }
 };
 
-/// Where the insert of a waiting block of a two-phase build takes a key column from. The stored block keeps the original key
+/// Where the insert of a waiting block takes a key column from. The stored block keeps the original key
 /// columns, so only a conversion that costs more to redo than to keep leaves a copy.
 struct WaitingKeySource
 {
     /// The converted copy: a `LowCardinality`, sparse or replicated column made full, or a key column that the stored block does
     /// not hold as a column.
-    ColumnPtr kept;
+    ColumnPtr converted;
     /// Otherwise the position of the column in the stored block.
     size_t stored_position = 0;
     /// The stored column has a `-0.`, so the insert replaces it again, see `replaceNegativeZeros`.
@@ -313,7 +313,7 @@ public:
 
     using StoredBlocksList = std::list<StoredBlock>;
 
-    struct PoppedStoredBlock
+    struct TakenStoredBlock
     {
         const HashJoin * source = nullptr;
         StoredBlocksList node;
@@ -324,28 +324,30 @@ public:
         Block materialize() { return source->materializeTakenBlock(std::move(node)); }
     };
 
-    void enableTwoPhaseBuild(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
-    /// `addBlockToJoin` that a two-phase build may refuse. With `checked`, a block that does not fit in the spill budget or the
+    /// Replaces the unlimited spill budget of the join, before its first block. With `limit_stops_each_stream`, a `break` limit
+    /// stops each build stream at its own block, see `HashJoinBuildState::Stream::stopAt`; otherwise it stops them all at once.
+    void setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
+    /// `addBlockToJoin` that may refuse the block. With `checked`, a block that does not fit in the spill budget or the
     /// memory limits sets `refused`, and the join does not take it. Without `checked`, the budget only counts the block.
     bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked = true);
     void onStreamInputFinished(size_t stream);
 
-    /// Sizes and admits the tables for the final build wave after all right inputs ended, returning the worker count (`0` when
-    /// nothing waits or `!fit`). Workers call `runBuildWave`, and `closeBuildWave` finishes the wave and reports whether it fit.
-    size_t openBuildWave(bool checked, bool & fit);
+    /// Opens the last round after all right inputs ended and reserves its tables, returning the worker count (`0` when nothing
+    /// waits or `!fit`). Workers call `runBuildWave`, and `closeLastRound` finishes the round and reports whether it fit.
+    size_t openLastRound(bool checked, bool & fit);
     void runBuildWave(size_t stream) override;
-    bool closeBuildWave();
-    /// Stops an in-progress build wave and waits until all active workers exit.
-    void stopBuildWave();
-    /// Inserts the blocks that wait in one unchecked round on this thread: for a join that no build wave finishes, and for
+    bool closeLastRound();
+    /// Stops the last round and waits until all its workers exit.
+    void stopLastRound();
+    /// Inserts the blocks that wait in one unchecked round on this thread: for a join that no last round finishes, and for
     /// `StorageJoin` after each block, so that its readers see the rows.
     void insertWaitingBlocks();
 
     /// Inserts waiting blocks early when repeated keys can free memory; returns freed bytes if `>= at_least_bytes`, else `0`.
     size_t tryFreeByEarlyRound(size_t at_least_bytes);
 
-    /// Pops one `StoredBlock` from the build streams (starting at `next_stream`), moving its budget share into `PoppedStoredBlock`.
-    PoppedStoredBlock popStoredBlock(size_t & next_stream);
+    /// Takes one `StoredBlock` from the build streams (starting at `next_stream`), moving its budget share into `TakenStoredBlock`.
+    TakenStoredBlock takeStoredBlock(size_t & next_stream);
     Block materializeTakenBlock(StoredBlocksList && taken) const;
     StoredBlocksList takeStoredBlocks();
 
@@ -554,7 +556,7 @@ public:
             HashMapTable,
             BITS_FOR_BUCKET_SERIAL>>;
 
-    /// A bucket starts with 2 cells and gets its size in a round of the two-phase build, see `BuildSlots::sizeForRound`, or at
+    /// A bucket starts with 2 cells and gets its size in a round, see `BuildSlots::sizeForRound`, or at
     /// the first insert of its slot in an unsized round, see `BuildSlots::reserveOnFirstInsert`.
     using JoinTwoLevelHashTableGrower = JoinHashTableGrower<TwoLevelHashTableGrower<1>>;
 
@@ -729,8 +731,8 @@ public:
         Initialized,
     };
 
-    /// The lists of one build stream: only its inserts change them, and they are moved only after the inserts stop,
-    /// so they need no mutex. `onBuildPhaseFinish` splices them into the lists of the first build stream.
+    /// The lists of one build stream. Its new blocks go to the end of `columns`, and the rounds erase the blocks they insert from it, see
+    /// `HashJoinBuildState::Stream::list_mutex`. `onBuildPhaseFinish` splices them into the lists of the first build stream.
     struct BuildStreamData
     {
         StoredBlocksList columns;
@@ -768,7 +770,7 @@ public:
 
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
-        /// What the waiting blocks of a two-phase build keep for their insert beyond the stored columns.
+        /// What the waiting blocks keep for their insert beyond the stored columns.
         std::atomic<size_t> waiting_size = 0;
         /// Number of rows of right table to join
         std::atomic<size_t> rows_to_join = 0;
@@ -838,7 +840,7 @@ public:
 
     RightTableDataPtr getJoinedData() const { return data; }
     BlocksList releaseJoinedBlocks();
-    /// Frees the maps and what only they need. The join can then only hand its stored blocks over.
+    /// Frees the maps and what only they need. The join can then only give its stored blocks away, see `takeStoredBlock`.
     void releaseJoinMaps();
 
     /// Modify right block (update structure according to sample block) to save it in block list
@@ -938,9 +940,9 @@ private:
     /// Peak of bytes observed in the hash table during the build phase
     std::atomic<size_t> peak_build_bytes = 0;
 
-    /// The spill budget shared with the wrapping join and the state of the two-phase build, both set by `enableTwoPhaseBuild`.
+    /// The spill budget shared with the wrapping join, see `setSpillBudget`.
     JoinSpillBudgetPtr spill_budget;
-    std::unique_ptr<TwoPhaseBuild> two_phase;
+    const std::unique_ptr<HashJoinBuildState> build_state;
 
     enum class RoundResult : uint8_t
     {
@@ -952,7 +954,7 @@ private:
     };
     using Round = HashJoinRound;
     std::shared_ptr<Round> openRound(bool last, bool checked, RoundResult & result);
-    void insertRoundShare(Round & round, size_t stream);
+    void insertRoundBlocks(Round & round, size_t stream);
     RoundResult closeRound(Round & round, bool stopped_externally = false);
     void endRound(Round & round);
 
@@ -983,37 +985,43 @@ private:
         const ColumnPtr & null_map_holder,
         const JoinCommon::JoinMask & join_mask,
         size_t stream,
-        const ArrivedRows * arrived = nullptr);
+        const SavedKeys & saved_keys);
 
-    /// `prepared` is the arrival of the block if `prepareWaitingBlock` ran before the phase lock, and is prepared here if needed.
-    void addBlockToTwoPhase(
+    /// `prepared` is set if `prepareWaitingBlock` ran before the round lock, and is set here if needed.
+    void insertDirectlyOrWait(
         StoredBlocksList & new_block,
         const Block & block,
         const Columns & key_columns,
         const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
-        std::optional<HashJoinArrival> & prepared,
+        std::optional<HashJoinPreparedBlock> & prepared,
         JoinBuildContext context,
         bool & refused,
         bool checked,
         bool shrunk);
-    /// The arrival of a block in a two-phase build after its arrival pass: the spill check and the store.
-    void addWaitingBlock(StoredBlocksList & new_block, HashJoinArrival & arrival, JoinBuildContext context, bool & refused, bool checked, bool shrunk);
+    /// The spill check and the store of a block that `prepareWaitingBlock` prepared.
+    void addWaitingBlock(
+        StoredBlocksList & new_block,
+        HashJoinPreparedBlock & prepared,
+        JoinBuildContext context,
+        bool & refused,
+        bool checked,
+        bool shrunk);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
     /// Whether `null_map` is the null map of a `Nullable` column of `stored`.
     static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
-    /// An insert of a block on arrival, for a join that drops blocks once its keys stopped, see `TwoPhaseBuild::insert_on_arrival`.
-    void insertOnArrival(
+    /// Inserts a block without a round, for a join that drops blocks once its keys stopped, see `HashJoinBuildState::inserts_directly`.
+    void insertDirectly(
         StoredBlocksList & new_block,
         const Block & block,
         const Columns & key_columns,
         const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
         JoinBuildContext context,
         bool & refused);
-    /// The waiting block of `stored` after the arrival pass: where its insert takes the key columns from, its null map, `ON`
-    /// mask and what the arrival prepared, and their bytes. It reads only the block and the sketch of `stream`, so it needs no
-    /// phase lock. `key_columns` are the prepared key columns of the only clause, and `key_sources` where its insert takes them.
-    HashJoinArrival prepareWaitingBlock(
+    /// The waiting block of `stored`: where its insert takes the key columns from, its null map, `ON` mask and saved keys,
+    /// and their bytes. It reads only the block and the sketch of `stream`, so it needs no
+    /// round lock. `key_columns` are the prepared key columns of the only clause, and `key_sources` where its insert takes them.
+    HashJoinPreparedBlock prepareWaitingBlock(
         const StoredBlock & stored,
         const Block & block,
         const Columns & key_columns,
@@ -1028,7 +1036,7 @@ private:
         const ScatteredBlock::Selector & selector,
         ConstNullMapPtr null_map,
         const JoinCommon::JoinMask & join_mask,
-        const ArrivedRows & arrived);
+        const SavedKeys & saved_keys);
 
     /// The tables a round sizes for `keys` keys, and what it reserves.
     struct RoundPlan
@@ -1052,7 +1060,7 @@ private:
 
         [[nodiscard]] size_t bytes() const;
     };
-    /// With `grown`, the most the tables take when their buckets grow as the keys come, as an insert without rounds grows them.
+    /// With `grown`, the most the tables take when their buckets grow as the keys come, as in an unsized round.
     /// A bucket in the plain mode takes at least `min_bucket_cells` cells.
     RoundPlan planRound(size_t keys, size_t bucket_cells_limit = 0, bool grown = false, size_t min_bucket_cells = 0) const;
     /// The plan one table size smaller, if the keys fill it to at most the limit at which an insert grows a bucket. That limit is
@@ -1133,7 +1141,9 @@ private:
     bool right_blocks_may_be_taken = false;
     bool canRemoveColumnsFromLeftBlock() const;
 
-    void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
+    /// Closes the last round, drops the waiting blocks and returns what the maps hold in `spill_budget`. The maps stay.
+    void releaseBuildState();
+
     bool shouldShrinkStoredBlocks(size_t total_bytes_in_join) const;
     void shrinkStoredBlock(StoredBlock & stored_block);
     /// Once per round: shrinks the kept blocks of the earlier rounds, in the build streams whose blocks are not all shrunk yet.

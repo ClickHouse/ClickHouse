@@ -74,13 +74,17 @@ public:
         void merge(std::span<JoinKeySketch * const> sketches, bool with_repeats);
 
         /// The estimated count of distinct keys.
-        [[nodiscard]] double distinct() const;
+        [[nodiscard]] double distinct() const { return distinct_keys; }
         /// The estimated share of keys seen more than once, in [0, 1].
         [[nodiscard]] double repeatedShare() const;
 
     private:
+        /// Reads every register, so `merge` runs it only when a sketch changed.
+        [[nodiscard]] double estimateDistinct() const;
+
         alignas(64) std::array<UInt8, num_registers> ranks{};
         std::array<UInt16, num_annotated> words{};
+        double distinct_keys = 0;
     };
 
 private:

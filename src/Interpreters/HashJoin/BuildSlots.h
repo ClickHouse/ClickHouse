@@ -4,7 +4,6 @@
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <absl/functional/function_ref.h>
 
@@ -26,14 +25,12 @@ class BuildSlots
 public:
     /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
     static constexpr size_t min_keys_per_bucket = 128;
-    /// In a round of a two-phase build an insert grows a bucket only once it is filled above this, see
-    /// `HashJoinTable::roundMaxFillPercent`.
+    /// A bucket that a round sized grows only once it is filled above this, see `HashJoinTable::roundMaxFillPercent`.
     static constexpr size_t round_max_fill_percent = 75;
 
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
         , reserved(num_slots, 0)
-        , sized_round(num_slots, 0)
     {
     }
 
@@ -88,10 +85,9 @@ public:
         }
     }
 
-    /// The buckets of the next round of a two-phase build get at least `cells` cells, in the Robin Hood mode if `robin_hood`, and
-    /// grow only once filled above `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at
-    /// its first insert of the round, so that the thread that inserts into the buckets also allocates and zeroes them. Call
-    /// while no insert runs.
+    /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`, and grow only once
+    /// filled above `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at its first insert
+    /// of the round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
     void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
     {
         round_cells = cells;
@@ -118,14 +114,14 @@ public:
     {
         if constexpr (!is_partitioned_fixed_table<Map>)
         {
-            if (sized_round[slot] == round)
+            if (slots[slot].sized_round == round)
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
             {
                 map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
                 map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
             }
-            sized_round[slot] = round;
+            slots[slot].sized_round = round;
         }
     }
 
@@ -202,6 +198,8 @@ private:
         mutable std::mutex mutex;
         /// The growers of the buckets of the slot point to it once a round sized them.
         JoinGrowthStop growth_stop;
+        /// The last round that sized the buckets of the slot. Used under `mutex`.
+        size_t sized_round = 0;
     };
 
     std::vector<Slot> slots;
@@ -213,8 +211,6 @@ private:
     size_t round_max_fill = 0;
     bool round_robin_hood = false;
     size_t round = 0;
-    /// Per slot, the last round that sized its buckets. Used only under the slot's lock.
-    VectorWithMemoryTracking<size_t> sized_round;
 };
 
 }

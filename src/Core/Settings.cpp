@@ -11288,11 +11288,11 @@ When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect
     DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
 Lets a hash join stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`, and return the same result. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). To do so, the join switches the parts to the Robin Hood mode. A part in that mode holds up to about 1.8 times more keys in the same memory, but its lookups can be slower.
 
-A part switches instead of growing when growing it would exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). A join that can spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) sizes its parts before it inserts the keys, and takes the Robin Hood mode only when the parts would not fit otherwise.
+A part switches instead of growing when growing it would exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). A join sizes its parts before it inserts the keys, and takes the Robin Hood mode for them only when they would not fit otherwise under its spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or the memory limit.
 
 It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
 )", 0, \
-        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would exceed the memory limit, or sizes them in that mode when they would otherwise make it spill to disk."}) \
+        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would exceed the memory limit, or sizes them in that mode when they would otherwise make it spill to disk or exceed the memory limit."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# A parallel build with a spill threshold ends in steps that the build streams run on their own threads: they insert the
-# last round together, or hand the blocks over to `grace_hash` when it does not fit.
+# A parallel build ends in steps that the build streams run on their own threads: they insert the last round together, or
+# hand the blocks over to `grace_hash` when it does not fit.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

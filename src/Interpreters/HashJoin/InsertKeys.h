@@ -43,10 +43,10 @@ struct InsertKeysArgs
     /// The insert adds its count of new keys here, also when it throws: the keys added before the throw stay in the map.
     std::atomic<size_t> & num_keys;
     /// For a key getter that builds many keys at once (`PreparedJoinKeys`): the skip bytes of the block, and, if set, the
-    /// keys that the slot scatter or arrival built for every row of the block (`buildAllKeys`).
+    /// keys that the slot scatter or `HashJoinTable::saveKeys` built for every row of the block (`buildAllKeys`).
     const UInt8 * skip = nullptr;
     const PaddedPODArray<UInt128> * prebuilt_keys = nullptr;
-    /// With `with_hashes`: the map's hash of the key of each row, kept by `HashJoinTable::arrive`.
+    /// With `with_hashes`: the map's hash of the key of each row, kept by `HashJoinTable::saveKeys`.
     const UInt64 * map_hashes = nullptr;
     /// Set when the rows may fill a bucket that must not grow, see `JoinGrowthStop`.
     const JoinGrowthStop * growth_stop = nullptr;
@@ -272,9 +272,9 @@ BuildResult HashJoinTable::insert(
     const InsertRows & rows,
     size_t stream,
     absl::FunctionRef<void(size_t, bool)> add_bytes,
-    const ArrivedRows * arrived)
+    const SavedKeys & saved_keys)
 {
-    return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes, arrived); });
+    return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes, saved_keys); });
 }
 
 template <HashJoin::Type TYPE, typename Maps>
@@ -283,21 +283,21 @@ BuildResult HashJoinTable::insertTyped(
     const InsertRows & rows,
     Arena & arena,
     absl::FunctionRef<void(size_t, bool)> add_bytes,
-    const ArrivedRows * arrived)
+    const SavedKeys & saved_keys)
 {
     using Map = JoinMapOf<TYPE, Maps>;
     using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
     constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
-    /// A two-phase build has no `ASOF` join.
-    constexpr bool keeps_map_hash = arrivalKeepsMapHash(TYPE) && !is_asof_join;
+    /// `saveKeys` saves no hashes for an `ASOF` block, see `HashJoin::prepareWaitingBlock`.
+    constexpr bool keeps_map_hash = savesMapHash(TYPE) && !is_asof_join;
 
     Map & map = typedMap<TYPE, Maps>(*this);
     KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
-    const UInt64 * map_hashes = arrived ? bindArrivedRows<TYPE>(rows, *arrived, key_getter) : nullptr;
-    const bool sized_round = arrived && !round_unsized;
+    const UInt64 * map_hashes = bindSavedKeys<TYPE>(rows, saved_keys, key_getter);
+    const bool sized_round = !round_unsized;
 
-    /// If the key getter can build its keys ahead and `arrive` did not build them, the scatter builds them here once, for all slots.
-    const bool keys_built_ahead = arrived && !arrived->prebuilt_keys.empty();
+    /// If the key getter can build its keys ahead and `saveKeys` did not build them, the scatter builds them here once, for all slots.
+    const bool keys_built_ahead = !saved_keys.prebuilt_keys.empty();
     PaddedPODArray<UInt128> scattered_keys;
     VectorWithMemoryTracking<ScatteredBlock::Selector> scattered;
     std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
@@ -312,7 +312,8 @@ BuildResult HashJoinTable::insertTyped(
                 if (!keys_built_ahead)
                     key_getter.buildAllKeys(rows.selector, scattered_keys);
 
-            if (sized_round)
+            /// Only `rowsFitInRound` reads them, in a round that refuses the growth.
+            if (round_refuses_growth)
                 bucket_rows = bucket_rows_array.emplace().data();
             if (keeps_map_hash && map_hashes)
                 scattered = scatterBySlot<keeps_map_hash>(map, key_getter, rows.selector, map_hashes, bucket_rows);
@@ -324,7 +325,7 @@ BuildResult HashJoinTable::insertTyped(
     else
         chassert(slots.size() == 1);
 
-    const PaddedPODArray<UInt128> & prebuilt_keys = keys_built_ahead ? arrived->prebuilt_keys : scattered_keys;
+    const PaddedPODArray<UInt128> & prebuilt_keys = keys_built_ahead ? saved_keys.prebuilt_keys : scattered_keys;
 
     JoinBuild::InsertKeysArgs args{
         .rows = {},
@@ -401,8 +402,7 @@ BuildResult HashJoinTable::insertTyped(
             slot_result = insert_rows.template operator()</*row_list=*/true>();
         }
 
-        if (arrived)
-            result.max_fill_percent = std::max(result.max_fill_percent, slots.maxFillPercent(map, slot));
+        result.max_fill_percent = std::max(result.max_fill_percent, slots.maxFillPercent(map, slot));
 
         result.is_inserted |= slot_result.is_inserted;
         result.all_values_unique &= slot_result.all_values_unique;

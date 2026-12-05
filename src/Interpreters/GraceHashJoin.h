@@ -121,7 +121,6 @@ public:
     IBlocksStreamPtr getDelayedBlocks() override;
     bool hasDelayedBlocks() const override { return true; }
 
-    void onBuildPhaseFinish() override;
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
@@ -131,8 +130,9 @@ public:
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
-    /// Scatters a popped block from `SpillingHashJoin`, releasing its budget share right before inserting bucket 0's slice.
-    void addHandedOverBlock(HashJoin::PoppedStoredBlock popped, JoinBuildContext context);
+    /// Scatters a block taken from the `HashJoin` of `SpillingHashJoin`, releasing its budget share right before inserting
+    /// bucket 0's slice.
+    void addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context);
 
 private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
@@ -140,14 +140,13 @@ private:
     void initBuckets();
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t parallel_streams = 0);
-    /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
+    /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
     void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
-    /// `popped` releases its budget share under `hash_join_mutex` once the disk buckets are flushed.
     /// `parallel_load` is set by the threads of `loadBucketInParallel`.
-    void
-    addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::PoppedStoredBlock * popped = nullptr, bool parallel_load = false);
+    void addBlockToJoinImpl(
+        Block block, JoinBuildContext context, HashJoin::TakenStoredBlock * taken_block = nullptr, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -162,13 +161,13 @@ private:
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
 
-    /// The scatter hash that all rows of `block` share, if they share one and `resident_hash` still needs it.
-    std::optional<UInt32> residentHashOf(const Block & block) const;
+    /// The scatter hash that all rows of `block` share, if they share one and `in_memory_hash` still needs it.
+    std::optional<UInt32> scatterHashOf(const Block & block) const;
     /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it. The threads of a
     /// parallel load call it concurrently.
-    void addResidentRows(std::optional<UInt32> block_hash, bool stored);
+    void addInMemoryHash(std::optional<UInt32> block_hash, bool stored);
     /// Whether a split can separate the rows of `hash_join`.
-    bool residentRowsCanSplit() const;
+    bool inMemoryRowsCanSplit() const;
 
     /// Runs the rounds of the bucket in memory and seals it for probing.
     void finishBucketBuild();
@@ -244,11 +243,11 @@ private:
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     ExecutionStatus failure;
-    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_resident_rows` while it is
-    /// empty, `mixed_resident_hashes` once it holds rows of two hashes.
-    static constexpr UInt64 no_resident_rows = std::numeric_limits<UInt64>::max();
-    static constexpr UInt64 mixed_resident_hashes = no_resident_rows - 1;
-    std::atomic<UInt64> resident_hash{no_resident_rows};
+    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_in_memory_rows` while it is
+    /// empty, `mixed_in_memory_hashes` once it holds rows of two hashes.
+    static constexpr UInt64 no_in_memory_rows = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_in_memory_hashes = no_in_memory_rows - 1;
+    std::atomic<UInt64> in_memory_hash{no_in_memory_rows};
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket loaded on several threads, and

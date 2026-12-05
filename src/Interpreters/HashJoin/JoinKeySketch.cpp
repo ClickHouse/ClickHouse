@@ -49,11 +49,14 @@ double tau(double x)
 
 void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool with_repeats)
 {
+    bool any_changed = false;
     for (auto * sketch : sketches)
     {
         if (!sketch->changed.exchange(false, std::memory_order_acquire))
             continue;
-        alignas(64) std::array<UInt8, num_registers> copy{};
+        any_changed = true;
+        /// Not zeroed: the loop below writes every byte.
+        alignas(64) UInt8 copy[num_registers];
         for (size_t i = 0; i < num_rank_words; ++i)
         {
             const UInt64 word = std::atomic_ref<UInt64>(sketch->published[i]).load(std::memory_order_relaxed);
@@ -62,6 +65,8 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool
         for (size_t i = 0; i < num_registers; ++i)
             ranks[i] = std::max(ranks[i], copy[i]);
     }
+    if (any_changed)
+        distinct_keys = estimateDistinct();
 
     if (!with_repeats)
         return;
@@ -80,11 +85,17 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool
     }
 }
 
-double JoinKeySketch::Union::distinct() const
+double JoinKeySketch::Union::estimateDistinct() const
 {
+    /// Eight histograms summed after: with one, each increment waits for the store of the one before whenever the ranks
+    /// repeat, as the empty registers of a small sketch all do.
+    std::array<std::array<UInt32, max_rank + 1>, 8> partial{};
+    for (size_t i = 0; i < num_registers; ++i)
+        ++partial[i % 8][ranks[i]];
     std::array<size_t, max_rank + 1> counts{};
-    for (UInt8 rank : ranks)
-        ++counts[rank];
+    for (const auto & histogram : partial)
+        for (size_t k = 0; k <= max_rank; ++k)
+            counts[k] += histogram[k];
 
     constexpr double m = num_registers;
     constexpr size_t q = max_rank - 1;

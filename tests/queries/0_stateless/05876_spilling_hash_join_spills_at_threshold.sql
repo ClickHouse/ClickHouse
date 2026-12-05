@@ -223,12 +223,6 @@ LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r U
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
     log_comment = 'spill_at_threshold_short_string_keys';
 
-SELECT 'short String keys, no threshold', count()
-FROM (SELECT toString(toUInt64(0)) AS k) AS l
-LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 0,
-    log_comment = 'spill_at_threshold_short_string_keys_no_threshold';
-
 -- A `Memory` table holds the right side outside the query, so keys or hashes built ahead for its 1M rows would take the query
 -- past `max_memory_usage`. They are kept only within half of the memory the query has left.
 DROP TABLE IF EXISTS rhs_string_keys;
@@ -307,10 +301,7 @@ SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits_key_only';
 
--- 16-byte keys built ahead for each of the 1M rows would take the peak a third above that of the join without a threshold.
-WITH (SELECT memory_usage FROM system.query_log
-      WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-          AND log_comment = 'spill_at_threshold_short_string_keys_no_threshold') AS no_threshold_peak
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 1.15 * no_threshold_peak AS keys_not_built_ahead
+-- 16-byte keys built ahead for each of the 1M rows would take the peak from about 23 MB to about 39 MB.
+SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 30000000 AS keys_not_built_ahead
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_short_string_keys';

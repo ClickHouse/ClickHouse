@@ -600,7 +600,6 @@ void JoinBuildCoordinatorTransform::work()
     {
         build_phase_finished = true;
         join->onBuildPhaseFinish();
-        return;
     }
 
     const size_t workers = join->beginNextBuildWave();

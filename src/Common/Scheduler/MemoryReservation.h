@@ -77,9 +77,9 @@ public:
     // Sync actual size with MemoryTracker, issues and waits increase/decrease requests as needed.
     void syncWithMemoryTracker(const MemoryTracker * memory_tracker);
 
-    /// Asks the scheduler for `bytes` on top of what `memory_tracker` counts, with an increase that evicts no allocation. Returns
-    /// false if a workload limit has no room. The query holds the bytes until `releaseGrowth`, and allocating them meanwhile does
-    /// not ask the scheduler again.
+    /// Holds `bytes` on top of what `memory_tracker` counts and the growth already held, until `releaseGrowth`. Only the part above
+    /// the allocation goes to the scheduler, as an increase that evicts no allocation; returns false if a workload limit has no
+    /// room for it. Allocating the bytes meanwhile does not ask the scheduler again.
     [[nodiscard]] bool tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
     void releaseGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
 

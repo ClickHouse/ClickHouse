@@ -14,7 +14,7 @@ namespace DB
 class JoinSpillBudget
 {
 public:
-    /// The limit of a join that cannot spill: no threshold, no temporary disk, or a join that `GraceHashJoin` cannot run.
+    /// The limit of a join that cannot spill.
     static constexpr size_t unlimited = std::numeric_limits<size_t>::max();
 
     explicit JoinSpillBudget(size_t limit_)
@@ -25,8 +25,8 @@ public:
     size_t getLimit() const { return limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
-    /// Admits `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked without adding to `used` so concurrent
-    /// arrivals do not count the upcoming round's hash tables more than once.
+    /// Acquires `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked without adding to `used` so concurrent
+    /// blocks do not count the upcoming round's hash tables more than once.
     bool tryAcquire(size_t bytes, size_t also_fits = 0)
     {
         if (add(bytes, also_fits) >= limit)

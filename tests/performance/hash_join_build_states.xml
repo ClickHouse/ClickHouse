@@ -1,6 +1,6 @@
 <test>
     <!-- The left side has 1000 rows, so a query times the build of the right side.
-         With `collect_hash_table_stats_during_joins = 0`, each measured run builds without a size estimate.
+         With `collect_hash_table_stats_during_joins = 0`, each measured run builds without a cached size.
          With 1, the unmeasured first run of the query records the size of the hash table, and the measured runs read it. -->
     <settings>
         <query_plan_join_swap_table>false</query_plan_join_swap_table>

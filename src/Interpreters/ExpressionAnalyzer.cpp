@@ -1055,27 +1055,30 @@ static std::shared_ptr<IJoin> tryCreateJoin(
         ? HashJoinBuildLayout::twoLevel(context->getSettingsRef()[Setting::max_threads])
         : HashJoinBuildLayout::oneBucket(1);
 
+    /// `SpillingHashJoin` inserts the stored right blocks on all build streams, a `HashJoin` alone on one thread.
+    const auto make_spilling_hash_join = [&]() -> std::shared_ptr<IJoin>
+    {
+        Block left_sample_block(left_sample_columns);
+        if (!sanitizeBlock(left_sample_block, false))
+            return nullptr;
+        const auto & settings = context->getSettingsRef();
+        return std::make_shared<SpillingHashJoin>(
+            analyzed_join,
+            std::make_shared<const Block>(std::move(left_sample_block)),
+            right_sample_block,
+            context->getTempDataOnDisk(),
+            settings[Setting::grace_hash_join_initial_buckets],
+            settings[Setting::grace_hash_join_max_buckets],
+            build_layout);
+    };
+
     if (algorithm == JoinAlgorithm::HASH ||
         /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::DEFAULT)
     {
-        const auto & settings = context->getSettingsRef();
-
-        /// Every hash join builds in rounds, which `SpillingHashJoin` runs. It spills only with a threshold and a temporary disk.
-        Block left_sample_block(left_sample_columns);
-        if (sanitizeBlock(left_sample_block, false))
-        {
-            return std::make_shared<SpillingHashJoin>(
-                analyzed_join,
-                std::make_shared<const Block>(std::move(left_sample_block)),
-                right_sample_block,
-                context->getTempDataOnDisk(),
-                settings[Setting::grace_hash_join_initial_buckets],
-                settings[Setting::grace_hash_join_max_buckets],
-                build_layout);
-        }
-
+        if (auto join = make_spilling_hash_join())
+            return join;
         return HashJoin::create(analyzed_join, right_sample_block, build_layout);
     }
 
@@ -1120,27 +1123,17 @@ static std::shared_ptr<IJoin> tryCreateJoin(
 
     if (algorithm == JoinAlgorithm::AUTO)
     {
-        const auto & settings = context->getSettingsRef();
-
         if (analyzed_join->maxBytesBeforeExternalJoin() > 0 && context->getTempDataOnDisk()
             && GraceHashJoin::isSupported(analyzed_join))
         {
-            Block left_sample_block(left_sample_columns);
-            if (sanitizeBlock(left_sample_block, false))
-            {
-                return std::make_shared<SpillingHashJoin>(
-                    analyzed_join,
-                    std::make_shared<const Block>(std::move(left_sample_block)),
-                    right_sample_block,
-                    context->getTempDataOnDisk(),
-                    settings[Setting::grace_hash_join_initial_buckets],
-                    settings[Setting::grace_hash_join_max_buckets],
-                    build_layout);
-            }
+            if (auto join = make_spilling_hash_join())
+                return join;
         }
 
         if (MergeJoin::isSupported(analyzed_join))
             return std::make_shared<JoinSwitcher>(analyzed_join, right_sample_block, /*any_take_last_row_=*/false);
+        if (auto join = make_spilling_hash_join())
+            return join;
         return HashJoin::create(analyzed_join, right_sample_block, build_layout);
     }
     return nullptr;

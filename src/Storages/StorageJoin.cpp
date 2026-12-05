@@ -363,7 +363,6 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
     join->addBlockToJoin(block_to_insert, block_to_insert.rows(), JoinBuildContext::serial());
-    /// Readers see the rows of the block once a round inserted them.
     join->insertWaitingBlocks();
 }
 

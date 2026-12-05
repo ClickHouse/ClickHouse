@@ -73,10 +73,9 @@ public:
     /// A share has a lower bound, so that a small threshold is not divided into shares which a hash
     /// table with a few rows is already above (see `min_shard_threshold_for_stream`).
     ///
-    /// The join itself has no `clone`: the plan optimizations which replace a join with its clone were
+    /// A join that can spill has no `clone`: the plan optimizations which replace a join with its clone were
     /// not made for a join which can change its algorithm (see `JoinStep::clone`).
     bool isCloneForShardSupported() const override;
-    /// Only a join that cannot spill, which stays the in-memory join it wraps.
     bool isCloneSupported() const override;
     std::shared_ptr<IJoin> clone(
         const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const override;
@@ -101,7 +100,7 @@ public:
 
     StepAnalysisReport getAnalysisReport() const override;
 
-    ISpillable * getSpillable() override { return &spillable; }
+    ISpillable * getSpillable() override { return can_spill ? &spillable : nullptr; }
     /// While collecting: the whole right side, spilled by switching to the external join.
     /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.
     /// Nothing after the switch to MergeJoin, or once the build is sealed.
@@ -166,7 +165,7 @@ private:
         BuildTablesPending,
         BuildingTables,
         BuiltUnsealed,
-        HandingOver,
+        ConvertingBuildStreams,
         Sealed,
     };
 
@@ -190,8 +189,8 @@ private:
     size_t max_num_buckets;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
-    /// Without a threshold, a temporary disk or a join that `GraceHashJoin` can run, the budget has no limit and the join stays
-    /// in memory, as `HashJoin` alone would.
+    /// Without a threshold, a temporary disk or a join that `GraceHashJoin` can run, the join stays in memory, as `HashJoin`
+    /// alone would.
     bool can_spill;
 
     /// Lock hierarchy when both are taken: `wave_mutex` before `switch_mutex`.

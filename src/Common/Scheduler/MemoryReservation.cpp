@@ -281,14 +281,7 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
         }
     };
 
-    {
-        std::unique_lock lock(mutex);
-        auto & entry = spillable->spill_accounting;
-        if (entry.reservation && entry.reservation != this)
-            return;
-        entry.reservation = this;
-        ++entry.owners;
-    }
+    registerSpillable(spillable);
     SCOPE_EXIT({ unregisterSpillable(spillable, nullptr); });
 
     {

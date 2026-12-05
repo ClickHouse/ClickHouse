@@ -70,8 +70,7 @@ public:
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
 
-    /// Called by a limit on the scheduler thread. The queue withdraws `request` at its first activation in which `request` is
-    /// the next increase, see `IncreaseRequest::non_evicting`.
+    /// Called by a limit on the scheduler thread, see `IncreaseRequest::non_evicting`.
     void refuseIncrease(IncreaseRequest & request)
     {
         request.refused = true;

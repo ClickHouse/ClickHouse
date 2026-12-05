@@ -10,3 +10,5 @@ bytes, moved to disk, four streams	1
 bytes, grace bucket past the threshold	139264
 far limits, repeated keys, four streams	50000
 throw, four streams	120320
+fixed map, no spill threshold	393216
+fixed map, one stream	393216

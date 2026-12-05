@@ -4,9 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# By default, a bucket of the hash tables of a hash join switches to the Robin Hood mode in place when growing would take the
-# join over the memory limit. That moves the cells of the bucket, so the join must return the result of the same join without
-# that pressure. A join with `OR` does not spill, so it grows its hash tables as the keys come, and several of them at once.
+# A join with `OR` sketches no keys, so its round leaves the hash tables to grow as the keys come, several of them at once. By
+# default, a bucket switches to the Robin Hood mode in place when growing would take the join over the memory limit. That
+# moves the cells of the bucket, so the join must return the result of the same join without that pressure.
 
 SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', parallel_hash_join_threshold = 0,
     query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, enable_hash_join_row_store = 0, max_threads = 1,
@@ -22,12 +22,11 @@ right()
     echo "(SELECT intHash64(number % $keys) AS k, number % $keys AS k2, toString(number % $keys) AS s, number AS v FROM numbers($rows))"
 }
 
-# Prints whether the query with that label spilled and switched in place.
+# Prints whether the query with that label switched in place.
 events()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
-    $CLICKHOUSE_CLIENT --query "SELECT 'spilled ' || toString(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'])
-        || ', switched ' || toString(ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0)
+    $CLICKHOUSE_CLIENT --query "SELECT 'switched ' || toString(ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0)
         FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${CLICKHOUSE_TEST_UNIQUE_NAME}_$1'
         AND type = 'QueryFinish'"
 }

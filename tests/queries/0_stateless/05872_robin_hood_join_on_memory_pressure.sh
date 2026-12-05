@@ -4,14 +4,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# By default the hash tables of a hash join with the parallel layout grow as usual until growing would take the join over
-# `max_memory_usage`. Then the buckets switch to the Robin Hood mode in place, which needs no memory, and the join stays in memory
-# where it would fail. A join that can spill sizes its tables before it inserts the keys.
+# By default, when the hash tables that a hash join with the parallel layout sizes for its keys would take it over
+# `max_memory_usage`, the join takes half the cells in the Robin Hood mode, and stays in memory where it would fail.
 #
-# 6 million keys are about 23 thousand keys in each of the 256 buckets, below the 32768 keys at which a bucket switches with
-# `enable_robin_hood_hash_for_joins = 1`. A join with `1` therefore lets the hash tables grow as usual, and only `0` switches.
+# 6.8 million keys are about 26,600 in each of the 256 buckets, below the 32768 keys at which a bucket switches with
+# `enable_robin_hood_hash_for_joins = 1`. A bucket gets 65,536 cells. In 32,768 cells the keys fill 81% of it, above the 75% at
+# which a bucket grows, and below the 90% of the Robin Hood mode, so only a join with `0` fits in half the cells.
 # The limits come from the peak memory of the join with `1`, because the sizes of the tables differ between builds.
-KEYS=6000000
+KEYS=6800000
 
 # The settings that the sizes depend on. The test runner randomizes some of them, and a `SETTINGS` clause overrides the session.
 declare -A BASE_SETTINGS=(
@@ -82,20 +82,8 @@ done
 flush_logs
 echo "mode 0: switched $(logged memory_0 "ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0")"
 
-# With room for the growth the join must not switch.
+# With room for its tables the join must not switch.
 echo "--- max_memory_usage is at 1.15 of the peak memory"
 echo "mode 0: $(compare "$(run headroom enable_robin_hood_hash_for_joins=0 max_memory_usage=$((PEAK * 115 / 100)))")"
 flush_logs
 echo "mode 0: switched $(logged headroom "ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0")"
-
-echo "--- two runs with the hash table statistics on"
-# The second run is sized from the statistics of the first when the server still has them: a join stores them when it is
-# destroyed, and the cache is shared with every other query. Either way neither run may spill.
-SAME_RESULT=1
-for attempt in 1 2
-do
-    [ "$(run "hint_$attempt" enable_robin_hood_hash_for_joins=0 max_bytes_before_external_join=$((LIMIT * 2)) collect_hash_table_stats_during_joins=1)" = "$EXPECTED" ] || SAME_RESULT=0
-done
-flush_logs
-echo "the same result in both runs: $SAME_RESULT"
-echo "spilled: $(logged hint_1 "ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']") $(logged hint_2 "ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']")"
