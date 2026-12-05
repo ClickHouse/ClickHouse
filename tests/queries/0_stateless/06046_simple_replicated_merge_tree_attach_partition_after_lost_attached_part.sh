@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-parallel, no-fasttest
 # no-shared-merge-tree: the test is about another table engine.
-# no-replicated-database: the test relies on the number of replicas of the table: in a `Replicated` database the tables
-# have replicas on the other servers as well, and those find out in background that a part is lost.
+# no-replicated-database: the test stops the background tasks of every replica of the table: in a `Replicated` database
+# the tables have replicas on the other servers as well, and those keep obtaining the parts.
 # no-parallel, no-fasttest: the test enables a fail point.
 
 # `ATTACH PARTITION` fails after its part is added to the common set of parts: nobody has that part, and its data is only
