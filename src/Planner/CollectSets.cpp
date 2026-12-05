@@ -130,7 +130,11 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         QueryTreeNodePtr node = std::make_shared<ColumnNode>(columns[i], table_expression);
         NameAndTypePair projection_column = columns[i];
 
-        const DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
+        DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
+        /// A `Variant` probe whose alternative holds the `String` of the subquery in a `Tuple`, an `Array` or a `Map`: the subquery is read as the `Variant` too.
+        if (target->equals(*removeLowCardinality(columns[i].type)) && typeid_cast<const DataTypeVariant *>(removeLowCardinality(lhs_types[i]).get())
+            && storedStringFacesRepresentedFixedString(lhs_types[i], columns[i].type))
+            target = removeLowCardinality(lhs_types[i]);
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
             if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get()))
@@ -144,21 +148,34 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
                     auto name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
                     return createResolvedFunction(query_context, "accurateCast", {std::move(value), std::move(name_node)});
                 };
-                QueryTreeNodePtr as_variant = make_variant_node(node->clone());
+                /// The type of a `Tuple`, an `Array` or a `Map` that holds a `String` cannot be cast to the `Variant` as a whole: it is cast to the
+                /// alternatives that hold a represented `FixedString` in the same place, and these are the only ones that it can be cast to.
+                const bool is_text = isString(removeNullable(removeLowCardinality(columns[i].type)));
+                QueryTreeNodePtr as_variant;
+                if (is_text)
+                    as_variant = make_variant_node(node->clone());
 
                 QueryTreeNodes values;
                 for (const auto & alternative : variant->getVariants())
                 {
                     if (!alternative->canBeInsideNullable())
                         continue;
+                    if (!is_text && !storedStringFacesRepresentedFixedString(alternative, columns[i].type))
+                        continue;
                     auto alternative_name_node
                         = std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>());
                     QueryTreeNodePtr as_alternative = make_variant_node(
                         createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(alternative_name_node)}));
                     QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
-                    values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), as_variant->clone(), std::move(as_alternative)}));
+                    QueryTreeNodePtr strict = as_variant
+                        ? as_variant->clone()
+                        : make_variant_node(createResolvedFunction(
+                            query_context, "accurateCast",
+                            {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())}));
+                    values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), std::move(strict), std::move(as_alternative)}));
                 }
-                values.push_back(std::move(as_variant));
+                if (as_variant)
+                    values.push_back(std::move(as_variant));
                 const size_t values_count = values.size();
                 QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
                 /// Two columns with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.

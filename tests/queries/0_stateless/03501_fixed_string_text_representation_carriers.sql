@@ -233,3 +233,20 @@ SELECT x, hex(x) FROM file(currentDatabase() || '_03501_topk{1,2}.parquet', Parq
 
 SELECT '-- A subquery set of a wide key that expands a Variant does not process the product of different sizes';
 SELECT tuple(k, k, k, k, k, k, k, k, k) IN (SELECT '6162', '6162', '6162', '6162', '6162', '6162', '6162', '6162', '6162') FROM (SELECT CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1 DESC SETTINGS max_rows_in_set = 1000, max_execution_time = 10;
+
+SELECT '-- A Variant probe that holds a Tuple with a represented FixedString matches a subquery tuple of texts';
+SELECT k = tuple('ABCD'), k IN (SELECT tuple('ABCD')) FROM (SELECT CAST(tuple(CAST(arrayJoin(['abcd', '6364']) AS FixedString(2, 'Hex'))) AS Variant(Tuple(FixedString(2, 'Hex')), UInt64)) AS k) ORDER BY 1 DESC, 2 DESC;
+
+SELECT '-- A constant branch is not parsed if no selected row takes it';
+SELECT if(number < 2, CAST('6162' AS FixedString(2, 'Hex')), 'zz') FROM numbers(2) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT multiIf(number < 2, CAST('6162' AS FixedString(2, 'Hex')), number < 5, 'zz', CAST('6364' AS FixedString(2, 'Hex'))) FROM numbers(2) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT ifNull(CAST('6162' AS Nullable(FixedString(2, 'Hex'))), 'zz') FROM numbers(2) SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+SELECT '-- A constant argument that no row needs is not parsed by coalesce';
+SELECT coalesce(CAST(materialize('6162') AS Nullable(FixedString(2, 'Hex'))), CAST('zz' AS Nullable(String)), CAST('6364' AS FixedString(2, 'Hex')));
+
+SELECT '-- ORC and Arrow read the bytes of a FixedString with a representation that a Variant holds';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_variant.orc', ORC) SELECT CAST('AKb' AS Variant(FixedString(2, 'Base58'), UInt64)) AS x SETTINGS engine_file_truncate_on_insert = 1;
+SELECT x, hex(CAST(x AS FixedString(2))) FROM file(currentDatabase() || '_03501_variant.orc', ORC, 'x Variant(FixedString(2, \'Base58\'), UInt64)');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_variant.arrow', Arrow) SELECT CAST('AKb' AS Variant(FixedString(2, 'Base58'), UInt64)) AS x SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x, hex(CAST(x AS FixedString(2))) FROM file(currentDatabase() || '_03501_variant.arrow', Arrow, 'x Variant(FixedString(2, \'Base58\'), UInt64)');

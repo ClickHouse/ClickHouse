@@ -956,7 +956,8 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
             if (element_type->getName() != target->getName())
             {
                 ColumnWithTypeAndName cast_element{element, element_type, ""};
-                castColumnToRequestedType(cast_element, target, cast_settings);
+                /// The bytes of a `FixedString(N, 'representation')` are read as they are, not parsed as a text: the columns of the two types are the same.
+                castColumnToRequestedType(cast_element, removeFixedStringTextRepresentation(target), cast_settings);
                 element = std::move(cast_element.column);
                 element_type = target;
             }

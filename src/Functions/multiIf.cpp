@@ -449,7 +449,7 @@ public:
             {
                 instruction.source = source_col.column;
             }
-            else if (convert_selected_rows_only && !isColumnConst(*source_col.column))
+            else if (convert_selected_rows_only)
             {
                 /// Converted below, when the branch of each row is known.
                 instruction.source = source_col.column;

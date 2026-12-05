@@ -14,6 +14,8 @@
 #include <Core/Field.h>
 #include <Common/assert_cast.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -73,8 +75,16 @@ ColumnPtr castColumnToCommonType(const ColumnWithTypeAndName & arg, const DataTy
 
 ColumnPtr castColumnForSelectedRows(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const PaddedPODArray<UInt8> & selected)
 {
-    if (!hasFixedStringWithTextRepresentation(*type) || arg.type->equals(*type) || isColumnConst(*arg.column))
+    if (!hasFixedStringWithTextRepresentation(*type) || arg.type->equals(*type))
         return castColumn(arg, type);
+
+    /// A constant is converted as a whole: its text is not a text of a selected row if no row is selected, so it is not parsed.
+    if (isColumnConst(*arg.column))
+    {
+        if (std::ranges::none_of(selected, [](UInt8 is_selected) { return is_selected != 0; }))
+            return type->createColumnConstWithDefaultValue(arg.column->size());
+        return castColumn(arg, type);
+    }
 
     ColumnWithTypeAndName selected_rows{arg.column->filter(selected, -1), arg.type, arg.name};
     MutableColumnPtr converted = IColumn::mutate(castColumnToCommonType(selected_rows, type)->convertToFullColumnIfConst());

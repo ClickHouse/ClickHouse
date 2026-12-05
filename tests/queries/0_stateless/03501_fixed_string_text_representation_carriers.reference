@@ -176,3 +176,18 @@ AFA	7979
 -- A subquery set of a wide key that expands a Variant does not process the product of different sizes
 1
 0
+-- A Variant probe that holds a Tuple with a represented FixedString matches a subquery tuple of texts
+1	1
+0	0
+-- A constant branch is not parsed if no selected row takes it
+6162
+6162
+6162
+6162
+6162
+6162
+-- A constant argument that no row needs is not parsed by coalesce
+6162
+-- ORC and Arrow read the bytes of a FixedString with a representation that a Variant holds
+AKb	7A7A
+AKb	7A7A

@@ -5,6 +5,8 @@
 #include <Columns/MaskOperations.h>
 #include <Core/ColumnNumbers.h>
 #include <Common/assert_cast.h>
+
+#include <algorithm>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -347,6 +349,11 @@ private:
     /// The rows of a `Nullable` column that are not needed become NULL, which the cast to a text representation does not parse.
     static ColumnWithTypeAndName ignoreRowsNotNeeded(const ColumnWithTypeAndName & argument, const IColumn::Filter & needed_rows)
     {
+        /// A constant is converted as a whole: it is not parsed if no row needs it.
+        if (isColumnConst(*argument.column) && argument.type->isNullable()
+            && std::ranges::none_of(needed_rows, [](UInt8 is_needed) { return is_needed != 0; }))
+            return {argument.type->createColumnConstWithDefaultValue(argument.column->size()), argument.type, argument.name};
+
         const auto * nullable = typeid_cast<const ColumnNullable *>(argument.column.get());
         if (!nullable || nullable->size() != needed_rows.size())
             return argument;
