@@ -112,6 +112,8 @@ public:
 
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
     [[nodiscard]] Names getPartitionByColumnNames() const;
