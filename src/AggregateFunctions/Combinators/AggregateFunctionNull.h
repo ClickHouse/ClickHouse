@@ -169,6 +169,19 @@ public:
         nested_function->merge(nestedPlace(place), nestedPlace(rhs), arena);
     }
 
+    [[nodiscard]] bool canIntersect() const override { return nested_function->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        /// The flag tells whether any non-NULL value was aggregated, i.e. whether the intersection is not empty.
+        /// It is cleared both when an operand had no values and when the operands are disjoint.
+        const bool has_values = nested_function->intersect(nestedPlace(place), nestedPlace(rhs), arena);
+        if constexpr (result_is_nullable)
+            if (!has_values)
+                initFlag(place);
+        return has_values;
+    }
+
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return nested_function->isAbleToParallelizeMerge(); }
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return nested_function->isParallelizeMergePrepareNeeded(); }
     [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
@@ -664,49 +677,6 @@ public:
         addBatchImpl<true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
-    void addBatchLookupTable8(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const override
-    {
-        const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
-        /// A column without a null map has no NULLs.
-        const auto * null_map_data = column->tryGetNullMapData();
-        const UInt8 * null_map = null_map_data ? null_map_data->data() : nullptr;
-        const bool has_nulls = null_map && !memoryIsZero(null_map, row_begin, row_end);
-        if (has_nulls && hasManyNulls(null_map, row_begin, row_end))
-        {
-            this->addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
-            return;
-        }
-
-        /// The nested addBatchLookupTable8 reorders the rows of a key, which changes order-dependent functions such as deltaSum.
-        PaddedPODArray<AggregateDataPtr> places(row_end);
-        for (size_t i = row_begin; i < row_end; ++i)
-        {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            places[i] = place;
-        }
-
-        if (!has_nulls)
-        {
-            addBatchWithoutNulls<true>(row_begin, row_end, places.data(), place_offset, &column->getNestedColumn(), arena);
-            return;
-        }
-
-        forEachRangeWithoutNulls(null_map, row_begin, row_end, [&](size_t begin, size_t end)
-        {
-            addBatchWithoutNulls<true>(begin, end, places.data(), place_offset, &column->getNestedColumn(), arena);
-        });
-    }
-
 #if USE_EMBEDDED_COMPILER
 
     void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
@@ -997,6 +967,8 @@ public:
         this->nested_function->addBatchSinglePlaceNotNull(
             row_begin, row_end, this->nestedPlace(place), columns, combined_null_map.get(), arena, if_argument_pos);
     }
+
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return this->nested_function->hasAddBatchLookupTable8(); }
 
     void addBatchLookupTable8(
         size_t row_begin,

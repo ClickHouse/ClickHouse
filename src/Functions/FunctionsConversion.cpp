@@ -5479,10 +5479,57 @@ bool castType(const IDataType * type, auto && f)
     return castTypeToEither(Types{}, type, std::forward<decltype(f)>(f));
 }
 
-template <typename F>
-bool castBothTypes(const IDataType * left, const IDataType * right, F && f)
+/// What the code of the JIT depends on in a type of a conversion. The conversions are compiled between the numbers
+/// and the decimals of the list of `castType`.
+struct CompiledConversionType
 {
-    return castType(left, [&](const auto & left_) { return castType(right, [&](const auto & right_) { return f(left_, right_); }); });
+    enum class Kind : UInt8
+    {
+        Other,
+        Integer,
+        Float,
+        Decimal,
+    };
+
+    Kind kind = Kind::Other;
+    bool is_unsigned = false;
+    /// Of a number, or of the native type of a decimal.
+    size_t size = 0;
+
+    [[nodiscard]] bool isNumber() const { return kind == Kind::Integer || kind == Kind::Float; }
+};
+
+/// The code below is not inside a lambda that is instantiated for every pair of the types of `castType`, as it was:
+/// such instances have the same machine code for most of the pairs, but the linker does not fold them, because a function
+/// that has to destroy something when an exception is thrown through it is not a subject of the folding of identical code.
+static CompiledConversionType getCompiledConversionType(const IDataType * type)
+{
+    CompiledConversionType res;
+    castType(type, [&](const auto & data_type)
+    {
+        using DataType = std::decay_t<decltype(data_type)>;
+        if constexpr (IsDataTypeNumber<DataType>)
+        {
+            using FieldType = typename DataType::FieldType;
+            res.kind = is_floating_point<FieldType> ? CompiledConversionType::Kind::Float : CompiledConversionType::Kind::Integer;
+            res.is_unsigned = is_unsigned_v<FieldType>;
+            res.size = sizeof(FieldType);
+        }
+        else if constexpr (IsDataTypeDecimal<DataType>)
+        {
+            res.kind = CompiledConversionType::Kind::Decimal;
+            res.size = sizeof(NativeType<typename DataType::FieldType>);
+        }
+        return true;
+    });
+    return res;
+}
+
+/// The decimals of the list of `castType`.
+static bool castDecimalType(const IDataType * type, auto && f)
+{
+    return castTypeToEither<DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256>(
+        type, std::forward<decltype(f)>(f));
 }
 
 /// Whether a numeric conversion `from` -> `to` can be JIT-compiled. Compiled code cannot raise, so only
@@ -5492,34 +5539,26 @@ bool castBothTypes(const IDataType * left, const IDataType * right, F && f)
 /// `Decimal` destination range-checks `value * 10^scale`; `fptosi` / `fptoui` are undefined out of range.
 static bool isCompilableNumericConversion(const IDataType * from, const IDataType * to)
 {
-    return castBothTypes(from, to, [](const auto & left, const auto & right)
-    {
-        using LeftDataType = std::decay_t<decltype(left)>;
-        using RightDataType = std::decay_t<decltype(right)>;
+    auto from_type = getCompiledConversionType(from);
+    auto to_type = getCompiledConversionType(to);
 
-        if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
-        {
-            if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-            {
-                if constexpr (is_floating_point<typename LeftDataType::FieldType>
-                    && !is_floating_point<typename RightDataType::FieldType>)
-                    return isBool(right.getPtr());
-                return true;
-            }
-            else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-            {
-                using RightFieldType = typename RightDataType::FieldType;
-                if (isBool(right.getPtr()))
-                    return true;
-                if constexpr (is_floating_point<RightFieldType>)
-                    return true;
-                else
-                    return !is_unsigned_v<RightFieldType>
-                        && sizeof(RightFieldType) >= sizeof(NativeType<typename LeftDataType::FieldType>);
-            }
-        }
-        return false;
-    });
+    if (from_type.isNumber() && to_type.isNumber())
+    {
+        if (from_type.kind == CompiledConversionType::Kind::Float && to_type.kind != CompiledConversionType::Kind::Float)
+            return isBool(to->getPtr());
+        return true;
+    }
+
+    if (from_type.kind == CompiledConversionType::Kind::Decimal && to_type.isNumber())
+    {
+        if (isBool(to->getPtr()))
+            return true;
+        if (to_type.kind == CompiledConversionType::Kind::Float)
+            return true;
+        return !to_type.is_unsigned && to_type.size >= from_type.size;
+    }
+
+    return false;
 }
 
 bool convertIsCompilableImpl(const DataTypes & types, const DataTypePtr & result_type)
@@ -5533,93 +5572,107 @@ bool convertIsCompilableImpl(const DataTypes & types, const DataTypePtr & result
     return isCompilableNumericConversion(types[0].get(), result_type.get());
 }
 
-llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type)
+static llvm::Value * compileNumberToDecimal(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool from_float)
 {
     llvm::Value * result = nullptr;
-    castBothTypes(
-        arguments[0].type.get(),
-        result_type.get(),
-        [&](const auto & left, const auto & right)
+    castDecimalType(to_type.get(), [&](const auto & decimal_type)
+    {
+        using DecimalFieldType = typename std::decay_t<decltype(decimal_type)>::FieldType;
+
+        auto scale = decimal_type.getScale();
+        auto multiplier = DecimalUtils::scaleMultiplier<NativeType<DecimalFieldType>>(scale);
+        if (from_float)
         {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-            if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
+            auto * from_native_type = from_value->getType();
+            result = builder.CreateFMul(from_value, llvm::ConstantFP::get(from_native_type, static_cast<double>(multiplier)));
+            result = nativeCast(builder, from_type, result, to_type);
+        }
+        else
+        {
+            auto * converted_value = nativeCast(builder, from_type, from_value, to_type);
+            auto * multiplier_value = getNativeValue(builder, to_type, DecimalFieldType(multiplier));
+            result = builder.CreateMul(converted_value, multiplier_value);
+        }
+        return true;
+    });
+    return result;
+}
+
+static llvm::Value * compileDecimalToNumber(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool to_float)
+{
+    llvm::Value * result = nullptr;
+    castDecimalType(from_type.get(), [&](const auto & decimal_type)
+    {
+        using NativeDecimalType = NativeType<typename std::decay_t<decltype(decimal_type)>::FieldType>;
+
+        auto scale = decimal_type.getScale();
+        auto divider = DecimalUtils::scaleMultiplier<NativeDecimalType>(scale);
+        if (to_float)
+        {
+            DataTypePtr double_type = std::make_shared<DataTypeFloat64>();
+            auto * double_value = nativeCast(builder, from_type, from_value, double_type);
+            auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
+            result = nativeCast(builder, double_type, builder.CreateFDiv(double_value, d), to_type);
+        }
+        else
+        {
+            llvm::Value * d = nullptr;
+            auto * from_native_type = from_value->getType();
+            if constexpr (std::is_integral_v<NativeDecimalType>)
+                d = llvm::ConstantInt::get(from_native_type, static_cast<uint64_t>(divider), true);
+            else
             {
-                using LeftFieldType = typename LeftDataType::FieldType;
-                using RightFieldType = typename RightDataType::FieldType;
-
-                if (isBool(right.getPtr()))
-                {
-                    /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
-                    auto * bool_value = nativeBoolCast(builder, arguments[0]);
-                    result = builder.CreateZExt(bool_value, builder.getInt8Ty());
-                    return true;
-                }
-
-                if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    result = nativeCast(builder, arguments[0], right.getPtr());
-                    return true;
-                }
-                else if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeDecimal<RightDataType>)
-                {
-                    /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
-                    chassert(false, "Number to Decimal must not be JIT-compiled");
-
-                    auto scale = right.getScale();
-                    auto multiplier = DecimalUtils::scaleMultiplier<NativeType<RightFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<LeftFieldType>)
-                    {
-                        /// left type is float and right type is decimal
-                        auto * from_type = arguments[0].value->getType();
-                        auto * from_value = arguments[0].value;
-                        result = builder.CreateFMul(from_value, llvm::ConstantFP::get(from_type, static_cast<double>(multiplier)));
-                        result = nativeCast(builder, left.getPtr(), result, right.getPtr());
-                    }
-                    else
-                    {
-                        /// left type is integer and right type is decimal
-                        auto * from_value = nativeCast(builder, arguments[0], right.getPtr());
-                        auto * multiplier_value = getNativeValue(builder, right.getPtr(), RightFieldType(multiplier));
-                        result = builder.CreateMul(from_value, multiplier_value);
-                    }
-                    return true;
-                }
-                else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    auto scale = left.getScale();
-                    auto divider = DecimalUtils::scaleMultiplier<NativeType<LeftFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<RightFieldType>)
-                    {
-                        DataTypePtr double_type = std::make_shared<DataTypeFloat64>();
-                        auto * from_value = nativeCast(builder, arguments[0], double_type);
-                        auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
-                        result = nativeCast(builder, double_type, builder.CreateFDiv(from_value, d), right.getPtr());
-                    }
-                    else
-                    {
-                        llvm::Value * d = nullptr;
-                        auto * from_type = arguments[0].value->getType();
-                        if constexpr (std::is_integral_v<NativeType<LeftFieldType>>)
-                            d = llvm::ConstantInt::get(from_type, static_cast<uint64_t>(divider), true);
-                        else
-                        {
-                            llvm::APInt v(from_type->getIntegerBitWidth(), divider.items);
-                            d = llvm::ConstantInt::get(from_type, v);
-                        }
-
-                        auto * from_value = arguments[0].value;
-                        auto * whole_part = builder.CreateSDiv(from_value, d);
-                        result = nativeCast(builder, left.getPtr(), whole_part, right.getPtr());
-                    }
-                    return true;
-                }
+                llvm::APInt v(from_native_type->getIntegerBitWidth(), divider.items);
+                d = llvm::ConstantInt::get(from_native_type, v);
             }
 
-            return false;
-        });
-
+            auto * whole_part = builder.CreateSDiv(from_value, d);
+            result = nativeCast(builder, from_type, whole_part, to_type);
+        }
+        return true;
+    });
     return result;
+}
+
+/// The code of the conversion of `from_value` of `from_type` to `to_type`, with `to_is_bool` if the result is `Bool`.
+/// Returns nullptr if it is not a conversion between the numbers and the decimals, or it is from a decimal to a decimal.
+static llvm::Value * compileNumericConversion(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool to_is_bool)
+{
+    auto from = getCompiledConversionType(from_type.get());
+    auto to = getCompiledConversionType(to_type.get());
+
+    if (from.kind == CompiledConversionType::Kind::Other || to.kind == CompiledConversionType::Kind::Other)
+        return nullptr;
+
+    if (to_is_bool)
+    {
+        /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
+        auto * bool_value = nativeBoolCast(builder, from_type, from_value);
+        return builder.CreateZExt(bool_value, builder.getInt8Ty());
+    }
+
+    if (from.isNumber() && to.isNumber())
+        return nativeCast(builder, from_type, from_value, to_type);
+
+    if (from.isNumber() && to.kind == CompiledConversionType::Kind::Decimal)
+    {
+        /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
+        chassert(false, "Number to Decimal must not be JIT-compiled");
+        return compileNumberToDecimal(builder, from_type, from_value, to_type, from.kind == CompiledConversionType::Kind::Float);
+    }
+
+    if (from.kind == CompiledConversionType::Kind::Decimal && to.isNumber())
+        return compileDecimalToNumber(builder, from_type, from_value, to_type, to.kind == CompiledConversionType::Kind::Float);
+
+    return nullptr;
+}
+
+llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type)
+{
+    return compileNumericConversion(builder, arguments[0].type, arguments[0].value, result_type, isBool(result_type));
 }
 
 
@@ -5649,7 +5702,6 @@ llvm::Value * FunctionCast::compile(llvm::IRBuilderBase & builder, const ValuesW
     const auto & input_type = arguments[0].type;
     const auto & result_type = getResultType();
 
-    llvm::Value * result_value = nullptr;
     llvm::Value * input_value = arguments[0].value;
     llvm::Value * input_isnull = nullptr;
     if (input_type->isNullable())
@@ -5661,87 +5713,9 @@ llvm::Value * FunctionCast::compile(llvm::IRBuilderBase & builder, const ValuesW
     auto denull_input_type = removeNullable(input_type);
     auto denull_result_type = removeNullable(result_type);
 
-    castBothTypes(
-        denull_input_type.get(),
-        denull_result_type.get(),
-        [&](const auto & left, const auto & right)
-        {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-
-            if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
-            {
-                using LeftFieldType = typename LeftDataType::FieldType;
-                using RightFieldType = typename RightDataType::FieldType;
-
-                if (isBool(right.getPtr()) || isSimpleAggregateFunctionOfBool(right))
-                {
-                    /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
-                    auto * bool_value = nativeBoolCast(builder, left.getPtr(), input_value);
-                    result_value = builder.CreateZExt(bool_value, builder.getInt8Ty());
-                    return true;
-                }
-
-                if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    result_value = nativeCast(builder, left.getPtr(), input_value, right.getPtr());
-                    return true;
-                }
-                else if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeDecimal<RightDataType>)
-                {
-                    /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
-                    chassert(false, "Number to Decimal must not be JIT-compiled");
-
-                    auto scale = right.getScale();
-                    auto multiplier = DecimalUtils::scaleMultiplier<NativeType<RightFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<LeftFieldType>)
-                    {
-                        /// left type is float and right type is decimal
-                        auto * from_type = toNativeType(builder, left);
-                        result_value = builder.CreateFMul(input_value, llvm::ConstantFP::get(from_type, static_cast<double>(multiplier)));
-                        result_value = nativeCast(builder, left.getPtr(), result_value, right.getPtr());
-                    }
-                    else
-                    {
-                        /// left type is integer and right type is decimal
-                        auto * from_value = nativeCast(builder, left.getPtr(), input_value, right.getPtr());
-                        auto * multiplier_value = getNativeValue(builder, right.getPtr(), RightFieldType(multiplier));
-                        result_value = builder.CreateMul(from_value, multiplier_value);
-                    }
-                    return true;
-                }
-                else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    auto scale = left.getScale();
-                    auto divider = DecimalUtils::scaleMultiplier<NativeType<LeftFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<RightFieldType>)
-                    {
-                        DataTypePtr double_type = std::make_shared<DataTypeFloat64>();
-                        auto * from_value = nativeCast(builder, left.getPtr(), input_value, double_type);
-                        auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
-                        result_value = nativeCast(builder, double_type, builder.CreateFDiv(from_value, d), right.getPtr());
-                    }
-                    else
-                    {
-                        llvm::Value * d = nullptr;
-                        auto * from_type = toNativeType(builder, left.getPtr());
-                        if constexpr (std::is_integral_v<NativeType<LeftFieldType>>)
-                            d = llvm::ConstantInt::get(from_type, static_cast<uint64_t>(divider), true);
-                        else
-                        {
-                            llvm::APInt v(from_type->getIntegerBitWidth(), divider.items);
-                            d = llvm::ConstantInt::get(from_type, v);
-                        }
-
-                        auto * from_value = input_value;
-                        auto * whole_part = builder.CreateSDiv(from_value, d);
-                        result_value = nativeCast(builder, left.getPtr(), whole_part, right.getPtr());
-                    }
-                    return true;
-                }
-            }
-            return false;
-        });
+    llvm::Value * result_value = compileNumericConversion(
+        builder, denull_input_type, input_value, denull_result_type,
+        isBool(denull_result_type) || isSimpleAggregateFunctionOfBool(*denull_result_type));
 
         if (!result_value)
             throw Exception(
