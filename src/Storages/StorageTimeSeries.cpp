@@ -313,6 +313,49 @@ bool StorageTimeSeries::hasTarget(ViewTarget::Kind target_kind) const
 }
 
 
+StorageTimeSeries::InsertTargets StorageTimeSeries::getInsertTargets(const Names & insert_columns) const
+{
+    auto is_insert_column = [&](const String & name)
+    {
+        return insert_columns.empty() || std::find(insert_columns.begin(), insert_columns.end(), name) != insert_columns.end();
+    };
+
+    InsertTargets result;
+
+    /// The `histograms` column exists in tables storing histogram samples only (see `TimeSeriesSettings::hasHistogramsInSamples`).
+    result.has_histograms_column = getStorageSettings()->hasHistogramsInSamples();
+    result.histograms = result.has_histograms_column && is_insert_column(TimeSeriesColumnNames::Histograms);
+
+    result.tags_and_samples = is_insert_column(TimeSeriesColumnNames::MetricName)
+        || is_insert_column(TimeSeriesColumnNames::Tags)
+        || is_insert_column(TimeSeriesColumnNames::getOuterSamples(getVersion()))
+        || result.histograms;
+
+    result.metric_families = is_insert_column(TimeSeriesColumnNames::MetricFamily)
+        || is_insert_column(TimeSeriesColumnNames::Type)
+        || is_insert_column(TimeSeriesColumnNames::Unit)
+        || is_insert_column(TimeSeriesColumnNames::Help);
+    return result;
+}
+
+
+bool StorageTimeSeries::InsertTargets::contains(ViewTarget::Kind target_kind) const
+{
+    switch (target_kind)
+    {
+        case ViewTarget::Tags:
+        case ViewTarget::TimeRanges:
+        case ViewTarget::Samples:
+        case ViewTarget::RecentSamples:
+            return tags_and_samples;
+        case ViewTarget::MetricFamilies:
+            return metric_families;
+        default:
+            return false;
+    }
+}
+
+
 StoragePtr StorageTimeSeries::getTargetTable(ViewTarget::Kind target_kind, const ContextPtr & local_context) const
 {
     return getTargetTableImpl(target_kind, local_context, /* throw_if_not_found = */ true);

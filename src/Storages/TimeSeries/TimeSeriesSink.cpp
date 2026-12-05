@@ -1035,6 +1035,10 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
 
     const auto & target_table_id = time_series_storage.getTargetTableID(kind, getContext());
 
+    /// The sinks of the nested INSERT may come too late to take part in the `Too many parts` decision of
+    /// the target table: enforce the checks registered on their behalf while the pipeline was built.
+    runHiddenPreWriteChecks(&target_table_id);
+
     auto insert_query = make_intrusive<ASTInsertQuery>();
     insert_query->table_id = target_table_id;
 
@@ -1053,6 +1057,9 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         /* no_squash= */ false,
         /* no_destination= */ false,
         async_insert);
+    /// Share the outer query's insert start gates with the nested INSERT, so its `Too many parts`
+    /// check is shared with the other branches of the outer query writing into the same inner table.
+    interpreter.setInsertStartGates(insert_start_gates);
 
     pipeline->io = interpreter.execute();
     pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);
@@ -1087,24 +1094,17 @@ TimeSeriesSink::TimeSeriesSink(
 {
     /// Determine which target tables need pipelines based on the columns mentioned in the INSERT query.
     /// If insert_columns is empty (e.g. INSERT INTO mytable VALUES ...), all columns are being inserted.
-    auto is_insert_column = [&](const String & name)
-    {
-        return (insert_columns_.empty() || std::find(insert_columns_.begin(), insert_columns_.end(), name) != insert_columns_.end());
-    };
+    const auto targets = time_series_storage.getInsertTargets(insert_columns_);
+    insert_tags_and_samples = targets.tags_and_samples;
+    insert_metric_families = targets.metric_families;
 
-    /// The `histograms` column exists in tables storing histogram samples only (see TimeSeriesSettings::hasHistogramsInSamples).
-    has_histograms_column = time_series_settings->hasHistogramsInSamples();
-    insert_histograms = has_histograms_column && is_insert_column(TimeSeriesColumnNames::Histograms);
+    insert_histograms = targets.histograms;
+    has_histograms_column = targets.has_histograms_column;
 
-    insert_tags_and_samples = is_insert_column(TimeSeriesColumnNames::MetricName)
-        || is_insert_column(TimeSeriesColumnNames::Tags)
-        || is_insert_column(TimeSeriesColumnNames::getOuterSamples(time_series_storage.getVersion()))
-        || insert_histograms;
-
-    insert_metric_families = is_insert_column(TimeSeriesColumnNames::MetricFamily)
-        || is_insert_column(TimeSeriesColumnNames::Type)
-        || is_insert_column(TimeSeriesColumnNames::Unit)
-        || is_insert_column(TimeSeriesColumnNames::Help);
+    /// The target pipelines are not created here: they are nested `INSERT`s into the inner tables, and
+    /// they must observe the `InsertStartGates` registry of the outer query, which is only handed to
+    /// this sink after `StorageTimeSeries::write` has returned it. They are created by the first
+    /// non-empty chunk, so an `INSERT` writing no rows does not open the inner tables. See `initPipelines`.
 }
 
 

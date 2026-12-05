@@ -46,6 +46,12 @@ public:
 
     String getName() const override { return "TimeSeriesSink"; }
 
+    /// The real pre-write checks run inside the nested `INSERT`s this sink opens into the inner target
+    /// tables: keep the query's registry to thread it into them, so the sinks created there share the
+    /// query's gates and the `Too many parts` check runs once per query - also across sibling branches
+    /// (e.g. two materialized views) converging on the same `TimeSeries` table.
+    void setInsertStartGateRegistry(InsertStartGatesPtr gates) override { insert_start_gates = std::move(gates); }
+
     void consume(Chunk & chunk) override;
     void onFinish() override;
     void onPipelineFinished() override;
@@ -63,7 +69,9 @@ private:
         ~TargetPipeline();
     };
 
-    /// Creates the target pipelines on the first non-empty chunk, so an `INSERT` whose sink never receives data does not build them.
+    /// Creates the target pipelines once, from the first non-empty chunk, so an `INSERT` which writes no rows or whose
+    /// pipeline is reset without running does not build them. Not done in the constructor: the registry above is handed
+    /// to this sink only after `StorageTimeSeries::write` returns, and the nested `INSERT`s have to observe it.
     void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
@@ -134,6 +142,8 @@ private:
     std::unique_ptr<TargetPipeline> samples_pipeline;
     std::unique_ptr<TargetPipeline> recent_samples_pipeline;
     std::unique_ptr<TargetPipeline> metric_families_pipeline;
+
+    InsertStartGatesPtr insert_start_gates;
 
     /// Skip the rows already written to the "tags" and "metric families" tables, null if the corresponding cache is disabled.
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache;
