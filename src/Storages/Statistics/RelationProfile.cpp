@@ -11,14 +11,21 @@ void ColumnStats::addTransformation(ColumnStatsTransformation transformation)
 
 std::optional<UInt64> ColumnStats::distinctCount(DistinctCountGuarantee guarantee) const
 {
-    if (ndv_provenance.origin != ColumnStatsOrigin::MeasuredStatistics && ndv_provenance.origin != ColumnStatsOrigin::SyntheticOverride)
-        return {};
+    const auto origin = ndv_provenance.origin;
+    const bool measured = origin == ColumnStatsOrigin::MeasuredStatistics || origin == ColumnStatsOrigin::SyntheticOverride;
 
     UInt16 kept_by = 0;
     switch (guarantee)
     {
-        case DistinctCountGuarantee::Exact: break;
-        case DistinctCountGuarantee::UpperBound: kept_by = RowSubset | NDVBoundExpression; break;
+        case DistinctCountGuarantee::Exact:
+            if (!measured)
+                return {};
+            break;
+        case DistinctCountGuarantee::UpperBound:
+            if (!measured && origin != ColumnStatsOrigin::AssumedDistinct)
+                return {};
+            kept_by = RowSubset | NDVBoundExpression;
+            break;
     }
     if (!ndv_provenance.hasOnly(kept_by))
         return {};

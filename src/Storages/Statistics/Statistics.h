@@ -212,11 +212,20 @@ public:
     /// (`MinMax`, or `Basic` on a numeric/temporal column).
     [[nodiscard]] bool hasMinMax() const;
     [[nodiscard]] bool hasSum() const;
-    /// True iff `estimateCardinality` is backed by a uniq sketch or set by `setCardinality`. When it is not, that method
-    /// returns a fixed fraction of the row count, which callers dividing by the cardinality must not mistake for a
-    /// measurement.
-    [[nodiscard]] bool hasCardinality() const;
+    enum class CardinalitySource : uint8_t
+    {
+        /// A uniq sketch or `setCardinality`.
+        Counted,
+        AssumedDistinct,
+        Unknown,
+    };
+    [[nodiscard]] CardinalitySource getCardinalitySource() const;
+
+    /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
     [[nodiscard]] UInt64 estimateCardinality() const;
+    [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;
+    /// From the MergeTree setting `auto_statistics_assume_floats_distinct`.
+    void setAssumeAllDistinct(bool value) { assume_all_distinct = value; }
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
     /// lake metadata).
     void setCardinality(UInt64 value) { external_cardinality = value; }
@@ -243,10 +252,15 @@ public:
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
 private:
+    /// The non-NULL rows, capped using `Basic`: in a column that is not `Nullable`, rows equal to the type default count as
+    /// one value, and `min == max` means one value.
+    [[nodiscard]] UInt64 estimateAssumedDistinctCardinality() const;
+
     friend class MergeTreeStatisticsFactory;
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
     UInt64 rows = 0; /// the number of rows in the column
+    bool assume_all_distinct = false;
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
 };
@@ -309,7 +323,7 @@ private:
 };
 
 void removeImplicitStatistics(ColumnsDescription & columns);
-void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);
+void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`

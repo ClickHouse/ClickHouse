@@ -418,6 +418,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool allow_part_offset_column_in_projections;
     extern const MergeTreeSettingsUInt64 max_uncompressed_bytes_in_patches;
     extern const MergeTreeSettingsString auto_statistics_types;
+    extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
     extern const MergeTreeSettingsString default_compression_codec;
     extern const MergeTreeSettingsMergeTreeSerializationInfoVersion serialization_info_version;
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
@@ -1346,7 +1347,8 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     /// The statistics are loaded in parallel, and merged in the order of parts, so that the estimator does not depend on the scheduling.
     /// The statistics of a part are released right after merging, so only the statistics of one batch of parts are held at once.
     std::vector<ColumnsStatistics> parts_statistics(parts.size());
-    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    ConditionSelectivityEstimatorBuilder estimator_builder(
+        local_context, (*getSettings())[MergeTreeSetting::auto_statistics_assume_floats_distinct]);
     loadStatisticsOfPartsInParallel(
         parts.size(),
         local_context->getSettingsRef()[Setting::max_threads],
@@ -7079,8 +7081,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
-    auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *settings_from_storage);
-    addImplicitStatistics(new_metadata.columns, auto_statistics_types);
+    addImplicitStatistics(new_metadata, *settings_from_storage);
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Only the state after all commands can decide, because one command can
@@ -8347,22 +8348,28 @@ void MergeTreeData::changeSettings(
     }
 }
 
-std::pair<String, bool> MergeTreeData::getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
+bool MergeTreeData::addImplicitStatistics(StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
 {
     if (getStorageID().database_name == DatabaseCatalog::SYSTEM_DATABASE)
-        return {"", false};
+        return false;
 
-    Field new_statistics_types = new_metadata.getSettingChange("auto_statistics_types");
+    const auto default_settings = getDefaultSettings();
 
-    if (new_statistics_types.isNull())
-    {
-        /// Not set in the table definition, either never or since a reset: the engine default applies.
-        String default_types = (*getDefaultSettings())[MergeTreeSetting::auto_statistics_types];
-        String old_types = old_settings[MergeTreeSetting::auto_statistics_types];
-        return std::make_pair(default_types, default_types != old_types);
-    }
+    /// A setting not in the table definition, either never or since a reset, takes the engine default.
+    const Field statistics_types_change = new_metadata.getSettingChange("auto_statistics_types");
+    const String statistics_types = statistics_types_change.isNull()
+        ? (*default_settings)[MergeTreeSetting::auto_statistics_types].value
+        : statistics_types_change.safeGet<String>();
 
-    return std::make_pair(new_statistics_types.safeGet<String>(), true);
+    const Field assume_floats_distinct_change = new_metadata.getSettingChange("auto_statistics_assume_floats_distinct");
+    const bool assume_floats_distinct = assume_floats_distinct_change.isNull()
+        ? (*default_settings)[MergeTreeSetting::auto_statistics_assume_floats_distinct].value
+        : SettingFieldBool{assume_floats_distinct_change}.value;
+
+    DB::addImplicitStatistics(new_metadata.columns, statistics_types, assume_floats_distinct);
+
+    return statistics_types != old_settings[MergeTreeSetting::auto_statistics_types].value
+        || assume_floats_distinct != old_settings[MergeTreeSetting::auto_statistics_assume_floats_distinct];
 }
 
 void MergeTreeData::PartsTemporaryRename::addPart(const String & part_name, const String & old_dir, const String & new_dir, const DiskPtr & disk)

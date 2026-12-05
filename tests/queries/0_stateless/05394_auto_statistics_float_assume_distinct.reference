@@ -1,0 +1,57 @@
+system.columns
+f32	basic(auto)
+f64	basic(auto)
+nf64	basic(auto)
+bf16	basic(auto),uniq_v2(auto)
+lcf64	basic(auto),uniq_v2(auto)
+u64	basic(auto),uniq_v2(auto)
+s	basic(auto),uniq_v2(auto)
+f64_explicit	basic(auto),uniq_v2
+system.parts_columns
+bf16	['Basic','UniqV2']	10
+f32	['Basic']	\N
+f64	['Basic']	\N
+f64_explicit	['Basic','UniqV2']	10
+lcf64	['Basic','UniqV2']	3
+nf64	['Basic']	\N
+s	['Basic','UniqV2']	5
+u64	['Basic','UniqV2']	7
+setting off
+f64	basic(auto),uniq_v2(auto)
+nf64	basic(auto),uniq_v2(auto)
+f64	['Basic','UniqV2']	10
+nf64	['Basic','UniqV2']	10
+setting on
+f64	basic(auto)
+nf64	basic(auto)
+f64	['Basic','UniqV2']	10
+nf64	['Basic','UniqV2']	10
+setting on, after merge
+f64	['Basic']	\N
+nf64	['Basic']	\N
+setting off again
+f64	basic(auto),uniq_v2(auto)
+nf64	basic(auto),uniq_v2(auto)
+f64	['Basic']	\N
+nf64	['Basic']	\N
+setting off again, after merge
+f64	['Basic','UniqV2']	10
+nf64	['Basic','UniqV2']	10
+explicit uniq
+x	['Basic']	\N
+explicit uniq, added
+x	basic(auto),uniq_v2
+x	['Basic']	\N
+explicit uniq, materialized
+x	['Basic','UniqV2']	10
+explicit uniq, dropped
+x	basic(auto)
+x	['Basic']	\N
+prewhere, assumed
+Prewhere filter column: and(equals(f, 100.5_Float64), equals(i, 10_UInt8)) (removed)
+prewhere, assumed, IN
+Prewhere filter column: and(in(f, __set), equals(i, 10_UInt8)) (removed)
+prewhere, assumed, IN estimated from the size of the set
+Prewhere filter column: and(in(f, __set), equals(i, 10_UInt8)) (removed)
+prewhere, not assumed
+Prewhere filter column: and(equals(i, 10_UInt8), equals(f, 100.5_Float64)) (removed)

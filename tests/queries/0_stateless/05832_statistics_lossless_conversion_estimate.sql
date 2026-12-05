@@ -8,8 +8,9 @@ SET min_marks_per_part_to_load_statistics = 0; -- the default 64 skips the stati
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS dim;
 
+-- `x` and `xn` have only 100 distinct values, so they must not be assumed distinct.
 CREATE TABLE tab (k UInt32, x Float64, xn Nullable(Float64), t DateTime('UTC'), s String) ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = 'basic';
+SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = 'basic', auto_statistics_assume_floats_distinct = 0;
 INSERT INTO tab SELECT number, 100 + number % 100, if(number % 4 = 0, NULL, 100 + number % 100),
     toDateTime('2026-01-01 00:00:00', 'UTC') + number, randomPrintableASCII(100) FROM numbers(20000);
 CREATE TABLE dim (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';

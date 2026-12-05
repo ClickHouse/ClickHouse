@@ -277,6 +277,11 @@ static const IStatistics * findUniqStats(const ColumnStatistics::StatsMap & m)
     return nullptr;
 }
 
+static bool canAssumeAllDistinctByType(const DataTypePtr & type)
+{
+    return type && WhichDataType(removeNullable(type)).isNativeFloat();
+}
+
 IStatistics::IStatistics(const SingleStatisticsDescription & stat_)
     : stat(stat_)
 {
@@ -468,11 +473,11 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         if (auto estimate = it->second->estimateEqual(val))
             return estimate;
 
-    const IStatistics * uniq_stats = findUniqStats(stats);
-    if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
+    const std::optional<UInt64> cardinality = tryEstimateCardinality();
+    if (stats_desc.data_type->isValueRepresentedByNumber() && cardinality && stats.contains(StatisticsType::TDigest))
     {
         /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
-        if (uniq_stats->estimateCardinality() < 2048)
+        if (*cardinality < 2048)
         {
             return stats.at(StatisticsType::TDigest)->estimateEqual(val);
         }
@@ -483,14 +488,28 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
     }
 #endif
-    if (hasCardinality())
+    if (cardinality)
     {
-        UInt64 distinct_values = estimateCardinality();
-        if (distinct_values == 0 || rows == 0)
+        if (*cardinality == 0 || rows == 0)
             return 0;
-        /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
+        /// The cardinality excludes NULLs, so divide non-NULL row count by distinct values.
         /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
+        UInt64 matching_rows = getNonNullRowCount();
+        UInt64 distinct_values = *cardinality;
+        /// The assumed cardinality counts the default rows of a column that is not `Nullable` as one value. `Basic`
+        /// answered above for the default value, so `val` is one of the other values.
+        if (getCardinalitySource() == CardinalitySource::AssumedDistinct && !hasNullCount())
+        {
+            if (const UInt64 default_rows = std::min(estimateDefaults(), matching_rows))
+            {
+                matching_rows -= default_rows;
+                /// Zero if `min == max` capped the cardinality to the default value.
+                distinct_values -= 1;
+                if (matching_rows == 0 || distinct_values == 0)
+                    return 0;
+            }
+        }
+        return static_cast<Float64>(matching_rows) / static_cast<Float64>(distinct_values);
     }
 
     return std::nullopt;
@@ -520,20 +539,52 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
     return *right_count - *left_count;
 }
 
-bool ColumnStatistics::hasCardinality() const
+ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() const
 {
-    return external_cardinality || findUniqStats(stats) != nullptr;
+    if (external_cardinality || findUniqStats(stats) != nullptr)
+        return CardinalitySource::Counted;
+    if (assume_all_distinct && stats.contains(StatisticsType::Basic) && canAssumeAllDistinctByType(stats_desc.data_type))
+        return CardinalitySource::AssumedDistinct;
+    return CardinalitySource::Unknown;
+}
+
+std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
+{
+    switch (getCardinalitySource())
+    {
+        case CardinalitySource::Counted: return external_cardinality ? *external_cardinality : findUniqStats(stats)->estimateCardinality();
+        case CardinalitySource::AssumedDistinct: return estimateAssumedDistinctCardinality();
+        case CardinalitySource::Unknown: return std::nullopt;
+    }
+}
+
+UInt64 ColumnStatistics::estimateAssumedDistinctCardinality() const
+{
+    UInt64 cardinality = getNonNullRowCount();
+    if (cardinality == 0)
+        return 0;
+
+    /// The default count of a Nullable column is the number of NULLs.
+    if (const UInt64 default_rows = hasNullCount() ? 0 : std::min(estimateDefaults(), cardinality))
+        cardinality = cardinality - default_rows + 1;
+
+    const auto & basic = assert_cast<const StatisticsBasic &>(*stats.at(StatisticsType::Basic));
+    if (basic.hasNumericMinMax())
+    {
+        const Field & min = basic.getMin();
+        const Field & max = basic.getMax();
+        /// Don't draw conclusions from NaN bounds: min and max skip NaNs unless all values are NaN.
+        if (!min.isNull() && !max.isNull() && !isNaNField(min) && !isNaNField(max) && min == max)
+            return 1;
+    }
+
+    return cardinality;
 }
 
 UInt64 ColumnStatistics::estimateCardinality() const
 {
-    if (external_cardinality)
-        return *external_cardinality;
-    if (const IStatistics * uniq_stats = findUniqStats(stats))
-    {
-        return uniq_stats->estimateCardinality();
-    }
-    /// if we don't have uniq statistics, we use a mock one, assuming there are 90% different unique values.
+    if (auto cardinality = tryEstimateCardinality())
+        return *cardinality;
     return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
 }
 
@@ -1188,7 +1239,7 @@ void removeImplicitStatistics(ColumnsDescription & columns)
 }
 
 
-void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str)
+void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct)
 {
     if (statistics_types_str.empty())
         return;
@@ -1206,6 +1257,12 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
         stats_desc.data_type = column.type;
         stats_desc.types_to_desc = stats_ast_map;
         stats_desc = factory.cloneWithSupportedStatistics(stats_desc, column.type);
+
+        if (assume_floats_distinct && canAssumeAllDistinctByType(column.type) && stats_desc.types_to_desc.contains(StatisticsType::Basic))
+        {
+            stats_desc.types_to_desc.erase(StatisticsType::Uniq);
+            stats_desc.types_to_desc.erase(StatisticsType::UniqV2);
+        }
 
         if (!stats_desc.empty())
         {

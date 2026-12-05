@@ -309,6 +309,7 @@ TEST(ColumnStatsProvenance, StableDiagnosticString)
     EXPECT_EQ(provenance(ColumnStatsOrigin::MeasuredStatistics).toString(), "measured-statistics");
     EXPECT_EQ(provenance(ColumnStatsOrigin::SyntheticFallback).toString(), "synthetic-fallback");
     EXPECT_EQ(provenance(ColumnStatsOrigin::SyntheticOverride).toString(), "synthetic-override");
+    EXPECT_EQ(provenance(ColumnStatsOrigin::AssumedDistinct).toString(), "assumed-distinct");
 
     constexpr UInt16 all_transformations = RowSubset | EstimatedRowCountClamp | NDVBoundExpression | PartialStatisticsCoverage | Unmodeled;
     EXPECT_EQ(
@@ -357,15 +358,26 @@ TEST(ColumnStatsProvenance, GuaranteesKeptByEachTransformation)
 
 TEST(ColumnStatsProvenance, GuaranteesRequireTheirOrigins)
 {
-    for (const auto origin : {ColumnStatsOrigin::Unknown, ColumnStatsOrigin::SyntheticFallback, ColumnStatsOrigin::SyntheticOverride})
+    struct Case
     {
-        SCOPED_TRACE(provenance(origin).toString());
+        ColumnStatsOrigin origin;
+        bool exact_distinct_count;
+        bool distinct_count_upper_bound;
+    };
+    const std::vector<Case> cases{
+        {ColumnStatsOrigin::Unknown, false, false},
+        {ColumnStatsOrigin::SyntheticFallback, false, false},
+        {ColumnStatsOrigin::SyntheticOverride, true, true},
+        {ColumnStatsOrigin::AssumedDistinct, false, true},
+    };
+    for (const auto & test_case : cases)
+    {
+        SCOPED_TRACE(provenance(test_case.origin).toString());
         auto stats = measuredColumnStats();
-        stats.ndv_provenance.origin = origin;
-        stats.range_provenance.origin = origin;
-        const bool is_trusted_distinct_count = origin == ColumnStatsOrigin::SyntheticOverride;
-        EXPECT_EQ(stats.distinctCount(DistinctCountGuarantee::Exact).has_value(), is_trusted_distinct_count);
-        EXPECT_EQ(stats.distinctCount(DistinctCountGuarantee::UpperBound).has_value(), is_trusted_distinct_count);
+        stats.ndv_provenance.origin = test_case.origin;
+        stats.range_provenance.origin = test_case.origin;
+        EXPECT_EQ(stats.distinctCount(DistinctCountGuarantee::Exact).has_value(), test_case.exact_distinct_count);
+        EXPECT_EQ(stats.distinctCount(DistinctCountGuarantee::UpperBound).has_value(), test_case.distinct_count_upper_bound);
         EXPECT_FALSE(stats.valueRange(ValueRangeGuarantee::Superset).has_value());
     }
 }
