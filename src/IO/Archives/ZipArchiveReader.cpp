@@ -162,7 +162,10 @@ public:
         off_t working_buffer_start_pos = current_pos - offset();
         off_t working_buffer_end_pos = current_pos + available();
 
-        if ((working_buffer_start_pos <= new_pos) && (new_pos <= working_buffer_end_pos))
+        /// A seek to the beginning of a file that was read from the middle starts the reading anew, see below.
+        const bool is_restart = new_pos == 0 && !is_sequential;
+
+        if (!is_restart && (working_buffer_start_pos <= new_pos) && (new_pos <= working_buffer_end_pos))
         {
             /// The new position is still inside the buffer.
             position() += new_pos - current_pos;
@@ -191,10 +194,16 @@ public:
         /// Discard the buffered bytes of the previous position.
         resetWorkingBuffer();
         end_position = new_pos;
-
-        /// The checksum is of the whole file, it cannot be verified if a part of the file is read.
-        is_sequential = false;
         is_finished = false;
+
+        /** The checksum is of the whole file, so it is verified when the file is read from the beginning to the end.
+          * What is read after a seek to the middle of the file cannot be verified without reading the rest of the file,
+          * which is what the seek is there to avoid. A seek to the beginning starts the reading
+          * and the verification anew. (The size of such a file is checked when it is opened.)
+          */
+        is_sequential = new_pos == 0;
+        num_bytes_read = 0;
+        checksum = 0;
 
         return new_pos;
     }
@@ -229,12 +238,10 @@ private:
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Encryption in zip archive is disabled");
 #endif
 
-        /// An empty file, such as a directory: some writers set a method of compression and write no data.
-        if (!is_encrypted && !entry.compressed_size && !entry.uncompressed_size)
-        {
-            is_finished = true;
-            return;
-        }
+        /// The data of a file that is stored as it is has the size of the file. It is checked here, not while reading:
+        /// such a file can be read from the middle, and then it is not known how much of it is read.
+        if (entry.method == METHOD_STORE && !is_encrypted && entry.compressed_size != entry.uncompressed_size)
+            throwWrongSize(entry.compressed_size, /* is_final= */ true);
 
         if (entry.local_header_offset > reader->archive_size || reader->archive_size - entry.local_header_offset < LOCAL_FILE_HEADER_SIZE)
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The local header is outside of the archive");
@@ -256,6 +263,15 @@ private:
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE,
                 "The data of {} bytes at the offset {} does not fit into the archive of {} bytes",
                 entry.compressed_size, data_offset, reader->archive_size);
+
+        /// An empty file, such as a directory: some writers set a method of compression and write no data.
+        /// There is nothing to read, but its local header is checked above as the one of any other file.
+        if (!is_encrypted && !entry.compressed_size && !entry.uncompressed_size)
+        {
+            reader->releaseArchiveStream(std::move(stream));
+            is_finished = true;
+            return;
+        }
 
         std::unique_ptr<ReadBuffer> in = std::make_unique<LimitSeekableReadBuffer>(
             *stream.buffer, stream.start_offset + data_offset, entry.compressed_size);
@@ -400,7 +416,7 @@ private:
 
     /// The position in the file that corresponds to the end of the working buffer.
     UInt64 end_position = 0;
-    /// The size and the checksum of what is read, while it is read from the beginning to the end without seeks.
+    /// The size and the checksum of what is read, while the file is read from the beginning without seeks to the middle.
     UInt64 num_bytes_read = 0;
     UInt32 checksum = 0;
     bool is_sequential = true;

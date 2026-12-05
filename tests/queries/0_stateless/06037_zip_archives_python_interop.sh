@@ -118,11 +118,23 @@ def set_offset(data):
     return data
 
 
+def set_offset_of_empty_file(data):
+    struct.pack_into("<I", data, find_central_record(data, b"empty.tsv") + 42, 0x7FFFFFF0)
+    return data
+
+
+def set_size_of_stored_file(data):
+    struct.pack_into("<I", data, find_central_record(data, b"stored.tsv") + 24, len(tsv) - 1)
+    return data
+
+
 write_malformed("wrong_checksum.zip", set_checksum)
 write_malformed("smaller_size.zip", set_smaller_size)
 write_malformed("larger_size.zip", set_larger_size)
 write_malformed("changed_data.zip", change_data)
 write_malformed("wrong_offset.zip", set_offset)
+write_malformed("wrong_offset_of_empty_file.zip", set_offset_of_empty_file)
+write_malformed("wrong_size_of_stored_file.zip", set_size_of_stored_file)
 write_malformed("truncated.zip", lambda data: data[:-30])
 write_malformed("not_an_archive.zip", lambda data: data[:1000])
 EOF
@@ -175,6 +187,12 @@ read_malformed changed_data stored "Checksum mismatch"
 read_malformed changed_data lzma "^100000"
 read_malformed wrong_offset deflated "CANNOT_UNPACK_ARCHIVE"
 read_malformed wrong_offset lzma "^100000"
+# The headers of a file without data are checked as well.
+read_malformed wrong_offset_of_empty_file empty "CANNOT_UNPACK_ARCHIVE"
+read_malformed wrong_offset_of_empty_file stored "^100000"
+# The data of a file that is stored as it is has the size of the file.
+read_malformed wrong_size_of_stored_file stored "Size mismatch"
+read_malformed wrong_size_of_stored_file deflated "^100000"
 read_malformed truncated deflated "CANNOT_UNPACK_ARCHIVE"
 read_malformed not_an_archive deflated "CANNOT_UNPACK_ARCHIVE"
 

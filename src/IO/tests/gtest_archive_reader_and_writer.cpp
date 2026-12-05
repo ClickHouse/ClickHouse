@@ -1195,6 +1195,93 @@ TEST(ZipArchiveReaderTest, SeekInsideBufferWhileReadingSequentially)
 }
 
 
+/// The checksum of a file is of the whole file: it is verified when the file is read from the beginning to the end.
+/// A file of the method `store` can be read from the middle, and what is read this way is not verified,
+/// but a seek to the beginning starts the reading and the verification anew.
+TEST(ZipArchiveReaderTest, ChecksumOfStoredFileAfterSeek)
+{
+    const String data = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+    String archive_in_memory;
+    {
+        auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
+        writer->setCompression("store", IArchiveWriter::kDefaultCompressionLevel);
+        auto out = writer->writeFile("file.txt");
+        writeString(data, *out);
+        out->finalize();
+        writer->finalize();
+    }
+
+    auto read_archive_func
+        = [&]() -> std::unique_ptr<SeekableReadBuffer> { return std::make_unique<ReadBufferFromString>(archive_in_memory); };
+
+    auto expect_checksum_mismatch = [](ReadBuffer & in)
+    {
+        try
+        {
+            String content;
+            readStringUntilEOF(content, in);
+            FAIL() << "Expected exception was not thrown, the data is read: " << content;
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::CANNOT_UNPACK_ARCHIVE) << e.displayText();
+            EXPECT_TRUE(e.message().contains("Checksum mismatch")) << e.displayText();
+        }
+    };
+
+    /// A seek before anything is read, so it is not a seek inside of the buffer.
+    auto read_from_the_middle = [&](ReadBufferFromFileBase & in)
+    {
+        EXPECT_EQ(in.seek(10, SEEK_SET), 10);
+        String rest;
+        readStringUntilEOF(rest, in);
+        EXPECT_EQ(rest, data.substr(10));
+        EXPECT_EQ(in.seek(0, SEEK_SET), 0);
+    };
+
+    {
+        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
+        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
+        read_from_the_middle(*in);
+
+        String content;
+        readStringUntilEOF(content, *in);
+        EXPECT_EQ(content, data);
+        EXPECT_TRUE(in->eof());
+    }
+
+    /// Change the checksum in the central directory: it is at the offset 16 of the record of the file.
+    const size_t central_record = archive_in_memory.rfind("PK\x01\x02");
+    ASSERT_NE(central_record, String::npos);
+    archive_in_memory[central_record + 16] ^= 0x55;
+
+    auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
+
+    {
+        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
+        expect_checksum_mismatch(*in);
+    }
+
+    {
+        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
+        read_from_the_middle(*in);
+        expect_checksum_mismatch(*in);
+    }
+
+    /// The same, when the beginning of the file is in the buffer at the time of the seek to it.
+    {
+        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
+        EXPECT_EQ(in->seek(10, SEEK_SET), 10);
+        char c = 0;
+        ASSERT_EQ(in->read(&c, 1), 1);
+        EXPECT_EQ(c, data[10]);
+        EXPECT_EQ(in->seek(0, SEEK_SET), 0);
+        expect_checksum_mismatch(*in);
+    }
+}
+
+
 /// A `SeekableReadBuffer` whose callbacks can be switched into a failing mode AFTER the
 /// archive has been opened. The flag is held by an externally-owned `shared_ptr` so the
 /// test can flip it between the successful open and the first post-open callback.
