@@ -24,6 +24,7 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageSnapshot.h>
 
 namespace DB
@@ -249,6 +250,35 @@ bool storageReadsDynamicSubcolumnWithoutConversion(const StorageSnapshotPtr & st
     return true;
 }
 
+/// `ALTER TABLE t MODIFY COLUMN` of a `Memory` table changes only the metadata: the blocks stored before it keep the
+/// column under its old type, and the reader converts the whole column to the new type. A subcolumn read directly
+/// is extracted from the old column instead and only its own type is converted, which loses the conversion of the
+/// parent (after `LineString` -> `MultiLineString` the sizes `p.size0` are the old ones, see
+/// https://github.com/ClickHouse/ClickHouse/issues/127321). So the subcolumn is pushed down only if every block of a
+/// `Memory` table stores the column under exactly the type of the table metadata. The other accepted storages
+/// either rewrite the data on such a change (`MergeTree`, checked for the lazy conversions in
+/// `storageReadsDynamicSubcolumnWithoutConversion`) or do not support it (`Log`, `TinyLog`, `StripeLog`).
+bool memoryStoresColumnUnderMetadataType(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table)
+{
+    if (storage_snapshot->storage.getName() != "Memory")
+        return true;
+
+    const auto * snapshot_data = dynamic_cast<const StorageMemory::SnapshotData *>(storage_snapshot->data.get());
+    if (!snapshot_data || !snapshot_data->blocks)
+        return false;
+
+    const auto & name_in_storage = column_in_table.getNameInStorage();
+    const auto & type_in_storage = column_in_table.getTypeInStorage();
+    for (const auto & block : *snapshot_data->blocks)
+    {
+        const auto * column_in_block = block.findByName(name_in_storage);
+        if (column_in_block && !column_in_block->type->equals(*type_in_storage))
+            return false;
+    }
+
+    return true;
+}
+
 /// Whether the column may be changed on the fly while it is read, by the pending mutations applied with
 /// `apply_mutations_on_fly`. The reader applies such a change to the whole column, but not to a subcolumn read
 /// directly: after a pending `ALTER TABLE t UPDATE tup = tuple(42, 'z')` reading `tup.a` still exposes the old
@@ -396,6 +426,9 @@ std::optional<TableColumn> tryGetTableColumnWithReadableSubcolumns(
         return {};
 
     if (!storageReadsDynamicSubcolumnWithoutConversion(storage_snapshot, *column_in_table))
+        return {};
+
+    if (!memoryStoresColumnUnderMetadataType(storage_snapshot, *column_in_table))
         return {};
 
     return TableColumn{.storage_snapshot = std::move(storage_snapshot), .column_in_table = std::move(*column_in_table)};
