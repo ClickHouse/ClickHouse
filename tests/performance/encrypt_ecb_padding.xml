@@ -1,0 +1,5 @@
+<test>
+    <query>WITH repeat('k', 16) AS key16 SELECT count() FROM numbers(3000000) WHERE NOT ignore(encrypt('aes-128-ecb', materialize(''), key16))</query>
+    <query>WITH repeat('k', 16) AS key16 SELECT count() FROM numbers(3000000) WHERE NOT ignore(encrypt('aes-128-ecb', materialize('message'), key16))</query>
+    <query>WITH repeat('k', 16) AS key16 SELECT count() FROM numbers(3000000) WHERE NOT ignore(encrypt('aes-128-ecb', materialize('123456789012345'), key16))</query>
+</test>
