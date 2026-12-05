@@ -1115,6 +1115,8 @@ public:
     void setMutationWorkload(const String & value);
     bool getThrowOnUnknownWorkload() const;
     void setThrowOnUnknownWorkload(bool value);
+    bool getUseQuerySlotToRefreshMaterializedView() const;
+    void setUseQuerySlotToRefreshMaterializedView(bool value);
     bool getCPUSlotPreemption() const;
     UInt64 getCPUSlotQuantum() const;
     UInt64 getCPUSlotPreemptionTimeout() const;

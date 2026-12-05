@@ -3694,6 +3694,18 @@ Longer chains work as well.
 
 This only works well when refresh coordination is enabled, i.e. the views are in Replicated or Shared database. Without coordination the cycle survives a server restart too, but only once every view in it has persisted the state of a completed refresh: a restart that finds none leaves every view waiting for the others, so the manual `SYSTEM REFRESH VIEW` above is needed again. Views in an `Ordinary`, `Memory` or `Lazy` database, and views whose target keeps its data only in memory, is a `TimeSeries` table, or is a `Distributed` table with a local shard, never persist it, so for them it is needed after every restart rather than once after creating the views.
 
+### Workload Scheduling {#refresh-workload-scheduling}
+
+A refresh runs in the `workload` set in the stored `SELECT`:
+
+```sql
+CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT * FROM source SETTINGS workload = 'refreshes';
+```
+
+With the server setting `use_query_slot_to_refresh_materialized_view` enabled, a refresh waits for a query slot of its workload before it starts, and `system.view_refreshes` shows `WaitingForResource` while it waits. Stopping, pausing or dropping the view cancels the wait, and `workload_admission_timeout_ms` limits it. The setting is disabled by default, and then refreshes do not wait for a query slot. In both cases the workload schedules their CPU and I/O.
+
 ### Refresh Settings {#refresh-settings}
 
 Available refresh settings:

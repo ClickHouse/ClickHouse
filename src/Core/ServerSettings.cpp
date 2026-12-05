@@ -1369,6 +1369,9 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
+    DECLARE(Bool, use_query_slot_to_refresh_materialized_view, false, R"(
+When enabled, a refresh of a refreshable materialized view waits for a query slot of the workload set in its stored `SELECT` before it starts. When disabled, refreshes do not wait for a query slot. Can be changed without a server restart: a change applies to refreshes scheduled after it.
+)", 0) \
     DECLARE(Bool, workloads_respect_server_cpu_limit, false, R"(
 When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
 
@@ -4046,6 +4049,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
             {"show_license_expiration_warnings", {std::to_string(context->getShowLicenseExpirationWarnings()), ChangeableWithoutRestart::Yes}},
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
+            {"use_query_slot_to_refresh_materialized_view", {std::to_string(context->getUseQuerySlotToRefreshMaterializedView()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},

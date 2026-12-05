@@ -3846,6 +3846,8 @@ ORDER BY t WITH FILL STEP {rounding:UInt32}
 .description
 Information about [Refreshable Materialized Views](/reference/statements/create/view#refreshable-materialized-view). Contains all refreshable materialized views, regardless of whether there's a refresh in progress or not.
 
+Status `WaitingForResource` means that the refresh waits for a query slot of its workload (see `use_query_slot_to_refresh_materialized_view`).
+
 .examples
 ```sql
 SELECT
