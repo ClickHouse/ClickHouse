@@ -4,7 +4,7 @@ name: PR
 
 on:
   pull_request:
-    branches: ['master']
+    branches: ['master', 'autopr-count-ranges-cap']
     types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
