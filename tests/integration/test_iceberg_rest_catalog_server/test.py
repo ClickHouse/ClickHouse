@@ -1772,7 +1772,7 @@ def test_warehouse_management_access(started_cluster):
     response = catalog_request("GET", WAREHOUSES_URL, auth=("default", "wrong"), expected_code=401)
     assert_error_shape(response, "NotAuthorizedException")
 
-    # Reading is allowed for everyone who can log in. Changes follow `readonly` and `allow_ddl`.
+    # Users from `users.xml` hold all grants. Changes follow `readonly` and `allow_ddl`.
     create_warehouse(warehouse, base_location)
     for user in ["readonly_user", "no_ddl_user"]:
         auth = (user, "")
@@ -1786,6 +1786,79 @@ def test_warehouse_management_access(started_cluster):
         assert_error_shape(response, "ForbiddenException")
 
     delete_warehouse(warehouse)
+
+
+def test_warehouse_management_grants(started_cluster):
+    warehouse = f"grants_{uuid.uuid4().hex[:8]}"
+    base_location = f"s3://{BUCKET}/{warehouse}"
+    warehouse_url = f"{WAREHOUSES_URL}/{warehouse}"
+    credential_url = f"{warehouse_url}/credential"
+    user = f"user_{uuid.uuid4().hex[:8]}"
+    auth = (user, "")
+    create_query = (
+        f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
+        f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
+    )
+    drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
+
+    def assert_sql_denied(query):
+        assert "ACCESS_DENIED" in node.query_and_get_error(query, user=user)
+
+    def assert_rest_denied(response):
+        assert_error_shape(response, "ForbiddenException")
+
+    # A user created by SQL starts with no grants.
+    node.query(f"CREATE USER {user}")
+    assert_sql_denied(create_query)
+    assert_rest_denied(create_warehouse(warehouse, base_location, auth=auth, expected_code=403))
+    assert_rest_denied(catalog_request("GET", WAREHOUSES_URL, auth=auth, expected_code=403))
+
+    # Each operation has its own grant.
+    node.query(f"GRANT CREATE ICEBERG WAREHOUSE, SHOW ICEBERG WAREHOUSES ON *.* TO {user}")
+    node.query(create_query, user=user)
+    catalog_request("GET", WAREHOUSES_URL, auth=auth)
+    assert_rest_denied(catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=403))
+    assert_sql_denied(drop_query)
+    assert_rest_denied(delete_warehouse(warehouse, auth=auth, expected_code=403))
+
+    # The group grants all four.
+    node.query(f"GRANT ICEBERG WAREHOUSE ADMIN ON *.* TO {user}")
+    catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=204)
+    node.query(drop_query, user=user)
+
+    node.query(f"DROP USER {user}")
+
+
+def test_warehouse_sql(started_cluster):
+    warehouse = f"sql_{uuid.uuid4().hex[:8]}"
+    base_location = f"s3://{BUCKET}/{warehouse}"
+    warehouse_url = f"{WAREHOUSES_URL}/{warehouse}"
+    settings = (
+        f"base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
+        f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
+    )
+    create_query = f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS {settings}"
+    drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
+
+    # A warehouse created by SQL is served by REST. Keeper holds all four settings.
+    node.query(create_query)
+    catalog_request("GET", warehouse_url)
+    stored = stored_warehouse_definition(warehouse)
+    assert stored == warehouse_definition(base_location, stored["uuid"])
+
+    # `IF NOT EXISTS` accepts an existing warehouse.
+    assert "already exists" in node.query_and_get_error(create_query)
+    node.query(f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS {settings}")
+
+    # Settings are checked.
+    assert "Unknown setting" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS {settings}, foo = 'bar'")
+    assert "'role_arn' is required" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS base_location = '{base_location}'")
+
+    # A dropped warehouse is gone from REST. `IF EXISTS` accepts a missing warehouse.
+    node.query(drop_query)
+    catalog_request("GET", warehouse_url, expected_code=404)
+    assert "does not exist" in node.query_and_get_error(drop_query)
+    node.query(f"DROP ICEBERG WAREHOUSE IF EXISTS {warehouse}")
 
 
 def test_bucket_root_base_location(started_cluster):
