@@ -1689,7 +1689,6 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
         for (size_t i = 0; !is_recovering && !keeper_context->isShutdownCalled(); ++i)
         {
             auto server_config = raft_instance->get_srv_config(update->id);
-            /// A later reload queued the change again if the configuration still does not show it
             if (server_config == nullptr || last_local_config != local_config)
             {
                 LOG_INFO(log, "Skipping {}: the server is not in the configuration or the config was reloaded", action);
