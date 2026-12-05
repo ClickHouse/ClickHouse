@@ -266,7 +266,8 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     {
         if (e.getKind() == Kafka::ErrorKind::Wakeup)
         {
-            /// Not an error of the consumer: it is being stopped.
+            /// Not an error of the consumer: it is being stopped, or the query that reads from it is cancelled
+            /// (see `Kafka2Source::generateImpl`).
             LOG_TRACE(log, "The poll of topic-partition [{}:{}] was interrupted: {}", topic_partition.topic, topic_partition.partition_id, e.message());
             resetIfStopped();
             return nullptr;
@@ -417,7 +418,7 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
                 continue;
             }
 
-            /// Not an error: the consumer is being stopped.
+            /// Not an error: the consumer is being stopped, or the query that reads from it is cancelled.
             if (e.getKind() == Kafka::ErrorKind::Wakeup)
             {
                 topic_partition_offsets.clear();

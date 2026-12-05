@@ -65,7 +65,11 @@ public:
     GroupConsumerPtr getGroupConsumer() const { return consumer; }
 
     void commit(); // Commit all processed messages.
-    void subscribe(); // Join the consumer group, if the consumer is not a member already.
+    /// Join the consumer group, if the consumer is not a member already.
+    /// `reading_cancelled` is the flag of the one who reads (a query that is cancelled, for example): when it
+    /// is set, a poll does not wait for the brokers, as when the table is being stopped. It is only for
+    /// the polls: the commits of the offsets, and the request to leave the group, are not interrupted.
+    void subscribe(const std::atomic<bool> & reading_cancelled);
 
     // used during exception processing to restart the consumption from last committed offset
     // Notes: duplicates can appear if the some data were already flushed
@@ -98,8 +102,8 @@ public:
     void resetToLastCommitted(const char * msg);
 
     /// Polls batch of messages from Kafka and returns read buffer containing the next message or
-    /// nullptr when there are no messages to process.
-    ReadBufferPtr consume();
+    /// nullptr when there are no messages to process. For `reading_cancelled` see `subscribe`.
+    ReadBufferPtr consume(const std::atomic<bool> & reading_cancelled);
 
     // Return values for the message that's being read.
     String currentTopic() const { return *current[-1].topic; }
@@ -225,7 +229,7 @@ private:
     void onError(const Kafka::Exception & e);
     void detachCallbacks();
 
-    void doPoll();
+    void doPoll(const std::atomic<bool> & reading_cancelled);
     void cleanUnprocessed();
     void cleanAssignment();
     void resetIfStopped();

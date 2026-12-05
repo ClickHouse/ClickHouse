@@ -174,7 +174,10 @@ Chunk KafkaSource::generateImpl()
         if (!consumer)
             return {};
 
-        consumer->subscribe();
+        /// The flag of the cancellation of the query ends the polls of the consumer at once: a poll waits
+        /// for the brokers, for as long as the timeouts of the client when they do not answer, and
+        /// `KILL QUERY` waits for this thread.
+        consumer->subscribe(getCancellationFlag());
 
         broken = true;
     }
@@ -184,9 +187,13 @@ Chunk KafkaSource::generateImpl()
 
     bool cancelled = false;
 
+    /// `KILL QUERY` or the client cancels the query through `isCancelled`, `SYSTEM STOP/CANCEL STREAMING`
+    /// through the epoch.
+    auto is_cancelled = [&] { return isCancelled() || storage.isConsumeCancelRequested(cancel_epoch); };
+
     while (true)
     {
-        if (storage.isConsumeCancelRequested(cancel_epoch))
+        if (is_cancelled())
         {
             cancelled = true;
             break;
@@ -196,11 +203,11 @@ Chunk KafkaSource::generateImpl()
         exception_message.reset();
         is_dead_letter = false;
 
-        if (auto buf = consumer->consume())
+        if (auto buf = consumer->consume(getCancellationFlag()))
         {
             /// The cancel may have arrived while consume() was blocked polling; check again so the
             /// just-polled message is dropped with the rest of the block rather than committed.
-            if (storage.isConsumeCancelRequested(cancel_epoch))
+            if (is_cancelled())
             {
                 cancelled = true;
                 break;
@@ -333,7 +340,7 @@ Chunk KafkaSource::generateImpl()
         }
     }
 
-    if (cancelled || storage.isConsumeCancelRequested(cancel_epoch))
+    if (cancelled || is_cancelled())
     {
         try
         {

@@ -336,7 +336,7 @@ void KafkaConsumer::commit()
     offsets_stored = 0;
 }
 
-void KafkaConsumer::subscribe()
+void KafkaConsumer::subscribe(const std::atomic<bool> & reading_cancelled)
 {
     cleanUnprocessed();
 
@@ -374,7 +374,7 @@ void KafkaConsumer::subscribe()
     current_subscription_valid = true;
 
     // Immediately poll for messages (+callbacks) after successful subscription.
-    doPoll();
+    doPoll(reading_cancelled);
 }
 
 void KafkaConsumer::cleanUnprocessed()
@@ -471,7 +471,7 @@ void KafkaConsumer::rewindToLastCommitted()
 }
 
 
-void KafkaConsumer::doPoll()
+void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
 {
     chassert(current == messages.end());
 
@@ -498,17 +498,19 @@ void KafkaConsumer::doPoll()
             /// the offsets, the fetches), and each of them waits for its broker as long as the timeouts of the
             /// client allow, which is much longer than the timeout of the poll when a broker takes connections
             /// and does not answer. When the table is being stopped, all of them end at once: the one that
-            /// stops the table waits for this thread, see `StorageKafka::shutdown`.
+            /// stops the table waits for this thread, see `StorageKafka::shutdown`. It is the same when
+            /// the one who reads is cancelled: `KILL QUERY` waits for this thread too.
             /// It is only for the poll: a commit of the offsets of a block that is already written is not
             /// interrupted.
             const Kafka::Net::InterruptionScope interruption(stopped);
+            const Kafka::Net::InterruptionScope cancellation(reading_cancelled);
             new_messages = consumer->poll(std::chrono::milliseconds(actual_poll_timeout_ms), batch_size);
         }
         catch (const Kafka::Exception & e)
         {
             if (e.getKind() == Kafka::ErrorKind::Wakeup)
             {
-                /// Not an error of the consumer: the table is being stopped.
+                /// Not an error of the consumer: the table is being stopped, or the one who reads is cancelled.
                 LOG_TRACE(log, "The poll was interrupted: {}", e.message());
                 last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
                 resetIfStopped();
@@ -605,7 +607,7 @@ void KafkaConsumer::doPoll()
 
 /// Consumes a single message from the buffered polled batch
 /// does the poll if needed
-ReadBufferPtr KafkaConsumer::consume()
+ReadBufferPtr KafkaConsumer::consume(const std::atomic<bool> & reading_cancelled)
 {
     resetIfStopped();
 
@@ -618,7 +620,7 @@ ReadBufferPtr KafkaConsumer::consume()
     if (intermediate_commit)
         commit();
 
-    doPoll();
+    doPoll(reading_cancelled);
 
     return stalled_status == NOT_STALLED ? getNextMessage() : nullptr;
 }
