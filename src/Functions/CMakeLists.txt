@@ -164,10 +164,6 @@ if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
 endif()
 
-if (TARGET ch_contrib::ipcrypt2)
-    list (APPEND PRIVATE_LIBS ch_contrib::ipcrypt2)
-endif()
-
 if (TARGET ch_contrib::crc32-vpmsum)
     list (APPEND PUBLIC_LIBS ch_contrib::crc32-vpmsum)
 endif()
@@ -191,9 +187,6 @@ endif()
 
 add_subdirectory(JSONPath)
 list (APPEND PRIVATE_LIBS clickhouse_functions_jsonpath)
-
-# Signed integer overflow on user-provided data inside boost::geometry - ignore.
-set_source_files_properties("pointInPolygon.cpp" PROPERTIES COMPILE_FLAGS -fno-sanitize=signed-integer-overflow)
 
 # TODO: at v3 these wrapper TUs regress because the SLP vectorizer / SIMD-aware codegen
 # fires inside the per-row dispatch (YMM scratch zero-init in `stringJaccardIndex`,

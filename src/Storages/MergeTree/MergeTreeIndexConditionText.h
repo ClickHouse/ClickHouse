@@ -274,7 +274,7 @@ private:
         const Field & value_field,
         RPNElement & out) const;
 
-    /// `m['key'] IN (...)`: one pair token per set element, searched as one `Any` query.
+    /// `m['key'] IN (...)` and `has(array, m['key'])`: one pair token per element, searched as one `Any` query.
     bool traverseMapElementKeyValueSetNode(
         const RPNBuilderTreeNode & lhs,
         const RPNBuilderTreeNode & rhs,
@@ -298,6 +298,7 @@ private:
     [[nodiscard]] std::vector<OptimizedRegularExpression>
     stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding = false) const;
 
+    /// `lhs IN rhs`, or `has(rhs, lhs)` with a constant array `rhs`, which the index treats as `lhs IN rhs`.
     bool tryPrepareSetForTextSearch(const RPNBuilderTreeNode & lhs, const RPNBuilderTreeNode & rhs, const String & function_name, RPNElement & out) const;
 
     /// Whether the node reads the value `JSONAllValues` stores for its path: a typed path, or a `.:T` element of a
