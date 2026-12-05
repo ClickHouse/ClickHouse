@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -51,12 +52,16 @@ struct StreamingCursor
         PendingReport & operator=(PendingReport && other) noexcept;
         ~PendingReport();
 
-        /// The read reported its cursor or finished without it (e.g. it failed or was cancelled).
+        /// The read reported its cursor or finished without it (e.g. it failed or was cancelled). It is idempotent and
+        /// may be called concurrently: the executor calls `IProcessor::onCancel` without the lock that guards `prepare`.
         void finish() noexcept;
 
     private:
-        /// The root holder, which counts the pending reads.
+        /// The root holder, which counts the pending reads. It is not reset by `finish`, so that a concurrent call
+        /// never sees it change; only the flag below decides which call releases the read.
         std::shared_ptr<StreamingCursor> holder;
+        /// Whether the read is no longer pending (or there is no holder at all).
+        std::atomic<bool> finished{true};
     };
 
     /// Whether some reads did not report yet (the count is in the root holder).

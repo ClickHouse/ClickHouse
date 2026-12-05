@@ -5474,10 +5474,12 @@ StreamingCursor::PendingReport::PendingReport(std::shared_ptr<StreamingCursor> h
         ++root_holder->pending_reports;
     }
     holder = std::move(root_ptr);
+    finished.store(false);
 }
 
 StreamingCursor::PendingReport::PendingReport(PendingReport && other) noexcept
     : holder(std::move(other.holder))
+    , finished(other.finished.exchange(true))
 {
 }
 
@@ -5487,6 +5489,7 @@ StreamingCursor::PendingReport & StreamingCursor::PendingReport::operator=(Pendi
     {
         finish();
         holder = std::move(other.holder);
+        finished.store(other.finished.exchange(true));
     }
     return *this;
 }
@@ -5498,10 +5501,12 @@ StreamingCursor::PendingReport::~PendingReport()
 
 void StreamingCursor::PendingReport::finish() noexcept
 {
-    if (!holder)
+    /// Only the first call releases the read; `holder` stays as is, so a concurrent call does not race on it.
+    if (finished.exchange(true))
         return;
 
-    auto finished_holder = std::exchange(holder, nullptr);
+    chassert(holder);
+    auto & finished_holder = holder;
     std::lock_guard lock(finished_holder->mutex);
     chassert(finished_holder->pending_reports > 0);
     if (--finished_holder->pending_reports == 0)
