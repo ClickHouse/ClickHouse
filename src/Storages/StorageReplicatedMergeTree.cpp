@@ -360,6 +360,12 @@ void StorageReplicatedMergeTree::setZooKeeper()
     current_zookeeper = new_keeper;
 }
 
+void StorageReplicatedMergeTree::throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path)
+{
+    if (zookeeper->exists(replica_path + "/is_active"))
+        throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
+}
+
 zkutil::ZooKeeperPtr StorageReplicatedMergeTree::tryGetZooKeeper() const
 {
     std::lock_guard lock(current_zookeeper_mutex);
@@ -546,10 +552,8 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     {
         try
         {
-            if (isAttachQuery(mode) && current_zookeeper && current_zookeeper->exists(replica_path + "/is_active"))
-            {
-                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
-            }
+            if (isAttachQuery(mode) && current_zookeeper)
+                throwIfReplicaIsActive(current_zookeeper, replica_path);
 
             if (current_zookeeper && current_zookeeper->exists(replica_path + "/host"))
             {

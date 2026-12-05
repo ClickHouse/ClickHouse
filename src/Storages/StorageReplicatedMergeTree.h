@@ -265,6 +265,9 @@ public:
         zkutil::ZooKeeperPtr zookeeper, const TableZnodeInfo & zookeeper_info2,
         const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock, LoggerPtr logger);
 
+    /// Throws REPLICA_ALREADY_EXISTS if a table is active on `replica_path`.
+    static void throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path);
+
     /// Schedules job to execute in background pool (merge, mutate, drop range and so on)
     bool scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) override;
 

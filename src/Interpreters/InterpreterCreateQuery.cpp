@@ -4816,7 +4816,13 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
     /// metadata rewrite can be rolled back. The other direction takes no Keeper path at all.
     std::optional<TableZnodeInfo> znode_info;
     if (to_replicated)
+    {
         znode_info = DatabaseOrdinary::checkReplicaPathIsSafe(create, getContext(), /*stores_path_literally=*/ordinary_database);
+        if (getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(znode_info->zookeeper_name))
+            StorageReplicatedMergeTree::throwIfReplicaIsActive(
+                getContext()->getDefaultOrAuxiliaryZooKeeper(znode_info->zookeeper_name),
+                fs::path(znode_info->path) / "replicas" / znode_info->replica_name);
+    }
 
     /// Ensure the old detached table instance is destroyed before we remove
     /// transaction metadata files. Otherwise the old table's parts still hold
