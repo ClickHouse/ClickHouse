@@ -114,6 +114,9 @@ namespace Nested
     /// Extract all column names that are nested for specifying table.
     Names getAllNestedColumnsForTable(const Block & block, const std::string & table_name);
 
+    /// The stored `Array` columns `<nested_name>.<x>`: the members the analyzer builds the identifier `nested_name` from.
+    Names getStoredArraysOfNested(const ColumnsDescription & columns, const std::string & nested_name);
+
     /// Returns true if @column_name is a subcolumn (of Array type) of any Nested column in @columns.
     bool isSubcolumnOfNested(const String & column_name, const ColumnsDescription & columns);
 }

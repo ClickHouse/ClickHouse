@@ -1787,6 +1787,14 @@ static bool missingColumnReadsPhysicalColumns(
     if (!column_default && col_in_storage && col_in_storage->isSubcolumn())
         column_default = storage_snapshot->getDefault(col_in_storage->getNameInStorage());
 
+    if (!col_in_storage && !column_default)
+    {
+        for (const auto & member : Nested::getStoredArraysOfNested(storage_snapshot->metadata->getColumns(), column_name))
+            if (missingColumnReadsPhysicalColumns(member, storage_snapshot, storage_options, try_get_column_in_part, visited))
+                return true;
+        return false;
+    }
+
     if (!column_default || !column_default->expression)
         return false;
 
