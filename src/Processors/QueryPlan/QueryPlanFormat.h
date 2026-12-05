@@ -99,6 +99,13 @@ namespace QueryPlanFormat
     String formatColumnPretty(const String & column_name, const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names);
     std::string_view getColumnAnnotation(const String & column_name, const ExplainFormatSettings & settings);
 
+    /// Appends under the per-expression length limit, for callers composing several rendered names into
+    /// one. Returns false once the limit is reached, a truncation marker having been appended.
+    bool appendBounded(String & target, std::string_view text);
+
+    /// Enforces the same limit on a composed expression, for text appended without that check.
+    void clipToMaxLength(String & text);
+
     /// `only_built_child_plans` keeps the walk from asking a step to build child plans it does not
     /// already hold, which would make precomputing the names change the work the query does. Rendering
     /// a whole plan wants those plans -- `explainPlan` descends into them -- and so passes false.
