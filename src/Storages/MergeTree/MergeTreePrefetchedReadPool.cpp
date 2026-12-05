@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -450,16 +451,45 @@ void MergeTreePrefetchedReadPool::fillPerPartStatistics()
 
         part_stat.approx_size_of_mark = read_info.approx_size_of_mark;
 
-        auto update_stat_for_column = [&](const auto & column_name)
+        /// A Compact part has no sizes of individual columns, but its reader prefetches a buffer
+        /// per column as well. The data of one column can be of any size up to the whole data file,
+        /// so the size of the data file is the bound of the buffer of every column.
+        /// The buffers of a Compact part are not limited by `prefetch_buffer_size`: their size is the read
+        /// buffer size of the disk (`max_read_buffer_size_local_fs` or `max_read_buffer_size_remote_fs`,
+        /// which can grow up to the large buffer size with the filesystem cache), so the charge is capped by it.
+        /// Every requested column is charged, even if the part has no column with this name: the name
+        /// can be resolved to another column of the part by the reader (e.g. a pending `RENAME COLUMN`),
+        /// and every requested column has at most one buffer, so the estimate stays an upper bound.
+        auto get_compact_part_buffer_size = [&](const IMergeTreeDataPartInfoForReader & part_info) -> std::optional<size_t>
         {
+            if (!part_info.isCompactPart())
+                return std::nullopt;
+
+            const auto & read_settings = reader_settings.read_settings;
+            size_t max_buffer_size = part_info.getDataPartStorage()->isStoredOnRemoteDisk()
+                ? std::max(read_settings.remote_fs_settings.buffer_size, read_settings.remote_fs_settings.large_buffer_size)
+                : read_settings.local_fs_settings.buffer_size;
+            return std::max<size_t>(std::min<size_t>(
+                part_info.getFileSizeOrZero(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION), max_buffer_size), 1);
+        };
+
+        auto update_stat_for_column = [&](const IMergeTreeDataPartInfoForReader & part_info,
+            const std::optional<size_t> & compact_part_buffer_size, const String & column_name)
+        {
+            if (compact_part_buffer_size)
+            {
+                part_stat.estimated_memory_usage_for_single_prefetch += *compact_part_buffer_size;
+                ++part_stat.required_readers_num;
+                return;
+            }
+
             size_t column_size = 0;
-            auto column = read_info.data_part_info->tryGetColumn(column_name);
-            if (column)
+            if (auto column = part_info.tryGetColumn(column_name))
             {
                 if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
-                    column_size = read_info.data_part_info->getSubcolumnSize(column_name).data_compressed;
+                    column_size = part_info.getSubcolumnSize(column_name).data_compressed;
                 else
-                    column_size = read_info.data_part_info->getColumnSize(column->getNameInStorage()).data_compressed;
+                    column_size = part_info.getColumnSize(column->getNameInStorage()).data_compressed;
             }
 
             part_stat.estimated_memory_usage_for_single_prefetch += std::min<size_t>(column_size, settings[Setting::prefetch_buffer_size]);
@@ -471,12 +501,24 @@ void MergeTreePrefetchedReadPool::fillPerPartStatistics()
         /// settings[Setting::prefetch_buffer_size] will be lowered there, therefore we account it here as well.
         /// But here we make a more approximate lowering (because we do not have loaded marks yet),
         /// while in adjustBufferSize it will be presize.
+        const auto & part_info = *read_info.data_part_info;
+        auto compact_part_buffer_size = get_compact_part_buffer_size(part_info);
+
         for (const auto & column : read_info.task_columns.columns)
-            update_stat_for_column(column.name);
+            update_stat_for_column(part_info, compact_part_buffer_size, column.name);
 
         for (const auto & pre_columns : read_info.task_columns.pre_columns)
             for (const auto & column : pre_columns)
-                update_stat_for_column(column.name);
+                update_stat_for_column(part_info, compact_part_buffer_size, column.name);
+
+        /// The readers of the patch parts are prefetched together with the readers of the part (see `PrefetchedReaders`).
+        for (size_t patch_idx = 0; patch_idx < read_info.patch_parts.size(); ++patch_idx)
+        {
+            const auto & patch_part_info = *read_info.patch_parts[patch_idx].part;
+            auto patch_compact_part_buffer_size = get_compact_part_buffer_size(patch_part_info);
+            for (const auto & column : read_info.task_columns.patch_columns.at(patch_idx))
+                update_stat_for_column(patch_part_info, patch_compact_part_buffer_size, column.name);
+        }
     }
 }
 
