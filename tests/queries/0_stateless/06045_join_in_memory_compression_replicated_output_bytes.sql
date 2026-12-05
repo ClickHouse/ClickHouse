@@ -3,6 +3,9 @@
 -- `enable_lazy_columns_replication`) keeps every distinct value once, while the output repeats it for every row,
 -- so the estimate must count the expanded values, or the output blocks exceed `max_joined_block_size_bytes` many times.
 
+-- `joined_block_split_single_row` requires a non-zero row limit, so it cannot be on here.
+SET joined_block_split_single_row = 0;
+
 SELECT max(bs * b) <= 65536, count()
 FROM
 (
