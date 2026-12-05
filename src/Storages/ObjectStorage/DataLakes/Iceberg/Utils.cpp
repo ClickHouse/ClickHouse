@@ -693,7 +693,7 @@ bool commitMetadataFile(
 
             committed = hasSnapshot(
                 getMetadataJSONObject(
-                    attempted_path, object_storage, nullptr, context, log, metadata_file_info.compression_method, std::nullopt),
+                    attempted_path, object_storage, nullptr, context, log, std::nullopt),
                 snapshot_id);
             if (committed)
                 LOG_INFO(log, "Commit of snapshot {} reported a failure, but {} holds it", snapshot_id, attempted_path);
@@ -873,13 +873,17 @@ String readMetadataJSONString(
     ObjectStoragePtr object_storage,
     bool use_metadata_cache,
     const ContextPtr & local_context,
-    LoggerPtr log,
-    CompressionMethod compression_method)
+    LoggerPtr log)
 {
     ProfileEvents::increment(ProfileEvents::IcebergMetadataJSONReads);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergMetadataJSONReadMicroseconds);
 
     ObjectInfo object_info(metadata_file_path);
+
+    /// The codec is a property of the file, not of the table: an external writer may publish the next
+    /// metadata version under another codec, and the file name says which one it is. A name that
+    /// carries no codec is plain JSON.
+    const auto compression_method = getCompressionMethodFromMetadataFile(metadata_file_path);
 
     auto read_settings = local_context->getReadSettings();
     /// Do not utilize filesystem cache if more precise cache enabled
@@ -1191,13 +1195,12 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
     bool validate)
 {
     auto read_fn = [&]()
     {
-        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log, compression_method);
+        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log);
     };
 
     if (!metadata_cache || !table_uuid.has_value())
@@ -1237,12 +1240,11 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
     bool validate)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1251,11 +1253,10 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ true);
 }
 
 IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
@@ -1264,11 +1265,10 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ true);
 }
 
 /// Returns type and required
@@ -2237,7 +2237,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
-                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
+                    metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ false);
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
                 {
                     if (metadata_file_object->has(Iceberg::f_table_uuid))
