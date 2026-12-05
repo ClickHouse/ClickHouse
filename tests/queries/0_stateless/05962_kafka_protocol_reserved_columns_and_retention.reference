@@ -1,0 +1,9 @@
+good: 0 2
+bad_key: 17
+bad_timestamp: 17
+bad_headers: 17
+bad_header_values: 17
+retention: 0
+retention of 1 ms: 0
+retention	toIntervalSecond(9223372036854776)
+retention_1	toIntervalSecond(1)
