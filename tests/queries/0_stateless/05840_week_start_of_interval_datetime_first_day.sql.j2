@@ -1,0 +1,25 @@
+-- `toStartOfInterval(dt, INTERVAL 1 WEEK)` and `date_trunc('week', dt)` of a `DateTime` with a `DateTime` result take the
+-- start of the first day of the week from the lookup table, for every `week_functions_starting_day`. They must agree
+-- with the `DateTime64` overloads, which go through the day number: in the first weeks after the epoch, whose weeks can
+-- start before it, and where a day does not start at midnight (in `America/Sao_Paulo`, the clocks moved from 00:00 to
+-- 01:00 on Sunday 2017-10-15 and on Sunday 2018-11-04).
+-- Each row is the first day, then the number of values where each function differs from the `DateTime64` overload.
+{% for day in ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] %}
+SELECT
+    '{{ day }}',
+    countIf(toStartOfInterval(dt, INTERVAL 1 WEEK) != toDateTime(greatest(toStartOfInterval(toDateTime64(dt, 0), INTERVAL 1 WEEK), toDateTime64(0, 0, 'UTC')))),
+    countIf(date_trunc('week', dt) != toDateTime(greatest(date_trunc('week', toDateTime64(dt, 0)), toDateTime64(0, 0, 'UTC'))))
+FROM (SELECT toDateTime('1970-01-01 00:00:00', 'UTC') + number * 7000 AS dt FROM numbers(800))
+SETTINGS week_functions_starting_day = '{{ day }}', to_start_of_interval_preserves_argument_type = 1;
+{% endfor %}
+
+-- In `America/Sao_Paulo`, 2017-2019, and the weeks around the first change of the clocks.
+{% for day in ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] %}
+SELECT
+    '{{ day }}',
+    countIf(toStartOfInterval(dt, INTERVAL 1 WEEK) != toDateTime(toStartOfInterval(toDateTime64(dt, 0), INTERVAL 1 WEEK), 'America/Sao_Paulo')),
+    countIf(date_trunc('week', dt) != toDateTime(date_trunc('week', toDateTime64(dt, 0)), 'America/Sao_Paulo')),
+    groupArrayIf(toStartOfInterval(dt, INTERVAL 1 WEEK), dt >= toDateTime('2017-10-14 12:00:00', 'America/Sao_Paulo') AND dt < toDateTime('2017-10-16 12:00:00', 'America/Sao_Paulo') AND toMinute(dt) = 0 AND toHour(dt) = 12)
+FROM (SELECT toDateTime('2017-01-01 00:00:00', 'America/Sao_Paulo') + number * 3600 AS dt FROM numbers(24 * 365 * 2))
+SETTINGS week_functions_starting_day = '{{ day }}', to_start_of_interval_preserves_argument_type = 1;
+{% endfor %}
