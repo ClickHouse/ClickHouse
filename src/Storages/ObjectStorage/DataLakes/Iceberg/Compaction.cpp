@@ -208,15 +208,13 @@ static Plan getPlan(
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
     const String & write_format,
-    ContextPtr context,
-    CompressionMethod compression_method)
+    ContextPtr context)
 {
     LoggerPtr log = getLogger("IcebergCompaction::getPlan");
 
     Plan plan;
-    plan.generator = FileNamesGenerator(persistent_table_components.path_resolver.getTableLocation(), false, compression_method, write_format);
 
-    const auto [metadata_version, metadata_file_path, _, _2] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_table_components.table_path,
         data_lake_settings,
@@ -227,10 +225,19 @@ static Plan getPlan(
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ true);
+
+    /// The rewritten metadata is written under the codec of the file it is rewritten from: an external
+    /// writer may have published the current version under another codec. The resolver reads the codec
+    /// out of the file name and reports `None` for a name that carries none, so
+    /// `iceberg_metadata_compression_method` stays the codec of a suffix-less file.
+    const auto written_metadata_compression_method
+        = compression_method != CompressionMethod::None ? compression_method : persistent_table_components.metadata_compression_method;
+    plan.generator = FileNamesGenerator(
+        persistent_table_components.path_resolver.getTableLocation(), false, written_metadata_compression_method, write_format);
     plan.generator.setVersion(metadata_version + 1);
 
     Poco::JSON::Object::Ptr initial_metadata_object
-        = deepCopy(getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        = deepCopy(getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
 
     /// Exactly version 2: v1 lacks the sequence-number machinery the rewrite relies on, and
     /// a v3 table must not be accepted either -- writeMetadataFiles rebuilds the metadata
@@ -1345,7 +1352,7 @@ void compactIcebergManifests(
         if (attempt > 0)
             LOG_INFO(log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
 
-        const auto [metadata_version, metadata_file_path, _, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+        const auto [metadata_version, metadata_file_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
             object_storage_,
             catalog,
             table_id.getTableName(),
@@ -1364,7 +1371,6 @@ void compactIcebergManifests(
             persistent_table_components.metadata_cache,
             context_,
             log,
-            persistent_table_components.metadata_compression_method,
             persistent_table_components.table_uuid));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
@@ -1398,7 +1404,10 @@ void compactIcebergManifests(
                 context_,
                 sample_block_,
                 write_format,
-                persistent_table_components.metadata_compression_method,
+                /// As in `getPlan`: the consolidated metadata follows the codec of the file it
+                /// consolidates, and a file whose name carries no codec keeps the configured one.
+                compression_method != CompressionMethod::None ? compression_method
+                                                              : persistent_table_components.metadata_compression_method,
                 data_lake_settings,
                 catalog,
                 table_id))
@@ -1437,8 +1446,7 @@ void compactIcebergTable(
         persistent_table_components,
         object_storage_,
         write_format,
-        context_,
-        persistent_table_components.metadata_compression_method);
+        context_);
     if (plan.need_optimize)
     {
         /// Every data file is rewritten under the default partition spec, so its partition tuple must have that spec's arity.
