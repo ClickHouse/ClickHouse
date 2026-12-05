@@ -16,6 +16,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -494,6 +495,7 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
 
         /// Don't drop old messages immediately, since we may need them for virtual columns.
         Messages new_messages;
+        const Stopwatch poll_watch;
         try
         {
             /// A poll is many exchanges with the brokers (the connections, the metadata, the join of the group,
@@ -535,6 +537,7 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
             return;
         }
         last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
+        last_poll_elapsed_ms = poll_watch.elapsedMilliseconds();
         num_messages_read += new_messages.size();
         updateStatistics();
 
@@ -562,7 +565,10 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
             // If we're doing a manual select then it's better to get something after a wait, then immediate nothing.
             if (!assignment.has_value())
             {
-                waited_for_assignment += poll_timeout; // Rough calculation for total wait time.
+                /// A poll lasts longer than its timeout when a broker does not answer: the client waits for
+                /// it in this thread. Such a poll is counted with the time that it took, or the wait for
+                /// an assignment would be as many timeouts of the client as there are polls in it.
+                waited_for_assignment += std::max<size_t>(poll_timeout, last_poll_elapsed_ms);
                 if (waited_for_assignment < MAX_TIME_TO_WAIT_FOR_ASSIGNMENT_MS)
                 {
                     continue;

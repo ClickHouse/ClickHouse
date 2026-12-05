@@ -9,6 +9,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
 
+#include <algorithm>
 #include <map>
 
 namespace CurrentMetrics
@@ -102,6 +103,11 @@ public:
 
     bool isStalled() const { return stalled_status != NOT_STALLED; }
 
+    /// How many polls with the timeout of the consumer fit in the time of the last poll, one at least.
+    /// A poll lasts longer than its timeout when a broker does not answer (the client waits for it in the thread
+    /// that polls), and the one who counts the polls without messages counts the time that a block waits for them.
+    size_t lastPollAttempts() const { return std::max<size_t>(1, last_poll_elapsed_ms / std::max<size_t>(1, poll_timeout)); }
+
     void storeLastReadMessageOffset();
     void resetToLastCommitted(const char * msg);
 
@@ -193,6 +199,8 @@ private:
 
     bool intermediate_commit = true;
     size_t waited_for_assignment = 0;
+    /// How long the last poll took, see `lastPollAttempts`.
+    size_t last_poll_elapsed_ms = 0;
 
     const std::atomic<bool> & stopped;
 

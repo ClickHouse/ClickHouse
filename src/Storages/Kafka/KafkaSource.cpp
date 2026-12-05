@@ -316,7 +316,7 @@ Chunk KafkaSource::generateImpl()
         }
         else if (consumer->isStalled())
         {
-            ++failed_poll_attempts;
+            failed_poll_attempts += consumer->lastPollAttempts();
         }
         else
         {
