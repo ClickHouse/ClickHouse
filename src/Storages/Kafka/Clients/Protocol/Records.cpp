@@ -349,6 +349,13 @@ String encodeBatches(const VectorWithMemoryTracking<RecordBatch> & batches, Comp
     return w.take();
 }
 
+String encodeBatch(const RecordBatch & batch, CompressionType compression, int compression_level)
+{
+    Writer w;
+    batch.encode(w, compression, compression_level);
+    return w.take();
+}
+
 DecodedBatches decodeBatches(std::string_view blob)
 {
     DecodedBatches out;

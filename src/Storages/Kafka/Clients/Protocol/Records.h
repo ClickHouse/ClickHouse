@@ -128,6 +128,10 @@ String encodeBatches(
     CompressionType compression = CompressionType::None,
     int compression_level = -1);
 
+/// The same for one batch, which is what a producer writes: without a sequence to put the batch into,
+/// which would be a copy of its records.
+String encodeBatch(const RecordBatch & batch, CompressionType compression = CompressionType::None, int compression_level = -1);
+
 /// Decode every complete batch from a Fetch `records` blob, tolerating a
 /// truncated trailing batch.
 DecodedBatches decodeBatches(std::string_view blob);

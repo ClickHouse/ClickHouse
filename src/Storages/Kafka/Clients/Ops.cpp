@@ -439,8 +439,8 @@ Client::ProduceResult produce(Cluster & cluster, const Client::ProduceSpec & spe
     static_assert(static_cast<int>(Compression::Gzip) == static_cast<int>(Protocol::CompressionType::Gzip));
     static_assert(static_cast<int>(Compression::Zstd) == static_cast<int>(Protocol::CompressionType::Zstd));
     /// The request only holds a view of the blob; keep it alive for the call.
-    const String blob = Protocol::encodeBatches(
-        {batch}, static_cast<Protocol::CompressionType>(spec.compression), spec.compression_level);
+    const String blob
+        = Protocol::encodeBatch(batch, static_cast<Protocol::CompressionType>(spec.compression), spec.compression_level);
 
     Protocol::ProduceRequest request;
     request.acks = spec.acks;

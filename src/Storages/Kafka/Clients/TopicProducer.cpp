@@ -429,8 +429,10 @@ struct TopicProducer::Impl
         const auto deadline = Deadline::after(timeout);
         const auto accepted_at = Clock::now();
 
-        /// All records are accepted before anything can fail or time out: the caller never has to
-        /// find out which part of them was taken.
+        /// All records are accepted before anything of the brokers can fail or time out: the caller never
+        /// has to find out which part of them was taken. An exception that is not of the client (there is
+        /// no memory for the batches) is another matter: it ends the work of the caller, an `INSERT`, in
+        /// the middle, with a part of the records taken, and the producer is not used after it.
         if (partition_count == 0)
         {
             if (unrouted.empty())

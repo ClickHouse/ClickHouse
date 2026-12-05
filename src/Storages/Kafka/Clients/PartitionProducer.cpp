@@ -512,8 +512,7 @@ struct PartitionProducer::Impl
             batch.first_timestamp = first_timestamp;
             batch.max_timestamp = max_timestamp;
             blobs.emplace_back(
-                Protocol::encodeBatches(
-                    {batch}, static_cast<Protocol::CompressionType>(options.compression), options.compression_level),
+                Protocol::encodeBatch(batch, static_cast<Protocol::CompressionType>(options.compression), options.compression_level),
                 count);
             batch_records = {};
             timestamps.clear();

@@ -1374,10 +1374,12 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
         }
         catch (...)
         {
-            /// Not an error of the broker or of the connection: the response does not fit into the memory
-            /// limit of the one who polls. It is theirs to see, and the consumer stays usable: what was
-            /// read of the response is gone, so the request is forgotten together with its connection,
-            /// and the partitions of it are fetched again.
+            /// An exception that is not of the client: there is no memory for the records of the response
+            /// (the memory limit of the one who polls), or a callback has thrown. It is for the caller to
+            /// see, and the consumer stays usable after it, so the request is forgotten. A response that
+            /// was read whole is gone, and the partitions that were not taken out of it are fetched again.
+            /// A response that was read in part has left a connection that cannot be used: with its
+            /// request left in flight, the next polls would wait for it until the timeout.
             dropFetcher(fetcher);
             throw;
         }
