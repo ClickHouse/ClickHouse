@@ -21,5 +21,6 @@ masking policy different update: not rejected
 masking policy extra where: not rejected
 masking policy different priority: not rejected
 masking policy different name: not rejected
-masking policy placeholder in update: rejected at CREATE RULE
-masking policy placeholder in where: rejected at CREATE RULE
+masking policy placeholders bound: rejected
+masking policy placeholders, different update: not rejected
+masking policy placeholders, no where: not rejected

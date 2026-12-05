@@ -1,33 +1,41 @@
 -- Tags: no-parallel
 -- no-parallel: rewrite rules are global server state
 
--- `APPLY (func(params))` keeps the parameter list, and `APPLY (x -> expr)` the whole lambda,
--- outside `IAST::children` (`ASTColumnsApplyTransformer::parameters` / `lambda`), so a `{name:Type}`
--- placeholder there can be neither bound by matching nor substituted into the result. Such a
--- placeholder is rejected at `CREATE RULE` / `ALTER RULE` time instead of being stored as a rule
--- that silently never works (`forEachNonChildSemanticAST` keeps the screening, the matcher and the
--- substitution on the same carrier list).
+-- The parameter list of `APPLY (func(params))` and the lambda of `APPLY (x -> expr)` are among
+-- `IAST::children` (`ASTColumnsApplyTransformer::parameters` / `lambda`), so a `{name:Type}`
+-- placeholder there is bound by matching and substituted into the result.
+DROP TABLE IF EXISTS tbl_04850;
+CREATE TABLE tbl_04850 (x UInt64) ENGINE = Memory;
+INSERT INTO tbl_04850 VALUES (7);
 
 -- Placeholder among the parameters of `APPLY func(...)`, source template.
-CREATE RULE rule_04850_params AS (SELECT * APPLY quantile({q:Expression}) FROM tbl_04850) REJECT WITH 'blocked'; -- { serverError REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE }
-
+CREATE RULE rule_04850_params AS (SELECT * APPLY quantile({q:Expression}) FROM tbl_04850) REWRITE TO (SELECT {q:Expression} AS level);
 -- Placeholder inside the lambda of `APPLY (x -> expr)`, source template.
-CREATE RULE rule_04850_lambda AS (SELECT * APPLY (x -> (x + {n:Int})) FROM tbl_04850) REJECT WITH 'blocked'; -- { serverError REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE }
+CREATE RULE rule_04850_lambda AS (SELECT * APPLY (x -> (x + {n:Int})) FROM tbl_04850) REWRITE TO (SELECT {n:Int} * 10);
+-- Placeholder inside the lambda of `APPLY (x -> expr)`, result template.
+CREATE RULE rule_04850_result AS (SELECT 'apply', {n:Int}) REWRITE TO (SELECT * APPLY (x -> (x + {n:Int})) FROM tbl_04850);
 
--- The result template is screened the same way.
-CREATE RULE rule_04850_result AS (SELECT {n:Int}) REWRITE TO (SELECT * APPLY (x -> (x + {n:Int})) FROM tbl_04850); -- { serverError REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE }
+SET query_rules = 'rule_04850_params, rule_04850_lambda, rule_04850_result';
+SELECT * APPLY quantile(0.25) FROM tbl_04850;
+SELECT * APPLY (x -> (x + 3)) FROM tbl_04850;
+SELECT 'apply', 100;
+SET query_rules = '';
 
--- `ALTER RULE` performs the same screening.
+-- `ALTER RULE` accepts them too.
 CREATE RULE rule_04850_ok AS (SELECT 1) REWRITE TO (SELECT 2);
-ALTER RULE rule_04850_ok AS (SELECT * APPLY quantile({q:Expression}) FROM tbl_04850) REJECT WITH 'blocked'; -- { serverError REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE }
+ALTER RULE rule_04850_ok AS (SELECT * APPLY quantile({q:Expression}) FROM tbl_04850) REJECT WITH 'blocked';
+SET query_rules = 'rule_04850_ok';
+SELECT * APPLY quantile(0.75) FROM tbl_04850; -- { serverError REWRITE_RULE_REJECTION }
+SET query_rules = '';
+
+DROP RULE rule_04850_params;
+DROP RULE rule_04850_lambda;
+DROP RULE rule_04850_result;
 DROP RULE rule_04850_ok;
 
 -- Templates with concrete `APPLY` transformers keep working, and the parameters / lambda subtrees
 -- participate in matching: a rule for `APPLY quantile(0.9)` must not fire for `quantile(0.5)`,
 -- and a rule for one lambda body must not fire for another.
-DROP TABLE IF EXISTS tbl_04850;
-CREATE TABLE tbl_04850 (x UInt64) ENGINE = Memory;
-INSERT INTO tbl_04850 VALUES (7);
 
 CREATE RULE rule_04850_exact_params AS (SELECT * APPLY quantile(0.9) FROM tbl_04850) REJECT WITH 'blocked';
 SET query_rules = 'rule_04850_exact_params';

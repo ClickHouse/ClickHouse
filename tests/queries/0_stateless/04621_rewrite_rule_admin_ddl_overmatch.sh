@@ -33,12 +33,6 @@ check() # $1 rule name, $2 query, $3 label
     if echo "$out" | grep -q "REWRITE_RULE_REJECTION"; then echo "$3: rejected"; else echo "$3: not rejected"; fi
 }
 
-check_rule_ddl_rejected() # $1 rule DDL, $2 label
-{
-    out=$($CLICKHOUSE_CLIENT --query "$1" 2>&1 || true)
-    if echo "$out" | grep -q "REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE"; then echo "$2: rejected at CREATE RULE"; else echo "$2: accepted"; fi
-}
-
 # --- DROP WORKLOAD: differ only in `workload_name` / `if_exists`. ---
 $CLICKHOUSE_CLIENT --query "CREATE RULE rule_workload_${DB} AS (DROP WORKLOAD wa_${DB}) REJECT WITH 'blocked'"
 check "rule_workload_${DB}" "DROP WORKLOAD wa_${DB}" "drop workload exact"
@@ -96,10 +90,12 @@ $CLICKHOUSE_CLIENT --query "DROP RULE rule_masking_${DB}"
 $CLICKHOUSE_CLIENT --query "DROP MASKING POLICY IF EXISTS mp_${DB} ON tbl_${DB}" 2>/dev/null || true
 $CLICKHOUSE_CLIENT --query "DROP MASKING POLICY IF EXISTS mp2_${DB} ON tbl_${DB}" 2>/dev/null || true
 
-# A placeholder inside a masking policy's `UPDATE` / `WHERE` lives outside `children`, so the
-# matcher can neither bind nor substitute it; such a rule is rejected at CREATE RULE time
-# (see `forEachRewriteRuleNonChildAST`) instead of being stored and silently never firing.
-check_rule_ddl_rejected "CREATE RULE rule_masking_ph_${DB} AS (CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE x = {v:String} TO ALL) REWRITE TO (SELECT 1)" "masking policy placeholder in update"
-check_rule_ddl_rejected "CREATE RULE rule_masking_ph_${DB} AS (CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE x = 1 WHERE y = {v:Int32} TO ALL) REWRITE TO (SELECT 1)" "masking policy placeholder in where"
+# The `UPDATE` assignments and the `WHERE` condition of a masking policy are children, so the
+# matcher binds a placeholder there.
+$CLICKHOUSE_CLIENT --query "CREATE RULE rule_masking_ph_${DB} AS (CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE x = {v:String} WHERE y = {w:Int} TO ALL) REJECT WITH 'blocked'"
+check "rule_masking_ph_${DB}" "CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE x = 'a' WHERE y = 1 TO ALL" "masking policy placeholders bound"
+check "rule_masking_ph_${DB}" "CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE z = 'a' WHERE y = 1 TO ALL" "masking policy placeholders, different update"
+check "rule_masking_ph_${DB}" "CREATE MASKING POLICY mp_${DB} ON tbl_${DB} UPDATE x = 'a' TO ALL" "masking policy placeholders, no where"
+$CLICKHOUSE_CLIENT --query "DROP RULE rule_masking_ph_${DB}"
 
 $CLICKHOUSE_CLIENT --query "DROP ROLE IF EXISTS ra_${DB}"

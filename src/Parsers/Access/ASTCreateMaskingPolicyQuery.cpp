@@ -133,13 +133,10 @@ void ASTCreateMaskingPolicyQuery::updateTreeHashImpl(SipHash & hash_state, bool 
     updateTreeHashField(hash_state, storage_name);
     updateTreeHashField(hash_state, new_name);
 
+    /// `update_assignments` and `where_condition` are children and are hashed as such; their presence
+    /// tells which child is which.
     hash_state.update(static_cast<bool>(update_assignments));
-    if (update_assignments)
-        update_assignments->updateTreeHash(hash_state, ignore_aliases);
-
     hash_state.update(static_cast<bool>(where_condition));
-    if (where_condition)
-        where_condition->updateTreeHash(hash_state, ignore_aliases);
 
     const bool emits_roles = roles && (!roles->empty() || alter);
     hash_state.update(emits_roles);

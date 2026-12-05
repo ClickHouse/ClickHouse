@@ -363,8 +363,8 @@ namespace
 
     /// Returns the name of the first `{name:Type}` placeholder (`ASTQueryParameter`) reachable
     /// from `ast` only through an AST member kept OUTSIDE `IAST::children` (see
-    /// `forEachNonChildSemanticAST`) — for example the `{n:Int}` in `SHOW TABLES LIMIT {n:Int}`,
-    /// which lives in `ASTShowTablesQuery::limit_length`. The matcher and the result substitution
+    /// `forEachNonChildSemanticAST`) — for example the `{n:Int}` in `SETTINGS max_threads = {n:Int}`,
+    /// which lives in a `Field` of `ASTSetQuery::changes`. The matcher and the result substitution
     /// (`RewriteRulesASTTraversal.cpp`) follow only `children`, so such a placeholder can be
     /// neither bound nor substituted: the rule would be stored but silently never work. Reject it
     /// at DDL time, like the alias / nested-template / inline-data cases above.
@@ -386,6 +386,15 @@ namespace
         });
         if (found)
             return found;
+
+        /// The filters of a row policy are children, but `ASTCreateRowPolicyQuery::updateTreeHashImpl`
+        /// also folds their formatted text (it tells which commands each filter applies to), so a
+        /// placeholder there would never be hash-equal to the matched value: treat it like a
+        /// placeholder outside `children`.
+        if (const auto * row_policy = ast->as<ASTCreateRowPolicyQuery>())
+            for (const auto & [_, filter] : row_policy->filters)
+                if (auto nested = findQueryParameterInNonChildMember(filter, true))
+                    return nested;
 
         for (const auto & child : ast->children)
             if (auto nested = findQueryParameterInNonChildMember(child, inside_non_child))
@@ -634,9 +643,9 @@ namespace
                     "aliases are not supported in rewrite rule templates",
                     query.rule_name, *alias);
 
-        /// A placeholder inside an AST member kept outside `children` — the `LIMIT` / `WHERE` of a
-        /// `SHOW`, a `BACKUP` setting, a `CREATE ROW POLICY` filter, a `SETTINGS` clause value
-        /// (`SETTINGS max_threads = {n:Int}`, kept as a `Field` inside `ASTSetQuery::changes`), etc.
+        /// A placeholder inside an AST member kept outside `children` — a `SETTINGS` clause value
+        /// (`SETTINGS max_threads = {n:Int}`, kept as a `Field` inside `ASTSetQuery::changes`), the
+        /// names of `CREATE USER`, a `CREATE ROW POLICY` filter (see `findQueryParameterInNonChildMember`), etc.
         /// — is neither bound nor substituted by the matcher (which walks only `children`), even
         /// though the matcher's tree hash now folds those members in. The rule would be stored but
         /// silently never work, so reject it up front.
@@ -645,8 +654,8 @@ namespace
                 throw Exception(
                     ErrorCodes::REWRITE_RULE_UNSUPPORTED_QUERY_PARAMETER_TYPE,
                     "Rewrite rule `{}` uses query parameter `{}` inside an AST member that the "
-                    "matcher does not traverse (for example a SHOW LIMIT / WHERE, a BACKUP setting, "
-                    "a SETTINGS clause value, a CREATE USER name, or a ROW POLICY filter); such "
+                    "matcher does not traverse (for example a SETTINGS clause value, a CREATE USER "
+                    "name, or a ROW POLICY filter); such "
                     "placeholders are not supported",
                     query.rule_name, *non_child);
 
