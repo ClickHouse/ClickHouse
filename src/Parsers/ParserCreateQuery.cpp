@@ -4031,7 +4031,7 @@ COMMENT 'Comment'
 Creates a new named collection.
 
 <Note>
-DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability.
+DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
 </Note>
 
 **Syntax**

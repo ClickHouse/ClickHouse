@@ -79,15 +79,13 @@ void FunctionNameNormalizer::visit(IAST * ast)
             node_func->name = canonical_name;
     }
 
+    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
+    const auto * ttl_elem = ast->as<ASTTTLElement>();
     for (auto & child : ast->children)
-        visit(child.get());
-
-    if (auto * ttl_elem = ast->as<ASTTTLElement>())
     {
-        for (const auto & a : ttl_elem->group_by_key)
-            visit(a.get());
-        for (const auto & a : ttl_elem->group_by_assignments)
-            visit(a.get());
+        if (ttl_elem && child == ttl_elem->recompression_codec)
+            continue;
+        visit(child.get());
     }
 }
 
