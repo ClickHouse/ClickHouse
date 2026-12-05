@@ -787,7 +787,7 @@ static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node
 
 /// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
 static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
-    const ReadFromMergeTree & read_step, UInt64 settings_salt)
+    const ReadFromMergeTree & read_step, UInt64 query_condition_cache_salt)
 {
     const auto & query_info = read_step.getQueryInfo();
     const auto & filter_actions_dag = query_info.filter_actions_dag;
@@ -821,7 +821,8 @@ static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRunt
         return {};
 
     return std::make_pair(
-        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), settings_salt), filter_actions_dag->getNames()[0]);
+        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), query_condition_cache_salt),
+        filter_actions_dag->getNames()[0]);
 }
 
 /// A parallel replicas read pool reads what the coordinator assigns: let this replica's query condition cache narrow it.
@@ -6384,7 +6385,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (reader_settings.use_query_condition_cache && !top_k_filter_info)
         reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
-            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
+            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_salt);
 
     /// Push down substring search conditions from PREWHERE into the column scan: the readers check
     /// every value of the corresponding String columns and read non-matching values as empty strings.
