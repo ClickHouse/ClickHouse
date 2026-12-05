@@ -234,3 +234,12 @@ SELECT editDistanceRatioUTF8('', '\x80');
 -- The size limit protects the computation, which does not run when one string is empty
 SELECT editDistanceRatio(repeat('a', 70000), '');
 SELECT stringSimilarityRatio(repeat('a', 70000), '');
+
+SELECT '-- one constant argument';
+SELECT s, stringJaccardIndex('clickhouse', s), stringJaccardIndex(s, 'clickhouse'), stringJaccardIndex(materialize('clickhouse'), s),
+    stringJaccardIndexUTF8('😃🌍我', s), stringJaccardIndexUTF8(s, '😃🌍我'), stringJaccardIndexUTF8(materialize('😃🌍我'), s)
+FROM (SELECT arrayJoin(['', 'mouse', 'a', '', 'clickhouse', '我是谁', '🙃😃🌑']) AS s);
+-- An empty row reads neither string, so an invalid constant only fails at a non-empty row
+SELECT stringJaccardIndexUTF8('\xC3', materialize(''));
+SELECT stringJaccardIndexUTF8('\xC3', materialize('a')); -- { serverError BAD_ARGUMENTS }
+SELECT stringJaccardIndexUTF8('a', materialize('\xC3')); -- { serverError BAD_ARGUMENTS }
