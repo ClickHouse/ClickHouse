@@ -320,6 +320,19 @@ void MergeTask::GlobalRuntimeContext::checkOperationIsNotCanceled() const
     }
 }
 
+/// Whether the rows of the part take the column from a frozen default: one that the part records, or one of a pending
+/// mutation (see `tryGetFrozenColumnDefault`).
+static bool isColumnFilledFromFrozenDefault(
+    const IMergeTreeDataPart & part, const AlterConversions & conversions, const String & column_name, bool share_nested_offsets)
+{
+    const String name_in_part = conversions.isColumnRenamed(column_name) ? conversions.getColumnOldName(column_name) : column_name;
+    if (part.getColumns().contains(name_in_part) && !conversions.isColumnDropped(name_in_part, share_nested_offsets))
+        return false;
+
+    return tryGetFrozenColumnDefault(
+        part.getSerializationInfos(), &conversions, name_in_part, column_name, share_nested_offsets).has_value();
+}
+
 static String getColumnNameInStorage(const String & column_name, const NameSet & storage_columns, const NameSet & virtual_columns)
 {
     if (storage_columns.contains(column_name))
@@ -642,78 +655,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
     global_ctx->virtual_columns = global_ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
 
-    ctx->need_remove_expired_values = false;
-    ctx->force_ttl = false;
-
-    /// The TTL bound of a column is unknown for a part that stores it without TTL info,
-    /// so the merged part must not take the bound of the other parts for that column.
-    NameSet columns_without_ttl_info;
-    if (global_ctx->metadata_snapshot->hasAnyColumnTTL())
-    {
-        for (const auto & [column, _] : global_ctx->metadata_snapshot->getColumnTTLs())
-        {
-            if (std::ranges::any_of(global_ctx->future_part->parts, [&](const auto & part)
-                { return !part->isEmpty() && !part->ttl_infos.columns_ttl.contains(column) && part->getColumns().contains(column); }))
-                columns_without_ttl_info.insert(column);
-        }
-    }
-
-    for (const auto & part : global_ctx->future_part->parts)
-    {
-        if (columns_without_ttl_info.empty())
-        {
-            global_ctx->new_data_part->ttl_infos.update(part->ttl_infos);
-        }
-        else
-        {
-            auto part_ttl_infos = part->ttl_infos;
-            for (const auto & column : columns_without_ttl_info)
-                part_ttl_infos.columns_ttl.erase(column);
-            global_ctx->new_data_part->ttl_infos.update(part_ttl_infos);
-        }
-
-        if (global_ctx->metadata_snapshot->hasAnyTTL() && !part->checkAllTTLCalculated(global_ctx->metadata_snapshot))
-        {
-            LOG_INFO(ctx->log, "Some TTL values were not calculated for part {}. Will calculate them forcefully during merge.", part->name);
-            ctx->need_remove_expired_values = true;
-            ctx->force_ttl = true;
-        }
-    }
-
-    /// A part with rows but without a calculated rows TTL adds nothing to the aggregated bound,
-    /// so that bound must not decide that all merged rows have expired.
-    if (global_ctx->metadata_snapshot->hasRowsTTL()
-        && std::ranges::any_of(global_ctx->future_part->parts, [](const auto & part)
-            { return !part->isEmpty() && part->ttl_infos.table_ttl.min == 0; }))
-        global_ctx->new_data_part->ttl_infos.table_ttl = {};
-
-    const auto & local_part_min_ttl = global_ctx->new_data_part->ttl_infos.part_min_ttl;
-    if (global_ctx->metadata_snapshot->hasAnyTTL() && local_part_min_ttl && local_part_min_ttl <= global_ctx->time_of_merge)
-        ctx->need_remove_expired_values = true;
-
-    const bool has_due_ttl = ctx->need_remove_expired_values;
-
-    if (ctx->need_remove_expired_values && global_ctx->ttl_merges_blocker->isCancelled())
-    {
-        LOG_INFO(ctx->log, "Part {} has values with expired TTL, but merges with TTL are cancelled.", global_ctx->new_data_part->name);
-        ctx->need_remove_expired_values = false;
-    }
-
-    /// `time_of_merge` is the same on all replicas; without the setting, drop the times to match older versions byte by byte.
-    auto & new_part_ttl_infos = global_ctx->new_data_part->ttl_infos;
-    if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
-    {
-        new_part_ttl_infos.delete_ttl_applied_at = 0;
-        new_part_ttl_infos.recompression_ttl_applied_at = 0;
-    }
-    else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
-        new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
-    else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
-        new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
-
-    global_ctx->merge_list_element_ptr->is_removing_expired_values.store(
-        ctx->need_remove_expired_values, std::memory_order_relaxed);
-
     const auto & patch_parts = global_ctx->future_part->patch_parts;
 
     /// Snapshot of pending mutations for the source parts, fetched once and reused for
@@ -753,6 +694,122 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         mutable_snapshot.addPatches(patch_parts);
     }
 
+    /// The pending commands of every source part. The decisions about TTL below need the columns that a part takes
+    /// from a frozen default, and the readers of the merge apply the conversions.
+    global_ctx->alter_conversions.reserve(global_ctx->future_part->parts.size());
+    for (const auto & part : global_ctx->future_part->parts)
+    {
+        global_ctx->alter_conversions.push_back(MergeTreeData::getAlterConversionsForPart(part, mutations_snapshot, global_ctx->context
+#if CLICKHOUSE_CLOUD
+            , nullptr
+#endif
+            ));
+    }
+
+    ctx->need_remove_expired_values = false;
+    ctx->force_ttl = false;
+
+    /// The TTL bound of a column is unknown for a part that stores it without TTL info,
+    /// so the merged part must not take the bound of the other parts for that column.
+    NameSet columns_without_ttl_info;
+
+    /// A part that does not store a column has no TTL info for it: its rows take the default of the column, which is
+    /// what an expired value is replaced with. But a frozen default is a value of the rows like a stored one, so the
+    /// bound of the other parts does not cover a part that takes the column from a frozen default either. The merge
+    /// writes such a column and calculates its TTL, as for a part that stores the column without TTL info. Otherwise
+    /// the rows that have not expired would get the current default of the column as soon as the stored values of the
+    /// other parts have expired.
+    NameSet frozen_columns_without_ttl_info;
+
+    if (global_ctx->metadata_snapshot->hasAnyColumnTTL())
+    {
+        const bool share_nested_offsets = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
+        const auto & source_parts = global_ctx->future_part->parts;
+
+        for (const auto & [column, _] : global_ctx->metadata_snapshot->getColumnTTLs())
+        {
+            if (std::ranges::any_of(source_parts, [&](const auto & part)
+                { return !part->isEmpty() && !part->ttl_infos.columns_ttl.contains(column) && part->getColumns().contains(column); }))
+                columns_without_ttl_info.insert(column);
+
+            for (size_t part_index = 0; part_index < source_parts.size(); ++part_index)
+            {
+                const auto & part = source_parts[part_index];
+                if (!part->isEmpty() && !part->ttl_infos.columns_ttl.contains(column)
+                    && isColumnFilledFromFrozenDefault(*part, *global_ctx->alter_conversions[part_index], column, share_nested_offsets))
+                {
+                    columns_without_ttl_info.insert(column);
+                    frozen_columns_without_ttl_info.insert(column);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (const auto & part : global_ctx->future_part->parts)
+    {
+        if (columns_without_ttl_info.empty())
+        {
+            global_ctx->new_data_part->ttl_infos.update(part->ttl_infos);
+        }
+        else
+        {
+            auto part_ttl_infos = part->ttl_infos;
+            for (const auto & column : columns_without_ttl_info)
+                part_ttl_infos.columns_ttl.erase(column);
+            global_ctx->new_data_part->ttl_infos.update(part_ttl_infos);
+        }
+
+        if (global_ctx->metadata_snapshot->hasAnyTTL() && !part->checkAllTTLCalculated(global_ctx->metadata_snapshot))
+        {
+            LOG_INFO(ctx->log, "Some TTL values were not calculated for part {}. Will calculate them forcefully during merge.", part->name);
+            ctx->need_remove_expired_values = true;
+            ctx->force_ttl = true;
+        }
+    }
+
+    if (!frozen_columns_without_ttl_info.empty())
+    {
+        LOG_INFO(ctx->log, "TTL values were not calculated for the frozen defaults of columns {}. Will calculate them forcefully during merge.",
+            fmt::join(frozen_columns_without_ttl_info, ", "));
+        ctx->need_remove_expired_values = true;
+        ctx->force_ttl = true;
+    }
+
+    /// A part with rows but without a calculated rows TTL adds nothing to the aggregated bound,
+    /// so that bound must not decide that all merged rows have expired.
+    if (global_ctx->metadata_snapshot->hasRowsTTL()
+        && std::ranges::any_of(global_ctx->future_part->parts, [](const auto & part)
+            { return !part->isEmpty() && part->ttl_infos.table_ttl.min == 0; }))
+        global_ctx->new_data_part->ttl_infos.table_ttl = {};
+
+    const auto & local_part_min_ttl = global_ctx->new_data_part->ttl_infos.part_min_ttl;
+    if (global_ctx->metadata_snapshot->hasAnyTTL() && local_part_min_ttl && local_part_min_ttl <= global_ctx->time_of_merge)
+        ctx->need_remove_expired_values = true;
+
+    const bool has_due_ttl = ctx->need_remove_expired_values;
+
+    if (ctx->need_remove_expired_values && global_ctx->ttl_merges_blocker->isCancelled())
+    {
+        LOG_INFO(ctx->log, "Part {} has values with expired TTL, but merges with TTL are cancelled.", global_ctx->new_data_part->name);
+        ctx->need_remove_expired_values = false;
+    }
+
+    /// `time_of_merge` is the same on all replicas; without the setting, drop the times to match older versions byte by byte.
+    auto & new_part_ttl_infos = global_ctx->new_data_part->ttl_infos;
+    if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
+    {
+        new_part_ttl_infos.delete_ttl_applied_at = 0;
+        new_part_ttl_infos.recompression_ttl_applied_at = 0;
+    }
+    else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
+        new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
+    else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
+        new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
+
+    global_ctx->merge_list_element_ptr->is_removing_expired_values.store(
+        ctx->need_remove_expired_values, std::memory_order_relaxed);
+
     struct MissingColumnMergeState
     {
         SerializationInfoByName::MissingColumnInfo marker;
@@ -761,19 +818,15 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     };
 
     std::map<String, MissingColumnMergeState> missing_column_states;
-    NameSet missing_columns_to_materialize;
+
+    /// The TTL of a column is calculated from the rows of the merge, so the merge has to write the column.
+    NameSet missing_columns_to_materialize = frozen_columns_without_ttl_info;
     size_t non_empty_parts = 0;
-    global_ctx->alter_conversions.reserve(global_ctx->future_part->parts.size());
 
-    for (const auto & part : global_ctx->future_part->parts)
+    for (size_t part_index = 0; part_index < global_ctx->future_part->parts.size(); ++part_index)
     {
-        auto conversions = MergeTreeData::getAlterConversionsForPart(part, mutations_snapshot, global_ctx->context
-#if CLICKHOUSE_CLOUD
-            , nullptr
-#endif
-            );
-
-        global_ctx->alter_conversions.push_back(conversions);
+        const auto & part = global_ctx->future_part->parts[part_index];
+        const auto & conversions = global_ctx->alter_conversions[part_index];
         if (part->rows_count == 0)
             continue;
 
