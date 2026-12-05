@@ -1470,47 +1470,32 @@ protected:
 
         new (&buf[place_value]) Cell(key, *this);
         buf[place_value].setHash(hash_value);
+        inserted = true;
         ++m_size;
 
         if (unlikely(grower.overflow(m_size)))
         {
-            /// The key is removed if the table cannot grow.
-            inserted = false;
-            it = resizeAfterInsert<false>(place_value, keyHolderCopyPersisted(key_holder), hash_value);
-        }
-        inserted = true;
-    }
-
-    /** Grows the table after an insert has overflowed it, and returns the new position of the inserted key.
-      * If the table cannot grow, removes the key and rethrows: the cell of the key has an uninitialized mapped value,
-      * which perhaps cannot even be destroyed.
-      */
-    template <bool robin_hood_mode, typename KeyHolder>
-    NO_INLINE LookupResult resizeAfterInsert(size_t place_value, KeyHolder key_holder, size_t hash_value)
-    {
-        try
-        {
-            resize();
-        }
-        catch (...)
-        {
-            if constexpr (robin_hood_mode)
+            try
             {
-                eraseCellAt(place_value);
+                resize();
             }
-            else
+            catch (...)
             {
+                /** If we have not resized successfully, then there will be problems.
+                  * There remains a key, but uninitialized mapped-value,
+                  *  which, perhaps, can not even be called a destructor.
+                  */
                 --m_size;
                 buf[place_value].setZero();
+                inserted = false;
+                keyHolderDiscardKey(key_holder);
+                throw;
             }
-            keyHolderDiscardKey(key_holder);
-            throw;
-        }
 
-        /// The hash table was rehashed, so we have to re-find the key.
-        LookupResult it = findNonZeroCell(keyHolderGetKey(key_holder), hash_value);
-        chassert(it);
-        return it;
+            // The hash table was rehashed, so we have to re-find the key.
+            it = findNonZeroCell(key, hash_value);
+            chassert(it);
+        }
     }
 
     /// Same as `emplaceNonZero`, but in the Robin Hood mode.
@@ -1541,15 +1526,27 @@ protected:
 
         new (&buf[place_value]) Cell(key, *this);
         buf[place_value].setHash(hash_value);
+        inserted = true;
         ++m_size;
 
         if (unlikely(grower.overflow(m_size)))
         {
-            /// The key is removed if the table cannot grow.
-            inserted = false;
-            it = resizeAfterInsert<true>(place_value, keyHolderCopyPersisted(key_holder), hash_value);
+            try
+            {
+                resize();
+            }
+            catch (...)
+            {
+                /// Remove the key with uninitialized mapped-value, see `emplaceNonZeroImpl`.
+                eraseCellAt(place_value);
+                inserted = false;
+                keyHolderDiscardKey(key_holder);
+                throw;
+            }
+
+            it = findNonZeroCell(key, hash_value);
+            chassert(it);
         }
-        inserted = true;
     }
 
     /// Only for non-zero keys. Find the right place, insert the key there, if it does not already exist. Set iterator to the cell in output parameter.
