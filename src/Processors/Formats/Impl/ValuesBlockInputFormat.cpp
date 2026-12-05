@@ -1,6 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
@@ -13,7 +14,9 @@
 #include <base/find_symbols.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -41,6 +44,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 
@@ -124,6 +128,11 @@ Chunk ValuesBlockInputFormat::read()
     size_t rows_in_block = 0;
     for (; rows_in_block < params.max_block_size_rows; ++rows_in_block)
     {
+        /// A loop of its own, so it needs its own checkpoint; see `CANCELLATION_CHECK_PERIOD_ROWS`
+        /// and the equivalent one in `IRowInputFormat::read`.
+        if (rows_in_block != 0 && rows_in_block % CANCELLATION_CHECK_PERIOD_ROWS == 0)
+            CurrentThread::checkIfNotCancelled();
+
         try
         {
             skipWhitespaceAndSQLComments(*buf);
@@ -311,18 +320,20 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     {
         Exception::SuppressErrorCodesScope suppress_error_codes;
         bool read = true;
+        const auto & type = types[column_idx];
         if (checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf))
         {
-            column.insertDefault();
+            if (type->isDefaultInsertTrivial())
+                column.insertDefault();
+            else
+                type->insertDefaultInto(column);
             read = false;
         }
         else
         {
-            const auto & type = types[column_idx];
             const auto & serialization = serializations[column_idx];
-            /// Let Enum conversion functions handle the null value.
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isEnum(type))
-                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization);
+            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
+                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
         }
@@ -336,7 +347,8 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     {
         /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal
         bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
-        if (!isParseError(e.code()) || decimal_overflow)
+        /// A throwing read cancels its buffer for good, and the recovery below reads it again.
+        if (!isParseError(e.code()) || decimal_overflow || buf->isCanceled())
         {
             e.recordToSystemErrors();
             throw;
@@ -467,10 +479,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Advance the token iterator until the start of the column expression
     readUntilTheEndOfRowAndReTokenize(column_idx);
 
-    bool parsed = false;
+    bool expression_parsed = false;
+    bool delimiter_found = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
     LiteralTokenMap literal_token_map;
+
+    /// The value of the last column is followed by ')', the others by ','.
+    const bool is_last_column = column_idx + 1 == num_columns;
 
     if (!(*token_iterator)->isError() && !(*token_iterator)->isEnd())
     {
@@ -480,35 +496,100 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        parsed = parser.parse(*token_iterator, ast, expected);
+        expression_parsed = parser.parse(*token_iterator, ast, expected);
 
-        /// Consider delimiter after value (',' or ')') as part of expression
-        if (column_idx + 1 != num_columns)
-            parsed &= (*token_iterator)->type == TokenType::Comma;
+        /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
+        if (is_last_column)
+        {
+            /** The value of the last column may be followed by an optional trailing comma before ')' -
+              * `checkDelimiterAfterValue` accepts that on the streaming path and
+              * `03153_trailing_comma_in_values_list_in_insert` documents it. This path used to accept only
+              * ')', so `(1, 2, 3,)` worked while `(1, 2, toDate('2020-01-02') + 1,)` did not, purely
+              * because the last value needs the expression parser.
+              */
+            if ((*token_iterator)->type == TokenType::Comma)
+            {
+                auto after_comma = *token_iterator;
+                ++after_comma;
+                if (after_comma->type == TokenType::ClosingRoundBracket)
+                {
+                    ++(*token_iterator);
+                    delimiter_found = true;
+                }
+            }
+            else
+                delimiter_found = (*token_iterator)->type == TokenType::ClosingRoundBracket;
+        }
         else
-            parsed &= (*token_iterator)->type == TokenType::ClosingRoundBracket;
+            delimiter_found = (*token_iterator)->type == TokenType::Comma;
     }
 
-    if (!parsed)
+    const auto text_here = [&]
+    {
+        return std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position()));
+    };
+
+    if (!expression_parsed)
         throw Exception(
             ErrorCodes::SYNTAX_ERROR,
             "Cannot parse expression of type {} here: {}",
             type.getName(),
-            std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+            text_here());
+
+    /** The value itself is fine and only the delimiter after it is missing, which is a different mistake and
+      * used to be reported as if the value were at fault: a row with fewer values than the table has columns,
+      * `INSERT INTO t (a, b, c) VALUES (1, 2)`, blamed the perfectly valid `2` for not being parseable as the
+      * type of `b`. Name the delimiter that is missing and the column it should follow instead.
+      */
+    if (!delimiter_found)
+        throw Exception(
+            ErrorCodes::SYNTAX_ERROR,
+            "Expected {} after the value of column {} of type {} here: {}",
+            is_last_column ? "')'" : "','",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            text_here());
+
     ++(*token_iterator);
+
+    /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
+      * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
+      * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
+      * to the type of the column without running anything. The check stands before both ways an expression gets
+      * evaluated below (a template and a single evaluation), and neither `input_format_values_interpret_expressions`
+      * nor `input_format_values_deduce_templates_of_expressions` lifts it.
+      * The error code is one of `isParseError`: the value is broken data, and the engines skip it or report it
+      * the way they do with any other record that cannot be parsed.
+      */
+    if (!context->areExpressionsInInputDataAllowed() && !ast->as<ASTLiteral>())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
+            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            text_here());
 
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
-        /// It's possible that streaming parsing has failed on some row (e.g. because of '+' sign before integer),
-        /// but it still can parse the following rows
+        /// It's possible that streaming parsing has failed on some row (e.g. because of an exponent
+        /// such as `1e3` in an integer column), but it still can parse the following rows
         /// Check if we can use fast streaming parser instead if using templates
         bool rollback_on_exception = false;
         bool ok = false;
+        bool read = true;
         try
         {
             Exception::SuppressErrorCodesScope suppress_error_codes;
             const auto & serialization = serializations[column_idx];
-            serialization->deserializeTextQuoted(column, *buf, format_settings);
+            const auto & column_type = types[column_idx];
+            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(column_type))
+                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, column_type.get());
+            else
+                serialization->deserializeTextQuoted(column, *buf, format_settings);
             rollback_on_exception = true;
             skipWhitespaceIfAny(*buf);
             if (checkDelimiterAfterValue(column_idx))
@@ -526,11 +607,13 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         if (ok)
         {
             parser_type_for_column[column_idx] = ParserType::Streaming;
-            return true;
+            return read;
         }
         if (rollback_on_exception)
             column.popBack(1);
     }
+
+    normalizeDivision(*ast, context);
 
     parser_type_for_column[column_idx] = ParserType::SingleExpressionEvaluation;
 
@@ -723,20 +806,16 @@ void ValuesBlockInputFormat::readSuffix()
 
 void ValuesBlockInputFormat::resetParser()
 {
-    if (got_exception)
+    for (size_t i = 0; i < num_columns; ++i)
     {
-        /// In case of exception always reset the templates and parser type,
-        /// because they may be in the invalid state.
-        for (size_t i = 0; i < num_columns; ++i)
-        {
-            templates[i].reset();
-            parser_type_for_column[i] = ParserType::Streaming;
-        }
+        templates[i].reset();
+        parser_type_for_column[i] = ParserType::Streaming;
+        attempts_to_deduce_template[i] = 0;
+        attempts_to_deduce_template_cached[i] = 0;
+        rows_parsed_using_template[i] = 0;
     }
 
     IInputFormat::resetParser();
-    // I'm not resetting parser modes here.
-    // There is a good chance that all messages have the same format.
     total_rows = 0;
 }
 
@@ -839,7 +918,7 @@ void registerInputFormatValues(FormatFactory & factory)
         const FormatSettings & settings)
     {
         return std::make_shared<ValuesBlockInputFormat>(buf, std::make_unique<const Block>(header), params, settings);
-    });
+    }, /*supports_reset_parser=*/ true);
 
     factory.setDocumentation("Values", Documentation{
         .description = R"DOCS_MD(
@@ -859,7 +938,7 @@ The `Values` format prints every row in brackets.
 - Escaping rules and parsing are similar to the [TabSeparated](/reference/formats/TabSeparated/TabSeparated) format.
 
 During formatting, extra spaces aren't inserted, but during parsing, they are allowed and skipped (except for spaces inside array values, which are not allowed). 
-[`NULL`](/sql-reference/syntax.md) is represented as `NULL`.
+[`NULL`](/reference/syntax) is represented as `NULL`.
 
 The minimum set of characters that you need to escape when passing data in the `Values` format: 
 - single quotes
@@ -914,12 +993,39 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
+An expression is evaluated with the access rights of the user who runs the query,
+the same way as if it were written in the query itself. For example, a subquery in
+the data can read only the tables which that user can read.
+
+When the server reads the data, it interprets the expressions only where the access
+rights of a user apply to them. Where none apply, only literals are accepted, regardless
+of the settings. A value that is not a literal is then a parsing error.
+
+No user's access rights apply, for example, to the data read by:
+
+- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
+  feeds materialized views;
+- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
+  response of an HTTP server, the output of a command);
+- a mutation;
+- a distributed DDL query that does not run as its initiator (see the server setting
+  `distributed_ddl_use_initial_user_and_roles`);
+- a startup script without a user;
+- a view or another object with `SQL SECURITY NONE`.
+
+`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
+parse themselves, e.g. in an inline `INSERT ... VALUES`.
+
 ### Selecting data {#selecting-data}
 
 The `Values` format can also be used to format query results. Numbers are
 written without quotes, arrays in `[]`, and strings and dates in single quotes;
 single quotes and backslashes inside strings are escaped with a backslash, and
-[`NULL`](/sql-reference/syntax) is written as `NULL`:
+[`NULL`](/reference/syntax) is written as `NULL`:
 
 ```sql title="Query"
 SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;

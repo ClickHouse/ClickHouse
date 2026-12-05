@@ -42,6 +42,9 @@ public:
     ///         - For regular tables: "table `<database>`.`<table_name>`" (or "Table ..." if first_upper)
     static String tableNameWithTypeToString(const String & database_name, const String & table_name, bool first_upper);
 
+    /// Throws an exception if the query was cancelled.
+    void checkIsQueryCancelled() const;
+
 protected:
     BackupMetadataFinder(
         const RestoreSettings & restore_settings_,
@@ -79,9 +82,6 @@ protected:
     /// Throws an exception if any of the tasks throws an exception.
     void waitFutures(bool throw_if_error = true);
 
-    /// Throws an exception if the query was cancelled.
-    void checkIsQueryCancelled() const;
-
     /// Apply custom storage policy to a CREATE query (can be overridden by derived classes).
     virtual void applyCustomStoragePolicy(ASTPtr query_ptr);
 
@@ -90,6 +90,8 @@ protected:
     {
         ASTPtr create_database_query;
         String create_database_query_str;
+        /// The definition before `removeDiskOfBigLakeCatalogWithGoogleCredentials` removed its `disk`, if it did.
+        ASTPtr create_database_query_with_disk;
         bool is_predefined_database = false;
         DatabasePtr database;
         String metadata_path_in_backup;

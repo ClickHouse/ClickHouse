@@ -22,7 +22,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace
@@ -35,24 +34,18 @@ class FunctionIsNotNull final : public IFunction
 public:
     static constexpr auto name = "isNotNull";
 
-    static FunctionPtr create(ContextPtr context)
+    static FunctionPtr create(ContextPtr)
     {
-        return std::make_shared<FunctionIsNotNull>(context->getSettingsRef()[Setting::allow_experimental_analyzer]);
+        return std::make_shared<FunctionIsNotNull>();
     }
 
-    explicit FunctionIsNotNull(bool use_analyzer_) : use_analyzer(use_analyzer_) {}
-
-    std::string getName() const override
+    [[nodiscard]] std::string getName() const override
     {
         return name;
     }
 
-    ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
-        /// (column IS NULL) triggers a bug in old analyzer when it is replaced to constant.
-        if (!use_analyzer)
-            return nullptr;
-
         /// SELECT arrayFilter(x -> (x IS NOT NULL), []) can trigger `defaultImplementationForNothing()`
         /// which will give return type Nothing. We cannot create constant column of type Nothing so return nullptr.
         if (isNothing(result_type))
@@ -68,19 +61,19 @@ public:
         return result_type->createColumnConst(1, UInt8(1));
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return "(Any) -> UInt8";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & elem = arguments[0];
 
@@ -100,12 +93,18 @@ public:
         {
             const auto & low_cardinality_column = checkAndGetColumn<ColumnLowCardinality>(*elem.column);
             const size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
-            auto res = DataTypeUInt8().createColumn();
-            auto & data = typeid_cast<ColumnUInt8 &>(*res).getData();
-            data.resize(low_cardinality_column.size());
-            for (size_t i = 0; i != low_cardinality_column.size(); ++i)
-                data[i] = (low_cardinality_column.getIndexAt(i) != null_index);
-            return res;
+            const IColumn & indexes = low_cardinality_column.getIndexes();
+            auto res_column = ColumnUInt8::create(indexes.size());
+            auto & res_data = res_column->getData();
+            switch (low_cardinality_column.getSizeOfIndexType())
+            {
+                case sizeof(UInt8): vectorIndexNotEquals(assert_cast<const ColumnUInt8 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt16): vectorIndexNotEquals(assert_cast<const ColumnUInt16 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt32): vectorIndexNotEquals(assert_cast<const ColumnUInt32 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt64): vectorIndexNotEquals(assert_cast<const ColumnUInt64 &>(indexes).getData(), null_index, res_data); break;
+                default: throwUnexpectedLowCardinalityIndexType(low_cardinality_column.getSizeOfIndexType());
+            }
+            return res_column;
         }
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
@@ -123,7 +122,7 @@ public:
     }
 
 #if USE_EMBEDDED_COMPILER
-    bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr &) const override { return canBeNativeType(arguments[0]); }
+    [[nodiscard]] bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr &) const override { return canBeNativeType(arguments[0]); }
 
     llvm::Value *
     compileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & /*result_type*/) const override
@@ -147,7 +146,17 @@ private:
             res[i] = !null_map[i];
     }
 
-    bool use_analyzer;
+    template <typename IndexType>
+    static void vectorIndexNotEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+    {
+        const IndexType null_position = static_cast<IndexType>(null_index);
+        const IndexType * __restrict src = indexes.data();
+        UInt8 * __restrict dst = res.data();
+        const size_t size = indexes.size();
+        for (size_t i = 0; i < size; ++i)
+            dst[i] = src[i] != null_position;
+    }
+
 };
 }
 
@@ -156,7 +165,7 @@ REGISTER_FUNCTION(IsNotNull)
     FunctionDocumentation::Description description = R"(
 Checks if the argument is not `NULL`.
 
-Also see: operator [`IS NOT NULL`](/sql-reference/operators#is_not_null).
+Also see: operator [`IS NOT NULL`](/reference/operators/index#is_not_null).
     )";
     FunctionDocumentation::Syntax syntax = "isNotNull(x)";
     FunctionDocumentation::Arguments arguments = {

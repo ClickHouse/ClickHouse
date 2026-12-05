@@ -193,12 +193,10 @@ for name in typed_ls typed_poly typed_mpoly typed_point; do
         "SELECT id, toTypeName(geom), geom FROM file('$TMP_DIR/$name.parquet', Parquet) ORDER BY id"
 done
 
-# Both Arrow readers decode WKT through the same function.
-for native in 1 0; do
-    echo "-- arrow native=$native"
-    $CLICKHOUSE_LOCAL --input_format_arrow_use_native_reader=$native -q \
-        "SELECT id, variantType(geom), geom FROM file('$TMP_DIR/arrow.arrow', Arrow) ORDER BY id"
-done
+# The Arrow reader decodes WKT through the same function.
+echo "-- arrow"
+$CLICKHOUSE_LOCAL -q \
+    "SELECT id, variantType(geom), geom FROM file('$TMP_DIR/arrow.arrow', Arrow) ORDER BY id"
 
 # wkt() emits the empty-parenthesis spelling, so its output must import back.
 echo "-- round trip"
@@ -227,5 +225,7 @@ $CLICKHOUSE_LOCAL $PARQUET_SETTINGS -q \
 # cases must each be followed by their IMPORTED line, proving the batch does
 # detect an accepted value.
 echo "-- rejected"
+# The rejections are reported on stderr, which is discarded: the oracle is stdout, where a
+# rejected value leaves no 'bad_N IMPORTED' line.
 $CLICKHOUSE_LOCAL $PARQUET_SETTINGS --ignore-error \
-    --queries-file "$TMP_DIR/rejected.sql"
+    --queries-file "$TMP_DIR/rejected.sql" 2>/dev/null

@@ -3,14 +3,15 @@
 #include <Client/ClientBase.h>
 #include <Common/VersionNumber.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/Config/getConfigPath.h>
 #include <Client/ClientApplicationBase.h>
+#include <Common/DNSResolver.h>
 #include <Common/EventNotifier.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/ErrnoException.h>
+#include <Common/clearPasswordFromCommandLine.h>
 #include <Parsers/TokenIterator.h>
 #include <Poco/Util/HelpFormatter.h>
 
@@ -93,7 +94,19 @@ String KeeperClient::executeFourLetterCommand(const String & command)
 {
     /// We need to create a new socket every time because ZooKeeper forcefully shuts down the connection after a four-letter-word command.
     Poco::Net::StreamSocket socket;
-    socket.connect(Poco::Net::SocketAddress{zk_args.hosts[0]}, zk_args.connection_timeout_ms * 1000);
+    const auto [host, port] = DNSResolver::splitHostAndPort(zk_args.hosts[0]);
+    try
+    {
+        socket.connect(DNSResolver::instance().resolveAddress(host, port), zk_args.connection_timeout_ms * 1000);
+    }
+    catch (...)
+    {
+        /// Remove this possibly stale entry from the DNS cache. There is no `DNSCacheUpdater` in a
+        /// client program, so nothing else would ever refresh it, and every later command of the
+        /// session would keep trying an address the host has moved away from.
+        DNSResolver::instance().removeHostFromCache(host);
+        throw;
+    }
 
     socket.setReceiveTimeout(zk_args.operation_timeout_ms * 1000);
     socket.setSendTimeout(zk_args.operation_timeout_ms * 1000);
@@ -322,7 +335,7 @@ void KeeperClient::defineOptions(Poco::Util::OptionSet & options)
             .binding("password"));
 
     options.addOption(
-        Poco::Util::Option("query", "q", "will execute given query, then exit.")
+        Poco::Util::Option("query", "q", "will execute given query in non-interactive mode, then exit.")
             .argument("<query>")
             .binding("query"));
 
@@ -346,7 +359,7 @@ void KeeperClient::defineOptions(Poco::Util::OptionSet & options)
             .binding("use-xid-64"));
 
     options.addOption(
-        Poco::Util::Option("config-file", "c", "if set, will try to get a connection string from clickhouse config. default `config.xml`")
+        Poco::Util::Option("config-file", "c", "if set, will try to get a connection string from clickhouse config. by default, `config.xml`, `config.yaml` or `config.yml` in the current directory")
             .argument("<file>")
             .binding("config-file"));
 
@@ -412,29 +425,7 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
     else
         history_file = home_path + "/.keeper-client-history";
 
-    if (!history_file.empty() && !fs::exists(history_file))
-    {
-        try
-        {
-            FS::createFile(history_file);
-        }
-        catch (const ErrnoException & e)
-        {
-            if (e.getErrno() != EEXIST)
-                throw;
-        }
-    }
-
     history_max_entries = config().getUInt("history-max-entries", 1000000);
-
-    String default_log_level;
-    if (config().has("query"))
-        /// We don't want to see any information log in query mode, unless it was set explicitly
-        default_log_level = "error";
-    else
-        default_log_level = "information";
-
-    Poco::Logger::root().setLevel(config().getString("log-level", default_log_level));
 
     EventNotifier::init();
 
@@ -447,9 +438,28 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
         config().setString("identity", env_identity);
 }
 
+namespace
+{
+
+void printExpected(const Expected & expected)
+{
+    if (expected.variants.empty())
+        return;
+
+    std::cerr << (expected.variants.size() == 1 ? ": expected " : ": expected one of: ");
+    const char * separator = "";
+    for (const char * variant : expected.variants)
+    {
+        std::cerr << separator << variant;
+        separator = ", ";
+    }
+}
+
+}
+
 bool KeeperClient::processQueryText(const String & text, bool is_interactive)
 {
-    if (exit_strings.contains(text))
+    if (isExitString(text))
         return false;
 
     static constexpr size_t total_retries = 10;
@@ -494,11 +504,21 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
                 KeeperParser parser;
                 ASTPtr res;
                 Expected expected;
+                const char * statement_begin = pos->begin;
                 bool parsed = parser.parse(pos, res, expected);
 
                 if (!parsed || !res)
                 {
-                    std::cerr << "Syntax error at position " << (pos->begin - begin) << "\n";
+                    /// Report the furthest position the parser reached and what it expected there,
+                    /// unless it failed on the command name itself.
+                    const char * error_pos = statement_begin;
+                    if (expected.max_parsed_pos && expected.max_parsed_pos > statement_begin)
+                        error_pos = expected.max_parsed_pos;
+
+                    std::cerr << "Syntax error at position " << (error_pos - begin);
+                    if (error_pos > statement_begin)
+                        printExpected(expected);
+                    std::cerr << "\n";
                     return true;
                 }
 
@@ -512,7 +532,11 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
                 if (!pos->isEnd() && pos->type != TokenType::Semicolon)
                 {
                     std::cerr << "Syntax error: unexpected trailing input at position "
-                        << (pos->begin - begin) << "\n";
+                        << (pos->begin - begin);
+                    /// An optional argument which failed to parse, e.g. a misspelled mode of `create`.
+                    if (expected.max_parsed_pos == pos->begin)
+                        printExpected(expected);
+                    std::cerr << "\n";
                     return true;
                 }
 
@@ -650,7 +674,12 @@ void KeeperClient::connectToKeeper()
     }
 #endif
 
-    ConfigProcessor config_processor(config().getString("config-file", "config.xml"));
+    /// A configuration file can be written in XML or in YAML, so the default one is looked up with
+    /// every supported extension, not only with `.xml`.
+    const String config_path
+        = config().has("config-file") ? config().getString("config-file") : getConfigPathForAnySupportedFormat("config.xml");
+
+    ConfigProcessor config_processor(config_path);
 
     /// This will handle a situation when clickhouse is running on the embedded config, but config.d folder is also present.
     ConfigProcessor::registerEmbeddedConfig("config.xml", "<clickhouse/>");
@@ -663,7 +692,7 @@ void KeeperClient::connectToKeeper()
 
     if (!config().has("host") && !config().has("port") && !keys.empty())
     {
-        LOG_INFO(getLogger("KeeperClient"), "Found keeper node in the config.xml, will use it for connection");
+        LOG_INFO(getLogger("KeeperClient"), "Found keeper node in {}, will use it for connection", config_path);
 
         for (const auto & key : keys)
         {
@@ -712,13 +741,36 @@ void KeeperClient::connectToKeeper()
     zookeeper = zkutil::ZooKeeper::createWithoutKillingPreviousSessions(std::move(new_zk_args));
 }
 
-int KeeperClient::main(const std::vector<String> & /* args */)
+int KeeperClient::main(const std::vector<String> & args)
 {
+    /// As in `clickhouse-local`, a positional argument is the query: clickhouse keeper-client "ls /"
+    if (!args.empty())
+    {
+        if (args.size() > 1 || config().has("query"))
+        {
+            /// Not an exception: Poco catches the exceptions from `main` and returns `EXIT_SOFTWARE`.
+            std::cerr << "Positional option `" << args.back() << "` is not supported.\n";
+            return ErrorCodes::BAD_ARGUMENTS;
+        }
+        config().setString("query", args[0]);
+    }
+
+    String default_log_level;
+    if (config().has("query"))
+        /// We don't want to see any information log in query mode, unless it was set explicitly
+        default_log_level = "error";
+    else
+        default_log_level = "information";
+
+    Poco::Logger::root().setLevel(config().getString("log-level", default_log_level));
+
     if (config().hasOption("help"))
     {
         Poco::Util::HelpFormatter help_formatter(KeeperClient::options());
-        auto header_str = fmt::format("{} [OPTION]\n", commandName());
-        help_formatter.setHeader(header_str);
+        std::string app_name = (commandName() == "clickhouse-keeper-client") ? "clickhouse-keeper-client" : "clickhouse keeper-client";
+        help_formatter.setCommand(app_name);
+        help_formatter.setUsage("[OPTION] [query]");
+        help_formatter.setHeader("Without a query, the client starts in the interactive mode.");
         help_formatter.format(std::cout);
         return 0;
     }
@@ -752,6 +804,7 @@ int mainEntryClickHouseKeeperClient(int argc, char ** argv)
     {
         DB::KeeperClient client;
         client.init(argc, argv);
+        clearPasswordFromCommandLine(argc, argv);
         return client.run();
     }
     catch (DB::Exception & e)
