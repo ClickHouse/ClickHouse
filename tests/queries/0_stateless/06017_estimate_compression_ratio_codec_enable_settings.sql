@@ -88,3 +88,22 @@ SET enable_wallaby_codec = 0;
 DETACH TABLE estimate_wallaby_values;
 ATTACH TABLE estimate_wallaby_values;
 DROP TABLE estimate_wallaby_values;
+
+-- Merging stored states does not run the codec.
+DROP TABLE IF EXISTS estimate_wallaby_merge;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_merge (s AggregateFunction(estimateCompressionRatio('Wallaby'), Float64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO estimate_wallaby_merge SELECT estimateCompressionRatioState('Wallaby')(toFloat64(number)) FROM numbers(1000);
+SET enable_wallaby_codec = 0;
+SELECT estimateCompressionRatioMerge('Wallaby')(s) > 1 FROM estimate_wallaby_merge;
+SELECT arrayReduce('estimateCompressionRatioMerge(\'Wallaby\')', groupArray(s)) > 1 FROM estimate_wallaby_merge;
+DROP TABLE estimate_wallaby_merge;
+
+-- A projection with an estimator is created and reloaded.
+DROP TABLE IF EXISTS estimate_wallaby_projection;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_projection (x Float64, PROJECTION p (SELECT estimateCompressionRatio('Wallaby')(x))) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_projection;
+ATTACH TABLE estimate_wallaby_projection;
+DROP TABLE estimate_wallaby_projection;

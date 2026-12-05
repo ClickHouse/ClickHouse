@@ -3483,7 +3483,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             AggregateFunctionProperties properties;
             auto aggregate_function = aggregate_function_factory.get(aggregate_function_name, action, argument_types, parameters, properties);
-            aggregate_function->checkAllowedBySettings(scope.context->getSettingsRef());
+            /// Stored definitions (projections) are analysed without a query context, they were checked when defined.
+            if (scope.context->hasQueryContext())
+                aggregate_function->checkAllowedBySettings(scope.context->getSettingsRef());
             function_node.resolveAsAggregateFunction(std::move(aggregate_function));
         }
 
@@ -3612,7 +3614,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         AggregateFunctionProperties properties;
         auto aggregate_function
             = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, parameters, properties);
-        aggregate_function->checkAllowedBySettings(scope.context->getSettingsRef());
+        /// Stored definitions (projections) are analysed without a query context, they were checked when defined.
+        if (scope.context->hasQueryContext())
+            aggregate_function->checkAllowedBySettings(scope.context->getSettingsRef());
 
         function_node.resolveAsAggregateFunction(std::move(aggregate_function));
 

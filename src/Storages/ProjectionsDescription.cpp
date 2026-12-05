@@ -418,6 +418,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// A projection is stored SQL: read table names in it as written.
     mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();
+    /// A projection is stored SQL, analysed as when the table is loaded: the aggregates in it are not checked against the
+    /// settings of the query (`IAggregateFunction::checkAllowedBySettings`), which may be the global context anyway.
+    mut_context->setQueryContext(nullptr);
 
     bool is_aggregate = false;
     {
