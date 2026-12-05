@@ -40,7 +40,7 @@ size_t ExternalMergeSource::validateFanIn(size_t fan_in)
 }
 
 ExternalMergeSource::ExternalMergeSource(
-    SharedHeader header, std::vector<Group> groups_, SourcePtr tail_, MergeFactory final_merge_, size_t max_fan_in_,
+    SharedHeader header, Groups groups_, SourcePtr tail_, MergeFactory final_merge_, size_t max_fan_in_,
     TemporaryDataOnDiskScopePtr tmp_data_, size_t min_free_disk_space_, LoggerPtr log_)
     : IProcessor({}, {std::move(header)})
     , groups(std::move(groups_))
@@ -135,7 +135,7 @@ size_t ExternalMergeSource::getSmallestRunsCompressedSize(const Runs & runs, siz
     {
         return runs[lhs].compressed_size > runs[rhs].compressed_size;
     };
-    std::priority_queue<size_t, std::vector<size_t>, decltype(compare)> candidates(compare);
+    std::priority_queue<size_t, VectorWithMemoryTracking<size_t>, decltype(compare)> candidates(compare);
     candidates.push(0);
     size_t compressed_size = 0;
     for (size_t i = 0; i < num_runs; ++i)

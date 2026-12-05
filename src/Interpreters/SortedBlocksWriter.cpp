@@ -205,7 +205,7 @@ SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<vo
     ExternalMergeSource::Runs runs;
     for (auto & file : files)
         runs.emplace_back(std::move(file));
-    std::vector<ExternalMergeSource::Group> groups;
+    ExternalMergeSource::Groups groups;
     groups.emplace_back(std::move(runs), merge);
     auto source = std::make_shared<ExternalMergeSource>(
         header, std::move(groups), /*tail_=*/ nullptr, std::move(merge), num_files_for_merge, tmp_data,

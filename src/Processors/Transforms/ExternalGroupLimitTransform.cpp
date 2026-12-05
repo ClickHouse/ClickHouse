@@ -1202,7 +1202,7 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
             group_offset, group_limit_end, block_rows, block_bytes);
     };
 
-    std::vector<ExternalMergeSource::Group> groups;
+    ExternalMergeSource::Groups groups;
     groups.emplace_back(std::move(seen_runs), std::move(seen_merge));
     groups.emplace_back(std::move(input_runs), std::move(input_merge));
     Pipe pipe(std::make_shared<ExternalMergeSource>(

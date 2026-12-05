@@ -297,7 +297,7 @@ void MergeSortingTransform::generate()
                     return merging_sorted;
                 };
             }
-            std::vector<ExternalMergeSource::Group> groups;
+            ExternalMergeSource::Groups groups;
             groups.emplace_back(std::move(runs), std::move(merge));
             processors.emplace_back(
                 std::make_shared<ExternalMergeSource>(

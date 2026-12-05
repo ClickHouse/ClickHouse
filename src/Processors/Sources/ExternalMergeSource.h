@@ -3,9 +3,9 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/ISource.h>
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
-#include <vector>
 
 namespace DB
 {
@@ -27,7 +27,7 @@ public:
         TemporaryBlockStreamHolder file;
         size_t compressed_size;
     };
-    using Runs = std::vector<Run>;
+    using Runs = VectorWithMemoryTracking<Run>;
     using MergeFactory = std::function<ProcessorPtr(const SharedHeaders &)>;
 
     /// Runs within a group share a column layout and intermediate merge policy. Each merge selects
@@ -46,9 +46,10 @@ public:
         Runs runs;
         MergeFactory merge;
     };
+    using Groups = VectorWithMemoryTracking<Group>;
 
     ExternalMergeSource(
-        SharedHeader header, std::vector<Group> groups_, SourcePtr tail_, MergeFactory final_merge_, size_t max_fan_in_,
+        SharedHeader header, Groups groups_, SourcePtr tail_, MergeFactory final_merge_, size_t max_fan_in_,
         TemporaryDataOnDiskScopePtr tmp_data_, size_t min_free_disk_space_, LoggerPtr log_);
 
     static size_t validateFanIn(size_t fan_in);
@@ -77,7 +78,7 @@ private:
     void prepareMerge();
     void addRun(Run run, SharedHeaders & headers);
 
-    std::vector<Group> groups;
+    Groups groups;
     SourcePtr tail;
     MergeFactory final_merge;
     const size_t max_fan_in;
