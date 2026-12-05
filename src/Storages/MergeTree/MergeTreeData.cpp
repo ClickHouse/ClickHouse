@@ -374,6 +374,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_suspicious_broken_parts;
     extern const MergeTreeSettingsUInt64 min_bytes_for_wide_part;
     extern const MergeTreeSettingsUInt64 min_bytes_for_full_part_storage;
+    extern const MergeTreeSettingsUInt64 min_bytes_for_full_part_storage_on_object_storage;
     extern const MergeTreeSettingsUInt64 min_rows_for_full_part_storage;
     extern const MergeTreeSettingsUInt32 min_level_for_full_part_storage;
     extern const MergeTreeSettingsUInt64 min_bytes_to_rebalance_partition_over_jbod;
@@ -5458,7 +5459,9 @@ MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force)
 
             /// First remove all covered parts, then remove covering empty part
             /// Avoids resurrection of old parts for MergeTree and issues with unexpected parts for Replicated
-            if (part->rows_count == 0 && !getCoveredOutdatedParts(part, parts_lock).empty())
+            /// The covered parts that are not loaded yet are not known, so wait for the outdated parts to be loaded.
+            if (part->rows_count == 0
+                && (!outdated_data_parts_loading_finished.load() || !getCoveredOutdatedParts(part, parts_lock).empty()))
             {
                 part->removal_state.store(DataPartRemovalState::EMPTY_PART_COVERS_OTHER_PARTS, std::memory_order_relaxed);
                 skipped_parts.push_back(part->info);
@@ -5996,14 +5999,6 @@ size_t MergeTreeData::clearEmptyParts()
 {
     const auto settings = getSettings();
     if (!(*settings)[MergeTreeSetting::remove_empty_parts])
-        return 0;
-
-    /// Do not remove empty parts while outdated data parts are still loading asynchronously.
-    /// An empty part may be covering outdated parts not yet loaded into memory — in that case
-    /// `getCoveredOutdatedParts` would return an empty list, causing the covering part to be
-    /// wrongly dropped. If the outdated parts have not been cleaned up by then, they will be
-    /// resurrected on the next ATTACH or server restart.
-    if (!outdated_data_parts_loading_finished.load(std::memory_order_relaxed))
         return 0;
 
     const Int64 lifetime = (*settings)[MergeTreeSetting::empty_parts_lifetime].totalSeconds();
@@ -8238,6 +8233,30 @@ void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, c
     }
 }
 
+/// Whether the table writes new data parts to object storage: the first volume of its storage policy,
+/// where inserts go, has a remote disk.
+static bool writesNewPartsToObjectStorage(const MergeTreeData & data)
+{
+    const auto volume = data.getStoragePolicy()->getVolume(0);
+    return std::ranges::any_of(volume->getDisks(), [](const DiskPtr & disk) { return disk->isRemote(); });
+}
+
+/// The size below which a part is kept in packed storage. On object storage every file of a part is a
+/// separate object, so a table that writes new parts there has a threshold of its own. It gives way to the
+/// general one only if the latter is the only one of the two that is set explicitly.
+static UInt64 getMinBytesForFullPartStorage(const MergeTreeData & data, const MergeTreeSettings & settings)
+{
+    const auto & min_bytes = settings[MergeTreeSetting::min_bytes_for_full_part_storage];
+    const auto & min_bytes_on_object_storage = settings[MergeTreeSetting::min_bytes_for_full_part_storage_on_object_storage];
+
+    if (min_bytes_on_object_storage.value != 0
+        && (min_bytes_on_object_storage.changed || !min_bytes.changed)
+        && writesNewPartsToObjectStorage(data))
+        return min_bytes_on_object_storage.value;
+
+    return min_bytes.value;
+}
+
 MergeTreeDataPartFormat MergeTreeData::choosePartFormat(
     size_t bytes_uncompressed, size_t rows_count, UInt32 part_level, ProjectionDescriptionRawPtr projection) const
 {
@@ -8261,7 +8280,7 @@ MergeTreeDataPartFormat MergeTreeData::choosePartFormat(
     /// TODO(unique-key): support Packed storage; SSTIndexWriter needs Full parts.
     auto storage_type = PartStorageType::Full;
     if (!hasUniqueKey()
-        && satisfies((*settings)[MergeTreeSetting::min_bytes_for_full_part_storage], (*settings)[MergeTreeSetting::min_rows_for_full_part_storage], (*settings)[MergeTreeSetting::min_level_for_full_part_storage]))
+        && satisfies(getMinBytesForFullPartStorage(*this, *settings), (*settings)[MergeTreeSetting::min_rows_for_full_part_storage], (*settings)[MergeTreeSetting::min_level_for_full_part_storage]))
         storage_type = PartStorageType::Packed;
 
     /// The trained `pq` method of the `Quantize(...)` codec stores a per-part codebook (one artifact for the whole
@@ -8972,9 +8991,11 @@ void MergeTreeData::removePartsFromWorkingSet(
 }
 
 
-void MergeTreeData::removePartsInRangeFromWorkingSet(MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock)
+void MergeTreeData::removePartsInRangeFromWorkingSet(
+    MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout)
 {
-    removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(txn, drop_range, lock, /*create_empty_part*/ true);
+    removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
+        txn, drop_range, lock, /*create_empty_part=*/ true, /*clone_to_detached=*/ false, clear_without_timeout);
 }
 
 void MergeTreeData::checkPartsCanBeRemovedNonTransactionally(const DataPartsVector & parts, NonTransactionalRemovalKind kind) const
@@ -9082,7 +9103,12 @@ DataPartsVector MergeTreeData::grabActivePartsToRemoveForDropRange(
 }
 
 MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
-    MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool create_empty_part, bool clone_to_detached)
+    MergeTreeTransaction * txn,
+    const MergeTreePartInfo & drop_range,
+    DataPartsLock & lock,
+    bool create_empty_part,
+    bool clone_to_detached,
+    bool clear_without_timeout)
 {
 #ifndef NDEBUG
     {
@@ -9094,10 +9120,8 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
 
     auto parts_to_remove = grabActivePartsToRemoveForDropRange(txn, drop_range, lock);
 
-    bool clear_without_timeout = true;
-    /// We a going to remove active parts covered by drop_range without timeout.
-    /// Let's also reset timeout for inactive parts
-    /// and add these parts to list of parts to remove from ZooKeeper
+    /// Inactive parts covered by drop_range are added to the list of parts to remove from ZooKeeper.
+    /// With clear_without_timeout their timeout is reset as well.
     auto inactive_parts_to_remove_immediately = getDataPartsVectorInPartitionForInternalUsage(
         {DataPartState::Outdated, DataPartState::Deleting}, drop_range.getPartitionId(), lock);
 
@@ -9205,6 +9229,10 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
         }
     };
 
+    /// Without a covering part or a transaction nothing hides the removed parts from the loader after a restart.
+    if (!txn && !empty_covering_part && !parts_to_remove.empty())
+        clear_without_timeout = true;
+
     /// FIXME refactor removePartsFromWorkingSet(...), do not remove parts twice
     removePartsFromWorkingSet(txn, parts_to_remove, clear_without_timeout, lock);
 
@@ -9233,7 +9261,8 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
     {
         if (!drop_range.contains(part->info))
             continue;
-        part->remove_time.store(0, std::memory_order_relaxed);
+        if (clear_without_timeout)
+            part->remove_time.store(0, std::memory_order_relaxed);
         parts_to_remove_from_zookeeper.emplace_back(std::move(part), /* was_active */ false);
     }
 

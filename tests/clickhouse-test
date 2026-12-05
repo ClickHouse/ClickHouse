@@ -5864,6 +5864,8 @@ def run_tests_array(
                 not in (
                     FailureReason.SERVER_DIED,
                     FailureReason.LIVENESS_CHECK_FAILED,
+                    # Every diagnosis rerun would wait out the whole `--timeout`, far beyond the step budget.
+                    FailureReason.TIMEOUT,
                 )
             ):
                 save_random_settings_artifact(
