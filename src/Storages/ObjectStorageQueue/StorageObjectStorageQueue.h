@@ -44,6 +44,8 @@ public:
         bool strict_metadata_check,
         bool keep_data_in_keeper_);
 
+    ~StorageObjectStorageQueue() override;
+
     String getName() const override { return engine_name; }
 
 #if CLICKHOUSE_CLOUD

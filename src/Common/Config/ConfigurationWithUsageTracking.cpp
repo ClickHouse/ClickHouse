@@ -111,11 +111,11 @@ bool ConfigurationWithUsageTracking::getRaw(const std::string & key, std::string
         usage.used.insert(std::move(normalized_key));
     }
 
-    /// A missing key is reported by returning false, while `getRawString` throws.
+    /// A missing key is reported by returning false, while `getString` throws.
     if (!present)
         return false;
 
-    value = config.getRawString(key);
+    value = config.getString(key);
     return true;
 }
 
