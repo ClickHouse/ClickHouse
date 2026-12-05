@@ -1610,7 +1610,8 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
 {
     const auto & settings = context->getSettingsRef();
     const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
-    if (replicas <= 1)
+    /// A read in order has a pool of its own, whose tasks are not bounded.
+    if (replicas <= 1 || query_info.input_order_info)
         return info.min_marks_for_concurrent_read;
     return std::min(
         info.min_marks_for_concurrent_read,
