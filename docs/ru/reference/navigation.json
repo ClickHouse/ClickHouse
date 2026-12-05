@@ -605,6 +605,7 @@
                 "ru/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "ru/reference/functions/aggregate-functions/maxMap",
                 "ru/reference/functions/aggregate-functions/meanZTest",
+                "ru/reference/functions/aggregate-functions/merge",
                 "ru/reference/functions/aggregate-functions/mergedJSONPatch",
                 "ru/reference/functions/aggregate-functions/median",
                 "ru/reference/functions/aggregate-functions/min",

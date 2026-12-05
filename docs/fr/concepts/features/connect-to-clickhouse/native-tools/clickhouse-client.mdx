@@ -469,12 +469,82 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 L’assistant a besoin d’un backend de modèle. Il le sélectionne dans l’ordre suivant :
 
 1. Un fournisseur d’IA configuré dans le fichier de configuration du client (voir ci-dessous).
-2. Une variable d’environnement `OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`.
-3. La fonction [`aiGenerate`](/fr/sql-reference/functions/ai-functions) du serveur auquel vous êtes connecté (ou de `clickhouse-local`). Elle est utilisée lorsqu’aucun fournisseur client-side n’est disponible, que le serveur dispose d’identifiants par défaut configurés pour les fonctions d’IA (paramètre `ai_function_text_default_credentials`) et qu’il ne les a pas désactivées (paramètre `allow_ai_functions`, activé par défaut). L’assistant peut ainsi fonctionner sans aucune configuration client-side lorsque l’administrateur du serveur a déjà configuré les fonctions d’IA.
+2. Le fournisseur que vous avez choisi avec `? login` (voir [Choisir un fournisseur de manière interactive](#ai-sql-generation-login)).
+3. Une variable d’environnement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` ou `ANTHROPIC_AUTH_TOKEN`.
+4. La fonction [`aiGenerate`](/fr/sql-reference/functions/ai-functions) du serveur auquel vous êtes connecté (ou de `clickhouse-local`). Elle est utilisée lorsqu’aucun fournisseur client-side n’est disponible, que le serveur dispose d’identifiants par défaut configurés pour les fonctions d’IA (paramètre `ai_function_text_default_credentials`) et qu’il ne les a pas désactivées (paramètre `allow_ai_functions`, activé par défaut). L’assistant peut ainsi fonctionner sans aucune configuration client-side lorsque l’administrateur du serveur a déjà configuré les fonctions d’IA.
 
-Si aucune de ces options n’est disponible, l’assistant est désactivé et vous en informe.
+Si aucune de ces options n’est disponible, la première question de la session propose de configurer un fournisseur, comme le fait `? login`.
 
-Lorsque l’API key provient d’une variable d’environnement, le client demande une confirmation une fois par session avant de contacter le fournisseur.
+La première fois que vous basculez vers l’assistant avec la touche `?` au cours d’une session, le prompt suggère la commande `login` comme indice, sauf si un fournisseur est défini dans le fichier de configuration du client ou a déjà été enregistré par `? login`. Appuyez sur `Tab` ou `Right` pour accepter l’indice, ou saisissez directement votre question : l’indice disparaît alors.
+
+Lorsque l’information d’authentification provient d’une variable d’environnement, le client demande une confirmation une fois par session avant de contacter le fournisseur. La question indique le nom de la variable et, lorsqu’une URL de base est définie, l’adresse à laquelle les requêtes seront envoyées.
+
+### Choisir un fournisseur de manière interactive {#ai-sql-generation-login}
+
+Saisissez `? login` pour choisir le fournisseur de l&#39;assistant sans modifier de fichier de configuration :
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+Il s&#39;agit d&#39;un menu : les touches `Up` et `Down` déplacent la sélection, `Enter` valide le choix sélectionné, et `Esc` ou `Ctrl+C` annule. La ligne située sous le menu donne plus de détails sur le choix sélectionné. Le menu présente d&#39;abord ce que le client a trouvé sur votre machine, puis les options qui ne nécessitent qu&#39;une clé. Rien n&#39;est utilisé tant que vous ne l&#39;avez pas choisi :
+
+* **L&#39;outil en ligne de commande `ant` d&#39;Anthropic**, s&#39;il est installé. Il se connecte à un compte Claude Console dans le navigateur, et l&#39;utilisation est facturée à ce compte, comme avec une API key. Si personne n&#39;est connecté, le client propose d&#39;exécuter `ant auth login` à votre place. Le client conserve la commande qui affiche un jeton d&#39;accès de courte durée (`ant auth print-credentials --access-token`), jamais le jeton lui-même : il exécute la commande chaque fois qu&#39;il en a besoin.
+* **Votre propre serveur de modèles** : [Ollama](https://ollama.com) (à l&#39;adresse indiquée par la variable d&#39;environnement `OLLAMA_HOST`, `127.0.0.1:11434` par défaut) ou [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Un serveur local est proposé s&#39;il répond. Si `OLLAMA_HOST` désigne une autre machine, l&#39;instance Ollama qui s&#39;y trouve est proposée sans qu&#39;aucune requête ne lui soit envoyée, et le client ne l&#39;interroge que si vous la choisissez. Le client affiche la liste des modèles du serveur pour que vous en choisissiez un. L&#39;assistant nécessite un modèle prenant en charge l&#39;appel d&#39;outils.
+* **Une API key** d&#39;Anthropic ou d&#39;OpenAI, que vous saisissez ou collez. La clé n&#39;est pas affichée : chacun de ses caractères est remplacé par une puce.
+
+Le client demande ensuite s&#39;il faut conserver ce choix pour les sessions futures. Si vous acceptez, il est écrit dans `ai.xml`, dans le répertoire de configuration du client (`~/.config/clickhouse/` ou `$XDG_CONFIG_HOME/clickhouse/`), un fichier lisible par vous seul. Il contient une section `ai` avec les mêmes paramètres que le fichier de configuration du client. Le fichier vide `ai.xml.lock` situé à côté sert de verrou : plusieurs clients peuvent s&#39;exécuter simultanément, et chacun d&#39;eux le détient pendant qu&#39;il modifie `ai.xml`. Si vous refusez, le choix reste valable jusqu&#39;à la fermeture du client.
+
+Saisissez `? logout` pour oublier ce choix : le fichier est supprimé, ainsi que tout modèle choisi avec `? model`.
+
+Le même menu s&#39;affiche à la première question d&#39;une session lorsqu&#39;aucun fournisseur n&#39;est configuré nulle part. Un fournisseur défini dans le fichier de configuration du client est prioritaire ; dans ce cas, `? login` ne propose donc aucun choix.
+
+<Note>
+  Le client ne lit pas les identifiants conservés par d&#39;autres outils, comme la connexion par abonnement Claude ou ChatGPT de Claude Code ou de Codex. Un compte Claude Console (via l&#39;outil `ant`) et les Clés API sont facturés comme une utilisation de l&#39;API.
+</Note>
+
+### Choisir un modèle {#ai-sql-generation-model}
+
+Si vous n’avez pas choisi de modèle, l’assistant utilise le modèle par défaut du fournisseur. Saisissez `? model` pour afficher les modèles que le fournisseur propose pour vos informations d’authentification et en choisir un :
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+Le menu s&#39;ouvre sur le modèle en cours d&#39;utilisation. Il affiche dix modèles à la fois et défile avec la sélection : `Page Up`, `Page Down`, `Home` et `End` fonctionnent également. La saisie filtre le menu pour ne garder que les modèles dont le nom contient le texte saisi, et `Esc` efface la saisie.
+
+`? model <name>` définit un modèle sans passer par le menu, et une partie du nom suffit : `? model luna` sélectionne le seul modèle dont le nom contient `luna`, ou affiche les modèles correspondants pour que vous fassiez votre choix. La conversation se poursuit avec le nouveau modèle.
+
+Lorsque le fournisseur indique que le modèle n&#39;est pas disponible pour votre information d’authentification (par exemple, si le modèle par défaut n&#39;est pas activé pour votre projet), l&#39;assistant affiche immédiatement le même menu et repose la question avec le modèle choisi.
+
+L&#39;emplacement où le modèle est conservé dépend de l&#39;origine du fournisseur :
+
+* Pour un fournisseur choisi avec `? login` puis enregistré, le modèle est écrit dans ce même fichier `ai.xml`.
+* Pour une information d’authentification provenant d&#39;une variable d’environnement, le client demande s&#39;il doit mémoriser le modèle. Si vous acceptez, `ai.xml` enregistre le nom du fournisseur et celui du modèle, mais jamais l&#39;information d’authentification, qui reste dans l&#39;environnement.
+* Pour un fournisseur défini dans le fichier de configuration du client et pour la fonction côté serveur `aiGenerate`, le modèle est utilisé jusqu&#39;à la fermeture du client. Pour le conserver, définissez `model` dans la section `ai` du fichier de configuration.
+
+Si le fournisseur ne fournit pas la liste de ses modèles, `? model <name>` définit le modèle en reprenant le nom exactement tel que vous l&#39;avez saisi. La fonction côté serveur `aiGenerate` ne dispose pas non plus de liste : le nom est transmis à la fonction via son paramètre `model`.
 
 ### Configuration {#ai-sql-generation-configuration}
 
@@ -488,11 +558,12 @@ Pour contrôler le fournisseur, le modèle et les paramètres de génération, c
 
 #### Repli sur les variables d’environnement {#ai-sql-generation-fallback}
 
-Si aucun fournisseur d’IA n’est défini dans le fichier de configuration, le Client ClickHouse tente automatiquement d’utiliser les variables d’environnement :
+Si aucun fournisseur d’IA n’est défini dans le fichier de configuration et qu’aucun n’a été choisi avec `? login`, le Client ClickHouse tente automatiquement d’utiliser les variables d’environnement :
 
 1. Il recherche d’abord la variable d’environnement `OPENAI_API_KEY`.
 2. À défaut, il recherche la variable d’environnement `ANTHROPIC_API_KEY`.
-3. Si aucune des deux n’est définie, il tente d’utiliser la fonction côté serveur `aiGenerate` (disponible lorsque `ai_function_text_default_credentials` est défini et `allow_ai_functions` activé sur le serveur, ce qui est le cas par défaut).
+3. À défaut, il recherche la variable d’environnement `ANTHROPIC_AUTH_TOKEN` : un jeton bearer destiné à l’API Anthropic ou à une passerelle placée en amont de celle-ci, envoyé sous la forme `Authorization: Bearer` au lieu de l’en-tête `x-api-key` utilisé avec une API key.
+4. Si aucune n’est définie, il tente d’utiliser la fonction côté serveur `aiGenerate` (disponible lorsque `ai_function_text_default_credentials` est défini et `allow_ai_functions` activé sur le serveur, ce qui est le cas par défaut).
 
 Vous pouvez ainsi effectuer une configuration rapide sans fichier de configuration :
 
@@ -506,6 +577,15 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
 ```
 
+Lorsque l’information d’authentification provient de l’environnement, la variable d’environnement `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL` détermine la destination des requêtes, comme c’est le cas pour les SDK de ces fournisseurs :
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
 #### Fichier de configuration {#ai-sql-generation-configuration-file}
 
 <Tabs>
@@ -516,13 +596,16 @@ clickhouse-client
             <!-- Votre API key (ou définissez-la via une variable d’environnement) -->
             <api_key>your-api-key-here</api_key>
 
+            <!-- Ou une commande qui affiche la clé, pour la conserver dans un gestionnaire de mots de passe -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
             <!-- Type de fournisseur (openai, anthropic) -->
             <provider>anthropic</provider>
 
             <!-- Modèle à utiliser (les valeurs par défaut varient selon le fournisseur) -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
-            <!-- Facultatif : endpoint API personnalisé pour les services compatibles avec OpenAI -->
+            <!-- Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- Autoriser l'assistant à utiliser les outils de schéma et à exécuter sans confirmation les requêtes sur les métadonnées de schéma (par défaut : true) -->
@@ -550,13 +633,16 @@ clickhouse-client
       # Votre API key (ou définissez-la via une variable d’environnement)
       api_key: your-api-key-here
 
+      # Ou une commande qui affiche la clé, pour la conserver dans un gestionnaire de mots de passe
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
       # Type de fournisseur (openai, anthropic)
       provider: anthropic
 
       # Modèle à utiliser
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
-      # Facultatif : endpoint API personnalisé pour les services compatibles avec OpenAI
+      # Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic
       # base_url: https://openrouter.ai/api/v1
 
       # Autoriser l'assistant à utiliser les outils de schéma et à exécuter sans confirmation les requêtes sur les métadonnées de schéma
@@ -588,6 +674,25 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
+**Utiliser votre propre serveur de modèles (p. ex. Ollama) :**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**Se connecter avec un compte Claude Console plutôt qu&#39;avec une API key (outil en ligne de commande `ant`) :**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
 **Exemples de configuration minimale :**
 
 ```yaml
@@ -596,25 +701,29 @@ ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
-#  then the server-side aiGenerate function)
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
+#  aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### Paramètres {#ai-sql-generation-parameters}
 
 <Accordion title="Fournisseur et modèle">
-  * `provider` - Le fournisseur d’IA : `openai` ou `anthropic`. S’il est omis, un repli automatique s’effectue en fonction des variables d’environnement disponibles, puis sur la fonction `aiGenerate` côté serveur.
-  * `api_key` - Votre API key pour le service d’IA. Peut être omise si elle est définie via une variable d’environnement (`OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`) ; le fichier de configuration est prioritaire sur la variable d’environnement.
-  * `model` - Le modèle à utiliser (par défaut : dépend du fournisseur).
-    * OpenAI : `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`, etc.
-    * Anthropic : `claude-sonnet-4-5`, `claude-opus-4-1`, etc.
-    * OpenRouter : utilisez sa nomenclature de modèles, par exemple `anthropic/claude-3.5-sonnet`.
-  * `base_url` - Point de terminaison API personnalisé pour les services compatibles avec OpenAI (facultatif).
+  * `provider` - Le fournisseur d’IA : `openai` ou `anthropic`. S’il est omis, le fournisseur choisi avec `? login` est utilisé, puis un repli automatique selon les variables d’environnement disponibles, et enfin la fonction côté serveur `aiGenerate`.
+  * `api_key` - Votre API key pour le service d’IA. Peut être omise si elle est définie via une variable d’environnement (`OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`) ; le fichier de configuration a priorité sur la variable d’environnement.
+  * `auth_token` - Un jeton bearer pour le fournisseur `anthropic`, utilisé à la place d’une API key et envoyé sous la forme `Authorization: Bearer` : un jeton d’accès OAuth de l’API Anthropic, ou le jeton d’une passerelle LLM. Peut être omis s’il est défini via la variable d’environnement `ANTHROPIC_AUTH_TOKEN` ; dans ce cas, une API key a priorité sur un jeton. Le fournisseur `openai` ne dispose pas d’un tel paramètre, car son API key est déjà envoyée comme jeton bearer.
+  * `api_key_command`, `auth_token_command` - Une commande shell qui affiche l’API key ou le jeton bearer, pour une information d’authentification conservée dans un gestionnaire de mots de passe (`op read ...`, `pass show ...`) ou à durée de vie courte (`ant auth print-credentials --access-token`). Le client exécute la commande la première fois que l’assistant a besoin de l’information d’authentification, puis de nouveau lorsque le fournisseur la rejette, afin qu’un jeton expiré soit renouvelé. Un seul des paramètres `api_key`, `auth_token`, `api_key_command` et `auth_token_command` peut être défini, et les commandes nécessitent `provider`.
+  * `model` - Le modèle à utiliser. `? model` liste les modèles du fournisseur et permet d’en choisir un sans modifier le fichier (voir [Choisir un modèle](#ai-sql-generation-model)). S’il est omis, le modèle par défaut du fournisseur est utilisé :
+    * OpenAI : `gpt-6.2-sol`. Autres modèles : `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
+    * Anthropic : `claude-sonnet-5-5`. Autres modèles : `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+    * Un service compatible avec OpenAI possède ses propres modèles ; définissez donc le modèle : `anthropic/claude-3.5-sonnet` selon la nomenclature d’OpenRouter, `qwen3` sur votre propre serveur de modèles.
+  * `base_url` - Point de terminaison API personnalisé (facultatif) : un service compatible avec OpenAI avec le fournisseur `openai`, ou une passerelle placée devant l’API Anthropic avec le fournisseur `anthropic`. Nécessite `provider`. Le suffixe final `/v1` est facultatif : `https://openrouter.ai/api` et `https://openrouter.ai/api/v1` désignent le même endpoint. Lorsque l’information d’authentification provient de l’environnement et que `base_url` n’est pas défini, la variable d’environnement `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL` est utilisée.
+  * `api` - L’API du fournisseur `openai` à utiliser : `responses` (l’API Responses, `/v1/responses`) ou `chat_completions` (l’API Chat Completions, `/v1/chat/completions`). Par défaut, OpenAI est interrogé via l’API Responses, avec laquelle ses modèles actuels prennent en charge l’appel d’outils, et un `base_url` personnalisé via Chat Completions, l’API qu’implémentent les services compatibles avec OpenAI. Définissez ce paramètre pour une passerelle placée devant OpenAI qui expose l’API Responses, ou pour continuer à utiliser Chat Completions avec OpenAI. Nécessite que `provider` soit défini sur `openai`. Quelle que soit l’API, chaque requête transmet l’intégralité de la conversation ; l’assistant ne conserve donc aucune conversation chez le fournisseur. Il demande également à OpenAI de ne stocker ni la requête ni la réponse (`store: false`). La même demande est adressée via l’API Responses à un service situé à un `base_url` personnalisé. Via Chat Completions, aucune consigne de stockage n’est transmise, car un service compatible peut ne pas accepter ce paramètre : la conservation des requêtes dépend alors de ce service.
 </Accordion>
 
 <Accordion title="Comportement">
@@ -628,6 +737,8 @@ ai:
 ### Sécurité {#ai-sql-generation-security}
 
 * Les clés d’API ne sont jamais envoyées au serveur ClickHouse ; le client les lit depuis sa configuration ou son environnement.
+* Une clé que vous saisissez avec `? login` n’est pas affichée pendant la saisie (une puce s’affiche pour chaque caractère) et n’est enregistrée qu’avec votre accord, dans un fichier que vous seul pouvez lire (`ai.xml` dans le répertoire de configuration du client). `? logout` supprime ce fichier. Pour la connexion via l’outil `ant`, le fichier contient la commande qui affiche un jeton, et non le jeton lui-même.
+* Les commandes de `api_key_command` et `auth_token_command` sont exécutées avec `/bin/sh`, comme la commande du paramètre `pager` : on fait confiance au fichier de configuration du client pour définir ce que le client exécute.
 * L’assistant s’exécute sur votre connexion : il agit donc exactement avec vos permissions et ne peut rien faire que vous ne puissiez faire vous-même.
 * Les requêtes en lecture seule s’exécutent avec `readonly = 1`, une limite de 30 secondes et de 10 GiB, et ne peuvent pas utiliser les fonctions de table qui lisent des fichiers ou des serveurs externes (`file`, `url`, `s3`, `remote`, `executable`, ...) ni les fonctions d’IA qui appellent des fournisseurs externes (`aiGenerate`, ...) ; toute autre requête nécessite votre confirmation explicite, la requête vous étant présentée avant que vous ne décidiez. Si la session ne peut pas être soumise à ces limites (par exemple, parce qu’un profil de paramètres `readonly` interdit de les modifier), ou si le serveur connecté ne prend pas en charge les paramètres qui cantonnent une requête non confirmée à ce serveur (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) et les ignorerait par conséquent, la requête non confirmée échoue au lieu de s’exécuter sans cette isolation.
 * Une requête non confirmée doit exprimer tout ce qu’elle fait dans son propre texte. Les paramètres de requête (`{t:Identifier}`, `{x:UInt8}`), les paramètres que le serveur intègre à la requête après sa vérification (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) et les fonctions qui résolvent une table désignée par une chaîne (`hasColumnInTable`, `joinGet`) nécessitent votre confirmation. Il en va de même pour le transformateur de colonnes `APPLY` (`SELECT * APPLY(f)`), qui appelle une fonction que la requête n’écrit pas sous forme d’appel, ainsi que pour une fonction de table orthographiée différemment de la manière dont le serveur l’enregistre (`NUMBERS` pour `numbers`) : le serveur ne résout pas un tel nom vers la fonction, mais vers une vue paramétrée portant ce nom. Pour la même raison, chaque fonction de table d’une requête non confirmée est d’abord recherchée sur le serveur connecté : un serveur qui ne dispose pas de la fonction, par exemple une version plus ancienne, lirait une vue paramétrée portant ce nom ; la requête nécessite donc votre confirmation sur ce serveur. Tant que `additional_table_filters` ou `additional_result_filter` est défini dans la session elle-même, toute requête en lecture seule nécessite également votre confirmation ; les autres paramètres de ce type présents dans la session sont réinitialisés pour les requêtes en lecture seule et pour les requêtes internes de l’assistant, afin qu’ils ne soient jamais évalués à votre insu.
@@ -635,10 +746,10 @@ ai:
 * La même vérification s&#39;applique à ce que le serveur évalue lorsqu&#39;une table est lue sans que la requête n&#39;y écrive : les expressions par défaut des colonnes et les filtres des politiques de ligne de chaque table citée par la requête doivent eux-mêmes respecter les règles d&#39;une requête non confirmée. Un `SELECT` sans `FROM` ne cite aucune table, mais le serveur le lit depuis `system.one`, et une instruction `SHOW` est lue depuis une table de `system` (`SHOW ENGINES` depuis `system.table_engines`, `SHOW SETTINGS` depuis `system.settings`) ; les politiques de ligne de ces tables sont donc également vérifiées pour ces requêtes. La consultation des politiques de ligne nécessite le privilège `SHOW ROW POLICIES` ; sans lui, la vérification échoue et la requête doit être confirmée. Ces consultations ne sont jamais servies depuis le cache des résultats de requête, même lorsque la session l&#39;a activé, car une réponse mise en cache décrirait une table telle qu&#39;elle était avant son remplacement.
 * La lecture du schéma constitue l&#39;exception documentée à cette limite : les deux outils de schéma ne sont pas soumis à confirmation, et `SHOW CREATE TABLE` sur une base de données adossée à un système externe (`MySQL`, `PostgreSQL`, un catalogue de data lake) récupère la définition depuis ce système, car la table est résolue dans le catalogue du serveur plutôt que via `system.tables`. Ce qu&#39;il peut afficher se limite à une définition de table, avec les identifiants masqués ; aucune donnée n&#39;est lue, et l&#39;outil de listage de cette même paire reste sur ce serveur, sauf si les paramètres qui l&#39;y maintiennent ne peuvent pas être transmis avec la requête (une session `readonly = 1`, ou un serveur qui ne les prend pas en charge). Les deux outils disparaissent lorsque `enable_schema_access` vaut `false`.
 * La définition d&#39;une table relève du schéma, et l&#39;assistant la lit sans confirmation : les colonnes avec leurs types et leurs expressions par défaut, d&#39;alias et matérialisées, les codecs, le TTL, les clés, les contraintes, les index de saut de données et les projections. Il les obtient via `SHOW CREATE TABLE` dans l&#39;outil de schéma, et les requêtes en lecture seule peuvent lire les mêmes expressions depuis `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices` et `system.projections`. Le serveur masque ce qu&#39;il considère comme secret dans ces expressions, comme la clé d&#39;une fonction de chiffrement ; tout autre littéral écrit dans la définition d&#39;une table est affiché tel quel, de la même manière que les données de la table sont affichées à une requête en lecture seule. En revanche, le texte d&#39;une requête stockée n&#39;est pas lu sans votre confirmation : la requête d&#39;une vue ou d&#39;une vue matérialisée, le corps d&#39;une fonction définie par l&#39;utilisateur, une collection nommée.
-* La garantie de masquage couvre les requêtes de l&#39;assistant. Les requêtes que **vous** saisissez vous-même font partie du contexte de session transmis à l&#39;assistant (les requêtes récentes, avec des résultats tronqués, ainsi que le journal des requêtes lorsque l&#39;outil `read_query_log` est disponible) ; ainsi, dans une session qui affiche les secrets, un `SHOW CREATE TABLE` que vous exécutez vous-même est partagé avec le fournisseur tel qu&#39;il vous a été affiché.
-* Une requête de votre part dont l&#39;analyse a échoué constitue un cas particulier de ce contexte. Le serveur repère les parties secrètes d&#39;une requête (les identifiants d&#39;un moteur externe ou d&#39;un utilisateur, une URL présignée) dans sa forme analysée, qui n&#39;existe pas ici ; le client masque donc à la place chaque littéral de chaîne d&#39;une telle requête, et ne transmet pas le texte de l&#39;erreur de syntaxe dès qu&#39;il a masqué quelque chose, car l&#39;erreur cite la requête. Tout le reste est affiché, afin que l&#39;assistant puisse voir ce qui ne va pas dans la requête. En particulier, une information d&#39;authentification écrite sous forme d&#39;identifiant plutôt que de chaîne entre guillemets, ce que quelques moteurs comme `MySQL` acceptent, n&#39;est pas masquée lorsque l&#39;instruction ne peut pas être analysée.
+* La garantie de masquage couvre les requêtes de l’assistant. Les requêtes que **vous** saisissez vous-même font partie du contexte de session présenté à l’assistant (les requêtes récentes, avec des résultats tronqués, et le journal des requêtes lorsque l’outil `read_query_log` est disponible) ; ainsi, dans une session qui affiche les secrets, un `SHOW CREATE TABLE` que vous exécutez vous-même est partagé avec le fournisseur tel qu’il vous a été affiché.
+* Une requête de votre part qui n’a pas pu être analysée constitue un cas particulier de ce contexte. Le serveur repère les parties secrètes d’une requête (les informations d’authentification d’un moteur externe ou d’un utilisateur, une URL présignée) dans sa forme analysée, qui n’existe pas ici ; le client masque donc à la place tous les littéraux de chaîne d’une telle requête et ne transmet pas le texte de l’erreur de syntaxe dès qu’il a masqué quelque chose, car l’erreur cite la requête. Tout le reste est affiché, afin que l’assistant puisse voir ce qui ne va pas dans la requête. En particulier, une information d’authentification écrite sous forme d’identifiant plutôt que de chaîne entre guillemets, ce que quelques moteurs comme `MySQL` acceptent, n’est pas masquée lorsque le statement ne peut pas être analysé.
 * Le risque résiduel correspond à ce que cette vérification ne peut pas voir. Elle s’exécute côté client et avant la requête ; elle n’est donc pas liée aux métadonnées que le serveur résout lorsqu’il exécute la requête : une table échangée par une autre session entre la vérification et la lecture (`EXCHANGE TABLES`, `CREATE OR REPLACE`), ou une expression stockée ou une politique de ligne modifiée dans cet intervalle, n’est pas détectée, et un nom qui ne se résout en rien est autorisé au motif que le serveur le rejettera. La vérification se fie également à ce que lui indique le catalogue du serveur. Une politique de ligne appliquée à `system.tables`, `system.columns`, `system.databases` ou `system.row_policies` elles-mêmes peut masquer un objet à la vérification, et son filtre est évalué par les requêtes de la vérification, comme par toute autre requête qui lit ces tables, par exemple un `SHOW TABLES` que vous saisissez vous-même. Ces deux cas supposent l’intervention d’un tiers déjà en mesure de modifier les objets de vos bases de données ou de gérer les accès sur le serveur ; l’assistant ne peut pas les provoquer seul, car les statements DDL et de gestion des accès sont soumis à votre confirmation. Une confirmation ne permettrait pas non plus de les écarter : elle affiche le texte d’une requête, et non ce vers quoi ses noms se résolvent lors de son exécution. Une table `Alias` constitue un troisième cas : le serveur ouvre la cible d’un alias chaque fois qu’une table du catalogue le décrit, ce que font `system.tables` et `system.columns`, y compris lors des recherches effectuées par la vérification elle-même. Si l’alias pointe vers une base de données adossée à un système externe, le serveur demande à ce système la définition de la table, et les paramètres qui empêchent `system.tables` d’énumérer une base de données distante ne s’appliquent pas à un alias situé dans une base de données locale. Aucune donnée n’est lue de cette manière, et seule une définition de table est renvoyée, comme avec les outils de schéma ci-dessus. La vérification protège contre ce que le modèle décide d’exécuter ; elle ne constitue pas une frontière de sécurité vis-à-vis des autres utilisateurs du serveur. Par ailleurs, l’assistant agit avec vos propres autorisations et ne peut rien lire que vous ne puissiez lire vous-même, et chaque requête qu’il exécute est affichée dans votre terminal.
-* Avec la fonction côté serveur `aiGenerate`, le modèle ne renvoie que du texte ; il appelle donc un outil en écrivant un bloc dans sa réponse. Les balises d’un tel bloc contiennent un jeton aléatoire propre à la conversation, que le modèle reçoit avec ses instructions et qu’aucun autre texte ne contient. Un bloc `<tool_call>` sans ce jeton est affiché comme du texte et n’est jamais exécuté : il peut s’agir d’un exemple de syntaxe, ou d’un bloc que le modèle reprend de votre message ou d’un résultat de requête. Un bloc situé dans du code Markdown (code en ligne, bloc délimité, ligne indentée) n’est pas non plus un appel. Le modèle a pour consigne de n’écrire le jeton que pour appeler un outil. S’il écrit un bloc contenant le jeton pour une autre raison, par exemple en reprenant l’un de ses propres appels précédents en dehors du code, il s’agit bien d’un appel. Seules les actions que l’assistant peut de toute façon effectuer seul peuvent s’exécuter ainsi : les outils de schéma et les requêtes en lecture seule dans les limites ci-dessus ; tout le reste nécessite toujours votre confirmation.
+* Avec la fonction côté serveur `aiGenerate`, le modèle ne renvoie que du texte ; il appelle donc un outil en écrivant un bloc dans sa réponse. Les balises d’un tel bloc portent un jeton aléatoire propre à la conversation, que le modèle reçoit avec ses instructions et qu’aucun autre texte ne contient. Un bloc `<tool_call>` sans ce jeton est affiché comme du texte et n’est jamais exécuté : un exemple de la syntaxe, ou un bloc que le modèle reprend de votre message ou d’un ensemble de résultats de requête. Un bloc placé dans du code Markdown (code en ligne, bloc délimité, ligne indentée) n’est pas non plus un appel. Le modèle a pour consigne de n’écrire le jeton que pour appeler un outil. S’il écrit un bloc avec le jeton pour une autre raison, par exemple en répétant l’un de ses propres appels précédents en dehors du code, il s’agit bien d’un appel. Ce qui peut s’exécuter ainsi se limite à ce que l’assistant peut de toute façon faire seul : les outils de schéma et les requêtes en lecture seule dans les limites décrites ci-dessus ; tout le reste demande toujours votre confirmation.
 * Pour le client intégré (protocoles SSH et WebSocket), les fournisseurs d’IA côté client sont désactivés, car ils liraient les clés API depuis l’environnement du processus serveur ; seul le backend côté serveur `aiGenerate` y est utilisé.
 
 ## Chaîne de connexion {#connection_string}

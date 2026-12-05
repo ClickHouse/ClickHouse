@@ -24,7 +24,9 @@ doc_type: 'guide'
 
 ## المتطلبات المسبقة {#prerequisites}
 
-يحتاج المساعد إلى مزوّد نماذج، وأسرع طريقة لذلك هي تعيين مفتاح Anthropic أو OpenAI في متغير بيئة:
+يحتاج المساعد إلى مزوّد نماذج، وأسرع طريقة لذلك هي البدء بطرح الأسئلة مباشرةً: ففي حال عدم تهيئة أي شيء، يعرض عليك السؤال الأول إعداد مزوّد، سواء عبر مفتاح API من Anthropic أو OpenAI تلصقه، أو تسجيل الدخول عبر أداة سطر الأوامر `ant` من Anthropic، أو خادم نماذج خاص بك مثل Ollama. ويمكنك إجراء عملية الإعداد نفسها في أي وقت باستخدام `? login`، راجع [اختيار مزوّد بشكل تفاعلي](/ar/concepts/features/interfaces/client#ai-sql-generation-login).
+
+ويمكن أيضاً تعيين مفتاح في متغير بيئة:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-بدلاً من ذلك، يمكنك [توفير ملف تهيئة](/ar/concepts/features/interfaces/client#ai-sql-generation-configuration). وفي حال عدم تعيين أيٍّ منهما، يستخدم المساعد الدالة [`aiGenerate`](/ar/sql-reference/functions/ai-functions) على الخادم المتصل به. ويتطلب ذلك توفّر أمرين على الخادم: تهيئة بيانات اعتماد افتراضية لدوال الذكاء الاصطناعي (الإعداد `ai_function_text_default_credentials`)، وعدم تعطيل دوال الذكاء الاصطناعي (الإعداد `allow_ai_functions`، وهو مُفعَّل افتراضياً). ولا يكون المساعد متاحاً دون بيانات الاعتماد، راجع [مزوّدي الخدمات](/ar/concepts/features/interfaces/client#ai-sql-generation-providers).
+يستخدم المساعد النموذج الافتراضي لدى المزوّد. اكتب `? model` لعرض النماذج التي يوفرها المزوّد واختيار نموذج آخر، أو `? model <name>` لتعيين نموذج باسمه، راجع [اختيار نموذج](/ar/concepts/features/interfaces/client#ai-sql-generation-model).
+
+بدلاً من ذلك، يمكنك [توفير ملف تهيئة](/ar/concepts/features/interfaces/client#ai-sql-generation-configuration). وفي حال عدم تعيين أيٍّ من ذلك، يستخدم المساعد الدالة [`aiGenerate`](/ar/sql-reference/functions/ai-functions) على الخادم المتصل به. ويتطلب ذلك توفّر أمرين على الخادم: تهيئة بيانات اعتماد افتراضية لدوال الذكاء الاصطناعي (الإعداد `ai_function_text_default_credentials`)، وعدم تعطيل دوال الذكاء الاصطناعي (الإعداد `allow_ai_functions`، وهو مُفعَّل افتراضياً)، راجع [مزوّدي الخدمات](/ar/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## الاتصال بـ ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 

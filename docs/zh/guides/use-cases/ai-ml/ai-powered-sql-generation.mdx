@@ -24,7 +24,9 @@ doc_type: 'guide'
 
 ## 前置条件 {#prerequisites}
 
-该助手需要配置模型提供商。最快捷的方式是通过环境变量设置 Anthropic 或 OpenAI 的 API 密钥：
+该助手需要配置模型提供商。最快捷的方式是直接开始提问：若尚未进行任何配置，首次提问时会引导您设置提供商，可以粘贴 Anthropic 或 OpenAI 的 API key、通过 Anthropic 的 `ant` 命令行工具登录，或使用您自己的模型服务器 (例如 Ollama) 。您也可以随时通过 `? login` 重新执行相同的设置，详见[以交互方式选择提供商](/zh/concepts/features/interfaces/client#ai-sql-generation-login)。
+
+也可以通过环境变量设置 API key：
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-或者，您也可以[提供配置文件](/zh/concepts/features/interfaces/client#ai-sql-generation-configuration)。若两者均未设置，助手将使用您所连接的服务器上的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。这要求服务器满足两个条件：已为 AI 函数配置默认凭证 (即 `ai_function_text_default_credentials` 设置) ，且 AI 函数未被禁用 (即 `allow_ai_functions` 设置，默认启用) 。若未配置凭证，则无法使用助手，详见[提供商](/zh/concepts/features/interfaces/client#ai-sql-generation-providers)。
+助手使用提供商的默认模型。输入 `? model` 可查看该提供商提供的模型并选择其他模型，或输入 `? model <name>` 按名称指定模型，详见[选择模型](/zh/concepts/features/interfaces/client#ai-sql-generation-model)。
+
+或者，您也可以[提供配置文件](/zh/concepts/features/interfaces/client#ai-sql-generation-configuration)。若以上均未设置，助手将使用您所连接的服务器上的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。这要求服务器满足两个条件：已为 AI 函数配置默认凭证 (即 `ai_function_text_default_credentials` 设置) ，且 AI 函数未被禁用 (即 `allow_ai_functions` 设置，默认启用) ，详见[提供商](/zh/concepts/features/interfaces/client#ai-sql-generation-providers)。
 
 ## 连接到 ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 

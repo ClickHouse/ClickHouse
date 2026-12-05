@@ -469,12 +469,82 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 アシスタントの動作にはモデルのバックエンドが必要です。バックエンドは次の優先順位で選択されます。
 
 1. クライアントの設定ファイルで設定済みのAIプロバイダー (後述) 。
-2. `OPENAI_API_KEY` または `ANTHROPIC_API_KEY` 環境変数。
-3. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもアシスタントを利用できます。
+2. `? login` で選択したプロバイダー ([対話的にプロバイダーを選択する](#ai-sql-generation-login) を参照) 。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN` 環境変数。
+4. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもアシスタントを利用できます。
 
-いずれも利用できない場合、アシスタントは無効になり、その旨が表示されます。
+いずれも利用できない場合は、session の最初の質問時に、`? login` と同様にプロバイダーのセットアップが提案されます。
 
-APIキーを環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。
+session 内で初めて `?` キーを押してアシスタントに切り替えると、プロンプトに `login` コマンドがヒントとして表示されます。ただし、クライアントの設定ファイルでプロバイダーが設定されている場合や、以前に `? login` で保存済みの場合は表示されません。`Tab` または `Right` を押すとヒントを受け入れます。質問を入力した場合、ヒントは消えます。
+
+認証情報を環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。この確認では変数名が示され、ベースURLが設定されている場合はリクエストの送信先も表示されます。
+
+### 対話型でプロバイダーを選択する {#ai-sql-generation-login}
+
+設定ファイルを編集せずにアシスタントのプロバイダーを選択するには、`? login` と入力します。
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+これはメニューです。`Up` キーと `Down` キーで選択を移動し、`Enter` で選択した項目を確定し、`Esc` または `Ctrl+C` でキャンセルします。メニューの下の行には、選択中の項目の詳細が表示されます。メニューには、まずクライアントがお使いのマシン上で検出したものが表示され、その後にキーだけで利用できる方法が続きます。選択するまでは、いずれも使用されません。
+
+* **Anthropic の `ant` コマンドラインツール** (インストールされている場合) 。ブラウザで Claude Console アカウントにサインインし、使用量は APIキーでの使用と同様にそのアカウントに課金されます。サインインしているアカウントがない場合、クライアントは `ant auth login` の実行を提案します。クライアントが保持するのは有効期間の短いアクセストークンを出力するコマンド (`ant auth print-credentials --access-token`) であり、トークン自体は保持しません。トークンが必要になるたびにこのコマンドを実行します。
+* **独自のモデルサーバー**: [Ollama](https://ollama.com) (`OLLAMA_HOST` 環境変数のアドレス、デフォルトは `127.0.0.1:11434`) または [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。お使いのマシン上のサーバーは、応答があった場合に表示されます。`OLLAMA_HOST` が別のマシンを指している場合、そのマシン上の Ollama にはリクエストを送らずに選択肢として表示され、選択した時点で初めてクライアントが問い合わせます。クライアントはサーバー上のモデルを一覧表示するので、その中から 1 つを選択します。アシスタントには、ツール呼び出しに対応したモデルが必要です。
+* **Anthropic または OpenAI の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
+
+続いてクライアントは、選択内容を今後のセッションでも保持するかどうかを尋ねます。同意すると、選択内容はクライアントの設定ディレクトリ (`~/.config/clickhouse/` または `$XDG_CONFIG_HOME/clickhouse/`) にある `ai.xml` に書き込まれます。このファイルはご自身のみが読み取れます。ファイルには、クライアントの設定ファイルと同じ設定項目を持つ `ai` セクションが含まれます。同じ場所にある空の `ai.xml.lock` ファイルはロック用です。複数のクライアントが同時に実行されることがあるため、各クライアントは `ai.xml` を変更する間このロックを保持します。拒否した場合、選択内容はクライアントが終了するまでのみ使用されます。
+
+選択内容を破棄するには `? logout` と入力します。これによりファイルが削除され、`? model` で選択したモデルも併せて破棄されます。
+
+どこにもプロバイダーが設定されていない場合は、セッションで最初に質問したときにも同じメニューが表示されます。クライアントの設定ファイルで指定されたプロバイダーが優先されるため、その場合 `? login` では選択肢は表示されません。
+
+<Note>
+  クライアントは、Claude Code や Codex における Claude または ChatGPT のサブスクリプションでのサインインなど、他のツールが保持する認証情報は読み取りません。Claude Console アカウント (`ant` ツール経由) と APIキーは、API 使用量として課金されます。
+</Note>
+
+### モデルの選択 {#ai-sql-generation-model}
+
+モデルを指定しない場合、アシスタントはプロバイダーのデフォルトモデルを使用します。`? model` と入力すると、お使いの認証情報で利用可能なプロバイダーのモデルが一覧表示され、その中から選択できます。
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+メニューは使用中のモデルが選択された状態で開きます。一度に10個のモデルが表示され、選択に合わせてスクロールします。`Page Up`、`Page Down`、`Home`、`End` キーも使用できます。文字を入力すると、名前にその文字列を含むモデルだけにメニューが絞り込まれます。`Esc` を押すと入力内容がクリアされます。
+
+`? model <name>` を使うと、メニューを開かずにモデルを設定できます。名前は一部だけでもかまいません。たとえば `? model luna` は、名前に `luna` を含むモデルが1つだけであればそのモデルを設定し、複数あればそれらを選択肢として表示します。会話は新しいモデルでそのまま続きます。
+
+使用中の認証情報ではそのモデルを利用できないとプロバイダーが応答した場合 (たとえば、デフォルトのモデルがプロジェクトで有効になっていない場合)、アシスタントはただちに同じメニューを表示し、選択したモデルで質問を再実行します。
+
+モデルの保存先は、プロバイダーの設定元によって異なります。
+
+* `? login` で選択して保存したプロバイダーの場合、モデルは同じ `ai.xml` ファイルに書き込まれます。
+* 環境変数から取得した認証情報の場合、クライアントはモデルを記憶するかどうかを確認します。同意すると、`ai.xml` にはプロバイダー名とモデル名が保存されます。認証情報は保存されず、環境変数に残ります。
+* クライアント設定ファイルで指定したプロバイダー、およびサーバー側の `aiGenerate` 関数の場合、モデルはクライアントが終了するまでの間だけ使用されます。永続的に保持するには、設定ファイルの `ai` セクションで `model` を設定してください。
+
+プロバイダーがモデルの一覧を提供しない場合、`? model <name>` は入力された名前そのままでモデルを設定します。サーバー側の `aiGenerate` 関数にも一覧はなく、名前は関数の `model` パラメータとして渡されます。
 
 ### 設定 {#ai-sql-generation-configuration}
 
@@ -488,11 +558,12 @@ APIキーを環境変数から取得する場合、クライアントはプロ�
 
 #### 環境変数によるフォールバック {#ai-sql-generation-fallback}
 
-設定ファイルで AIプロバイダーが指定されていない場合、ClickHouse クライアントは自動的に環境変数を試します。
+設定ファイルで AIプロバイダーが指定されておらず、`? login` でも選択されていない場合、ClickHouse クライアントは自動的に環境変数を試します。
 
 1. まず `OPENAI_API_KEY` 環境変数を確認します。
 2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します。
-3. どちらも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
+3. 見つからない場合は、`ANTHROPIC_AUTH_TOKEN` 環境変数を確認します。これは Anthropic API、またはその前段に置かれたゲートウェイ向けの Bearerトークンで、APIキーで使用する `x-api-key` ヘッダーの代わりに `Authorization: Bearer` として送信されます。
+4. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
 
 これにより、設定ファイルを用意しなくてもすばやくセットアップできます。
 
@@ -506,6 +577,15 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
 ```
 
+認証情報を環境変数から取得する場合、これらのプロバイダの SDK と同様に、リクエストの送信先は `OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数によって決まります：
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
 #### 設定ファイル {#ai-sql-generation-configuration-file}
 
 <Tabs>
@@ -516,13 +596,16 @@ clickhouse-client
             <!-- APIキー(環境変数で設定することも可能) -->
             <api_key>your-api-key-here</api_key>
 
+            <!-- または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合) -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
             <!-- プロバイダーの種類 (openai, anthropic) -->
             <provider>anthropic</provider>
 
             <!-- 使用するモデル(デフォルトはプロバイダーによって異なります) -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
-            <!-- 任意: OpenAI-compatible サービス用のカスタム API エンドポイント -->
+            <!-- 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API の前段に配置したゲートウェイ -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可(デフォルト: true) -->
@@ -550,13 +633,16 @@ clickhouse-client
       # APIキー(環境変数で設定することも可能)
       api_key: your-api-key-here
 
+      # または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合)
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
       # プロバイダーの種類 (openai, anthropic)
       provider: anthropic
 
       # 使用するモデル
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
-      # 任意: OpenAI-compatible サービス用のカスタム API エンドポイント
+      # 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API の前段に配置したゲートウェイ
       # base_url: https://openrouter.ai/api/v1
 
       # アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可
@@ -588,6 +674,25 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
+**独自のモデルサーバー(例: Ollama)を使用する場合:**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**APIキーではなく Claude Console のアカウントでサインインする場合(`ant` コマンドラインツール):**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
 **最小構成の設定例：**
 
 ```yaml
@@ -596,25 +701,29 @@ ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
-#  then the server-side aiGenerate function)
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
+#  aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### パラメータ {#ai-sql-generation-parameters}
 
 <Accordion title="プロバイダーとモデル">
-  * `provider` - AIプロバイダー: `openai` または `anthropic`。省略した場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にサーバー側の `aiGenerate` 関数を使用します。
-  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY` または `ANTHROPIC_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数より優先されます。
-  * `model` - 使用するモデル (デフォルト: プロバイダーにより異なる) 。
-    * OpenAI: `gpt-4o`、`gpt-4`、`gpt-3.5-turbo` など。
-    * Anthropic: `claude-sonnet-4-5`、`claude-opus-4-1` など。
-    * OpenRouter: `anthropic/claude-3.5-sonnet` のように、OpenRouter のモデル命名規則に従って指定します。
-  * `base_url` - OpenAI-compatible サービス向けのカスタム API エンドポイント (任意) 。
+  * `provider` - AIプロバイダー: `openai` または `anthropic`。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
+  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY` または `ANTHROPIC_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。
+  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。
+  * `api_key_command`, `auth_token_command` - APIキーまたはBearerトークンを出力するシェルコマンド。パスワードマネージャーに保管されている認証情報 (`op read ...`、`pass show ...`) や、有効期間の短い認証情報 (`ant auth print-credentials --access-token`) に使用します。クライアントは、アシスタントが初めて認証情報を必要としたときと、プロバイダーに認証情報を拒否されたときにコマンドを実行するため、期限切れのトークンも自動的に更新されます。`api_key`、`auth_token`、`api_key_command`、`auth_token_command` のうち設定できるのは 1 つだけです。また、コマンドを使用する場合は `provider` の指定が必要です。
+  * `model` - 使用するモデル。`? model` を使うと、ファイルを編集せずにプロバイダーのモデルを一覧表示して設定できます ([モデルの選択](#ai-sql-generation-model) を参照)。省略した場合は、プロバイダーのデフォルトモデルが使用されます:
+    * OpenAI: `gpt-6.2-sol`。その他のモデル: `gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` など。
+    * Anthropic: `claude-sonnet-5-5`。その他のモデル: `claude-opus-5-5`、`claude-haiku-5-5` など。
+    * OpenAI-compatible なサービスは独自のモデルを提供しているため、モデルを明示的に設定してください。例: OpenRouter の命名規則では `anthropic/claude-3.5-sonnet`、独自のモデルサーバーでは `qwen3`。
+  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
+  * `api` - `openai` プロバイダーで使用する API: `responses` (Responses API、`/v1/responses`) または `chat_completions` (Chat Completions API、`/v1/chat/completions`)。デフォルトでは、OpenAI 本体に対しては Responses API (現行モデルがツール呼び出しに対応している API) を使用し、カスタムの `base_url` に対しては OpenAI-compatible なサービスが実装している Chat Completions を使用します。OpenAI の前段に Responses API を提供するゲートウェイを置く場合や、OpenAI で引き続き Chat Completions を使用したい場合に設定してください。`provider` を `openai` に設定する必要があります。どちらの API でも各リクエストに会話全体が含まれるため、アシスタントがプロバイダー側に会話を保持させることはありません。また、リクエストと回答を保存しないよう OpenAI に要求します (`store: false`)。カスタムの `base_url` のサービスに対しても、Responses API 経由の場合は同様に要求します。Chat Completions 経由の場合は、互換サービスがこのパラメータを受け付けない可能性があるため、保存について何も指定しません。リクエストが保持されるかどうかは、そのサービス次第です。
 </Accordion>
 
 <Accordion title="動作">
@@ -628,6 +737,8 @@ ai:
 ### セキュリティ {#ai-sql-generation-security}
 
 * API キーが ClickHouse サーバーに送信されることはありません。API キーは、クライアントが自身の設定または環境変数から読み取ります。
+* `? login` で入力したキーは入力中に表示されず (1 文字ごとに黒丸が表示されます) 、ユーザーが同意した場合にのみ、ユーザー本人だけが読み取れるファイル (クライアントの設定ディレクトリ内の `ai.xml`) に保存されます。`? logout` を実行するとこのファイルは削除されます。`ant` ツールによるサインインの場合、このファイルに保存されるのはトークンを出力するコマンドであり、トークン自体は保存されません。
+* `api_key_command` および `auth_token_command` のコマンドは、`pager` 設定のコマンドと同様に `/bin/sh` で実行されます。クライアントの設定ファイルは、クライアントが実行する内容を指定するものとして信頼されています。
 * アシスタントはユーザー自身の接続上で動作するため、ユーザーとまったく同じ権限で動作し、ユーザー自身にできないことは一切実行できません。
 * 読み取り専用クエリは `readonly = 1` のもとで、30 秒および 10 GiB の上限付きで実行されます。また、外部のファイルやサーバーを読み取るテーブル関数 (`file`、`url`、`s3`、`remote`、`executable` など) や、外部プロバイダーを呼び出す AI 関数 (`aiGenerate` など) は使用できません。それ以外のクエリにはすべてユーザーの明示的な確認が必要で、判断の前にクエリが表示されます。session をこれらの制限内に制約できない場合 (たとえば `readonly` の設定プロファイルによってこれらの変更が禁止されている場合) や、未確認のクエリをサーバー内にとどめるための設定 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) を接続先サーバーがサポートしておらず、それらが無視されてしまう場合、未確認のクエリは分離なしで実行されることはなく、失敗します。
 * 未確認のクエリは、実行する処理のすべてをクエリ自体のテキストで示していなければなりません。クエリパラメータ (`{t:Identifier}`、`{x:UInt8}`) 、チェック後にサーバーがクエリの一部に変換する設定 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) 、および文字列で指定されたテーブルを解決する関数 (`hasColumnInTable`、`joinGet`) には、ユーザーの確認が必要です。同様に、クエリ内で呼び出しとして記述されていない関数を呼び出す `APPLY` カラム変換子 (`SELECT * APPLY(f)`) や、サーバーへの登録名と綴りが異なるテーブル関数 (`numbers` に対する `NUMBERS`) にも確認が必要です。サーバーはそのような名前を関数としてではなく、同名のパラメーター化ビューとして解決するためです。同じ理由から、未確認のクエリに含まれるテーブル関数はすべて、まず接続先サーバー上で存在が確認されます。古いサーバーなど、その関数を持たないサーバーでは同名のパラメーター化ビューが読み取られてしまうため、そうしたサーバーではクエリにユーザーの確認が必要になります。session 自体に `additional_table_filters` または `additional_result_filter` が設定されている間は、読み取り専用クエリにも同じ設定が適用されます。一方、session が保持しているこの種のその他の設定は、読み取り専用クエリおよびアシスタントの内部クエリではリセットされるため、ユーザーの知らないところで評価されることはありません。
@@ -635,11 +746,11 @@ ai:
 * クエリが書き込まずにテーブルを読み取る際にサーバーが評価する内容も、同じチェックの対象となります。クエリが参照するすべてのテーブルについて、カラムのデフォルト式と行ポリシーのフィルター自体が、未確認クエリのルールを満たす必要があります。`FROM` のない `SELECT` はテーブルを参照しませんが、サーバーは `system.one` から読み取ります。また、`SHOW` ステートメントは `system` のテーブルから読み取られます (`SHOW ENGINES` は `system.table_engines` から、`SHOW SETTINGS` は `system.settings` から) 。そのため、こうしたクエリについても、これらのテーブルの行ポリシーがチェックされます。行ポリシーの参照には `SHOW ROW POLICIES` 権限が必要です。この権限がない場合はチェックが失敗し、クエリには確認が必要になります。キャッシュされた応答では、置き換え前のテーブルの状態が返されてしまうため、session でクエリ結果キャッシュが有効になっていても、これらの参照にキャッシュが使われることはありません。
 * スキーマの読み取りは、この境界に対する、ドキュメントに明記された例外です。2つのスキーマツールは確認の対象外であり、外部システム (`MySQL`、`PostgreSQL`、データレイクのカタログ) をバックエンドとするデータベースに対する `SHOW CREATE TABLE` は、そのシステムから定義を取得します。これは、テーブルが `system.tables` 経由ではなく、サーバーのカタログ内で解決されるためです。出力されるのはテーブル定義のみで、認証情報はマスクされます。データは読み取られません。また、同じ組のうち一覧表示側は、処理をこのサーバー上に留める設定をクエリとともに渡せない場合 (`readonly = 1` の session、またはその設定を持たないサーバー) を除き、このサーバー上で処理されます。`enable_schema_access` が `false` の場合、両方のツールとも利用できなくなります。
 * テーブルの定義はスキーマに含まれ、アシスタントは確認なしにこれを読み取ります。対象は、カラムとその型、デフォルト式・エイリアス式・マテリアライズされた式、コーデック、TTL、キー、制約、データスキップ索引、プロジェクションです。アシスタントはスキーマツールの `SHOW CREATE TABLE` からこれらを取得します。また、読み取り専用クエリでも、同じ式を `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices`、`system.projections` から読み取れます。サーバーは、暗号化関数の鍵など、これらの式のうちシークレットと判定したものをマスクします。テーブル定義に記述されたそれ以外のリテラルは、テーブルのデータが読み取り専用クエリに表示されるのと同様に、そのまま表示されます。一方、確認なしでは読み取られないのが、保存されたクエリのテキストです。具体的には、ビューやマテリアライズドビューのクエリ、ユーザー定義関数の本体、名前付きコレクションが該当します。
-* マスキングが保証されるのは、アシスタントが実行するクエリです。**ユーザー自身**が入力したクエリは、アシスタントに渡される session コンテキストの一部となります (直近のクエリと切り詰められた結果、および `read_query_log` ツールが利用可能な場合はクエリログ) 。そのため、シークレットを表示する session では、ユーザー自身が実行した `SHOW CREATE TABLE` の内容が、ユーザーに表示されたとおりの形でプロバイダーと共有されます。
-* パースに失敗したユーザーのクエリは、このコンテキストにおける特殊なケースです。サーバーはクエリ内のシークレット部分 (外部エンジンやユーザーの認証情報、署名付き URL) をパース済みの形式から検出しますが、この場合その形式が存在しません。そのため、クライアントは代わりにそのクエリのすべての文字列リテラルを隠します。また、何かを隠した場合は、構文エラーにクエリが引用されるため、エラーのテキストも渡しません。それ以外はすべて表示され、アシスタントがクエリの問題点を把握できるようになっています。なお、`MySQL` など一部のエンジンでは、認証情報を引用符付き文字列ではなく識別子として記述できますが、このように記述された認証情報は、ステートメントがパースできない場合には隠されません。
+* マスキングの保証が適用されるのは、アシスタントが実行するクエリです。**ユーザー**自身が入力するクエリは、アシスタントに提示されるセッションコンテキストの一部となります (最近のクエリとその切り詰められた結果、および `read_query_log` ツールが利用可能な場合はクエリログ)。そのため、シークレットを表示するセッションでは、ユーザー自身が実行した `SHOW CREATE TABLE` は、ユーザーに表示されたとおりの内容でプロバイダーと共有されます。
+* パースに失敗したユーザーのクエリは、このコンテキストの特殊なケースです。サーバーはクエリのシークレット部分 (外部エンジンやユーザーの認証情報、署名付き URL) をパース済みの形式から特定しますが、この場合パース済みの形式は存在しません。そのため、クライアントは代わりにそのようなクエリのすべての文字列リテラルを隠し、何かを隠した場合は構文エラーのテキストも伏せます。エラーにはクエリが引用されるためです。それ以外はすべて表示されるため、アシスタントはクエリの問題点を把握できます。特に、`MySQL` など一部のエンジンが受け付ける、引用符で囲んだ文字列ではなく識別子として記述された認証情報は、ステートメントがパースできない場合には隠されません。
 * 残存リスクは、このチェックでは検出できない部分にあります。チェックはクライアント上で、しかもクエリの実行前に行われるため、サーバーがクエリ実行時に解決するメタデータとは結び付いていません。チェックから読み取りまでの間に別のセッションによって入れ替えられたテーブル (`EXCHANGE TABLES`、`CREATE OR REPLACE`) や、その間に変更された格納済みの expression や行ポリシーは検出されません。また、何にも解決されない名前は、サーバーが拒否するという前提で許可されます。さらに、チェックはサーバーのカタログが返す情報をそのまま信頼します。`system.tables`、`system.columns`、`system.databases`、`system.row_policies` 自体に設定された行ポリシーによって、オブジェクトがチェックから隠される可能性があります。そのフィルターは、ユーザー自身が入力する `SHOW TABLES` など、これらのテーブルを読み取る他のすべてのクエリと同様に、チェックのクエリに対しても評価されます。いずれのケースも、データベースのオブジェクトを変更できる、またはサーバー上のアクセスを管理できる第三者がすでに存在することが前提となります。DDL 文およびアクセス管理の文はユーザーの確認を経るため、アシスタントが単独でこうした状況を作り出すことはできません。とはいえ、確認によってもこれらのケースは防げません。確認で表示されるのはクエリのテキストであり、クエリ実行時に名前が何に解決されるかまでは示されないためです。`Alias` テーブルは 3 つ目のケースです。サーバーは、カタログテーブルが別名を記述するたびにその別名のターゲットを開きます。`system.tables` と `system.columns` はこれに該当し、チェック自体の参照でも同様です。別名が外部システムをバックエンドとするデータベースを指している場合、サーバーはそのシステムにテーブル定義を問い合わせます。また、`system.tables` がリモートデータベースを列挙しないようにする設定は、ローカルデータベース内にある別名には適用されません。この経路でデータが読み取られることはなく、上記のスキーマツールと同様に、返されるのはテーブル定義のみです。このチェックは、モデルが実行を決定する内容に対する防御策であり、サーバーの他のユーザーに対するセキュリティ境界ではありません。また、アシスタントはユーザー自身のアクセス許可で動作するため、ユーザーが読み取れないものは読み取れません。実行されるすべてのクエリはターミナルに表示されます。
-* サーバー側の `aiGenerate` 関数では、モデルはテキストしか返さないため、回答内にブロックを記述することでツールを呼び出します。このブロックのタグには会話ごとのランダムなトークンが含まれます。このトークンはモデルが指示とともに受け取るもので、他のテキストには含まれません。トークンのない `<tool_call>` ブロックはテキストとして表示されるだけで、実行されることはありません。構文の例や、モデルがユーザーのメッセージやクエリ結果から繰り返したブロックなどがこれに該当します。Markdown のコード (コードスパン、フェンスドブロック、インデントされた行) 内のブロックも呼び出しとはみなされません。モデルには、ツールを呼び出す場合にのみトークンを記述するよう指示されています。モデルが別の理由でトークン付きのブロックを記述した場合 (自身の以前の呼び出しをコード外で繰り返した場合など) 、それは呼び出しとして扱われます。この方法で実行できるのは、もともとアシスタントが単独で実行できる操作、つまりスキーマツールと、上記の制限下での読み取り専用クエリのみです。それ以外の操作はすべて、引き続きユーザーの確認が必要です。
-* 埋め込みクライアント (SSH および WebSocket プロトコル) では、クライアント側の AIプロバイダーは無効になっています。サーバープロセスの環境から APIキーを読み取ってしまうためです。この場合は、サーバー側の `aiGenerate` バックエンドのみが使用されます。
+* サーバー側の `aiGenerate` 関数では、モデルはテキストのみを返すため、回答内にブロックを記述することでツールを呼び出します。このブロックのタグには会話ごとのランダムなトークンが含まれます。このトークンはモデルが指示とともに受け取るもので、他のテキストには含まれません。トークンのない `<tool_call>` ブロックはテキストとして表示されるだけで、実行されることはありません。構文の例や、モデルがユーザーのメッセージやクエリ結果から繰り返したブロックがこれに該当します。Markdown のコード (コードスパン、フェンスで囲まれたブロック、インデントされた行) 内のブロックも呼び出しにはなりません。モデルには、ツールを呼び出す場合にのみトークンを記述するよう指示されています。ただし、コード外で自身の以前の呼び出しを繰り返すなど、別の理由でトークン付きのブロックを記述した場合は、呼び出しとして扱われます。この方法で実行できるのは、もともとアシスタントが単独で行えることに限られます。すなわち、スキーマツールと、上記の制限内での読み取り専用クエリです。それ以外はすべて、これまでどおりユーザーの確認が必要です。
+* 組み込みクライアント (SSH および WebSocket プロトコル) では、クライアント側の AI プロバイダーは無効化されます。これらはサーバープロセスの環境から API キーを読み取ってしまうためです。組み込みクライアントでは、サーバー側の `aiGenerate` バックエンドのみが使用されます。
 
 ## 接続文字列 {#connection_string}
 

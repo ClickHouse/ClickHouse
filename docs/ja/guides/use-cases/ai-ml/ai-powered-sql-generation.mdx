@@ -24,7 +24,9 @@ doc_type: 'guide'
 
 ## 前提条件 {#prerequisites}
 
-Assistantを使用するには、モデルプロバイダーが必要です。最も手軽なのは、Anthropic または OpenAI の API キーを環境変数に設定する方法です：
+Assistantを使用するには、モデルプロバイダーが必要です。最も手軽なのは、そのまま質問を始める方法です。何も設定されていない場合、最初の質問時にプロバイダーの設定が提案されます。設定方法は、Anthropic または OpenAI の APIキーを貼り付ける方法、Anthropic のコマンドラインツール `ant` でサインインする方法、Ollama などの独自のモデルサーバーを使用する方法から選べます。同じ設定は `? login` でいつでも実行できます。詳しくは[対話形式でのプロバイダーの選択](/ja/concepts/features/interfaces/client#ai-sql-generation-login)を参照してください。
+
+APIキーを環境変数に設定する方法も使用できます：
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-または、[設定ファイルを指定する](/ja/concepts/features/interfaces/client#ai-sql-generation-configuration)こともできます。どちらも設定されていない場合、Assistantは接続先のサーバーの [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数を使用します。この場合、サーバー側で次の 2 つの条件を満たしている必要があります。1 つは AI関数用のデフォルトの認証情報が設定されていること (`ai_function_text_default_credentials` 設定) 、もう 1 つは AI関数が無効化されていないこと (`allow_ai_functions` 設定。デフォルトで有効) です。認証情報がない場合、Assistantは利用できません。詳しくは[プロバイダ](/ja/concepts/features/interfaces/client#ai-sql-generation-providers)を参照してください。
+Assistantは、プロバイダーのデフォルトのモデルを使用します。`? model` と入力すると、プロバイダーが提供するモデルを確認して別のモデルを選択できます。また、`? model <name>` と入力すると、名前を指定してモデルを設定できます。詳しくは[モデルの選択](/ja/concepts/features/interfaces/client#ai-sql-generation-model)を参照してください。
+
+または、[設定ファイルを指定する](/ja/concepts/features/interfaces/client#ai-sql-generation-configuration)こともできます。いずれも設定されていない場合、Assistantは接続先のサーバーの [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数を使用します。この場合、サーバー側で次の 2 つの条件を満たしている必要があります。1 つは AI関数用のデフォルトの認証情報が設定されていること (`ai_function_text_default_credentials` 設定) 、もう 1 つは AI関数が無効化されていないこと (`allow_ai_functions` 設定。デフォルトで有効) です。詳しくは[プロバイダ](/ja/concepts/features/interfaces/client#ai-sql-generation-providers)を参照してください。
 
 ## ClickHouse SQL playground への接続 {#connecting-to-the-clickhouse-sql-playground}
 

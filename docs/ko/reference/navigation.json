@@ -605,6 +605,7 @@
                 "ko/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "ko/reference/functions/aggregate-functions/maxMap",
                 "ko/reference/functions/aggregate-functions/meanZTest",
+                "ko/reference/functions/aggregate-functions/merge",
                 "ko/reference/functions/aggregate-functions/mergedJSONPatch",
                 "ko/reference/functions/aggregate-functions/median",
                 "ko/reference/functions/aggregate-functions/min",

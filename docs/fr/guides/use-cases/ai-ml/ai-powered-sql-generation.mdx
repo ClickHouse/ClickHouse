@@ -24,7 +24,9 @@ Il reçoit également les dernières requêtes exécutées pendant la session, a
 
 ## Prérequis {#prerequisites}
 
-L’assistant a besoin d’un fournisseur de modèles. Le plus simple est de définir une clé Anthropic ou OpenAI dans une variable d’environnement :
+L’assistant a besoin d’un fournisseur de modèles. Le plus simple est de commencer directement à poser des questions : si rien n’est configuré, la première question propose de configurer un fournisseur, qu’il s’agisse d’une API key Anthropic ou OpenAI à coller, de la connexion via l’outil en ligne de commande `ant` d’Anthropic, ou de votre propre serveur de modèles, comme Ollama. Vous pouvez relancer cette configuration à tout moment avec `? login` ; voir [choisir un fournisseur de manière interactive](/fr/concepts/features/interfaces/client#ai-sql-generation-login).
+
+Vous pouvez aussi définir une clé dans une variable d’environnement :
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-Vous pouvez également [fournir un fichier de configuration](/fr/concepts/features/interfaces/client#ai-sql-generation-configuration). Si aucune de ces deux options n’est définie, l’assistant utilise la fonction [`aiGenerate`](/fr/sql-reference/functions/ai-functions) du serveur auquel vous êtes connecté. Deux conditions doivent alors être remplies sur le serveur : des identifiants par défaut doivent être configurés pour les fonctions d’IA (paramètre `ai_function_text_default_credentials`), et les fonctions d’IA ne doivent pas être désactivées (paramètre `allow_ai_functions`, activé par défaut). Sans ces identifiants, l’assistant n’est pas disponible ; voir [fournisseurs](/fr/concepts/features/interfaces/client#ai-sql-generation-providers).
+L’assistant utilise le modèle par défaut du fournisseur. Saisissez `? model` pour afficher les modèles proposés par le fournisseur et en choisir un autre, ou `? model <name>` pour en définir un par son nom ; voir [choisir un modèle](/fr/concepts/features/interfaces/client#ai-sql-generation-model).
+
+Vous pouvez également [fournir un fichier de configuration](/fr/concepts/features/interfaces/client#ai-sql-generation-configuration). Si aucune de ces options n’est définie, l’assistant utilise la fonction [`aiGenerate`](/fr/sql-reference/functions/ai-functions) du serveur auquel vous êtes connecté. Deux conditions doivent alors être remplies sur le serveur : des identifiants par défaut doivent être configurés pour les fonctions d’IA (paramètre `ai_function_text_default_credentials`), et les fonctions d’IA ne doivent pas être désactivées (paramètre `allow_ai_functions`, activé par défaut) ; voir [fournisseurs](/fr/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## Se connecter au ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 

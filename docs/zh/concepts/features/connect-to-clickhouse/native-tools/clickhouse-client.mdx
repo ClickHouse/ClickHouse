@@ -469,12 +469,82 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 AI 助手需要一个模型后端，并按以下顺序进行选择：
 
 1. 客户端配置文件中配置的 AI 服务提供商 (见下文) 。
-2. `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 环境变量。
-3. 当前所连接服务器 (或 `clickhouse-local`) 的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。当客户端没有可用的提供商，且服务器已为 AI 函数配置了默认凭证 (`ai_function_text_default_credentials` 设置) 并且未禁用 AI 函数 (`allow_ai_functions` 设置，默认启用) 时，将采用此方式。这样一来，只要服务器管理员已设置好 AI 函数，AI 助手无需任何客户端配置即可使用。
+2. 通过 `? login` 选择的提供商 (参见[以交互方式选择提供商](#ai-sql-generation-login)) 。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` 环境变量。
+4. 当前所连接服务器 (或 `clickhouse-local`) 的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。当客户端没有可用的提供商，且服务器已为 AI 函数配置了默认凭证 (`ai_function_text_default_credentials` 设置) 并且未禁用 AI 函数 (`allow_ai_functions` 设置，默认启用) 时，将采用此方式。这样一来，只要服务器管理员已设置好 AI 函数，AI 助手无需任何客户端配置即可使用。
 
-如果以上方式均不可用，AI 助手将被禁用，并给出相应提示。
+如果以上方式均不可用，会话中的第一个问题会引导您设置提供商，效果与 `? login` 相同。
 
-当 API key 来自环境变量时，客户端会在每个会话中首次连接提供商之前请求确认 (每个会话仅一次) 。
+在一个会话中首次通过 `?` 键切换到 AI 助手时，提示词会以提示形式建议使用 `login` 命令，除非客户端配置文件中已设置提供商，或之前已通过 `? login` 保存过提供商。按 `Tab` 或 `Right` 键即可接受该提示；直接输入问题，提示则会自动消失。
+
+当凭证来自环境变量时，客户端会在每个会话中首次连接提供商之前请求确认 (每个会话仅一次) 。确认信息会注明所用的变量；如果设置了基准 URL，还会注明请求的发送地址。
+
+### 以交互方式选择提供商 {#ai-sql-generation-login}
+
+输入 `? login` 即可选择 AI 助手的提供商，无需编辑配置文件：
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+这是一个菜单：使用 `Up` 和 `Down` 键移动选中项，按 `Enter` 确认所选项，按 `Esc` 或 `Ctrl+C` 取消。菜单下方的一行文字会进一步说明当前选中项。菜单中先列出客户端在你的机器上检测到的选项，随后是只需提供密钥即可使用的方式。在你做出选择之前，任何一项都不会被使用：
+
+* **Anthropic 的 `ant` 命令行工具** (如已安装) 。它会在浏览器中登录 Claude 控制台账户，用量计入该账户，计费方式与使用 API key 相同。如果尚未登录，客户端会提议替你运行 `ant auth login`。客户端只保存用于输出短期访问令牌的命令 (`ant auth print-credentials --access-token`) ，从不保存令牌本身：每当需要令牌时，它都会运行该命令。
+* **你自己的模型服务器**：[Ollama](https://ollama.com) (地址取自 `OLLAMA_HOST` 环境变量，默认为 `127.0.0.1:11434`) 或 [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。本机上的服务器只有在响应时才会列出。如果 `OLLAMA_HOST` 指向另一台机器，则会直接列出该机器上的 Ollama，而不会向其发送请求，只有在你选中它时客户端才会访问它。客户端会列出该服务器上的模型供你选择。Assistant 需要支持工具调用的模型。
+* Anthropic 或 OpenAI 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。
+
+随后，客户端会询问是否在以后的会话中保留此选择。如果同意，该选择会写入客户端配置目录 (`~/.config/clickhouse/` 或 `$XDG_CONFIG_HOME/clickhouse/`) 中的 `ai.xml`，该文件仅你本人可读。文件中包含一个 `ai` 分组，其设置与客户端配置文件中的相同。旁边的空文件 `ai.xml.lock` 用作锁：多个客户端可能同时运行，每个客户端在修改 `ai.xml` 时都会持有该锁。如果拒绝，该选择仅在本次客户端运行期间有效。
+
+输入 `? logout` 可清除该选择：该命令会删除此文件，通过 `? model` 选择的模型也会一并清除。
+
+如果任何地方都未配置提供商，会话中的第一个问题也会弹出同样的菜单。客户端配置文件中设置的提供商具有更高优先级，因此在这种情况下，`? login` 不会提供选择。
+
+<Note>
+  客户端不会读取其他工具保存的凭证，例如 Claude Code 或 Codex 中基于 Claude 或 ChatGPT 订阅的登录信息。Claude 控制台账户 (通过 `ant` 工具) 和 API 密钥均按 API 用量计费。
+</Note>
+
+### 选择模型 {#ai-sql-generation-model}
+
+如果未选择模型，助手将使用提供商的默认模型。输入 `? model` 可查看提供商为您的凭证开放的模型并从中选择：
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+菜单打开时会定位到当前使用的模型。菜单每次显示十个模型，并随选中项滚动；也可以使用 `Page Up`、`Page Down`、`Home` 和 `End` 键。输入文本后，菜单只显示名称中包含该文本的模型，按 `Esc` 可清空已输入的内容。
+
+`? model <name>` 可直接设置模型而无需打开菜单，且只需输入名称的一部分：`? model luna` 会设置名称中包含 `luna` 的唯一模型；如有多个匹配，则列出名称中包含该文本的所有模型供您选择。对话将使用新模型继续进行。
+
+如果提供商返回该模型对您的凭证不可用 (例如，您的项目未启用默认模型) ，助手会立即显示同一菜单，并使用您选择的模型重新提问。
+
+模型的保存位置取决于提供商的来源：
+
+* 对于通过 `? login` 选择并保存的提供商，模型会写入同一个 `ai.xml` 文件。
+* 对于来自环境变量的凭证，客户端会询问是否记住该模型。如果您同意，`ai.xml` 中会记录提供商和模型的名称，但绝不会记录凭证，凭证仍保留在环境变量中。
+* 对于客户端配置文件中定义的提供商以及服务端 `aiGenerate` 函数，所选模型仅在客户端退出前有效。如需保留，请在配置文件的 `ai` 分组中设置 `model`。
+
+如果提供商不提供模型列表，`? model <name>` 会按您输入的名称原样设置模型。服务端 `aiGenerate` 函数同样没有模型列表：该名称会作为函数的 `model` 参数传入。
 
 ### 配置 {#ai-sql-generation-configuration}
 
@@ -488,11 +558,12 @@ AI 助手需要一个模型后端，并按以下顺序进行选择：
 
 #### 基于环境变量的回退 {#ai-sql-generation-fallback}
 
-如果配置文件中未指定 AI 服务提供商，ClickHouse 客户端会自动尝试使用环境变量：
+如果配置文件中未指定 AI 服务提供商，且未通过 `? login` 选择提供商，ClickHouse 客户端会自动尝试使用环境变量：
 
 1. 首先检查 `OPENAI_API_KEY` 环境变量。
 2. 若未找到，则检查 `ANTHROPIC_API_KEY` 环境变量。
-3. 若两者均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
+3. 若仍未找到，则检查 `ANTHROPIC_AUTH_TOKEN` 环境变量：该变量是用于 Anthropic API 或其前置 gateway 的 Bearer 令牌，以 `Authorization: Bearer` 形式发送，而不像 API key 那样通过 `x-api-key` 请求头发送。
+4. 若均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
 
 这样无需配置文件即可快速完成设置：
 
@@ -506,6 +577,15 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
 ```
 
+当凭证来自环境变量时，请求的发送地址由 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量指定，这与这些提供商的 SDK 的行为一致：
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
 #### 配置文件 {#ai-sql-generation-configuration-file}
 
 <Tabs>
@@ -516,13 +596,16 @@ clickhouse-client
             <!-- 您的 API key（也可以通过环境变量设置） -->
             <api_key>your-api-key-here</api_key>
 
+            <!-- 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中 -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
             <!-- 提供商类型（openai、anthropic） -->
             <provider>anthropic</provider>
 
             <!-- 要使用的模型（默认值因提供商而异） -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
-            <!-- 可选：用于兼容 OpenAI 的服务的自定义 API 端点 -->
+            <!-- 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 前面的 gateway -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询（默认值：true） -->
@@ -550,13 +633,16 @@ clickhouse-client
       # 您的 API key（也可以通过环境变量设置）
       api_key: your-api-key-here
 
+      # 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
       # 提供商类型（openai、anthropic）
       provider: anthropic
 
       # 要使用的模型
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
-      # 可选：用于兼容 OpenAI 的服务的自定义 API 端点
+      # 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 前面的 gateway
       # base_url: https://openrouter.ai/api/v1
 
       # 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询
@@ -588,6 +674,25 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
+**使用自有模型服务器 (例如 Ollama) ：**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**使用 Claude 控制台账户 (而非 API key) 登录 (`ant` 命令行工具) ：**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
 **最简配置示例：**
 
 ```yaml
@@ -596,25 +701,29 @@ ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
-#  then the server-side aiGenerate function)
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
+#  aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### 参数 {#ai-sql-generation-parameters}
 
 <Accordion title="提供商与模型">
-  * `provider` - AI 服务提供商：`openai` 或 `anthropic`。若省略，则根据可用的环境变量自动回退，最后回退到服务端的 `aiGenerate` 函数。
-  * `api_key` - 用于 AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`) 设置，则可省略；配置文件的优先级高于环境变量。
-  * `model` - 要使用的模型 (默认值：因提供商而异) 。
-    * OpenAI：`gpt-4o`、`gpt-4`、`gpt-3.5-turbo` 等。
-    * Anthropic：`claude-sonnet-4-5`、`claude-opus-4-1` 等。
-    * OpenRouter：使用其模型命名方式，例如 `anthropic/claude-3.5-sonnet`。
-  * `base_url` - 兼容 OpenAI 的服务所使用的自定义 API 端点 (可选) 。
+  * `provider` - AI 服务提供商：`openai` 或 `anthropic`。如果省略，则优先使用通过 `? login` 选择的提供商；其次根据可用的环境变量自动回退；最后使用服务端的 `aiGenerate` 函数。
+  * `api_key` - AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`) 设置，则可以省略；配置文件的优先级高于环境变量。
+  * `auth_token` - 用于 `anthropic` 提供商的 bearer 令牌，用来代替 API key，并以 `Authorization: Bearer` 形式发送：可以是 Anthropic API 的 OAuth 访问令牌，也可以是 LLM gateway 的令牌。如果已通过 `ANTHROPIC_AUTH_TOKEN` 环境变量设置，则可以省略；在环境变量中，API key 的优先级高于令牌。`openai` 提供商没有此设置，因为其 API key 本身就是以 bearer 令牌形式发送的。
+  * `api_key_command`、`auth_token_command` - 用于输出 API key 或 bearer 令牌的 shell 命令，适用于保存在密码管理器中 (`op read ...`、`pass show ...`) 或短期有效 (`ant auth print-credentials --access-token`) 的凭证。客户端会在助手首次需要该凭证时运行此命令，并在提供商拒绝该凭证时再次运行，以便续期已过期的令牌。`api_key`、`auth_token`、`api_key_command` 和 `auth_token_command` 只能设置其中之一，且使用命令时必须设置 `provider`。
+  * `model` - 要使用的模型。`? model` 会列出提供商的可用模型，并可直接选定模型而无需编辑文件 (参见[选择模型](#ai-sql-generation-model)) 。如果省略，则使用提供商的默认模型：
+    * OpenAI：`gpt-6.2-sol`。其他模型：`gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` 等。
+    * Anthropic：`claude-sonnet-5-5`。其他模型：`claude-opus-5-5`、`claude-haiku-5-5` 等。
+    * 兼容 OpenAI 的服务有各自的模型，因此需要显式设置模型：例如按 OpenRouter 的命名方式设为 `anthropic/claude-3.5-sonnet`，或在自建模型服务器上设为 `qwen3`。
+  * `base_url` - 自定义 API 端点 (可选) ：配合 `openai` 提供商时指向兼容 OpenAI 的服务，配合 `anthropic` 提供商时指向部署在 Anthropic API 前面的 gateway。必须同时设置 `provider`。末尾的 `/v1` 可有可无：`https://openrouter.ai/api` 和 `https://openrouter.ai/api/v1` 是同一个端点。当凭证来自环境变量且未设置 `base_url` 时，将使用 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量。
+  * `api` - 指定 `openai` 提供商使用哪种 API：`responses` (Responses API，`/v1/responses`) 或 `chat_completions` (Chat Completions API，`/v1/chat/completions`) 。默认情况下，直连 OpenAI 时使用 Responses API，因为 OpenAI 当前的模型在该 API 中支持工具调用；使用自定义 `base_url` 时则使用 Chat Completions，因为兼容 OpenAI 的服务实现的正是该 API。如果 OpenAI 前面的 gateway 提供 Responses API，或希望在 OpenAI 上继续使用 Chat Completions，请设置此项。必须将 `provider` 设置为 `openai`。无论使用哪种 API，每个请求都会携带完整对话，因此助手不会在提供商处保留对话。此外，助手还会要求 OpenAI 不存储请求和回答 (`store: false`) 。对于自定义 `base_url` 上的服务，通过 Responses API 时也会提出同样的要求；而通过 Chat Completions 时则不会附带任何存储相关的指示，因为兼容服务可能不接受该参数：请求是否会被保留由该服务自行决定。
 </Accordion>
 
 <Accordion title="行为">
@@ -628,6 +737,8 @@ ai:
 ### 安全 {#ai-sql-generation-security}
 
 * API 密钥永远不会发送到 ClickHouse 服务器；客户端会从自身配置或环境变量中读取这些密钥。
+* 使用 `? login` 输入的密钥在输入时不会显示 (每输入一个字符会回显一个圆点) ，并且仅在您同意的情况下才会保存到只有您可以读取的文件中 (客户端配置目录中的 `ai.xml`) 。`? logout` 会删除该文件。对于 `ant` 工具的登录，该文件保存的是用于输出令牌的命令，而不保存令牌本身。
+* `api_key_command` 和 `auth_token_command` 中的命令通过 `/bin/sh` 运行，与 `pager` 设置中的命令相同：客户端运行哪些命令，由受信任的客户端配置文件决定。
 * 助手通过您的连接运行，因此其权限与您的权限完全一致，无法执行任何您自己无权执行的操作。
 * 只读查询在 `readonly = 1` 下运行，受 30 秒时长和 10 GiB 的限制，且不得使用读取外部文件或服务器的表函数 (`file`、`url`、`s3`、`remote`、`executable` 等) ，也不得使用调用外部提供方的 AI 函数 (`aiGenerate` 等) ；其他所有查询都需要您明确确认，并会在您做出决定前显示该查询。如果无法将会话约束在这些限制内 (例如某个 `readonly` 设置 profile 禁止更改这些设置) ，或者所连接的服务器不支持那些将未经确认的查询限定在该服务器内部的设置 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) ，从而会忽略这些设置，则未经确认的查询会直接失败，而不会在缺乏隔离的情况下运行。
 * 未经确认的查询必须在其自身文本中完整体现它执行的所有操作。查询参数 (`{t:Identifier}`、`{x:UInt8}`) 、服务器在检查之后会转换为查询一部分的设置 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) ，以及通过字符串解析表名的函数 (`hasColumnInTable`、`joinGet`) 都需要您确认。`APPLY` 列转换器 (`SELECT * APPLY(f)`) 同样需要确认，因为它所调用的函数在查询中并未以调用形式出现；拼写与服务器注册名称不同的表函数 (例如用 `NUMBERS` 代替 `numbers`) 也需要确认：服务器不会将此类名称解析为该函数，而是解析为同名的参数化视图。出于同样的原因，未经确认的查询中的每个表函数都会先在所连接的服务器上查找：如果服务器不具备该函数 (例如较旧版本的服务器) ，就会读取同名的参数化视图，因此该查询在这类服务器上需要您确认。如果会话本身设置了 `additional_table_filters` 或 `additional_result_filter`，则任何只读查询也都需要确认；会话中的其他同类设置会在执行只读查询和助手内部查询时被重置，因此绝不会在您不知情的情况下被求值。
@@ -635,11 +746,11 @@ ai:
 * 同一项检查也适用于服务器在读取表时自行求值、而非由查询本身写出的内容：查询中引用的每个表，其列的默认表达式以及行策略的过滤条件，本身都必须满足未经确认的查询所需遵循的规则。不带 `FROM` 的 `SELECT` 不引用任何表，但服务器会从 `system.one` 读取它；`SHOW` 语句则从 `system` 中的某个表读取 (`SHOW ENGINES` 读取 `system.table_engines`，`SHOW SETTINGS` 读取 `system.settings`) ，因此对于此类查询，同样会检查这些表的行策略。查找行策略需要 `SHOW ROW POLICIES` 权限；若没有该权限，检查将失败，查询必须经过确认。即使会话启用了查询结果缓存，这些查找也绝不会从缓存中获取结果，因为缓存的结果描述的可能是表被替换之前的状态。
 * 读取 schema 是该边界的明文例外：两个 schema 工具无需确认；对于由外部系统支持的数据库 (`MySQL`、`PostgreSQL`、数据湖目录) ，`SHOW CREATE TABLE` 会从该外部系统获取定义，因为该表是在服务器的目录中解析的，而不是通过 `system.tables`。它能呈现的只是表定义，且凭证已被掩码；不会读取任何数据。同一对工具中负责列举的那一个仍在本服务器上执行，除非使其保持在本地的设置无法随查询一并传递 (例如 `readonly = 1` 会话，或不支持这些设置的服务器) 。当 `enable_schema_access` 为 `false` 时，这两个工具均不可用。
 * 表的定义属于 schema，Assistant 无需确认即可读取，包括：列及其类型和默认、别名与 materialized 表达式、编解码器、TTL、键、约束、数据跳过索引以及投影。它通过 schema 工具中的 `SHOW CREATE TABLE` 获取这些内容，而只读查询也可以从 `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices` 和 `system.projections` 中读取相同的表达式。服务器会对这些表达式中被其归类为机密信息的部分进行掩码，例如加密函数的密钥；表定义中写入的其他字面量则会原样显示，正如表中的数据会原样显示给只读查询一样。未经您确认不会读取的是存储查询的文本：视图或物化视图的查询、用户定义函数的函数体，以及命名集合。
-* 掩码保证仅覆盖 Assistant 发出的查询。**您**自己输入的查询属于向 Assistant 展示的会话上下文 (最近的查询及其截断后的结果，以及在 `read_query_log` 工具可用时的查询日志) ，因此在会显示机密信息的会话中，您自己运行的 `SHOW CREATE TABLE` 会按照向您显示的原样共享给提供商。
-* 解析失败的查询是该上下文中的一种特殊情况。服务器是基于查询的解析形式来识别其中的机密部分 (外部引擎或用户的凭证、预签名 URL) 的，而此时并不存在解析形式，因此客户端会转而隐藏此类查询中的所有字符串字面量；只要隐藏了任何内容，客户端还会一并隐去语法错误的文本，因为错误信息会引用查询内容。其余内容均会显示，以便 Assistant 判断查询的问题所在。需要特别注意的是，如果凭证以标识符而非带引号的字符串形式写入 (`MySQL` 等少数引擎接受这种写法) ，那么在语句无法解析时，该凭证不会被隐藏。
+* 脱敏保障仅涵盖助手发出的查询。**您**自己输入的查询属于助手可见的会话上下文 (最近的查询及其截断后的结果，以及在 `read_query_log` 工具可用时的查询日志) ，因此在显示机密信息的会话中，您自己运行的 `SHOW CREATE TABLE` 会按照向您显示时的原样与提供商共享。
+* 解析失败的查询是该上下文中的一种特殊情况。服务器是在查询的解析形式中找出其中的机密部分 (external engine 或用户的凭证、预签名 URL) 的，而此时并不存在解析形式，因此客户端会改为隐藏此类查询中的所有字符串字面量；并且只要隐藏了任何内容，就会同时隐去语法错误的文本，因为该错误会引用查询内容。其余内容均照常显示，以便助手判断查询的问题所在。需要特别注意的是，少数引擎 (例如 `MySQL`) 允许将凭证写成标识符而非带引号的字符串，当语句无法解析时，这类凭证不会被隐藏。
 * 剩余风险在于此检查无法察觉的部分。该检查在客户端运行，且发生在查询执行之前，因此它并不绑定服务器执行查询时解析出的元数据：如果在检查与读取之间，表被另一个会话替换 (`EXCHANGE TABLES`、`CREATE OR REPLACE`) ，或者存储的表达式或行策略在这段时间内被修改，检查都无法发现；而无法解析到任何对象的名称会被放行，理由是服务器自然会拒绝它。此检查还信任服务器目录所提供的信息。直接设置在 `system.tables`、`system.columns`、`system.databases` 或 `system.row_policies` 上的行策略可以对检查隐藏某个对象，并且其过滤条件会作用于检查自身的查询，正如它会作用于读取这些表的任何其他查询一样，例如您自己输入的 `SHOW TABLES`。这两种情况都要求另一方本身已经能够修改您数据库中的对象或管理服务器上的访问权限；助手无法自行造成这些情况，因为 DDL 语句和访问管理语句都需要经过您的确认。但确认也无法堵住这些漏洞：它显示的只是查询文本，而不是查询执行时其中各名称实际解析到的对象。`Alias` 表是第三种情况：每当目录表描述某个别名时，服务器都会打开该别名的目标，而 `system.tables` 和 `system.columns` 正会这样做，检查自身的查找也不例外。如果别名指向由外部系统支持的数据库，服务器会向该系统请求表定义，而用于阻止 `system.tables` 枚举远程数据库的设置，对位于本地数据库中的别名并不适用。这种方式不会读取任何数据，返回的也只有表定义，与上文的 schema 工具相同。此检查旨在防范模型决定执行的操作，而不是用于隔离服务器其他用户的安全边界。此外，助手以您自己的权限运行，无法读取您本人无权读取的任何内容，并且它执行的每个查询都会在您的终端中回显。
-* 使用服务端 `aiGenerate` 函数时，模型只返回文本，因此它通过在回答中写入一个块来调用工具。此类块的标签带有当前对话专属的随机标记，该标记随指令一同提供给模型，不会出现在任何其他文本中。不含该标记的 `<tool_call>` 块只会作为文本显示，绝不会被执行，例如语法示例，或模型从您的消息或查询结果中复述的块。位于 Markdown 代码 (行内代码、围栏代码块、缩进行) 中的块也不算调用。模型被告知仅在调用工具时才写入该标记。如果模型出于其他原因写入了带该标记的块，例如在代码之外复述自己先前的某次调用，该块仍会被视为一次调用。通过这种方式能够执行的，仅限于助手本来就可以自行执行的操作：schema 工具以及符合上述限制的只读查询；其他所有操作仍需经过您的确认。
-* 对于嵌入式客户端 (SSH 和 WebSocket 协议) ，客户端 AI 服务提供商处于禁用状态，因为它们会从服务器进程的环境变量中读取 API 密钥；此时仅使用服务端 `aiGenerate` 后端。
+* 使用服务端 `aiGenerate` 函数时，模型只返回文本，因此它通过在回答中写入一个块来调用工具。此类块的标签带有该对话的随机标记，该标记随指令一同提供给模型，不会出现在其他任何文本中。不带该标记的 `<tool_call>` 块只会作为文本显示，绝不会被执行，例如语法示例，或模型从您的消息或查询结果中复述的块。位于 Markdown 代码 (行内代码、围栏代码块、缩进行) 中的块同样不算调用。模型被告知仅在调用工具时才写入该标记。如果它出于其他原因写入了带标记的块，例如在代码之外复述自己先前的某次调用，该块仍会被视为调用。通过这种方式能够执行的，仅限于助手本来就可以自行执行的操作：schema 工具以及受上述限制约束的只读查询；其他所有操作仍需经过您的确认。
+* 对于嵌入式客户端 (SSH 和 WebSocket 协议) ，客户端 AI 提供商会被禁用，因为它们会从服务器进程的环境变量中读取 API 密钥；此时仅使用服务端 `aiGenerate` 后端。
 
 ## 连接字符串 {#connection_string}
 

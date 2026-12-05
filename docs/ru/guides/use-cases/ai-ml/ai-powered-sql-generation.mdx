@@ -24,7 +24,9 @@ doc_type: 'guide'
 
 ## Предварительные требования {#prerequisites}
 
-Для работы ассистента нужен провайдер модели. Проще всего задать ключ Anthropic или OpenAI в переменной окружения:
+Для работы ассистента нужен провайдер модели. Проще всего сразу начать задавать вопросы: если ничего не настроено, при первом вопросе будет предложено настроить провайдера — вставить ключ API Anthropic или OpenAI, выполнить вход через инструмент командной строки Anthropic `ant` или указать собственный сервер моделей, например Ollama. Ту же настройку можно запустить в любой момент командой `? login` — см. раздел [«Интерактивный выбор провайдера»](/ru/concepts/features/interfaces/client#ai-sql-generation-login).
+
+Также можно задать ключ в переменной окружения:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +34,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-Кроме того, можно [указать файл конфигурации](/ru/concepts/features/interfaces/client#ai-sql-generation-configuration). Если не задано ни то, ни другое, ассистент использует функцию [`aiGenerate`](/ru/sql-reference/functions/ai-functions) сервера, к которому вы подключены. Для этого на сервере должны выполняться два условия: для функций ИИ настроены учётные данные по умолчанию (настройка `ai_function_text_default_credentials`) и функции ИИ не отключены (настройка `allow_ai_functions`, по умолчанию включена). Без учётных данных ассистент недоступен — см. раздел [«Провайдеры»](/ru/concepts/features/interfaces/client#ai-sql-generation-providers).
+Ассистент использует модель провайдера по умолчанию. Введите `? model`, чтобы просмотреть модели, предлагаемые провайдером, и выбрать другую, или `? model <name>`, чтобы задать модель по имени — см. раздел [«Выбор модели»](/ru/concepts/features/interfaces/client#ai-sql-generation-model).
+
+Кроме того, можно [указать файл конфигурации](/ru/concepts/features/interfaces/client#ai-sql-generation-configuration). Если ничего из этого не задано, ассистент использует функцию [`aiGenerate`](/ru/sql-reference/functions/ai-functions) сервера, к которому вы подключены. Для этого на сервере должны выполняться два условия: для функций ИИ настроены учётные данные по умолчанию (настройка `ai_function_text_default_credentials`) и функции ИИ не отключены (настройка `allow_ai_functions`, по умолчанию включена) — см. раздел [«Провайдеры»](/ru/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## Подключение к Песочнице ClickHouse {#connecting-to-the-clickhouse-sql-playground}
 

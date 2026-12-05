@@ -464,17 +464,87 @@ Run this query? [Y/n] y
 Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
 
-### Providers {#ai-sql-generation-providers}
+### Proveedores {#ai-sql-generation-providers}
 
 El asistente necesita un backend de modelo y lo selecciona en este orden:
 
-1. Un provider de IA configurado en el archivo de configuración del Client (véase más abajo).
-2. Una variable de entorno `OPENAI_API_KEY` o `ANTHROPIC_API_KEY`.
-3. La función [`aiGenerate`](/es/sql-reference/functions/ai-functions) del servidor al que está conectado (o de `clickhouse-local`), que se utiliza cuando no hay ningún provider Client-side disponible, el servidor tiene credenciales predeterminadas configuradas para las funciones de IA (el parámetro de configuración `ai_function_text_default_credentials`) y no las ha desactivado (el parámetro de configuración `allow_ai_functions`, habilitado de forma predeterminada). Así, el asistente puede funcionar sin ninguna configuración Client-side cuando el administrador del servidor ya ha configurado las funciones de IA.
+1. Un proveedor de IA configurado en el archivo de configuración del Client (véase más abajo).
+2. El proveedor que eligió con `? login` (véase [Elegir un proveedor de forma interactiva](#ai-sql-generation-login)).
+3. Una variable de entorno `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` o `ANTHROPIC_AUTH_TOKEN`.
+4. La función [`aiGenerate`](/es/sql-reference/functions/ai-functions) del servidor al que está conectado (o de `clickhouse-local`), que se utiliza cuando no hay ningún proveedor Client-side disponible, el servidor tiene credenciales predeterminadas configuradas para las funciones de IA (el parámetro de configuración `ai_function_text_default_credentials`) y no las ha desactivado (el parámetro de configuración `allow_ai_functions`, habilitado de forma predeterminada). Así, el asistente puede funcionar sin ninguna configuración Client-side cuando el administrador del servidor ya ha configurado las funciones de IA.
 
-Si no hay ninguna de estas opciones disponible, el asistente queda deshabilitado y se lo indica.
+Si no hay ninguna de estas opciones disponible, la primera pregunta de la sesión ofrece configurar un proveedor, tal como hace `? login`.
 
-Cuando la clave de API proviene de una variable de entorno, el Client pide confirmación una vez por sesión antes de conectarse con el provider.
+La primera vez que cambia al asistente con la tecla `?` en una sesión, el prompt sugiere el comando `login` como pista, a menos que haya un proveedor definido en el archivo de configuración del Client o que se haya guardado previamente con `? login`. Pulse `Tab` o `Right` para aceptar la pista, o escriba su pregunta y la pista desaparecerá.
+
+Cuando la credencial proviene de una variable de entorno, el Client pide confirmación una vez por sesión antes de conectarse con el proveedor. La pregunta indica el nombre de la variable y, si hay una URL base definida, adónde se enviarán las solicitudes.
+
+### Selección interactiva del provider {#ai-sql-generation-login}
+
+Escriba `? login` para elegir el provider del asistente sin editar ningún archivo de configuración:
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+Es un menú: las teclas `Up` y `Down` mueven la selección, `Enter` acepta la opción seleccionada y `Esc` o `Ctrl+C` cancela. La línea situada bajo el menú ofrece más información sobre la opción seleccionada. El menú muestra lo que el Client ha encontrado en su máquina, seguido de las opciones que solo requieren una clave. No se utiliza nada hasta que usted lo elige:
+
+* **La herramienta de línea de comandos `ant` de Anthropic**, si está instalada. Inicia sesión en una cuenta de Claude Console en el navegador, y el uso se factura a esa cuenta igual que el uso con una clave de API. Si no hay ninguna sesión iniciada, el Client ofrece ejecutar `ant auth login` por usted. El Client guarda el comando que imprime un token de acceso de corta duración (`ant auth print-credentials --access-token`), nunca un token: ejecuta el comando cada vez que necesita uno.
+* **Un servidor de modelos propio**: [Ollama](https://ollama.com) (en la dirección indicada por la variable de entorno `OLLAMA_HOST`, `127.0.0.1:11434` de forma predeterminada) o [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Un servidor en su máquina se ofrece si responde. Si `OLLAMA_HOST` apunta a otra máquina, se ofrece el Ollama de esa máquina sin enviarle ninguna solicitud, y el Client solo lo consulta cuando usted lo elige. El Client enumera los modelos del servidor para que elija uno. El asistente necesita un modelo que admita llamadas a herramientas.
+* **Una clave de API** de Anthropic u OpenAI, que usted escribe o pega. La clave no se muestra: en su lugar aparece un punto por cada carácter.
+
+A continuación, el Client pregunta si desea conservar la elección para futuras sesiones. Si acepta, se escribe en `ai.xml`, en el directorio de configuración del Client (`~/.config/clickhouse/` o `$XDG_CONFIG_HOME/clickhouse/`), un archivo que solo usted puede leer. Contiene una sección `ai` con los mismos ajustes que el archivo de configuración del Client. El archivo vacío `ai.xml.lock` que se encuentra junto a él actúa como bloqueo: pueden ejecutarse varios Clients a la vez, y cada uno lo retiene mientras modifica `ai.xml`. Si no acepta, la elección se utiliza hasta que el Client finaliza.
+
+Escriba `? logout` para olvidar la elección: se elimina el archivo, junto con cualquier modelo elegido con `? model`.
+
+La primera pregunta de una sesión muestra el mismo menú cuando no hay ningún provider configurado en ningún sitio. Un provider definido en el archivo de configuración del Client tiene precedencia, por lo que en ese caso `? login` no ofrece ninguna opción.
+
+<Note>
+  El Client no lee las credenciales que guardan otras herramientas, como el inicio de sesión con la suscripción de Claude o ChatGPT en Claude Code o Codex. Una cuenta de Claude Console (a través de la herramienta `ant`) y las claves de API se facturan como uso de API.
+</Note>
+
+### Elegir un modelo {#ai-sql-generation-model}
+
+Si no elige un modelo, el asistente usa el modelo predeterminado del provider. Escriba `? model` para ver los modelos que el provider ofrece a su credencial y elegir uno:
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+El menú se abre en el modelo en uso. Muestra diez modelos a la vez y se desplaza con la selección; también funcionan `Page Up`, `Page Down`, `Home` y `End`. Al escribir, el menú se reduce a los modelos cuyo nombre contiene el texto escrito, y `Esc` borra lo escrito.
+
+`? model <name>` establece un modelo sin pasar por el menú, y basta con una parte del nombre: `? model luna` establece el único modelo que contiene `luna` en su nombre o muestra los modelos que lo contienen para que elija uno. La conversación continúa con el nuevo modelo.
+
+Cuando el provider responde que el modelo no está disponible para su credencial (por ejemplo, porque el modelo predeterminado no está habilitado para su proyecto), el asistente muestra de inmediato el mismo menú y repite la pregunta con el modelo que elija.
+
+El lugar donde se guarda el modelo depende de la procedencia del provider:
+
+* Si el provider se eligió con `? login` y se guardó, el modelo se escribe en el mismo archivo `ai.xml`.
+* Si la credencial procede de una variable de entorno, el Client pregunta si debe recordar el modelo. Si acepta, en `ai.xml` se guardan el nombre del provider y el del modelo, pero nunca la credencial, que permanece en el entorno.
+* Si el provider está definido en el archivo de configuración del Client, y en el caso de la función `aiGenerate` del lado del servidor, el modelo se usa hasta que se cierra el Client. Para conservarlo, establezca `model` en la sección `ai` del archivo de configuración.
+
+Si el provider no ofrece una lista de sus modelos, `? model <name>` establece el modelo con el nombre exactamente como lo escribió. La función `aiGenerate` del lado del servidor tampoco dispone de lista: el nombre se pasa a la función en su parámetro `model`.
 
 ### Configuración {#ai-sql-generation-configuration}
 
@@ -488,11 +558,12 @@ Para controlar el provider, el modelo y los parámetros de generación, configur
 
 #### Alternativa de respaldo basada en variables de entorno {#ai-sql-generation-fallback}
 
-Si no se especifica ningún proveedor de IA en el archivo de configuración, ClickHouse Client intenta usar automáticamente las variables de entorno:
+Si no se especifica ningún proveedor de IA en el archivo de configuración y no se ha elegido ninguno con `? login`, ClickHouse Client intenta usar automáticamente las variables de entorno:
 
 1. Primero comprueba la variable de entorno `OPENAI_API_KEY`.
 2. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_API_KEY`.
-3. Si no encuentra ninguna de las dos, intenta usar la función `aiGenerate` del lado del servidor (disponible cuando el servidor tiene configurado `ai_function_text_default_credentials` y habilitado `allow_ai_functions`, que es el valor predeterminado).
+3. Si no la encuentra, comprueba la variable de entorno `ANTHROPIC_AUTH_TOKEN`: un token bearer para la API de Anthropic o para una puerta de enlace situada delante de ella, que se envía como `Authorization: Bearer` en lugar del encabezado `x-api-key` propio de una clave de API.
+4. Si no encuentra ninguna, intenta usar la función `aiGenerate` del lado del servidor (disponible cuando el servidor tiene configurado `ai_function_text_default_credentials` y habilitado `allow_ai_functions`, que es el valor predeterminado).
 
 Esto permite una configuración rápida sin necesidad de un archivo de configuración:
 
@@ -506,6 +577,15 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
 ```
 
+Cuando la credencial proviene del entorno, la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL` determina adónde se envían las solicitudes, igual que en los SDK de estos proveedores:
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
 #### Archivo de configuración {#ai-sql-generation-configuration-file}
 
 <Tabs>
@@ -516,13 +596,16 @@ clickhouse-client
             <!-- Su clave de API (o configúrela mediante una variable de entorno) -->
             <api_key>your-api-key-here</api_key>
 
+            <!-- O un comando que imprima la clave, para guardarla en un gestor de contraseñas -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
             <!-- Tipo de provider (openai, anthropic) -->
             <provider>anthropic</provider>
 
             <!-- Modelo que se utilizará (el valor predeterminado varía según el provider) -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
-            <!-- Opcional: endpoint de API personalizado para servicios compatibles con OpenAI -->
+            <!-- Opcional: endpoint de API personalizado (un servicio compatible con OpenAI o una puerta de enlace delante de la API de Anthropic) -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación (predeterminado: true) -->
@@ -550,13 +633,16 @@ clickhouse-client
       # Su clave de API (o configúrela mediante una variable de entorno)
       api_key: your-api-key-here
 
+      # O un comando que imprima la clave, para guardarla en un gestor de contraseñas
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
       # Tipo de provider (openai, anthropic)
       provider: anthropic
 
       # Modelo que se utilizará
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
-      # Opcional: endpoint de API personalizado para servicios compatibles con OpenAI
+      # Opcional: endpoint de API personalizado (un servicio compatible con OpenAI o una puerta de enlace delante de la API de Anthropic)
       # base_url: https://openrouter.ai/api/v1
 
       # Permite que el asistente use herramientas de esquema y consultas de metadata del esquema sin confirmación
@@ -588,6 +674,25 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
+**Uso de su propio servidor de modelos (p. ej., Ollama):**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**Inicio de sesión con una cuenta de Claude Console en lugar de una clave de API (la herramienta de línea de comandos `ant`):**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
 **Ejemplos de configuración mínima:**
 
 ```yaml
@@ -596,25 +701,29 @@ ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
-#  then the server-side aiGenerate function)
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
+#  aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### Parámetros {#ai-sql-generation-parameters}
 
 <Accordion title="Proveedor y modelo">
-  * `provider` - El provider de IA: `openai` o `anthropic`. Si se omite, se usa una alternativa de respaldo automática basada en las variables de entorno disponibles y, en último lugar, la función del lado del servidor `aiGenerate`.
-  * `api_key` - Su clave de API para el servicio de IA. Puede omitirse si se define mediante una variable de entorno (`OPENAI_API_KEY` o `ANTHROPIC_API_KEY`); el archivo de configuración tiene prioridad sobre la variable de entorno.
-  * `model` - El modelo que se usará (valor predeterminado: depende del provider).
-    * OpenAI: `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`, etc.
-    * Anthropic: `claude-sonnet-4-5`, `claude-opus-4-1`, etc.
-    * OpenRouter: use su nomenclatura de modelos, como `anthropic/claude-3.5-sonnet`.
-  * `base_url` - Punto de conexión de API personalizado para servicios compatibles con OpenAI (opcional).
+  * `provider` - El proveedor de IA: `openai` o `anthropic`. Si se omite, se usa el provider elegido con `? login`; a continuación, la alternativa de respaldo automática basada en las variables de entorno disponibles y, por último, la función `aiGenerate` del lado del servidor.
+  * `api_key` - Su clave de API para el servicio de IA. Puede omitirse si se define mediante una variable de entorno (`OPENAI_API_KEY` o `ANTHROPIC_API_KEY`); el archivo de configuración tiene precedencia sobre la variable de entorno.
+  * `auth_token` - Un token Bearer para el provider `anthropic`, que se usa en lugar de una clave de API y se envía como `Authorization: Bearer`: un token de acceso OAuth de la API de Anthropic o el token de una puerta de enlace de LLM. Puede omitirse si se define mediante la variable de entorno `ANTHROPIC_AUTH_TOKEN`; en ese caso, una clave de API tiene precedencia sobre un token. El provider `openai` no tiene este parámetro de configuración, porque su clave de API ya se envía como token Bearer.
+  * `api_key_command`, `auth_token_command` - Un comando de shell que imprime la clave de API o el token Bearer, para una credencial que se guarda en un gestor de contraseñas (`op read ...`, `pass show ...`) o que es de corta duración (`ant auth print-credentials --access-token`). El Client ejecuta el comando la primera vez que el asistente necesita la credencial, y de nuevo cuando el provider la rechaza, de modo que un token expirado se renueva. Solo puede definirse uno de `api_key`, `auth_token`, `api_key_command` y `auth_token_command`, y los comandos requieren `provider`.
+  * `model` - El modelo que se usará. `? model` enumera los modelos del provider y permite seleccionar uno sin editar el archivo (consulte [Elegir un modelo](#ai-sql-generation-model)). Si se omite, se usa el modelo predeterminado del provider:
+    * OpenAI: `gpt-6.2-sol`. Otros modelos: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
+    * Anthropic: `claude-sonnet-5-5`. Otros modelos: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+    * Un servicio compatible con OpenAI tiene sus propios modelos, así que debe indicar el modelo: `anthropic/claude-3.5-sonnet` según la nomenclatura de OpenRouter, o `qwen3` en un servidor de modelos propio.
+  * `base_url` - Punto de conexión de API personalizado (opcional): un servicio compatible con OpenAI con el provider `openai`, o una puerta de enlace delante de la API de Anthropic con el provider `anthropic`. Requiere `provider`. El `/v1` final es opcional: `https://openrouter.ai/api` y `https://openrouter.ai/api/v1` son el mismo endpoint. Cuando la credencial procede del entorno y `base_url` no está definido, se usa la variable de entorno `OPENAI_BASE_URL` o `ANTHROPIC_BASE_URL`.
+  * `api` - Qué API del provider `openai` se usa: `responses` (la Responses API, `/v1/responses`) o `chat_completions` (la Chat Completions API, `/v1/chat/completions`). De forma predeterminada, a OpenAI se le consulta mediante la Responses API, en la que sus modelos actuales admiten llamadas a herramientas, y a un `base_url` personalizado mediante Chat Completions, que es lo que implementan los servicios compatibles con OpenAI. Defínalo para una puerta de enlace delante de OpenAI que sirva la Responses API, o para seguir usando Chat Completions con OpenAI. Requiere que `provider` esté establecido en `openai`. Con cualquiera de las dos API, cada solicitud incluye la conversación completa, por lo que el asistente no mantiene ninguna conversación en el provider. Además, solicita a OpenAI que no almacene la solicitud ni la respuesta (`store: false`). A un servicio en un `base_url` personalizado se le solicita lo mismo a través de la Responses API. A través de Chat Completions no se le indica nada sobre el almacenamiento, porque un servicio compatible podría no aceptar el parámetro: que las solicitudes se conserven o no depende de ese servicio.
 </Accordion>
 
 <Accordion title="Comportamiento">
@@ -628,6 +737,8 @@ ai:
 ### Seguridad {#ai-sql-generation-security}
 
 * Las claves de API nunca se envían al servidor de ClickHouse; el cliente las lee de su configuración o de su entorno.
+* Una clave que introduzca con `? login` no se muestra mientras la escribe (aparece un punto por cada carácter) y solo se guarda si usted lo acepta, en un archivo que solo usted puede leer (`ai.xml` en el directorio de configuración del cliente). `? logout` elimina el archivo. Para el inicio de sesión de la herramienta `ant`, el archivo contiene el comando que imprime un token, y no el token.
+* Los comandos de `api_key_command` y `auth_token_command` se ejecutan con `/bin/sh`, al igual que el comando del ajuste `pager`: se confía en que un archivo de configuración del cliente indique lo que ejecuta el cliente.
 * El asistente se ejecuta sobre su conexión, por lo que actúa exactamente con sus permisos y no puede hacer nada que usted no pudiera hacer por sí mismo.
 * Las consultas de solo lectura se ejecutan con `readonly = 1`, con un límite de 30 segundos y de 10 GiB, y no pueden usar funciones de tabla que lean archivos o servidores externos (`file`, `url`, `s3`, `remote`, `executable`, ...) ni las funciones de IA que llaman a proveedores externos (`aiGenerate`, ...); cualquier otra consulta requiere su confirmación explícita, y la consulta se muestra antes de que usted decida. Si la sesión no puede restringirse a estos límites (por ejemplo, porque un perfil de configuración `readonly` prohíbe modificarlos), o si el servidor conectado no admite los ajustes que mantienen una consulta no confirmada dentro de él (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) y, por tanto, los ignoraría, la consulta no confirmada falla en lugar de ejecutarse sin ese aislamiento.
 * Una consulta no confirmada debe expresar en su propio texto todo lo que hace. Los parámetros de consulta (`{t:Identifier}`, `{x:UInt8}`), los ajustes que el servidor incorpora a la consulta después de comprobarla (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) y las funciones que resuelven una tabla indicada mediante una cadena (`hasColumnInTable`, `joinGet`) requieren su confirmación. Lo mismo ocurre con el transformador de columnas `APPLY` (`SELECT * APPLY(f)`), que llama a una función sin que la consulta la escriba como llamada, y con una función de tabla escrita de forma distinta a como la registra el servidor (`NUMBERS` en lugar de `numbers`): el servidor no resuelve ese nombre como la función, sino como una vista parametrizada con ese nombre. Por la misma razón, cada función de tabla de una consulta no confirmada se busca primero en el servidor conectado: un servidor que no tenga la función, por ejemplo uno más antiguo, leería una vista parametrizada con ese nombre, por lo que en ese caso la consulta requiere su confirmación. Mientras la propia sesión tenga establecido `additional_table_filters` o `additional_result_filter`, cualquier consulta de solo lectura también la requiere; los demás ajustes de este tipo que tenga la sesión se restablecen para las consultas de solo lectura y para las consultas internas del asistente, de modo que nunca se evalúan a sus espaldas.
@@ -635,11 +746,11 @@ ai:
 * La misma comprobación abarca lo que el servidor evalúa cuando se lee una tabla sin que la consulta lo escriba: las expresiones predeterminadas de las columnas y los filtros de las políticas de filas de cada tabla que nombra la consulta deben cumplir por sí mismos las reglas de una consulta no confirmada. Un `SELECT` sin `FROM` no nombra ninguna tabla, pero el servidor lo lee de `system.one`, y una sentencia `SHOW` se lee de una tabla de `system` (`SHOW ENGINES` de `system.table_engines`, `SHOW SETTINGS` de `system.settings`), por lo que en esas consultas también se comprueban las políticas de filas de dichas tablas. Consultar las políticas de filas requiere el permiso `SHOW ROW POLICIES`; sin él, la comprobación falla y la consulta tiene que pasar por una confirmación. Estas búsquedas nunca se resuelven desde la caché de resultados de consultas, aunque la sesión la tenga activada, porque una respuesta almacenada en caché describiría una tabla tal como era antes de ser reemplazada.
 * La lectura del esquema es la excepción documentada a ese límite: las dos herramientas de esquema no requieren confirmación, y `SHOW CREATE TABLE` sobre una base de datos respaldada por un sistema externo (`MySQL`, `PostgreSQL`, un catálogo de data lake) obtiene la definición de ese sistema, porque la tabla se resuelve en el catálogo del servidor y no a través de `system.tables`. Lo que puede mostrar es una definición de tabla, con las credenciales enmascaradas; no se leen datos, y la parte de listado del mismo par se mantiene en este servidor, salvo que los ajustes que la mantienen ahí no puedan acompañar a la consulta (una sesión con `readonly = 1` o un servidor que no los tenga). Ambas herramientas desaparecen cuando `enable_schema_access` es `false`.
 * La definición de una tabla forma parte del esquema, y el asistente la lee sin confirmación: las columnas con sus tipos y sus expresiones predeterminadas, de alias y materializadas, los códecs, el TTL, las claves, las restricciones, los índices de omisión de datos y las proyecciones. Los obtiene de `SHOW CREATE TABLE` en la herramienta de esquema, y las consultas de solo lectura pueden leer las mismas expresiones desde `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices` y `system.projections`. El servidor enmascara lo que clasifica como secreto en estas expresiones, como la clave de una función de cifrado; cualquier otro literal escrito en la definición de una tabla se muestra tal cual, del mismo modo que los datos de la tabla se muestran a una consulta de solo lectura. Lo que no se lee sin su confirmación es el texto de una consulta almacenada: la consulta de una vista o de una vista materializada, el cuerpo de una función definida por el usuario o una colección con nombre.
-* La garantía de enmascaramiento abarca las consultas del asistente. Las consultas que **usted** escribe forman parte del contexto de la sesión que se muestra al asistente (las consultas recientes, con resultados truncados, y el log de consultas cuando la herramienta `read_query_log` está disponible), por lo que, en una sesión que muestra secretos, un `SHOW CREATE TABLE` que usted ejecute se comparte con el proveedor tal como se le mostró a usted.
-* Una consulta suya que no se pudo analizar es un caso especial de ese contexto. El servidor localiza las partes secretas de una consulta (las credenciales de un motor externo o de un usuario, una URL prefirmada) en su forma analizada, que en este caso no existe, por lo que el cliente oculta en su lugar todos los literales de cadena de dicha consulta y omite el texto del error de sintaxis siempre que haya ocultado algo, ya que el error cita la consulta. Todo lo demás se muestra, para que el asistente pueda ver qué falla en la consulta. En particular, una credencial escrita como identificador en lugar de como cadena entre comillas, algo que aceptan algunos motores como `MySQL`, no se oculta cuando la sentencia no se puede analizar.
+* La garantía de enmascaramiento cubre las consultas del asistente. Las consultas que escribe **usted** mismo forman parte del contexto de la sesión que se muestra al asistente (las consultas recientes, con resultados truncados, y el log de consultas cuando la herramienta `read_query_log` está disponible), por lo que, en una sesión que muestra secretos, un `SHOW CREATE TABLE` que ejecute usted mismo se comparte con el provider tal como se le mostró a usted.
+* Una consulta suya que no se pudo analizar es un caso especial de ese contexto. El servidor localiza las partes secretas de una consulta (las credenciales de un motor externo o de un usuario, una URL prefirmada) en su forma analizada, que aquí no existe, por lo que el cliente oculta en su lugar todos los literales de cadena de dicha consulta y omite el texto del error de sintaxis siempre que haya ocultado algo, porque el error cita la consulta. Todo lo demás se muestra, para que el asistente pueda ver qué falla en la consulta. En particular, una credencial escrita como identificador en lugar de como cadena entre comillas, algo que admiten algunos motores como `MySQL`, no se oculta cuando la sentencia no se puede analizar.
 * El riesgo residual es lo que esta comprobación no puede ver. Se ejecuta en el cliente y antes de la consulta, por lo que no está vinculada a los metadatos que el servidor resuelve al ejecutar la consulta: no detecta una tabla que otra sesión haya intercambiado entre la comprobación y la lectura (`EXCHANGE TABLES`, `CREATE OR REPLACE`), ni una expresión almacenada o una política de filas modificada en ese intervalo, y un nombre que no se resuelve en nada se permite con el argumento de que el servidor lo rechazará. La comprobación también confía en lo que le indica el catálogo del servidor. Una política de filas aplicada a las propias `system.tables`, `system.columns`, `system.databases` o `system.row_policies` puede ocultar un objeto a la comprobación, y su filtro se evalúa en las consultas de la comprobación, igual que en cualquier otra consulta que lea esas tablas, como un `SHOW TABLES` que escriba usted mismo. Ambos casos requieren que un tercero ya pueda modificar los objetos de sus bases de datos o administrar el acceso en el servidor; el asistente no puede provocarlos por sí solo, porque las sentencias DDL y de gestión de accesos requieren su confirmación. Una confirmación tampoco los evitaría: muestra el texto de una consulta, no aquello en lo que se resuelven sus nombres cuando se ejecuta. Una tabla `Alias` es un tercer caso: el servidor abre el destino de un alias siempre que una tabla del catálogo lo describe, como hacen `system.tables` y `system.columns`, también en las búsquedas de la propia comprobación. Si el alias apunta a una base de datos respaldada por un sistema externo, el servidor solicita a ese sistema la definición de la tabla, y la configuración que impide que `system.tables` enumere una base de datos remota no se aplica a un alias que reside en una local. De este modo no se leen datos, y solo se devuelve una definición de la tabla, igual que con las herramientas de esquema anteriores. La comprobación es una protección frente a lo que el modelo decide ejecutar, no una barrera de seguridad frente a otros usuarios del servidor. Además, el asistente actúa con sus propios permisos y no puede leer nada que usted mismo no pueda leer, y cada consulta que ejecuta se muestra en su terminal.
-* Con la función del lado del servidor `aiGenerate`, el modelo solo devuelve texto, por lo que invoca una herramienta escribiendo un bloque en su respuesta. Las etiquetas de dicho bloque llevan un token aleatorio de la conversación, que el modelo recibe junto con sus instrucciones y que no aparece en ningún otro texto. Un bloque `<tool_call>` sin el token se muestra como texto y nunca se ejecuta: por ejemplo, un ejemplo de la sintaxis o un bloque que el modelo repite de su mensaje o de un resultado de la consulta. Un bloque dentro de código Markdown (un fragmento de código, un bloque delimitado, una línea con sangría) tampoco es una llamada. Se indica al modelo que escriba el token solo para invocar una herramienta. Si escribe un bloque con el token por otro motivo, como repetir una de sus propias llamadas anteriores fuera de un bloque de código, eso cuenta como llamada. Lo único que puede ejecutarse de este modo es lo que el asistente ya puede hacer por sí mismo: las herramientas de esquema y las consultas de solo lectura dentro de los límites anteriores; todo lo demás sigue requiriendo su confirmación.
-* En el cliente integrado (los protocolos SSH y WebSocket), los proveedores de IA client-side están deshabilitados, porque leerían las claves de API del entorno del proceso del servidor; allí solo se utiliza el backend del lado del servidor `aiGenerate`.
+* Con la función `aiGenerate` del lado del servidor, el modelo solo devuelve texto, por lo que invoca una herramienta escribiendo un bloque en su respuesta. Las etiquetas de dicho bloque llevan un token aleatorio de la conversación, que el modelo recibe junto con sus instrucciones y que no aparece en ningún otro texto. Un bloque `<tool_call>` sin el token se muestra como texto y nunca se ejecuta: por ejemplo, un ejemplo de la sintaxis o un bloque que el modelo repite a partir de su mensaje o de un resultado de consulta. Un bloque dentro de código Markdown (un fragmento de código en línea, un bloque delimitado, una línea con sangría) tampoco es una llamada. Se indica al modelo que escriba el token solo para invocar una herramienta. Si escribe un bloque con el token por otro motivo, como repetir una de sus propias llamadas anteriores fuera de código, se trata como una llamada. Lo único que puede ejecutarse de este modo es lo que el asistente ya puede hacer por sí solo: las herramientas de esquema y las consultas de solo lectura dentro de los límites anteriores; todo lo demás sigue requiriendo su confirmación.
+* En el cliente integrado (los protocolos SSH y WebSocket), los providers de IA del lado del cliente están deshabilitados, porque leerían las claves de API del entorno del proceso del servidor; allí solo se utiliza el backend `aiGenerate` del lado del servidor.
 
 ## Cadena de conexión {#connection_string}
 

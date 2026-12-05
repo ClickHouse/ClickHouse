@@ -605,6 +605,7 @@
                 "es/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "es/reference/functions/aggregate-functions/maxMap",
                 "es/reference/functions/aggregate-functions/meanZTest",
+                "es/reference/functions/aggregate-functions/merge",
                 "es/reference/functions/aggregate-functions/mergedJSONPatch",
                 "es/reference/functions/aggregate-functions/median",
                 "es/reference/functions/aggregate-functions/min",
