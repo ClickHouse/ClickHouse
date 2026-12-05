@@ -6,6 +6,7 @@
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/maskSecretSettingValuesInText.h>
 #include <Parsers/TokenIterator.h>
 #include <Common/StringUtils.h>
 #include <Common/levenshteinDistance.h>
@@ -106,13 +107,54 @@ void writeQueryWithHighlightedErrorPositions(
 }
 
 
+/** Writes the first `SHOW_CHARS_ON_SYNTAX_ERROR` characters of the text `[from, to)`, followed by `if_cut` if
+  * there was more of it and by `if_whole` otherwise.
+  *
+  * The values of secret settings in `secrets` are replaced before the text is cut, so that the cut cannot
+  * leave a piece of a value.
+  */
+void writeTextPreview(
+    WriteBuffer & out,
+    const char * from,
+    const char * to,
+    const SecretSettingValues & secrets,
+    std::string_view if_cut,
+    std::string_view if_whole)
+{
+    String masked;
+    if (!secrets.empty())
+    {
+        masked = getTextWithSecretSettingValuesMasked(from, to, secrets);
+        from = masked.data();
+        to = from + masked.size();
+    }
+
+    const size_t total_bytes = to - from;
+    const size_t show_bytes = UTF8::computeBytesBeforeWidth(
+        reinterpret_cast<const UInt8 *>(from), total_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
+
+    out.write(from, show_bytes);
+    const std::string_view suffix = show_bytes < total_bytes ? if_cut : if_whole;
+    out.write(suffix.data(), suffix.size());
+}
+
+
+/// The values of secret settings in the query that an error message must hide. There are none to hide in the
+/// highlighted message: it is for the person who wrote the query, and shows all of it.
+SecretSettingValues findSecretSettingValuesToHide(const char * begin, const char * end, bool hilite)
+{
+    return hilite ? SecretSettingValues{} : findSecretSettingValues(begin, end);
+}
+
+
 void writeQueryAroundTheError(
     WriteBuffer & out,
     const char * begin,
     const char * end,
     bool hilite,
     const Token * positions_to_hilite,
-    size_t num_positions_to_hilite)
+    size_t num_positions_to_hilite,
+    const SecretSettingValues & secrets)
 {
     if (hilite)
     {
@@ -124,11 +166,8 @@ void writeQueryAroundTheError(
     {
         if (num_positions_to_hilite)
         {
-            const char * example_begin = positions_to_hilite[0].begin;
-            size_t total_bytes = end - example_begin;
-            size_t show_bytes = UTF8::computeBytesBeforeWidth(
-                reinterpret_cast<const UInt8 *>(example_begin), total_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
-            out << ": " << std::string(example_begin, show_bytes) << (show_bytes < total_bytes ? "... " : ". ");
+            out << ": ";
+            writeTextPreview(out, positions_to_hilite[0].begin, end, secrets, "... ", ". ");
         }
     }
 }
@@ -139,7 +178,8 @@ void writeCommonErrorMessage(
     const char * begin,
     const char * end,
     Token last_token,
-    const std::string & query_description)
+    const std::string & query_description,
+    const SecretSettingValues & secrets)
 {
     out << "Syntax error";
 
@@ -155,12 +195,9 @@ void writeCommonErrorMessage(
     else
     {
         /// Do not print too long tokens.
-        size_t token_size_bytes = last_token.end - last_token.begin;
-        size_t token_preview_size_bytes = UTF8::computeBytesBeforeWidth(
-            reinterpret_cast<const UInt8 *>(last_token.begin), token_size_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
-
-        out << " (" << std::string(last_token.begin, token_preview_size_bytes)
-            << (token_preview_size_bytes < token_size_bytes ? "..." : "") << ")";
+        out << " (";
+        writeTextPreview(out, last_token.begin, last_token.end, secrets, "...", "");
+        out << ")";
     }
 
     /// If query is multiline.
@@ -238,9 +275,11 @@ std::string getSyntaxErrorMessage(
     bool hilite,
     const std::string & query_description)
 {
+    const SecretSettingValues secrets = findSecretSettingValuesToHide(begin, end, hilite);
+
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, begin, end, last_token, query_description, secrets);
+    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1, secrets);
 
     if (!expected.variants.empty())
     {
@@ -261,10 +300,12 @@ std::string getLexicalErrorMessage(
     bool hilite,
     const std::string & query_description)
 {
+    const SecretSettingValues secrets = findSecretSettingValuesToHide(begin, end, hilite);
+
     WriteBufferFromOwnString out;
     out << getErrorTokenDescription(last_token.type) << ": ";
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, begin, end, last_token, query_description, secrets);
+    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1, secrets);
     return out.str();
 }
 
@@ -328,8 +369,10 @@ std::string getUnmatchedParenthesesErrorMessage(
 
     const Token error_token = point_at_parser_position ? last_token : fallback_bracket;
 
+    const SecretSettingValues secrets = findSecretSettingValuesToHide(begin, end, hilite);
+
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, error_token, query_description);
+    writeCommonErrorMessage(out, begin, end, error_token, query_description, secrets);
 
     if (hilite)
     {
@@ -350,7 +393,7 @@ std::string getUnmatchedParenthesesErrorMessage(
                 [](const Token & lhs, const Token & rhs) { return lhs.begin == rhs.begin; }),
             positions_to_hilite.end());
 
-        writeQueryAroundTheError(out, begin, end, hilite, positions_to_hilite.data(), positions_to_hilite.size());
+        writeQueryAroundTheError(out, begin, end, hilite, positions_to_hilite.data(), positions_to_hilite.size(), secrets);
     }
     else
     {
@@ -369,7 +412,7 @@ std::string getUnmatchedParenthesesErrorMessage(
             ? unmatched_parens.back()
             : error_token;
 
-        writeQueryAroundTheError(out, begin, end, hilite, &excerpt_begin, 1);
+        writeQueryAroundTheError(out, begin, end, hilite, &excerpt_begin, 1, secrets);
     }
 
     out << "Unmatched parentheses: ";
