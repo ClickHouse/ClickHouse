@@ -129,15 +129,19 @@ struct RuntimeHashStatisticsContext
         return 0;
     }
 
-    /// The key of the sizes of the input of `key` that a runtime filter built outside it reduced in this join tree.
-    static UInt64 queryCacheKey(UInt64 key, UInt64 query_key)
+    /// The key of the sizes of the input `node` of `key` that a runtime filter built outside it reduced in this join tree.
+    static UInt64 queryCacheKey(UInt64 key, UInt64 query_key, const QueryPlan::Node & node)
     {
         if (!key || !query_key)
+            return 0;
+        const UInt64 pushed_down_filters_key = calculatePushedDownFiltersKey(node);
+        if (!pushed_down_filters_key)
             return 0;
         SipHash hash;
         hash.update("reduced in join tree");
         hash.update(key);
         hash.update(query_key);
+        hash.update(pushed_down_filters_key);
         return hash.get64();
     }
 
@@ -147,7 +151,7 @@ struct RuntimeHashStatisticsContext
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
             /// With runtime filters, this join tree's last size if a runtime filter reduced it; else the last unreduced size.
-            if (auto query_cache_key = runtime_filters_enabled ? queryCacheKey(cache_key, query_key) : 0)
+            if (auto query_cache_key = runtime_filters_enabled ? queryCacheKey(cache_key, query_key, *node) : 0)
                 if (auto hint = hash_table_stats.getSizeHint(params.setKey(query_cache_key)))
                     return hint->source_rows;
             if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
@@ -219,7 +223,7 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {right_key, raw_new ? output_hash.get64() : 0, queryCacheKey(right_key, query_key)};
+        return {right_key, raw_new ? output_hash.get64() : 0, queryCacheKey(right_key, query_key, *right_child_node)};
     }
 };
 

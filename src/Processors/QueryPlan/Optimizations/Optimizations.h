@@ -465,6 +465,10 @@ UInt64 calculateJoinStepCacheKeyContribution(
 /// A key of the tree of the topmost join `join_tree`, before reordering. Zero for query-local data or when it cannot be computed.
 UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree);
 
+/// A key of the filters that push-down moved into the `Merge` reads of `subtree`, which the keys of the reads do not include.
+/// Zero when it cannot be computed.
+UInt64 calculatePushedDownFiltersKey(const QueryPlan::Node & subtree);
+
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,
     QueryPlan::Nodes &,

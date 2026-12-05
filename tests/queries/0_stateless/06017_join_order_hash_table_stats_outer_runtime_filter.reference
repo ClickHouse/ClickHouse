@@ -35,3 +35,19 @@ after a build of all of bd that switched to a merge join: the size of all of bd
 after an empty build of bd that switched to a grace hash join: the size of all of bd
 1	0
 1	1
+another constant outside b: the reduced size of b
+1
+another list of constants outside b: the reduced size of b
+1
+a predicate in indexHint outside b: another constant reads the reduced size of b, another predicate does not
+1
+0
+another remote table outside b: no reduced size of b
+0
+another Log table outside b: no reduced size of b
+0
+cx read through Merge, another constant outside b: the reduced size of b
+1
+a setting that a function of the query takes: the same value reads the reduced size of b, another one does not
+1
+0

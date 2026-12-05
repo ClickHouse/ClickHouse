@@ -6,9 +6,12 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
+#include <Functions/indexHint.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ExpressionActions.h>
@@ -26,10 +29,12 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMerge.h>
+#include <Storages/System/StorageSystemOne.h>
 #include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -717,55 +722,171 @@ calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_m
     return cache_keys;
 }
 
-/// The raw hash plus what it leaves out that decides the runtime filters: each join's kind and conditions, filters with constants.
+/// A constant whose value is left out of `hashNodeWithoutConstantValues`: any but a lambda or a set, except a set of literals.
+static bool isConstantValue(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::COLUMN || !node.result_type || WhichDataType(node.result_type).isFunction())
+        return false;
+    if (!WhichDataType(node.result_type).isSet())
+        return true;
+    const IColumn * column = node.column.get();
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+        column = &column_const->getDataColumn();
+    const auto * column_set = typeid_cast<const ColumnSet *>(column);
+    return column_set && typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
+}
+
+static void updateHashWithoutConstantValues(SipHash & hash, const ActionsDAG & dag);
+
+/// A node as `ActionsDAG::Node::updateHash` hashes it in build-independent mode, but without the value of a constant:
+/// `v < 499` and `v < 500` hash alike, and so do `v IN (1, 2)` and `v IN (3, 4)`.
+static UInt64 hashNodeWithoutConstantValues(
+    const ActionsDAG::Node * root, UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt64> & hashes)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack{{root, false}};
+    while (!stack.empty())
+    {
+        const auto [node, children_done] = stack.back();
+        stack.pop_back();
+        if (hashes.contains(node))
+            continue;
+        if (!children_done)
+        {
+            stack.emplace_back(node, true);
+            for (const auto * child : node->children)
+                if (!hashes.contains(child))
+                    stack.emplace_back(child, false);
+            continue;
+        }
+        SipHash hash;
+        if (isConstantValue(*node))
+        {
+            hash.update(node->type);
+            const auto type_name = node->result_type->getName();
+            hash.update(type_name.size());
+            hash.update(type_name);
+        }
+        else
+        {
+            node->updateOwnHash(hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+            /// The build-independent hash leaves out the predicate of an `indexHint`.
+            if (const auto * index_hint = node->function_base ? FunctionIndexHint::tryGet(node->function_base) : nullptr)
+                updateHashWithoutConstantValues(hash, index_hint->getActions());
+        }
+        hash.update(node->children.size());
+        for (const auto * child : node->children)
+            hash.update(hashes.at(child));
+        hashes[node] = hash.get64();
+    }
+    return hashes.at(root);
+}
+
+static void updateHashWithoutConstantValues(SipHash & hash, const ActionsDAG & dag)
+{
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt64> hashes;
+    hash.update(dag.getOutputs().size());
+    for (const auto * output : dag.getOutputs())
+        hash.update(hashNodeWithoutConstantValues(output, hashes));
+}
+
+/// The join tree without the values of constants: its steps, the tables it reads, each join's kind and conditions and each
+/// filter. Runs that differ only in a constant share it; the constants of a build input's own filters are in its own key.
 static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
 {
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-    calculateHashTableCacheKeys(root, cache_keys, raw_hashes);
-    const auto raw = raw_hashes.find(&root);
-    if (raw == raw_hashes.end() || !raw->second)
-        return 0;
-
     SipHash hash;
-    hash.update(raw->second);
+    hash.update("join tree shape");
     VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
         stack.pop_back();
-        if (const auto * join = typeid_cast<const JoinStepLogical *>(node->step.get()))
+        const auto & step = *node->step;
+        if (readsQueryLocalData(step))
+            return 0;
+
+        const auto step_name = step.getName();
+        hash.update(step_name.size());
+        hash.update(step_name);
+        hash.update(node->children.size());
+        if (const auto & header = step.getOutputHeader())
+        {
+            hash.update(header->columns());
+            for (const auto & column : *header)
+            {
+                const auto type_name = column.type->getName();
+                hash.update(type_name.size());
+                hash.update(type_name);
+            }
+        }
+
+        if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(&step))
+            hash.update(calculateHashFromStep(*source));
+        else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
+        {
+            if (const auto & snapshot = read->getStorageSnapshot())
+            {
+                const StorageID storage_id = snapshot->storage.getStorageID();
+                if (storage_id.hasUUID())
+                    hash.update(storage_id.uuid.toUnderType());
+                else
+                {
+                    const auto table_name = storage_id.getFullTableName();
+                    hash.update(table_name.size());
+                    hash.update(table_name);
+                }
+            }
+            const auto & table_expression = read->getQueryInfo().table_expression;
+            if (table_expression && table_expression->as<TableFunctionNode>())
+                hash.update(table_expression->getTreeHash({.compare_aliases = false}));
+            else if (!read->getStorageSnapshot())
+                return 0;
+            if (const auto & row_level_filter = read->getRowLevelFilter())
+                updateHashWithoutConstantValues(hash, row_level_filter->actions);
+            if (const auto & prewhere = read->getPrewhereInfo())
+                updateHashWithoutConstantValues(hash, prewhere->prewhere_actions);
+        }
+        /// A source that names no table, or a remote one: the key could not tell it from another one.
+        else if (dynamic_cast<const ISourceStep *>(&step) && !typeid_cast<const ReadNothingStep *>(&step)
+            && !typeid_cast<const ReadFromSystemOneStep *>(&step) && !typeid_cast<const ReadFromLocalParallelReplicaStep *>(&step))
+            return 0;
+
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
         {
             const auto & join_operator = join->getJoinOperator();
             hash.update(static_cast<UInt8>(join_operator.kind));
             hash.update(static_cast<UInt8>(join_operator.strictness));
             hash.update(static_cast<UInt8>(join_operator.locality));
             hash.update(static_cast<UInt8>(join_operator.set_operation));
+            UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt64> hashes;
             hash.update(join_operator.expression.size());
             for (const auto & condition : join_operator.expression)
-                condition.getNode()->updateHash(hash);
+                hash.update(hashNodeWithoutConstantValues(condition.getNode(), hashes));
             hash.update(join_operator.residual_filter.size());
             for (const auto & condition : join_operator.residual_filter)
-                condition.getNode()->updateHash(hash);
+                hash.update(hashNodeWithoutConstantValues(condition.getNode(), hashes));
         }
-        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+        else if (const auto * filter = typeid_cast<const FilterStep *>(&step))
         {
-            hash.update(filter->getFilterColumnName());
-            filter->getExpression().updateHash(hash);
+            const auto & dag = filter->getExpression();
+            updateHashWithoutConstantValues(hash, dag);
+            UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt64> hashes;
+            if (const auto * filter_node = dag.tryFindInOutputs(filter->getFilterColumnName()))
+                hash.update(hashNodeWithoutConstantValues(filter_node, hashes));
+            hash.update(filter->removesFilterColumn());
         }
-        else if (const auto * merge = typeid_cast<const ReadFromMerge *>(node->step.get()))
+        else if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+            updateHashWithoutConstantValues(hash, expression->getExpression());
+        else if (const auto * merge = typeid_cast<const ReadFromMerge *>(&step))
         {
             for (const auto & pushed_down_filter : merge->getPushedDownFilters())
-            {
-                hash.update(pushed_down_filter.column_name);
-                pushed_down_filter.actions.updateHash(hash);
-            }
+                updateHashWithoutConstantValues(hash, pushed_down_filter.actions);
         }
-        else if (const auto * local_replica = typeid_cast<const ReadFromLocalParallelReplicaStep *>(node->step.get()))
+        else if (const auto * local_replica = typeid_cast<const ReadFromLocalParallelReplicaStep *>(&step))
         {
             if (const auto * plan = local_replica->getQueryPlan(); plan && plan->isInitialized())
                 hash.update(calculateJoinTreeQueryKeyImpl(*plan->getRootNode()));
         }
+
         for (auto child = node->children.rbegin(); child != node->children.rend(); ++child)
             stack.push_back(*child);
     }
@@ -783,6 +904,45 @@ UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree)
         LOG_TRACE(
             getLogger("QueryPlanOptimizations"),
             "Skipping the join tree key of hash table sizes: {}",
+            getCurrentExceptionMessage(/*with_stacktrace=*/false));
+        return 0;
+    }
+}
+
+UInt64 calculatePushedDownFiltersKey(const QueryPlan::Node & subtree)
+{
+    try
+    {
+        SipHash hash;
+        hash.update("pushed down filters");
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{&subtree};
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (const auto * merge = typeid_cast<const ReadFromMerge *>(node->step.get()))
+            {
+                for (const auto & pushed_down_filter : merge->getPushedDownFilters())
+                {
+                    hash.update(pushed_down_filter.column_name);
+                    pushed_down_filter.actions.updateHash(hash);
+                }
+            }
+            else if (const auto * local_replica = typeid_cast<const ReadFromLocalParallelReplicaStep *>(node->step.get()))
+            {
+                if (const auto * plan = local_replica->getQueryPlan(); plan && plan->isInitialized())
+                    stack.push_back(plan->getRootNode());
+            }
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+        return hash.get64();
+    }
+    catch (...)
+    {
+        LOG_TRACE(
+            getLogger("QueryPlanOptimizations"),
+            "Skipping the key of filters pushed down into Merge reads: {}",
             getCurrentExceptionMessage(/*with_stacktrace=*/false));
         return 0;
     }

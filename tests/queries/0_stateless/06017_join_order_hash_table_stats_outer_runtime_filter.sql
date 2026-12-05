@@ -21,6 +21,12 @@ DROP TABLE IF EXISTS t_rf_b;
 DROP TABLE IF EXISTS t_rf_c;
 DROP TABLE IF EXISTS t_rf_m;
 DROP TABLE IF EXISTS t_rf_bd;
+DROP TABLE IF EXISTS t_rf_cs;
+DROP TABLE IF EXISTS t_rf_cxm;
+DROP TABLE IF EXISTS t_rf_cl1;
+DROP TABLE IF EXISTS t_rf_cl2;
+DROP TABLE IF EXISTS t_rf_cy;
+DROP TABLE IF EXISTS t_rf_cx;
 
 CREATE TABLE t_rf_a (k1 UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE t_rf_b (k1 UInt64, k2 UInt64, v UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
@@ -202,6 +208,115 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06017_empty_build_switch'
     AND type = 'QueryFinish';
 
+-- A filter on a column of `cx` that is not a join key passes all of `cx` and is not pushed down to `b`. A run that differs
+-- only in its constant is the same query, so it reads the size of `b` that the runtime filter of the join with `cx` reduced.
+CREATE TABLE t_rf_cx (k2 UInt64, x UInt64) ENGINE = MergeTree ORDER BY k2 SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_rf_cx SELECT number % 5, number FROM numbers(200);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 AND c.x < 1000 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'another constant outside b: the reduced size of b';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 AND c.x < 999);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 AND c.x NOT IN (1000, 1001) SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'another list of constants outside b: the reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 AND c.x NOT IN (1002, 1003));
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 AND indexHint(c.x > 5) SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'a predicate in indexHint outside b: another constant reads the reduced size of b, another predicate does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 AND indexHint(c.x > 6));
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 AND indexHint(c.x < 5));
+
+-- `cy` has the columns of `cx` and none of its keys, so its runtime filter passes no row of `b`. A remote read gets no key,
+-- so a query over `cx` records no reduced size, and none for `cy`.
+CREATE TABLE t_rf_cy AS t_rf_cx;
+INSERT INTO t_rf_cy SELECT 100 + number % 5, number FROM numbers(200);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN remote('127.0.0.1', currentDatabase(), t_rf_cx) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250
+SETTINGS enable_join_runtime_filters = 1, prefer_localhost_replica = 0, query_plan_optimize_join_order_limit = 2,
+    query_plan_join_swap_table = 'false' FORMAT Null;
+
+SELECT 'another remote table outside b: no reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN remote('127.0.0.1', currentDatabase(), t_rf_cy) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS prefer_localhost_replica = 0, query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+
+-- The same for a `Log` read, which names no table to the key.
+CREATE TABLE t_rf_cl1 (k2 UInt64, x UInt64) ENGINE = Log;
+CREATE TABLE t_rf_cl2 (k2 UInt64, x UInt64) ENGINE = Log;
+INSERT INTO t_rf_cl1 SELECT * FROM t_rf_cx;
+INSERT INTO t_rf_cl2 SELECT * FROM t_rf_cy;
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cl1 AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'another Log table outside b: no reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cl2 AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+
+-- The same through `Merge`, which push-down moves the filter on `cx` into. The first run has no size of `cx` and joins
+-- `b` with it first, so only the second one builds `b` reduced by the runtime filter of the join with `cx`.
+CREATE TABLE t_rf_cxm AS t_rf_cx ENGINE = Merge(currentDatabase(), '^t_rf_cx$');
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cxm AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 AND c.x < 1000 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cxm AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 AND c.x < 1000 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'cx read through Merge, another constant outside b: the reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cxm AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 AND c.x < 999);
+
+-- `count_matches_stop_at_empty_match` changes what `countMatches` computes: the join key of `cs` takes 1 value with it
+-- and 100 without it, so the runtime filter of the join with `cs` passes 2 rows of `b` in one run and all of them in
+-- the other. A run with another value of that setting is another query.
+CREATE TABLE t_rf_cs (s String) ENGINE = MergeTree ORDER BY s SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_rf_cs SELECT repeat('1a', number % 100) FROM numbers(200);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cs AS c ON b.k2 = countMatches(c.s, '[a-zA-Z]*')
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1, count_matches_stop_at_empty_match = 1 FORMAT Null;
+
+SELECT 'a setting that a function of the query takes: the same value reads the reduced size of b, another one does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cs AS c ON b.k2 = countMatches(c.s, '[a-zA-Z]*')
+    WHERE b.v < 500 AND b.k1 >= 250 SETTINGS count_matches_stop_at_empty_match = 1);
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cs AS c ON b.k2 = countMatches(c.s, '[a-zA-Z]*')
+    WHERE b.v < 500 AND b.k1 >= 250 SETTINGS count_matches_stop_at_empty_match = 0);
+
+DROP TABLE t_rf_cs;
+DROP TABLE t_rf_cxm;
+DROP TABLE t_rf_cl1;
+DROP TABLE t_rf_cl2;
+DROP TABLE t_rf_cy;
+DROP TABLE t_rf_cx;
 DROP TABLE t_rf_bd;
 DROP TABLE t_rf_m;
 DROP TABLE t_rf_a;
