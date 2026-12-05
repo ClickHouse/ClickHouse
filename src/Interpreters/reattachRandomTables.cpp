@@ -214,7 +214,8 @@ bool isIdle(const StoragePtr & table, const ContextPtr & context)
     return true;
 }
 
-ContextMutablePtr createInternalContext(const ContextPtr & context, const ContextPtr & query_context)
+/// `wait_for_detached_table` is set for `ATTACH`: it waits until the old instance of the table is no longer in use.
+ContextMutablePtr createInternalContext(const ContextPtr & context, const ContextPtr & query_context, bool wait_for_detached_table)
 {
     /// A copy of the global context has full access, so the result does not depend on the user
     /// (it is checked in `isGrantedToReattach` that the user could run the query).
@@ -225,22 +226,25 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     Settings settings = query_context->getSettingsCopy();
     settings[Setting::reattach_tables_before_query_execution_probability] = 0;
     settings[Setting::implicit_transaction] = false;
-    /// `detachLocked` waits for the detached table itself, after releasing the DDL guard.
-    settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = false;
+    /// `detachLocked` does not wait: the caller waits for the detached table itself, after releasing the DDL guard.
+    /// But `ATTACH` must wait: if the wait after `DETACH` was cancelled, the old instance can still be in use,
+    /// and `ATTACH` without waiting would fail with `TABLE_ALREADY_EXISTS`, leaving the table detached.
+    /// The internal `ATTACH` has its own process list entry, so killing the outer query does not cancel this wait.
+    settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = wait_for_detached_table;
     internal_context->setSettings(settings);
     internal_context->setCurrentQueryId({});
     return internal_context;
 }
 
-void executeInternal(const String & query, const ContextPtr & context, const ContextPtr & query_context)
+void attachInternal(const String & quoted_name, const ContextPtr & context, const ContextPtr & query_context)
 {
-    auto internal_context = createInternalContext(context, query_context);
+    auto internal_context = createInternalContext(context, query_context, /* wait_for_detached_table= */ true);
 
     /// Use a separate thread group, so that the work of the internal query is not accounted to the outer query:
     /// its memory tracker, profile events and threads stay as without reattaching.
     ThreadGroupSwitcher thread_group_switcher(ThreadGroup::createForQuery(internal_context), ThreadName::REATTACH_TABLES, /* allow_existing_group= */ true);
 
-    auto io = executeQuery(query, internal_context, QueryFlags{.internal = true}).second;
+    auto io = executeQuery("ATTACH TABLE " + quoted_name, internal_context, QueryFlags{.internal = true}).second;
     executeTrivialBlockIO(io, internal_context);
 }
 
@@ -249,7 +253,7 @@ void executeInternal(const String & query, const ContextPtr & context, const Con
 /// Returns the UUID of the detached table to wait for after releasing the guard.
 UUID detachLocked(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
 {
-    auto internal_context = createInternalContext(context, query_context);
+    auto internal_context = createInternalContext(context, query_context, /* wait_for_detached_table= */ false);
     ThreadGroupSwitcher thread_group_switcher(ThreadGroup::createForQuery(internal_context), ThreadName::REATTACH_TABLES, /* allow_existing_group= */ true);
 
     const UUID uuid = database->tryGetTableUUID(table_name);
@@ -313,7 +317,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// A `DETACH` which failed before removing the table from the database (e.g. it was dropped concurrently)
         /// leaves the table as it was, so skip it. But the table is removed first and then we wait
         /// until it is no longer in use, and the wait can be cancelled. Then the table is detached already
-        /// and must be attached back.
+        /// and must be attached back: `ATTACH` waits until the old instance is released by whoever still holds it.
         try
         {
             const UUID uuid = detachLocked(database, table_name, context, query_context);
@@ -358,7 +362,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// A failed `ATTACH` after a successful `DETACH` is what we are looking for, so let it fail the query.
         try
         {
-            executeInternal("ATTACH TABLE " + quoted_name, context, query_context);
+            attachInternal(quoted_name, context, query_context);
         }
         catch (Exception & e)
         {
