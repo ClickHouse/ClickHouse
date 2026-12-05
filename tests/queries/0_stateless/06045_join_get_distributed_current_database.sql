@@ -1,0 +1,42 @@
+-- `joinGet` resolves its table name on the server that evaluates it. A shard or a parallel replica evaluates it in a
+-- session whose current database is `default`, so an unqualified name must be bound to the database of the initiator.
+
+DROP TABLE IF EXISTS distributed_data;
+DROP TABLE IF EXISTS data;
+DROP TABLE IF EXISTS join_table;
+
+CREATE TABLE join_table (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO join_table VALUES (1, 'one'), (2, 'two');
+
+CREATE TABLE data (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO data VALUES (1), (2), (3);
+
+CREATE TABLE distributed_data AS data ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), data, rand());
+
+-- Both shards are addresses of this server; force real connections, whose current database is `default`.
+SET prefer_localhost_replica = 0;
+
+SELECT k, joinGet('join_table', 'v', k) FROM distributed_data ORDER BY ALL;
+SELECT k, joinGet(join_table, 'v', k) FROM distributed_data ORDER BY ALL;
+SELECT k, joinGetOrNull('join_table', 'v', k) FROM distributed_data ORDER BY ALL;
+SELECT count() FROM distributed_data WHERE joinGet('join_table', 'v', k) = 'one';
+SELECT joinGet('join_table', 'v', k) AS v, count() FROM distributed_data GROUP BY v ORDER BY v;
+SELECT k, joinGet('join_table', 'v', k) FROM cluster(test_cluster_two_shards, currentDatabase(), data) ORDER BY ALL;
+
+-- Parallel replicas without the local plan: every replica is a connection whose current database is `default`.
+SELECT k, joinGet('join_table', 'v', k) FROM data ORDER BY ALL
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0,
+    parallel_replicas_plan_based = 0;
+SELECT k, joinGet('join_table', 'v', k) FROM data ORDER BY ALL
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0,
+    parallel_replicas_plan_based = 1;
+
+-- Binding the name does not change the name of the column.
+SELECT joinGet('join_table', 'v', k) FROM distributed_data ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT joinGet('join_table', 'v', k) FROM data ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+
+DROP TABLE distributed_data;
+DROP TABLE data;
+DROP TABLE join_table;

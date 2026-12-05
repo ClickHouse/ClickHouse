@@ -48,6 +48,7 @@
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -2755,11 +2756,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
     }
 
-    /** Bind an unqualified dictionary name to the current database.
+    /** Bind an unqualified dictionary or `Join` table name to the current database.
       *
-      * The dictionary name of `dictGet` and its variations, and of `assignCentroid`, is resolved against
-      * the current database of the server that evaluates the function. A shard of a `Distributed` table evaluates it in a session
-      * whose current database comes from the cluster configuration - `default` unless `<default_database>`
+      * The dictionary name of `dictGet` and its variations, and of `assignCentroid`, and the table name of `joinGet`, are
+      * resolved against the current database of the server that evaluates the function. A shard of a `Distributed` table
+      * evaluates it in a session whose current database comes from the cluster configuration - `default` unless `<default_database>`
       * is set - and not from the initiator, so an unqualified name shipped to a shard either fails to
       * resolve or, worse, silently resolves to a different dictionary that happens to have the same name.
       * Bind the name here, while the current database of the initiator is still known. The old analyzer
@@ -2791,6 +2792,24 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     dictionary_name_argument = is_special_function_dict_get
                         ? std::make_shared<ConstantNode>(qualified_dictionary_name)
                         : std::make_shared<ConstantNode>(qualified_dictionary_name, dictionary_name_node->getResultType());
+            }
+        }
+    }
+    else if (is_special_function_join_get)
+    {
+        auto & arguments = function_node_ptr->getArguments().getNodes();
+        const auto * table_name_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
+        if (table_name_node && isString(table_name_node->getResultType()))
+        {
+            auto table_name = QualifiedTableName::tryParseFromString(table_name_node->getValue().safeGet<String>());
+            if (table_name && table_name->database.empty())
+            {
+                /// Resolved as `getJoin` resolves it. A temporary table and a name that would not parse back are left as is.
+                auto storage_id = scope.context->tryResolveStorageID({"", table_name->table});
+                QualifiedTableName qualified{storage_id.database_name, storage_id.table_name};
+                if (storage_id && storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE
+                    && QualifiedTableName::tryParseFromString(qualified.getFullName()) == qualified)
+                    arguments[0] = std::make_shared<ConstantNode>(qualified.getFullName());
             }
         }
     }
