@@ -28,6 +28,7 @@ using VolumePtr = std::shared_ptr<IVolume>;
 class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
 
+class ActionsDAG;
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
@@ -148,9 +149,15 @@ public:
     /// Used by InterpreterInsertQuery
     std::string getRemoteDatabaseName() const { return remote_database; }
     std::string getRemoteTableName() const { return remote_table; }
+    /// Returns "<remote>" for a table created over remote()/cluster(), which has no cluster name.
+    std::string getClusterName() const { return cluster_name.empty() ? "<remote>" : cluster_name; }
     ClusterPtr getCluster() const;
+    const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
+    /// The actions of the sharding key if rows equal in the columns it reads always go to one shard: the key is deterministic
+    /// and its sets are built. Returns nullptr otherwise.
+    const ActionsDAG * tryGetDeterministicShardingKeyActions() const;
 
     /// Used by InterpreterSystemQuery
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
@@ -256,10 +263,6 @@ private:
     bool hasShardingKeyForReads() const { return has_sharding_key && !is_remote_database_proxy; }
 
     size_t getRandomShardIndex(const Cluster::ShardsInfo & shards);
-    std::string getClusterName() const { return cluster_name.empty() ? "<remote>" : cluster_name; }
-
-    const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
-
     void delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const;
 
     std::optional<QueryPipeline>

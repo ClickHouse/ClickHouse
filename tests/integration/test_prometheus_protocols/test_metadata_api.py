@@ -209,8 +209,24 @@ def test_table_of_version_5():
     assert data == {"cpu_usage": ALL_METADATA["cpu_usage"]}
 
 
-# The endpoint reads the metric families through `timeSeriesMetricFamilies` as the user of the request,
-# so it needs `SHOW COLUMNS` on the TimeSeries table, which `SELECT` on the table implies.
+def test_metadata_refuses_a_row_policy_on_the_table():
+    node.query("CREATE ROW POLICY p_metadata ON prometheus USING 0 TO ALL")
+    try:
+        data = get_bad_data_from_api("/api/v1/metadata")
+        assert "row policy" in data["error"]
+    finally:
+        node.query("DROP ROW POLICY p_metadata ON prometheus")
+
+
+def test_metadata_refuses_a_table_filter_on_the_table():
+    data = get_bad_data_from_api(
+        "/api/v1/metadata", params={"additional_table_filters": "{'default.prometheus': '0'}"}
+    )
+    assert "additional_table_filters" in data["error"]
+
+
+# The endpoint needs `SELECT` on the TimeSeries table, checked before the table is inspected;
+# it implies the `SHOW COLUMNS` that `timeSeriesMetricFamilies` checks as the user of the request.
 def test_metadata_requires_show_columns():
     node.query("DROP USER IF EXISTS metadata_reader")
     node.query("CREATE USER metadata_reader IDENTIFIED BY 'password'")
@@ -219,7 +235,7 @@ def test_metadata_requires_show_columns():
         params = {"user": "metadata_reader", "password": "password"}
         error = get_bad_data_from_api("/api/v1/metadata", params=params)["error"]
         assert "Not enough privileges" in error, error
-        assert "SHOW COLUMNS ON default.prometheus" in error, error
+        assert "SELECT ON default.prometheus" in error, error
         node.query("GRANT SELECT ON default.prometheus TO metadata_reader")
         data = get_json_from_api("/api/v1/metadata", params=params)["data"]
         assert data == ALL_METADATA

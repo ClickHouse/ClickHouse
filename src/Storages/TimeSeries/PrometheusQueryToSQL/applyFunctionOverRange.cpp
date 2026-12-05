@@ -10,6 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -277,36 +278,61 @@ SQLQueryPiece applyFunctionOverRange(
         aggregate_values = repeatFixedAtResultOverGrid(
             std::move(aggregate_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
 
-    builder.select_list.push_back(std::move(aggregate_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
+    const bool should_drop_metric_name = drop_metric_name.value_or(impl_info->drop_metric_name);
 
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (argument.select_query)
+    ASTPtr select_query;
+    std::shared_ptr<ShardGrids> shard_grids;
+    const auto * shard_selector = getShardSelector(argument);
+    if (shard_selector && context.distributed->series_on_one_shard)
     {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
+        /// Each shard has all samples of its series, so it sends one grid per series instead of the samples.
+        shard_grids = std::make_shared<ShardGrids>();
+        shard_grids->selector = argument.shard_selector;
+        shard_grids->values = std::move(aggregate_values);
+        shard_grids->metric_name_dropped = should_drop_metric_name && shard_selector->reads_one_metric;
+        shard_grids->select_query = selectGridsOnShards(*shard_grids, context);
+        select_query = shard_grids->select_query;
+    }
+    else
+    {
+        builder.select_list.push_back(std::move(aggregate_values));
+        builder.select_list.back()->setAlias(ColumnNames::Values);
+
+        if (!from_scalar)
+            builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+        if (argument.select_query)
+        {
+            auto & subqueries = context.subqueries;
+            subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
+            builder.from_table = subqueries.back().name;
+        }
+
+        select_query = builder.getSelectQuery();
     }
 
     SQLQueryPiece res = argument;
     res.node = node;
     res.scalar_value = {};
 
-    res.select_query = builder.getSelectQuery();
+    res.select_query = std::move(select_query);
     res.type = ResultType::INSTANT_VECTOR;
     res.store_method = StoreMethod::VECTOR_GRID;
     res.start_time = start_time;
     res.end_time = end_time;
     res.step = step;
+    res.shard_grids = shard_grids;
 
     if (from_scalar)
     {
         /// A scalar has no metric name.
         res.metric_name_dropped = true;
     }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
+    else if (shard_grids && shard_grids->metric_name_dropped)
+    {
+        res.metric_name_dropped = true;
+    }
+    else if (should_drop_metric_name)
     {
         res = dropMetricName(std::move(res), context);
     }

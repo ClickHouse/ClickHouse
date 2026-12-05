@@ -1,0 +1,25 @@
+--- table, query, equal to one local table, its series, the shards evaluated range functions, the shards aggregated ---
+ts_by_series	sum(m)	1	1	1	1
+ts_by_series	sum by (job) (rate(m[40s]))	1	2	1	1
+ts_by_series	count by (job) (m)	1	2	1	1
+ts_by_series	avg without (host) (m)	1	2	1	1
+ts_by_series	max by (job) (increase(m[40s]))	1	2	1	1
+ts_by_series	min(m)	1	1	1	1
+ts_by_series	stddev by (job) (m)	1	2	1	1
+ts_by_series	stdvar(rate(m[40s]))	1	1	1	1
+ts_by_series	group by (job) (m)	1	2	1	1
+ts_by_series	sum by (job) (m) * 2	1	2	1	1
+ts_by_series	sum by (job) (rate({__name__=~"m|n"}[40s]))	1	2	1	0
+ts_by_series	topk(1, m)	1	1	1	0
+ts_split	sum(m)	1	1	0	0
+ts_split	sum by (job) (rate(m[40s]))	1	2	0	0
+ts_split	count by (job) (m)	1	2	0	0
+ts_split	avg without (host) (m)	1	2	0	0
+ts_split	max by (job) (increase(m[40s]))	1	2	0	0
+ts_split	min(m)	1	1	0	0
+ts_split	stddev by (job) (m)	1	2	0	0
+ts_split	stdvar(rate(m[40s]))	1	1	0	0
+ts_split	group by (job) (m)	1	2	0	0
+ts_split	sum by (job) (m) * 2	1	2	0	0
+ts_split	sum by (job) (rate({__name__=~"m|n"}[40s]))	1	2	0	0
+ts_split	topk(1, m)	1	1	0	0
