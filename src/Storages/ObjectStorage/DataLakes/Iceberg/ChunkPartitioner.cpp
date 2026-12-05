@@ -132,7 +132,6 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         name_to_column[column_name] = ColumnWithTypeAndName(column_ptr, sample_block->getDataTypes()[i], column_name);
     }
 
-    std::vector<ChunkPartitioner::PartitionKey> transform_results(chunk.getNumRows());
     ColumnRawPtrs raw_columns;
     Columns functions_columns;
     for (size_t transform_ind = 0; transform_ind < functions.size(); ++transform_ind)
@@ -165,18 +164,15 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
             result = castColumn(ColumnWithTypeAndName(result, transform_result_type, ""), partition_field_type);
         functions_columns.push_back(result);
         raw_columns.push_back(result.get());
-
-        for (size_t i = 0; i < chunk.getNumRows(); ++i)
-        {
-            Field field;
-            result->get(i, field);
-            transform_results[i].push_back(field);
-        }
     }
 
+    /// Only the first row of each partition is asked for its key.
     auto get_partition = [&](size_t row_num)
     {
-        return transform_results[row_num];
+        ChunkPartitioner::PartitionKey partition_key(functions_columns.size());
+        for (size_t transform_ind = 0; transform_ind < functions_columns.size(); ++transform_ind)
+            functions_columns[transform_ind]->get(row_num, partition_key[transform_ind]);
+        return partition_key;
     };
 
     std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>> result;

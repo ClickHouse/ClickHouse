@@ -1185,7 +1185,7 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object)
     return result;
 }
 
-static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
@@ -1202,13 +1202,15 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
 
     if (!metadata_cache || !table_uuid.has_value())
     {
-        auto metadata_object = parseMetadataJSONString(read_fn(), metadata_file_path);
+        auto metadata_json_str = read_fn();
+        auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
+            parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         if (validate)
         {
-            validateTableMetadata(*metadata_object, metadata_file_path);
-            IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
+            validateTableMetadata(*cell->getMetadataObject(), metadata_file_path);
+            IcebergSchemaProcessor::checkTableSchemas(*cell->getMetadataObject());
         }
-        return metadata_object;
+        return cell;
     }
 
     std::function<void(const Poco::JSON::Object &)> validate_fn;
@@ -1218,7 +1220,7 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
             validateTableMetadata(metadata, metadata_file_path);
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
-    return metadata_cache->getOrSetTableMetadata(
+    return metadata_cache->getOrSetTableMetadataCell(
         IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
         [&]()
         {
@@ -1227,6 +1229,20 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
                 parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         },
         validate_fn);
+}
+
+static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid,
+    bool validate)
+{
+    return getMetadataJSONManagedObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1242,20 +1258,17 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
         metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
-/// Iceberg stores a decimal as its unscaled value in two's-complement big-endian form, in the
-/// minimum number of bytes that can hold every value of the declared precision. One bit of that
-/// space is taken by the sign, hence `8 * bytes - 1`.
-static size_t icebergDecimalRequiredBytes(UInt32 precision)
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid)
 {
-    UInt256 max_value = 1;
-    for (UInt32 i = 0; i < precision; ++i)
-        max_value *= 10;
-    max_value -= 1;
-
-    size_t bytes = 1;
-    while (bytes < sizeof(UInt256) && (max_value >> (8 * bytes - 1)) != 0)
-        ++bytes;
-    return bytes;
+    return getMetadataJSONManagedObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
 /// Returns type and required
@@ -1459,7 +1472,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
 
             Poco::JSON::Object::Ptr decimal_type = new Poco::JSON::Object;
             decimal_type->set("type", "fixed");
-            decimal_type->set("size", icebergDecimalRequiredBytes(precision));
+            decimal_type->set("size", getDecimalMinimalByteSize(precision));
             /// `fixed` is a named Avro type, so the name must be unique within the manifest schema:
             /// two partition fields of the same decimal shape must not both define `decimal_P_S`.
             decimal_type->set("name", fmt::format("decimal_{}_{}_{}", precision, scale, field_id));
@@ -2632,6 +2645,37 @@ Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr &
             return sort_order->getArray(f_fields);
     }
     return nullptr;
+}
+
+/// ClickHouse orders floats and UUIDs differently from Iceberg, truncates `binary` by characters, not bytes, and
+/// truncates `int` in 64 bits, where Iceberg wraps around in 32.
+static bool isOrderedAsInIceberg(const String & transform, const String & type)
+{
+    if (transform == "icebergBucket" || transform == "icebergYear" || transform == "icebergMonth" || transform == "icebergDay"
+        || transform == "icebergHour")
+        return true;
+    if (transform != "identity" && transform != "icebergTruncate")
+        return false;
+    if (type == Iceberg::f_binary || type == Iceberg::f_int)
+        return transform == "identity";
+    return type == Iceberg::f_boolean || type == Iceberg::f_long || type == Iceberg::f_bigint
+        || type == Iceberg::f_date || type == Iceberg::f_time || type.starts_with("timestamp") || type == Iceberg::f_string
+        || type.starts_with("decimal(") || type.starts_with("fixed[");
+}
+
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
+    auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata_object);
+    for (UInt32 i = 0; i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
+        auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
+        if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
+            return false;
+    }
+    return true;
 }
 
 KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
