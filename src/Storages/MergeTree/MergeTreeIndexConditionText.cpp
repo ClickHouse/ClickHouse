@@ -756,22 +756,53 @@ std::optional<MarkRanges> MergeTreeIndexConditionText::getMarksThatMayBeTrue(
     const MarkRanges & ranges,
     size_t min_marks_for_seek) const
 {
-    const RPNElement * atom = nullptr;
+    /// The number of text searches (saturated at 2) that a BoolMask component depends on, and one of them.
+    struct Searches
+    {
+        size_t count = 0;
+        const RPNElement * atom = nullptr;
+    };
+    auto merge = [](const Searches & lhs, const Searches & rhs)
+    {
+        return Searches{std::min<size_t>(lhs.count + rhs.count, 2), lhs.count ? lhs.atom : rhs.atom};
+    };
+
+    /// For each value on the stack, the searches its `can_be_true` and its `can_be_false` depend on. The `can_be_false` of
+    /// a text search is always true, so a search under an odd number of NOTs, like `b` in `a AND NOT b`, never removes a mark.
+    absl::InlinedVector<std::pair<Searches, Searches>, 8> stack;
+    bool has_text_search = false;
     for (const auto & element : rpn)
     {
-        if (!isTextSearchAtom(element.function))
-            continue;
-
-        if (atom)
-            return std::nullopt;
-
-        atom = &element;
+        if (isTextSearchAtom(element.function))
+        {
+            stack.push_back({Searches{1, &element}, Searches{}});
+            has_text_search = true;
+        }
+        else if (element.function == RPNElement::FUNCTION_NOT)
+        {
+            std::swap(stack.back().first, stack.back().second);
+        }
+        else if (element.function == RPNElement::FUNCTION_AND || element.function == RPNElement::FUNCTION_OR)
+        {
+            auto rhs = stack.back();
+            stack.pop_back();
+            stack.back() = {merge(stack.back().first, rhs.first), merge(stack.back().second, rhs.second)};
+        }
+        else
+        {
+            stack.push_back({});
+        }
     }
 
-    if (!atom || atom->text_search_queries.size() != 1)
+    if (!has_text_search || stack.size() != 1 || stack.back().first.count > 1)
         return std::nullopt;
 
-    /// On a range, the condition depends only on whether its text search may be true there, and monotonically.
+    /// Null if no text search can make the condition true: then it is the same on every range.
+    const RPNElement * atom = stack.back().first.atom;
+    if (atom && atom->text_search_queries.size() != 1)
+        return std::nullopt;
+
+    /// On a range, the condition depends only on whether that text search may be true there, and monotonically.
     const bool true_if_atom_true = evaluateRPN([](const RPNElement &) { return true; }, nullptr);
     const bool true_if_atom_false = evaluateRPN([](const RPNElement &) { return false; }, nullptr);
 
@@ -799,6 +830,7 @@ std::optional<MarkRanges> MergeTreeIndexConditionText::getMarksThatMayBeTrue(
         return res;
     }
 
+    chassert(atom);
     const auto & query = *atom->text_search_queries.front();
     const auto & query_builder = granule.getAnalyzer().getQueryBuilder(query);
     const auto query_rows = QueryRows::getAtomQueryRows(atom->function, query, query_builder);

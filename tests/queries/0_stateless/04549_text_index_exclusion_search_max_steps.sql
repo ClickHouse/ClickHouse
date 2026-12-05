@@ -199,6 +199,16 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549
 SELECT count(), sum(id) FROM t_text_index_marks_phrase WHERE hasPhrase(s, 'alpha beta')
 SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_13_search';
 
+-- A text search under NOT cannot remove a mark, so only the other text search counts.
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND NOT hasToken(s, 'word10')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_14_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND NOT hasToken(s, 'word10')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_14_search';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE NOT hasToken(s, 'word4096') AND hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_15_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE NOT hasToken(s, 'word4096') AND hasToken(s, 'needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_15_search';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -213,8 +223,8 @@ WHERE event_date >= yesterday()
 GROUP BY c
 ORDER BY c;
 
--- Which algorithm selected the marks of each query above: the posting list for a single text search without a budget,
--- the search otherwise (a budget, two text searches, or an IN with one search per element).
+-- Which algorithm selected the marks of each query above: the posting list without a budget when only one text search
+-- can make the filter true, the search otherwise (a budget, two such text searches, or an IN with one search per element).
 SELECT
     toUInt32(extract(log_comment, '^04549_marks_(\\d+)_')) AS c,
     extract(log_comment, '_(postings|search)$') AS side,

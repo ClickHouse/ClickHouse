@@ -171,7 +171,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
-    /// The ranges that the unlimited generic exclusion search selects, or nullopt unless the condition has exactly one text search.
+    /// The ranges that the unlimited generic exclusion search selects, or nullopt unless at most one text search can make the condition true.
     [[nodiscard]] std::optional<MarkRanges> getMarksThatMayBeTrue(
         const MergeTreeIndexGranuleText & granule,
         const MergeTreeIndexGranularity & index_granularity,
