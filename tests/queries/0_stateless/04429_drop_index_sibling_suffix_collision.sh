@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-random-merge-tree-settings, no-object-storage, no-shared-merge-tree, no-replicated-database, no-msan, no-ordinary-database
+# Tags: no-fasttest, no-random-merge-tree-settings, no-object-storage, no-shared-merge-tree, no-replicated-database, no-msan
 #
 # `no-random-merge-tree-settings`: the test pins `escape_index_filenames` and
 # `packed_skip_index_max_bytes`, which are exactly the settings the collision
 # depends on.
-#
-# `no-ordinary-database`: the colliding fixtures are built with `ATTACH ... UUID`, which needs an
-# Atomic database. CREATE now rejects a colliding pair, and ATTACH is the escape hatch the check
-# leaves open for tables that predate it - which is exactly what these fixtures emulate.
 #
 # `no-fasttest`: the test reads on-disk part layout directly - individual `skp_idx_*` filenames and
 # the size of `skp_idx.packed` - which is only meaningful on a local disk. It performs no part-file
@@ -32,6 +28,22 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# CREATE and a full-definition ATTACH reject a colliding pair, so the cases that need one emulate a
+# table stored by an older version in a clickhouse-local data directory: it is created with a
+# placeholder index name, its stored definition is rewritten to the colliding one, and the next start
+# loads it.
+data="${CLICKHOUSE_TMP:?}/04429_data"
+local_query() { ${CLICKHOUSE_LOCAL} --path="${data}" "$@"; }
+# $1: table, $2: its CREATE statement, $3: placeholder, $4: the text that replaces it.
+store_table() {
+    local_query -q "$2"
+    ${CLICKHOUSE_LOCAL} --param_metadata="${data}/metadata/default/$1.sql" --param_copy="${data}.sql" -q "
+        SET engine_file_truncate_on_insert = 1;
+        SELECT throwIf(position(raw_blob, '$3') = 0, 'the placeholder is missing') FROM file({metadata:String}, 'RawBLOB') FORMAT Null;
+        INSERT INTO FUNCTION file({copy:String}, 'RawBLOB') SELECT replaceOne(raw_blob, '$3', '$4') FROM file({metadata:String}, 'RawBLOB');
+        INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
+}
 
 # $1: label, $2: `escape_index_filenames`, $3: `packed_skip_index_max_bytes`
 run_case() {
@@ -88,31 +100,27 @@ run_inverse_case() {
     local label="$1" escape="$2"
     local tbl="t_inv_${label}"
 
-    # ATTACH, not CREATE: with `escape_index_filenames` = 0 this pair resolves to one base stream
-    # name, which CREATE rejects. A fresh UUID per run keeps the test parallel-safe.
-    local uuid
-    uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")
-    ${CLICKHOUSE_CLIENT} -q "
-    DROP TABLE IF EXISTS ${tbl} SYNC;
-    ATTACH TABLE ${tbl} UUID '${uuid}'
+    store_table "${tbl}" "
+    CREATE TABLE ${tbl}
     (
         k UInt64,
         s String,
         w UInt64,
         INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1,
-        INDEX \`a.pos\` w TYPE minmax GRANULARITY 1
+        INDEX a_pos w TYPE minmax GRANULARITY 1
     )
     ENGINE = MergeTree ORDER BY k
     SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
              index_granularity = 100, replace_long_file_name_to_hash = 0, add_minmax_index_for_numeric_columns = 0,
              packed_skip_index_max_bytes = 0,
              escape_index_filenames = ${escape},
-             allow_experimental_text_index_phrase_search = 1;
+             allow_experimental_text_index_phrase_search = 1" 'INDEX a_pos' 'INDEX `a.pos`'
+    local_query -q "
     INSERT INTO ${tbl} (k, s, w) SELECT number, concat('hello', number % 50, ' world', number % 50), number FROM numbers(500);
     OPTIMIZE TABLE ${tbl} FINAL"
 
     local part
-    part=$(${CLICKHOUSE_CLIENT} -q "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
+    part=$(local_query -q "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
 
     # The text index's positional substream files, by their real on-disk names. The
     # assertion is file survival rather than a `hasPhrase` result on purpose: with
@@ -132,11 +140,11 @@ run_inverse_case() {
     # `mutations_sync` = 2 completes the drop before the following statements run, so
     # the new part path and the index counts below are all post-drop.
     local new_part
-    new_part=$(${CLICKHOUSE_CLIENT} -q "
+    new_part=$(local_query -q "
     ALTER TABLE ${tbl} DROP INDEX \`a.pos\` SETTINGS mutations_sync = 2;
     SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
 
-    ${CLICKHOUSE_CLIENT} -q "
+    local_query -q "
     SELECT '${label}_dropped_index_gone:';
     SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a.pos';
     SELECT '${label}_text_index_survives:';
@@ -149,7 +157,7 @@ run_inverse_case() {
     echo "${label}_dropped_minmax_file_not_leaked:"
     if [ -e "${new_part}skp_idx_a.pos.idx2" ] || [ -e "${new_part}skp_idx_a%2Epos.idx2" ]; then echo 1; else echo 0; fi
     echo "${label}_check_table:"
-    ${CLICKHOUSE_CLIENT} -q "CHECK TABLE ${tbl}; DROP TABLE ${tbl} SYNC" | cut -f2
+    local_query -q "CHECK TABLE ${tbl}; DROP TABLE ${tbl} SYNC" | cut -f2
 }
 
 # Dropping the index whose NAME carries the suffix, where the sibling is an
@@ -253,34 +261,26 @@ run_packed_survivor_not_packed_case() {
     local tbl="t_pkw_${label}"
     local ref="${tbl}_ref"
 
-    # `default_compression_codec` is pinned because the byte comparison below needs both tables to
-    # compress identically, and the runner's own pin reaches a CREATE but not an ATTACH.
     local create_settings="min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
              index_granularity = 100, replace_long_file_name_to_hash = 0, add_minmax_index_for_numeric_columns = 0,
              escape_index_filenames = 0, packed_skip_index_max_bytes = 1048576,
-             columns_and_secondary_indices_sizes_lazy_calculation = 0,
-             default_compression_codec = 'LZ4'"
+             columns_and_secondary_indices_sizes_lazy_calculation = 0"
 
     # The reference carries the same two SURVIVING indices and never had the dropped one, so after a
-    # correct drop both archives must hold exactly the same members. Only the main table declares a
-    # colliding pair, so only it needs ATTACH; the reference stays a plain CREATE, which is also what
-    # keeps it a control.
-    local uuid
-    uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")
-    ${CLICKHOUSE_CLIENT} -q "
-    DROP TABLE IF EXISTS ${tbl} SYNC;
-    DROP TABLE IF EXISTS ${ref} SYNC;
-    ATTACH TABLE ${tbl} UUID '${uuid}'
+    # correct drop both archives must hold exactly the same members.
+    store_table "${tbl}" "
+    CREATE TABLE ${tbl}
     (
         k UInt64,
         s String,
         w UInt64,
         v UInt64,
         INDEX a(s) TYPE text(tokenizer = ngrams(3)) GRANULARITY 1,
-        INDEX \`a.pst\` w TYPE minmax GRANULARITY 1,
+        INDEX a_pst w TYPE minmax GRANULARITY 1,
         INDEX keeper v TYPE minmax GRANULARITY 1
     )
-    ENGINE = MergeTree ORDER BY k SETTINGS ${create_settings};
+    ENGINE = MergeTree ORDER BY k SETTINGS ${create_settings}" 'INDEX a_pst' 'INDEX `a.pst`'
+    local_query -q "
     CREATE TABLE ${ref}
     (
         k UInt64,
@@ -300,7 +300,7 @@ run_packed_survivor_not_packed_case() {
     # One call returns, in order: both part paths, then the two index counts. The counts
     # are echoed under their labels below so the output order is unchanged.
     local facts part ref_part
-    facts=$(${CLICKHOUSE_CLIENT} -q "
+    facts=$(local_query -q "
     SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1;
     SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${ref}' AND active ORDER BY name LIMIT 1;
     SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a.pst';
@@ -316,7 +316,7 @@ run_packed_survivor_not_packed_case() {
     # reference: a retained member of the dropped index makes this archive strictly larger.
     echo "${label}_dropped_member_not_retained:"
     if [ "$(stat -c%s "${part}skp_idx.packed")" = "$(stat -c%s "${ref_part}skp_idx.packed")" ]; then echo 0; else echo 1; fi
-    ${CLICKHOUSE_CLIENT} -q "
+    local_query -q "
     SELECT '${label}_survivor_still_prunes:';
     SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM ${tbl} WHERE v = 42) WHERE explain ILIKE '%Granules: 1/5%';
     DROP TABLE ${tbl} SYNC;

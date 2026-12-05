@@ -53,6 +53,29 @@ def active_part_path(table, order_by_name=False):
     ).strip()
 
 
+def create_with_stored_index_name(tbl, create_query, placeholder, name):
+    # CREATE and a full-definition ATTACH reject a colliding pair, so the table is created with a
+    # placeholder index name, its stored definition is rewritten the way an older version would have
+    # stored it, and a short ATTACH loads that definition.
+    node.query(create_query)
+    # `metadata_path` is relative to the server's data path.
+    metadata = node.query(
+        f"SELECT (SELECT path FROM system.disks WHERE name = 'default') || metadata_path FROM system.tables WHERE database = 'default' AND table = '{tbl}'"
+    ).strip()
+    node.query(f"DETACH TABLE {tbl}")
+    container_bash(
+        f"sed 's/INDEX {placeholder} /INDEX `{name}` /' {metadata} > {metadata}.tmp"
+        f" && cat {metadata}.tmp > {metadata} && rm {metadata}.tmp"
+    )
+    node.query(f"ATTACH TABLE {tbl}")
+    assert (
+        node.query(
+            f"SELECT count() FROM system.data_skipping_indices WHERE database = 'default' AND table = '{tbl}' AND name = '{name}'"
+        )
+        == "1\n"
+    ), tbl
+
+
 def test_dynamic_mutation_old_part_no_substreams_file(started_cluster):
     # Converted from stateless test 04401_dynamic_mutation_old_part_no_substreams_file.sh.
     #
@@ -701,17 +724,15 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
 
         node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
         # The base a skip index writes comes from its name at write time, so the colliding name has
-        # to be declared before the first INSERT. In the colliding arm that pair resolves to one base
-        # stream name, which CREATE rejects, hence ATTACH with a fresh UUID.
-        uuid = node.query("SELECT generateUUIDv4()").strip()
-        node.query(f"""
-            ATTACH TABLE {tbl} UUID '{uuid}'
+        # to be declared before the first INSERT.
+        create_with_stored_index_name(tbl, f"""
+            CREATE TABLE {tbl}
             (
                 k UInt64,
                 s String,
                 w UInt64,
                 INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1,
-                INDEX `{sib}` w TYPE minmax GRANULARITY 1
+                INDEX sibling_placeholder w TYPE minmax GRANULARITY 1
             )
             ENGINE = MergeTree ORDER BY k
             SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
@@ -719,7 +740,7 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
                      escape_index_filenames = 0, packed_skip_index_max_bytes = 0,
                      columns_and_secondary_indices_sizes_lazy_calculation = 0,
                      allow_experimental_text_index_phrase_search = 1
-            """)
+            """, "sibling_placeholder", sib)
         node.query(
             f"INSERT INTO {tbl} (k, s, w) SELECT number, concat('hello', number % 50, ' world', number % 50), number FROM numbers(500)"
         )
@@ -842,12 +863,10 @@ def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
     # implicit minmax indices on the numeric columns would inflate.
     def make_corrupted_part(tbl):
         node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
-        # ATTACH, not CREATE: this pair resolves to one base stream name, which CREATE rejects. The
-        # colliding name has to be declared here rather than introduced later, because the base a skip
-        # index writes comes from its name at write time. A fresh UUID is required by ATTACH.
-        uuid = node.query("SELECT generateUUIDv4()").strip()
-        node.query(f"""
-            ATTACH TABLE {tbl} UUID '{uuid}'
+        # The colliding name has to be declared here rather than introduced later, because the base a
+        # skip index writes comes from its name at write time.
+        create_with_stored_index_name(tbl, f"""
+            CREATE TABLE {tbl}
             (
                 k UInt64,
                 s String,
@@ -855,7 +874,7 @@ def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
                 u UInt64,
                 m Map(String, UInt64) MATERIALIZED map('a', k),
                 INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1,
-                INDEX `a.pos` w TYPE minmax GRANULARITY 1
+                INDEX a_pos w TYPE minmax GRANULARITY 1
             )
             ENGINE = MergeTree ORDER BY k
             SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
@@ -864,7 +883,7 @@ def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
                      columns_and_secondary_indices_sizes_lazy_calculation = 0,
                      allow_experimental_text_index_phrase_search = 1,
                      add_minmax_index_for_numeric_columns = 0
-            """)
+            """, "a_pos", "a.pos")
 
         node.query(
             f"INSERT INTO {tbl} (k, s, w, u) SELECT number, concat('hello', number % 50, ' world', number % 50), number, number FROM numbers(500)"
