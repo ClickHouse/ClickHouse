@@ -125,10 +125,8 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
     /// For example:
     /// b.c, a.b, a.a, b.e, g, h.u.t -> a.a, a.b, b.c, b.e, g, h.u.t -> {"a" : {"a" : ..., "b" : ...}, "b" : {"c" : ..., "e" : ...}, "g" : ..., "h" : {"u" : {"t" : ...}}}.
 
-    if (pretty)
-        writeCString("{\n", ostr);
-    else
-        writeChar('{', ostr);
+    writeChar('{', ostr);
+    bool is_empty = true;
 
     /// current_prefix represents the path of the object we are currently serializing keys in.
     Prefix current_prefix;
@@ -176,6 +174,10 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
                     writeChar('}', ostr);
             }
         }
+
+        if (pretty && is_empty)
+            writeChar('\n', ostr);
+        is_empty = false;
 
         /// Now we are inside object that has common prefix with current path.
         /// We should go inside all objects in current path.
@@ -262,9 +264,9 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
     }
 
     /// Close all remaining open objects.
-    if (pretty)
+    if (pretty && !(is_empty && settings.json.pretty_print_one_element_per_line))
     {
-        writeChar('\n', ostr);
+        writeCString(is_empty ? "\n\n" : "\n", ostr);
         for (size_t i = 0; i != current_prefix.elements.size(); ++i)
         {
             writeChar(settings.json.pretty_print_indent, (indent + current_prefix.size() - i) * settings.json.pretty_print_indent_multiplier, ostr);

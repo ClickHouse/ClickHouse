@@ -2,9 +2,13 @@
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/FormatFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <IO/WriteBufferFromVector.h>
+#include <Interpreters/Context.h>
 #include "config.h"
 
 #if USE_RAPIDJSON
@@ -43,9 +47,20 @@ class FunctionPrettyPrintJSON : public IFunction
 {
 public:
     static constexpr auto name = "prettyPrintJSON";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionPrettyPrintJSON>(); }
+    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionPrettyPrintJSON>(context); }
+
+    explicit FunctionPrettyPrintJSON(ContextPtr context)
+        : format_settings(getFormatSettings(context))
+        , format_settings_hash(getFormatSettingsHash(context->getSettingsRef()))
+    {
+        format_settings.json.pretty_print_indent = ' ';
+        format_settings.json.pretty_print_one_element_per_line = true;
+        /// As in the output for JSON text, `/` is not escaped.
+        format_settings.json.escape_forward_slashes = false;
+    }
 
     [[nodiscard]] String getName() const override { return name; }
+    void updateHash(SipHash & hash) const override { hash.update(format_settings_hash); }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -58,7 +73,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
-            {"json", &isString, nullptr, "String"}
+            {"json", nullptr, nullptr, "Any"}
         };
         FunctionArgumentDescriptors optional_args{
             {"indent", &isNativeUInt, &isConstArgumentColumn, "const UInt*"}
@@ -70,10 +85,6 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        const auto * col = checkAndGetColumn<ColumnString>(arguments[0].column.get());
-        if (!col)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be a String column", getName());
-
         unsigned indent_count = 4;
         if (arguments.size() > 1)
         {
@@ -86,6 +97,13 @@ public:
                     indent_value);
             indent_count = static_cast<unsigned>(indent_value);
         }
+
+        if (!isString(arguments[0].type))
+            return prettyPrintColumn(arguments[0], indent_count, input_rows_count);
+
+        const auto * col = checkAndGetColumn<ColumnString>(arguments[0].column.get());
+        if (!col)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be a String column", getName());
 
         auto result = ColumnString::create();
 
@@ -127,6 +145,30 @@ public:
 
         return result;
     }
+
+private:
+    [[nodiscard]] ColumnPtr prettyPrintColumn(const ColumnWithTypeAndName & argument, unsigned indent_count, size_t input_rows_count) const
+    {
+        auto settings = format_settings;
+        settings.json.pretty_print_indent_multiplier = indent_count;
+
+        auto result = ColumnString::create();
+        auto & offsets = result->getOffsets();
+        offsets.resize(input_rows_count);
+
+        auto serialization = argument.type->getDefaultSerialization();
+        WriteBufferFromVector<ColumnString::Chars> out(result->getChars());
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            serialization->serializeTextJSONPretty(*argument.column, i, out, settings, 0);
+            offsets[i] = out.count();
+        }
+        out.finalize();
+        return result;
+    }
+
+    FormatSettings format_settings;
+    const UInt64 format_settings_hash;
 };
 
 }
@@ -135,13 +177,16 @@ REGISTER_FUNCTION(PrettyPrintJSON)
 {
     FunctionDocumentation::Description description = R"(
 Returns a pretty-printed version of a JSON string with newlines and indentation with spaces.
+The argument can also be of another type, such as `JSON`, `Dynamic` or `Array`.
+Such a value is written as JSON in the same layout, so `prettyPrintJSON(j)` returns the same as `prettyPrintJSON(j::String)` for a `JSON` value `j`,
+except that numbers and the escapes `\u2028` and `\u2029` keep the form `toJSONString` writes (such as `-0` or `1.20`), which parsing the text would normalize.
     )";
     FunctionDocumentation::Syntax syntax = "prettyPrintJSON(json [, indent])";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "A valid JSON string to format.", {"String"}},
+        {"json", "JSON text as a `String`, or a value of any other type.", {"String", "JSON", "Dynamic", "Any"}},
         {"indent", "Number of spaces per indentation level. Default: 4. Max: 32", {"UInt*"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"A pretty-printed JSON string.", {"String"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"A pretty-printed JSON string. For a `Dynamic` argument, the result is a `Dynamic` holding this string.", {"String", "Dynamic"}};
     FunctionDocumentation::Examples examples = {
         {
             "Simple object",
@@ -155,6 +200,13 @@ Returns a pretty-printed version of a JSON string with newlines and indentation 
             R"(SELECT prettyPrintJSON('{"a":1}', 8);)",
             R"(
 {\n        "a": 1\n}
+            )"
+        },
+        {
+            "JSON value",
+            R"(SELECT prettyPrintJSON('{"a":{"b":"x"},"d":[1,2]}'::JSON);)",
+            R"(
+{\n    "a": {\n        "b": "x"\n    },\n    "d": [\n        1,\n        2\n    ]\n}
             )"
         }
     };

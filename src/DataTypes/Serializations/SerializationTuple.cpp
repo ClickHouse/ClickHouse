@@ -379,7 +379,7 @@ void SerializationTuple::serializeTextJSONPretty(const IColumn & column, size_t 
     if (settings.json.write_named_tuples_as_objects
         && has_explicit_names)
     {
-        writeCString("{\n", ostr);
+        writeChar('{', ostr);
 
         bool first = true;
         for (size_t i = 0; i < elems.size(); ++i)
@@ -388,8 +388,7 @@ void SerializationTuple::serializeTextJSONPretty(const IColumn & column, size_t 
             if (settings.json.skip_null_value_in_named_tuples && element_column.isNullAt(row_num))
                 continue;
 
-            if (!first)
-                writeCString(",\n", ostr);
+            writeCString(first ? "\n" : ",\n", ostr);
 
             writeChar(settings.json.pretty_print_indent, (indent + 1) * settings.json.pretty_print_indent_multiplier, ostr);
             writeJSONString(elems[i]->getElementName(), ostr, settings);
@@ -398,11 +397,18 @@ void SerializationTuple::serializeTextJSONPretty(const IColumn & column, size_t 
             first = false;
         }
 
-        writeChar('\n', ostr);
-        const auto final_indent = indent * settings.json.pretty_print_indent_multiplier;
-        if (final_indent > 1)
-            writeChar(settings.json.pretty_print_indent, final_indent, ostr);
+        if (!first || !settings.json.pretty_print_one_element_per_line)
+        {
+            writeCString(first ? "\n\n" : "\n", ostr);
+            const auto final_indent = indent * settings.json.pretty_print_indent_multiplier;
+            if (final_indent > 1 || settings.json.pretty_print_one_element_per_line)
+                writeChar(settings.json.pretty_print_indent, final_indent, ostr);
+        }
         writeChar('}', ostr);
+    }
+    else if (elems.empty() && settings.json.pretty_print_one_element_per_line)
+    {
+        writeCString("[]", ostr);
     }
     else
     {
