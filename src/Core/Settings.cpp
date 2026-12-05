@@ -1971,6 +1971,14 @@ See also:
 Right now it requires `optimize_skip_unused_shards` (the reason behind this is that one day it may be enabled by default, and it will work correctly only if data was inserted via Distributed table, i.e. data is distributed according to sharding_key).
 </Note>
 )", 0) \
+    DECLARE(Bool, optimize_global_in_by_sharding_key, false, R"(
+Optimize `GLOBAL IN` / `GLOBAL NOT IN` predicates in `WHERE` between two co-located `Distributed` tables by rewriting them to local `IN` / `NOT IN` over the right table's underlying local table on each shard instead of materializing and broadcasting a temporary table from the initiator.
+
+<Note>
+Assumes that rows in both `Distributed` tables are placed strictly according to their sharding keys; otherwise a query may yield incorrect results.
+</Note>
+)", 0, \
+        {"26.12", false, false, "New setting to avoid materializing and broadcasting co-located `GLOBAL IN` predicates."}) \
     DECLARE(UInt64, optimize_skip_unused_shards_limit, 1000, R"(
 Limit for number of sharding key values, turns off `optimize_skip_unused_shards` if the limit is reached.
 

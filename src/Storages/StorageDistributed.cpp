@@ -61,6 +61,7 @@
 #include <Parsers/parseQuery.h>
 
 #include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -181,7 +182,9 @@ namespace Setting
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsUInt64 distributed_push_down_limit;
+    extern const SettingsBool enable_add_distinct_to_in_subqueries;
     extern const SettingsBool extremes;
+    extern const SettingsBool fallback_to_stale_replicas_for_distributed_queries;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
@@ -189,12 +192,15 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
+    extern const SettingsBool optimize_global_in_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -211,6 +217,7 @@ namespace DistributedSetting
     extern const DistributedSettingsBool flush_on_detach;
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
+    extern const DistributedSettingsBool skip_unavailable_shards;
 }
 
 namespace ErrorCodes
@@ -1067,6 +1074,262 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+std::optional<String> getLocalInFunctionNameForColocatedGlobalIn(const String & function_name)
+{
+    if (function_name == "globalIn")
+        return "in";
+    if (function_name == "globalNotIn")
+        return "notIn";
+    if (function_name == "globalNullIn")
+        return "nullIn";
+    if (function_name == "globalNotNullIn")
+        return "notNullIn";
+    return std::nullopt;
+}
+
+class OptimizeColocatedGlobalInVisitor : public InDepthQueryTreeVisitor<OptimizeColocatedGlobalInVisitor>
+{
+public:
+    OptimizeColocatedGlobalInVisitor(
+        const TableNode & source_table_,
+        const StorageDistributed & source_storage_,
+        const IQueryTreeNode * replaced_left_table_,
+        const ClusterPtr & cluster_,
+        const ContextPtr & context_)
+        : source_table(source_table_)
+        , source_storage(source_storage_)
+        , replaced_left_table(replaced_left_table_)
+        , cluster(cluster_)
+        , context(context_)
+    {
+    }
+
+    static bool needChildVisit(QueryTreeNodePtr & /*parent*/, QueryTreeNodePtr & child)
+    {
+        auto node_type = child->getNodeType();
+        return node_type != QueryTreeNodeType::QUERY && node_type != QueryTreeNodeType::UNION
+            && node_type != QueryTreeNodeType::TABLE && node_type != QueryTreeNodeType::TABLE_FUNCTION;
+    }
+
+    void visitImpl(QueryTreeNodePtr & node)
+    {
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node)
+            return;
+
+        auto local_function_name = getLocalInFunctionNameForColocatedGlobalIn(function_node->getFunctionName());
+        if (!local_function_name)
+            return;
+
+        auto & args = function_node->getArguments().getNodes();
+        if (args.size() != 2)
+            return;
+
+        const auto * left_key = args[0]->as<ColumnNode>();
+        if (!left_key || left_key->hasExpression() || left_key->getColumnSourceOrNull().get() != replaced_left_table)
+            return;
+
+        const auto & left_declared_columns = source_table.getStorageSnapshot()->metadata->getColumns();
+        const auto * left_description = left_declared_columns.tryGet(left_key->getColumnName());
+        if (!left_description || left_description->default_desc.expression || !left_declared_columns.hasPhysical(left_key->getColumnName()))
+            return;
+
+        const TableNode * right_table = nullptr;
+        NameAndTypePair right_key;
+        const QueryNode * right_query = nullptr;
+
+        if (const auto * right_table_node = args[1]->as<TableNode>())
+        {
+            right_table = right_table_node;
+            auto ordinary_cols = right_table->getStorageSnapshot()->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary));
+            if (ordinary_cols.size() != 1)
+                return;
+            right_key = ordinary_cols.front();
+        }
+        else if (const auto * subquery = args[1]->as<QueryNode>())
+        {
+            /// Only simple `SELECT <col> FROM <right_dist>` subqueries without modifiers, filters,
+            /// aggregation, sorting, limits, settings, or CTEs can be localized safely.
+            if (subquery->isCTE() || subquery->isMaterialized() || subquery->isRecursiveWith()
+                || subquery->isCorrelated() || subquery->hasSettingsChanges()
+                || subquery->hasWith() || subquery->hasPrewhere() || subquery->hasWhere()
+                || subquery->hasGroupBy() || subquery->isGroupByAll() || subquery->hasHaving()
+                || subquery->hasWindow() || subquery->hasQualify()
+                || subquery->hasOrderBy() || subquery->isOrderByAll() || subquery->hasInterpolate()
+                || subquery->hasLimitBy() || subquery->isLimitByAll()
+                || subquery->hasLimitByLimit() || subquery->hasLimitByOffset()
+                || subquery->hasLimit() || subquery->hasLimitAfter() || subquery->isLimitAfterAll()
+                || subquery->hasLimitUntil() || subquery->hasOffset() || subquery->isShuffle()
+                || subquery->isLimitWithTies() || subquery->isGroupByWithTotals()
+                || subquery->isGroupByWithRollup() || subquery->isGroupByWithCube()
+                || subquery->isGroupByWithGroupingSets())
+                return;
+
+            right_table = subquery->getJoinTreeNode()->as<TableNode>();
+            if (!right_table)
+                return;
+
+            const auto & proj_nodes = subquery->getProjection().getNodes();
+            if (proj_nodes.size() != 1)
+                return;
+
+            const auto * right_key_node = proj_nodes[0]->as<ColumnNode>();
+            if (!right_key_node || right_key_node->hasExpression() || right_key_node->getColumnSourceOrNull().get() != right_table)
+                return;
+
+            right_key = {right_key_node->getColumnName(), right_key_node->getColumnType()};
+            right_query = subquery;
+        }
+        else
+        {
+            return;
+        }
+
+        const auto * right_storage = typeid_cast<const StorageDistributed *>(right_table->getStorage().get());
+        if (!right_storage || right_table->hasTableExpressionModifiers() || right_table->isMaterializedCTE())
+            return;
+
+        const auto & right_declared_columns = right_table->getStorageSnapshot()->metadata->getColumns();
+        const auto * right_description = right_declared_columns.tryGet(right_key.name);
+        if (!right_description || right_description->default_desc.expression || !right_declared_columns.hasPhysical(right_key.name))
+            return;
+
+        /// Replacing the distributed right table must not bypass its access checks or row policies.
+        const auto & right_id = right_table->getStorageID();
+        if (!right_id.hasDatabase()
+            || !context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
+            || getEffectiveRowPolicyFilter(*right_storage, context))
+            return;
+
+        const auto & settings = context->getSettingsRef();
+        if (!source_storage.hasSameShardingKeyForColocatedRead(
+                *right_storage, cluster, settings,
+                {left_key->getColumnName(), left_key->getColumnType()},
+                right_key))
+            return;
+
+        /// Check `checkRemoteTableConversionPreservesOrder` compatibility when the original `GLOBAL IN`
+        /// path would add `DISTINCT` to the right subquery (`enable_add_distinct_to_in_subqueries` or
+        /// explicit `DISTINCT`) and run `getOptimizedQueryProcessingStageAnalyzer` at `Complete` stage:
+        /// skip localization if the right table's shard column conversion does not preserve order/distinctness
+        /// so `optimize_global_in_by_sharding_key = 0` and `1` agree on whether `INCOMPATIBLE_COLUMNS` is thrown.
+        const bool right_has_distinct = (right_query && right_query->isDistinct())
+            || settings[Setting::enable_add_distinct_to_in_subqueries];
+        if (right_has_distinct && cluster->getLocalShardCount() > 0)
+        {
+            const bool right_stage_is_complete = settings[Setting::distributed_group_by_no_merge] != 0
+                || (settings[Setting::optimize_skip_unused_shards] && settings[Setting::optimize_distributed_group_by_sharding_key]);
+            if (right_stage_is_complete)
+            {
+                const String & right_remote_db = right_storage->getRemoteDatabaseName().empty()
+                    ? context->getCurrentDatabase()
+                    : right_storage->getRemoteDatabaseName();
+                if (auto right_local = DatabaseCatalog::instance().tryGetTable({right_remote_db, right_storage->getRemoteTableName()}, context))
+                {
+                    const auto remote_meta = right_local->getInMemoryMetadataPtr(context, false);
+                    if (auto remote_col = remote_meta->getColumns().tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, right_key.name))
+                    {
+                        if (!conversionPreservesOrder(*remote_col->type, *right_key.type))
+                            return;
+                    }
+                }
+            }
+        }
+
+        /// Keep the raw remote StorageID (empty database resolves on the receiving shard, just like the left table).
+        auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        auto right_all_columns = right_table->getStorageSnapshot()->getColumns(column_options);
+        StorageID remote_id{right_storage->getRemoteDatabaseName(), right_storage->getRemoteTableName()};
+        auto dummy_storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{right_all_columns});
+        auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), context);
+
+        /// Project the single key column through `__castColumn` (context-independent cast matching
+        /// `RemoteQueryExecutor::adaptBlockStructure` / `castColumn`) so declared Distributed types
+        /// are preserved identically to the original GLOBAL IN path.
+        auto col_node = std::make_shared<ColumnNode>(right_key, local_table);
+        auto type_name_node = std::make_shared<ConstantNode>(right_key.type->getName(), std::make_shared<DataTypeString>());
+        auto cast_node = createResolvedFunction(context, "__castColumn", {std::move(col_node), std::move(type_name_node)});
+        cast_node->setAlias(right_key.name);
+
+        auto subquery_context = Context::createCopy(context);
+        updateContextForSubqueryExecution(subquery_context);
+        auto localized_subquery = std::make_shared<QueryNode>(std::move(subquery_context));
+        localized_subquery->setIsSubquery(true);
+        if (right_query && right_query->isDistinct())
+            localized_subquery->setIsDistinct(true);
+        localized_subquery->getProjection().getNodes().push_back(std::move(cast_node));
+        localized_subquery->resolveProjectionColumns({right_key});
+        localized_subquery->getJoinTreeNode() = std::move(local_table);
+
+        /// Replace the `FunctionNode` with a new node rather than mutating it in place.
+        /// Alias expansion (e.g. `SELECT k GLOBAL IN r AS x ... WHERE x GROUP BY x` or `WITH ... AS x`)
+        /// can share the same `FunctionNodePtr` across `WHERE` and `PROJECTION`/`GROUP BY`/`ORDER BY`/
+        /// `LIMIT BY`. Mutating in place would alter other clauses (breaking `GROUP BY`/projection
+        /// matching on shards or changing initiator vs shard action names); cloning keeps the rewrite
+        /// strictly scoped to `WHERE`.
+        auto localized_function = std::make_shared<FunctionNode>(*local_function_name);
+        localized_function->getArguments().getNodes() = {args[0], std::move(localized_subquery)};
+        resolveOrdinaryFunctionNodeByName(*localized_function, *local_function_name, context);
+        node = std::move(localized_function);
+        rewritten = true;
+    }
+
+    [[nodiscard]] bool hasRewritten() const { return rewritten; }
+
+private:
+    const TableNode & source_table;
+    const StorageDistributed & source_storage;
+    const IQueryTreeNode * replaced_left_table;
+    const ClusterPtr & cluster;
+    const ContextPtr & context;
+    bool rewritten = false;
+};
+
+void optimizeColocatedGlobalIn(
+    QueryTreeNodePtr & query_tree,
+    const QueryTreeNodePtr & source_table,
+    const IQueryTreeNode * replaced_left_table,
+    const ClusterPtr & cluster,
+    const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::optimize_global_in_by_sharding_key]
+        || settings[Setting::prefer_global_in_and_join]
+        || !settings[Setting::additional_table_filters].value.empty())
+        return;
+
+    const auto * source = source_table->as<TableNode>();
+    const auto * source_storage = source ? typeid_cast<const StorageDistributed *>(source->getStorage().get()) : nullptr;
+    auto * query = query_tree->as<QueryNode>();
+    if (!source_storage || !query
+        || source->hasTableExpressionModifiers() || source->isMaterializedCTE())
+        return;
+
+    /// Only optimize when the left source is the direct FROM table of this query (no JOIN/ARRAY JOIN wrapper),
+    /// ensuring shard routing of the outer query matches the left Distributed table's sharding key.
+    const auto * left = query->getJoinTreeNode()->as<TableNode>();
+    if (!left || left != replaced_left_table || !typeid_cast<const StorageDummy *>(left->getStorage().get()))
+        return;
+
+    if (getEffectiveRowPolicyFilter(*source_storage, context))
+        return;
+
+    /// Only rewrite `WHERE`, not `PREWHERE`: the initiator planner attaches `DelayedCreatingSetsStep`
+    /// for sets referenced by `table_expression_data.getPrewhereFilterActions()`, which would still
+    /// scan the right Distributed table on the initiator even after rewriting the shard query tree.
+    if (!query->hasWhere())
+        return;
+
+    /// Clone the `WHERE` expression before rewriting so that if `WHERE` shares any parent expression
+    /// node (e.g. `AND`/`NOT` from a `WITH` alias) with `PROJECTION`/`GROUP BY`/`ORDER BY`/`LIMIT BY`,
+    /// replacing a child inside `WHERE` cannot mutate the shared parent seen by other clauses.
+    QueryTreeNodePtr where_copy = query->getWhere()->clone();
+    OptimizeColocatedGlobalInVisitor visitor(*source, *source_storage, replaced_left_table, cluster, context);
+    visitor.visit(where_copy);
+    if (visitor.hasRewritten())
+        query->getWhere() = std::move(where_copy);
+}
+
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
     const StorageSnapshotPtr & distributed_storage_snapshot,
     const StorageID & remote_storage_id,
@@ -1137,6 +1400,7 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
 
     replacement_table_expression->setAlias(query_info.table_expression->getAlias());
 
+    const IQueryTreeNode * replaced_left_table = replacement_table_expression.get();
     auto query_tree_to_modify = query_info.query_tree->cloneAndReplace(query_info.table_expression, std::move(replacement_table_expression));
     inlineAliasColumns(query_tree_to_modify);
 
@@ -1154,6 +1418,12 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         rewriteJoinToGlobalJoinIfNeeded(query_node.getJoinTreeNode());
     }
 
+    /// Pass `query_info.cluster` (the full unpruned Cluster, not `query_info.getCluster()`):
+    /// `hasSameShardingKeyForColocatedRead` checks pointer identity against the right table's full
+    /// Cluster instance and inspects all shards for multi-replica / local-shard guards even when
+    /// `optimize_skip_unused_shards` has pruned `query_info.optimized_cluster`.
+    optimizeColocatedGlobalIn(
+        query_tree_to_modify, query_info.table_expression, replaced_left_table, query_info.cluster, query_context);
     return buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
 }
 
@@ -2183,6 +2453,99 @@ size_t StorageDistributed::getShardCount() const
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
+}
+
+bool StorageDistributed::hasSameShardingKeyForColocatedRead(
+    const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
+    const NameAndTypePair & key, const NameAndTypePair & other_key) const
+{
+    if (!cluster || cluster->getShardCount() < 2
+        || !hasShardingKeyForReads() || !other.hasShardingKeyForReads()
+        || remote_table_function_ptr || other.remote_table_function_ptr
+        || !sharding_key_is_deterministic || !other.sharding_key_is_deterministic
+        || sharding_key_has_unbuilt_set || other.sharding_key_has_unbuilt_set)
+        return false;
+
+    /// Require the exact same Cluster instance so inter-server secret, credentials, and shard layout match.
+    const auto other_cluster = other.tryGetCluster();
+    if (!other_cluster || cluster != other_cluster)
+        return false;
+
+    /// When `prefer_localhost_replica = 1` with a local shard, or `serialize_query_plan = 1` (without
+    /// `distributed_group_by_no_merge`), the original `GLOBAL IN` builds shard plans through
+    /// `createLocalPlan` -> `addConvertingActions`, whose conversions use the query context (unlike
+    /// remote reads' context-independent `castColumn`). Skip localization to keep identical semantics.
+    if ((query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+        || (query_settings[Setting::serialize_query_plan] && !query_settings[Setting::distributed_group_by_no_merge]))
+        return false;
+
+    /// Replica freshness checks only inspect the left `main_table`:
+    /// - on multi-replica shards, replica selection could pick a replica where the right table is stale;
+    /// - even on single-replica shards, strict staleness rejection (`fallback_to_stale_replicas_for_distributed_queries = 0`
+    ///   with `max_replica_delay_for_distributed_queries > 0`) would fail to reject a stale right `ReplicatedMergeTree`.
+    if (!query_settings[Setting::fallback_to_stale_replicas_for_distributed_queries]
+        && query_settings[Setting::max_replica_delay_for_distributed_queries] > 0)
+        return false;
+
+    for (const auto & shard_info : cluster->getShardsInfo())
+    {
+        if (shard_info.getAllNodeCount() > 1)
+            return false;
+    }
+
+    /// When `skip_unavailable_shards` is effective on either table, the original `GLOBAL IN` runs two
+    /// separate distributed reads with independent unavailable-shard counters (`max_skip_unavailable_shards_num` /
+    /// `max_skip_unavailable_shards_ratio`). Merging them into one distributed read shares a single counter
+    /// and can change error vs partial-result behavior, so keep `GLOBAL IN`.
+    const auto & left_ds = getDistributedSettingsRef();
+    const auto & right_ds = other.getDistributedSettingsRef();
+    const bool left_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : left_ds[DistributedSetting::skip_unavailable_shards].value;
+    const bool right_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : right_ds[DistributedSetting::skip_unavailable_shards].value;
+    if (left_skip_unavailable || right_skip_unavailable)
+        return false;
+
+    /// Equality of these non-Nullable types implies equality of their hash input (unlike floating-point
+    /// signed zero) and guarantees that NULL three-valued logic cannot diverge between a shard-local set
+    /// and the global set (e.g. `NULL NOT IN (empty_shard)` vs `NULL NOT IN (non_empty_global)`).
+    if (!key.type->equals(*other_key.type) || !(isInteger(*key.type) || isString(*key.type)))
+        return false;
+
+    const auto & left_dag = sharding_key_expr->getActionsDAG();
+    const auto & right_dag = other.sharding_key_expr->getActionsDAG();
+    const auto left_inputs = left_dag.getRequiredColumnsNames();
+    const auto right_inputs = right_dag.getRequiredColumnsNames();
+    if (left_inputs.size() != 1 || right_inputs.size() != 1 || left_inputs.front() != key.name || right_inputs.front() != other_key.name)
+        return false;
+
+    auto unwrap_alias = [](const ActionsDAG::Node * node)
+    {
+        while (node && node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+        return node;
+    };
+    const auto * left = unwrap_alias(left_dag.tryFindInOutputs(sharding_key_column_name));
+    const auto * right = unwrap_alias(right_dag.tryFindInOutputs(other.sharding_key_column_name));
+    if (!left || !right || !left->result_type->equals(*right->result_type))
+        return false;
+
+    if (left->type == ActionsDAG::ActionType::FUNCTION && right->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        const auto & name = left->function_base->getName();
+        /// Only unary hashes without captured settings are supported.
+        if ((name != "cityHash64" && name != "sipHash64" && name != "intHash32" && name != "intHash64" && name != "xxHash64")
+            || name != right->function_base->getName() || left->children.size() != 1 || right->children.size() != 1)
+            return false;
+        left = unwrap_alias(left->children.front());
+        right = unwrap_alias(right->children.front());
+    }
+
+    return left && right && left->type == ActionsDAG::ActionType::INPUT && right->type == ActionsDAG::ActionType::INPUT
+        && left->result_name == key.name && right->result_name == other_key.name
+        && left->result_type->equals(*key.type) && right->result_type->equals(*other_key.type);
 }
 
 ClusterPtr StorageDistributed::tryGetCluster() const
