@@ -66,7 +66,8 @@ SELECT sum(sleepEachRow(0.01)) FROM (SELECT toUInt8(number % 256) AS k FROM numb
 LEFT SEMI JOIN (SELECT toUInt8(number % 256) AS k FROM numbers(10000000)) AS r USING (k)
 SETTINGS max_threads = 1, max_block_size = 20000000, function_sleep_max_microseconds_per_block = 0,
     max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Ti', query_plan_join_swap_table = 'false',
-    enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0" > /dev/null 2>&1 &
+    enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0, min_joined_block_size_rows = 0,
+    min_joined_block_size_bytes = 0" > /dev/null 2>&1 &
 probe=$!
 
 follows=0

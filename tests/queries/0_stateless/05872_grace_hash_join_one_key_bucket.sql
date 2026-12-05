@@ -52,3 +52,9 @@ SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
 INNER ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(8000000)) AS r
 ON l.nk = r.nk AND l.id = r.id
 SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
+
+-- A bucket of one key that is loaded from disk is not split either.
+SELECT count(), sum(r.v) FROM (SELECT number + 1018 AS k FROM numbers(1)) AS l
+INNER JOIN (SELECT number % 1 + 1018 AS k, number AS v FROM numbers(2000000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', max_threads = 4, max_block_size = 65536, max_bytes_in_join = 0,
+    grace_hash_join_initial_buckets = 2, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 8000000;
