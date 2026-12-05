@@ -1454,6 +1454,32 @@ struct ExistsJoinConditions
     VectorWithMemoryTracking<ActionsDAG> conditions;
 };
 
+/// The conjuncts of `predicate` in the order that `and` evaluates them, each once: an earlier one can guard a later one from
+/// an exception.
+ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node * predicate)
+{
+    while (predicate->type == ActionsDAG::ActionType::ALIAS)
+        predicate = predicate->children.front();
+    ActionsDAG::NodeRawConstPtrs conjuncts;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> seen;
+    for (const auto * conjunct : ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate))
+        if (seen.insert(conjunct).second)
+            conjuncts.push_back(conjunct);
+    return conjuncts;
+}
+
+/// A `Filter` step can run one filter for each conjunct, and then a row with a NULL conjunct does not get to the later
+/// conjuncts. The join evaluates its condition with one `and`, which evaluates the next argument after a NULL. So a NULL
+/// conjunct becomes false: a filter and a join keep a row only when the condition is true, so the result is the same.
+const ActionsDAG::Node & nullAsFalse(ActionsDAG & dag, const ActionsDAG::Node & conjunct, const ContextPtr & context)
+{
+    if (!removeLowCardinality(conjunct.result_type)->isNullable())
+        return conjunct;
+    auto false_type = std::make_shared<DataTypeUInt8>();
+    const auto & false_node = dag.addColumn(false_type->createColumnConst(1, Field(UInt64(0))), false_type, "0_UInt8");
+    return dag.addFunction(FunctionFactory::instance().get("ifNull", context), {&conjunct, &false_node}, {});
+}
+
 /// Returns the conditions when the `EXISTS` can be evaluated with one join between the outer query and the input of the
 /// subquery, with the conditions as its `ON` condition. The conditions must contain an equality that can be a join key,
 /// and a condition on an outer column other than an equality of two columns. A subquery with only such equalities is
@@ -1461,7 +1487,8 @@ struct ExistsJoinConditions
 std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
     QueryPlan & correlated_query_plan,
     CorrelatedPlanStepMap & correlated_plan_steps,
-    const Block & outer_header)
+    const Block & outer_header,
+    const ContextPtr & context)
 {
     /// From the top filter to the bottom one.
     VectorWithMemoryTracking<const FilterStep *> filters;
@@ -1521,18 +1548,14 @@ std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
         if (!predicate)
             return {};
 
-        auto conjuncts = getConjunctsList(predicate);
-        /// Keep the written order of the conjuncts: an earlier one can guard a later one from an exception.
-        std::reverse(conjuncts.begin(), conjuncts.end());
-        for (const auto * conjunct : conjuncts)
+        ActionsDAG::NodeRawConstPtrs conditions;
+        for (const auto * conjunct : getConjunctsInWrittenOrder(predicate))
         {
             if (!WhichDataType(removeNullable(removeLowCardinality(conjunct->result_type))).isUInt8())
                 return {};
 
-            if (!collectColumnSources(*conjunct, input_header).reads_outer)
-                continue;
-
-            bool is_equality = conjunct->type == ActionsDAG::ActionType::FUNCTION && conjunct->children.size() == 2
+            const bool reads_outer = collectColumnSources(*conjunct, input_header).reads_outer;
+            bool is_equality = reads_outer && conjunct->type == ActionsDAG::ActionType::FUNCTION && conjunct->children.size() == 2
                 && (conjunct->function_base->getName() == "equals" || conjunct->function_base->getName() == "isNotDistinctFrom");
             if (is_equality)
             {
@@ -1554,13 +1577,15 @@ std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
                         return {};
 
                     has_join_key = true;
+                    conditions.push_back(conjunct);
                     continue;
                 }
             }
-            has_other_correlated_condition = true;
+            has_other_correlated_condition |= reads_outer;
+            conditions.push_back(&nullAsFalse(dag, *conjunct, context));
         }
 
-        result.conditions.push_back(ActionsDAG::cloneSubDAG(conjuncts, /*remove_aliases=*/ false));
+        result.conditions.push_back(ActionsDAG::cloneSubDAG(conditions, /*remove_aliases=*/ false));
     }
 
     if (!has_join_key || !has_other_correlated_condition)
@@ -2089,7 +2114,8 @@ void buildQueryPlanForCorrelatedSubquery(
 
             std::optional<ExistsJoinConditions> join_conditions;
             if (planner_context->getQueryContext()->getSettingsRef()[Setting::correlated_subqueries_exists_as_join])
-                join_conditions = tryCollectExistsJoinConditions(correlated_query_plan, correlated_step_map, *query_plan.getCurrentHeader());
+                join_conditions = tryCollectExistsJoinConditions(
+                    correlated_query_plan, correlated_step_map, *query_plan.getCurrentHeader(), planner_context->getQueryContext());
 
             auto correlated_plan = std::move(subquery_planner).extractQueryPlan();
             /// Propagate interpreter contexts (e.g. for table functions like `url()`) to the parent plan,

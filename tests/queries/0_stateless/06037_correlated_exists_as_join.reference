@@ -52,6 +52,16 @@ A condition guards a division
 A condition guards a division in a key
 0
 0
+Two branches of AND share a guard
+0	1
+1	0
+0	1
+1	0
+0	1
+1	0
+A NULL condition guards a division
+1
+1
 Join algorithm without support of other conditions
 1
 1

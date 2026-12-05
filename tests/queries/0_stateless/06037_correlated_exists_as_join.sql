@@ -127,6 +127,36 @@ FROM values('k UInt8, x UInt64', (1, 0)) AS o
 SETTINGS correlated_subqueries_exists_as_join = 0, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash',
     query_plan_merge_filter_into_join_condition = 0;
 
+SELECT 'Two branches of AND share a guard';
+SELECT o.n, EXISTS (SELECT 1 FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS i
+    WHERE (i.k = o.k AND i.n != o.n) AND (intDiv(1, i.n - o.n) > 0 AND i.n != o.n))
+FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS o
+ORDER BY o.n
+SETTINGS correlated_subqueries_exists_as_join = 1, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash',
+    query_plan_split_filter = 0, query_plan_merge_filter_into_join_condition = 0;
+SELECT o.n, EXISTS (SELECT 1 FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS i
+    WHERE (i.k = o.k AND i.n != o.n) AND (intDiv(1, i.n - o.n) > 0 AND i.n != o.n))
+FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS o
+ORDER BY o.n
+SETTINGS correlated_subqueries_exists_as_join = 1, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash',
+    query_plan_split_filter = 1, query_plan_merge_filter_into_join_condition = 0;
+SELECT o.n, EXISTS (SELECT 1 FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS i
+    WHERE (i.k = o.k AND i.n != o.n) AND (intDiv(1, i.n - o.n) > 0 AND i.n != o.n))
+FROM values('k UInt8, n Int32', (1, 0), (1, 1)) AS o
+ORDER BY o.n
+SETTINGS correlated_subqueries_exists_as_join = 0, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash',
+    query_plan_split_filter = 0, query_plan_merge_filter_into_join_condition = 0;
+
+SELECT 'A NULL condition guards a division';
+SELECT count() FROM values('k Int32, a Int32', (1, 1)) AS o
+WHERE EXISTS (SELECT 1 FROM values('k Int32, n Nullable(Int32), d Int32', (1, 5, 1), (1, NULL, 0)) AS i
+    WHERE i.k = o.k AND i.n > o.a AND intDiv(100, i.d) >= o.a)
+SETTINGS correlated_subqueries_exists_as_join = 1, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash';
+SELECT count() FROM values('k Int32, a Int32', (1, 1)) AS o
+WHERE EXISTS (SELECT 1 FROM values('k Int32, n Nullable(Int32), d Int32', (1, 5, 1), (1, NULL, 0)) AS i
+    WHERE i.k = o.k AND i.n > o.a AND intDiv(100, i.d) >= o.a)
+SETTINGS correlated_subqueries_exists_as_join = 0, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash';
+
 SELECT 'Join algorithm without support of other conditions';
 SELECT EXISTS (SELECT 1 FROM values('k UInt8, n UInt8', (1, 1)) AS i WHERE i.k = o.k AND i.n != o.n)
 FROM values('k UInt8, n UInt8', (1, 0)) AS o
