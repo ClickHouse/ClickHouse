@@ -15,10 +15,12 @@
 #include <Core/Settings.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
 
@@ -30,6 +32,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
@@ -209,6 +212,102 @@ public:
         }
 
     private:
+        /// Map a native value type to the type tag returned by `JSONType`.
+        static Int8 getJSONTypeTag(const DataTypePtr & type)
+        {
+            if (!type)
+                return 0;
+
+            DataTypePtr unwrapped = removeLowCardinality(type);
+            unwrapped = removeNullable(unwrapped);
+            unwrapped = removeLowCardinality(unwrapped);
+            WhichDataType which(unwrapped);
+
+            if (which.isArray())
+                return '[';
+            if (which.isTuple())
+                return assert_cast<const DataTypeTuple &>(*unwrapped).hasExplicitNames() ? '{' : '[';
+            if (which.isMap() || which.isObject() || which.isDynamic())
+                return '{';
+            if (isBool(unwrapped))
+                return 'b';
+            if (which.isInt())
+                return 'i';
+            if (which.isUInt())
+                return 'u';
+            if (which.isFloat() || which.isDecimal())
+                return 'd';
+            if (which.isStringOrFixedString()
+                || which.isEnum()
+                || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                || which.isUUID()
+                || which.isIPv4()
+                || which.isIPv6())
+                return '"';
+
+            return 0;
+        }
+
+        /// Apply the function-specific semantics to an already extracted native value.
+        /// The path was resolved by the native JSON machinery, so the value is serialized
+        /// without replaying the path arguments through the parser.
+        template <typename TName, template <typename> typename TImpl>
+        static NO_INLINE ColumnPtr runForExtractedJSONValue(
+            const ColumnsWithTypeAndName & arguments,
+            const ColumnPtr & extracted,
+            const DataTypePtr & extracted_type,
+            const DataTypePtr & result_type,
+            size_t input_rows_count,
+            std::string_view last_key,
+            bool treat_typed_as_always_present,
+            const FormatSettings & format_settings)
+        {
+            auto result = result_type->createColumn();
+            result->reserve(input_rows_count);
+
+            TImpl<JSONParser> impl;
+            if constexpr (Preparable<TImpl<JSONParser>>)
+                impl.prepare(TName::name, arguments, result_type);
+
+            JSONParser parser;
+            FormatSettings serialization_settings = format_settings;
+            serialization_settings.json.quote_64bit_integers = false;
+            serialization_settings.json.quote_64bit_floats = false;
+            serialization_settings.json.quote_decimals = false;
+            serialization_settings.json.quote_denormals = false;
+            serialization_settings.json.escape_forward_slashes = false;
+            serialization_settings.json.write_named_tuples_as_objects = true;
+            serialization_settings.json.skip_null_value_in_named_tuples = false;
+            serialization_settings.json.write_map_as_array_of_tuples = false;
+            serialization_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
+
+            auto serialization = extracted_type->getDefaultSerialization();
+            String error;
+
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                bool inserted = false;
+                if (treat_typed_as_always_present || !extracted->isNullAt(row))
+                {
+                    WriteBufferFromOwnString buf;
+                    serialization->serializeTextJSON(*extracted, row, buf, serialization_settings);
+                    auto json = buf.str();
+
+                    typename JSONParser::Element element;
+                    if (parser.parse(json, element))
+                    {
+                        error.clear();
+                        inserted = impl.insertResultToColumn(*result, element, last_key, format_settings, error);
+                    }
+                }
+
+                if (!inserted)
+                    result_type->insertDefaultInto(*result);
+            }
+
+            return result;
+        }
+
         /// Helper to process ColumnObject directly using subcolumns.
         /// Only supports constant string path keys (no indexes or non-const keys).
         /// - Extract literal subcolumn (json.path) for scalar values
@@ -216,7 +315,7 @@ public:
         /// - Merge them row-by-row, preferring literal over subobject
         /// - Cast the result to the function's return type
         template <typename TName, template <typename> typename TImpl>
-        static ColumnPtr runForObjectColumn(
+        static NO_INLINE ColumnPtr runForObjectColumn(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
@@ -239,6 +338,8 @@ public:
             /// During constant folding (scalar queries without tables), arguments may not be
             /// wrapped in ColumnConst even if they're effectively constant (single-row columns).
             String path;
+            String last_key;
+            bool first_key_is_empty = false;
             for (size_t i = 1; i <= num_index_arguments; ++i)
             {
                 const auto & arg = arguments[i];
@@ -266,10 +367,15 @@ public:
                         String(TName::name));
                 }
 
+                last_key = key;
+
+                if (i == 1 && key.empty())
+                    first_key_is_empty = true;
+
                 if (format_settings.json.json_type_escape_dots_in_keys)
                     key = escapeDotInJSONKey(key);
 
-                if (!path.empty())
+                if (i > 1)
                     path += '.';
                 path += key;
             }
@@ -278,7 +384,7 @@ public:
             ColumnPtr object_column = col_const ? col_const->convertToFullColumn() : first_column.column;
 
             /// Root case (no path specified) return defaults for most functions.
-            if (path.empty())
+            if (num_index_arguments == 0)
                 return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
 
             /// Use combined `@` subcolumn that merges literal value and sub-object.
@@ -298,6 +404,131 @@ public:
             auto merged_type = skip_null
                 ? data_type_object.getDynamicType()
                 : data_type_object.getSubcolumnType(combined_name);
+
+            /// `JSONType` must report the native stored type. A text round-trip cannot preserve
+            /// types such as `Float64` or `Decimal` exactly.
+            constexpr bool is_type = std::string_view(TName::name) == std::string_view("JSONType");
+
+            if constexpr (is_type)
+            {
+                auto result = result_type->createColumn();
+                auto & data = assert_cast<ColumnVector<Int8> &>(*result).getData();
+                data.resize(input_rows_count);
+                const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(merged.get());
+                const auto * variant_column = typeid_cast<const ColumnVariant *>(merged.get());
+                const auto * variant_type = typeid_cast<const DataTypeVariant *>(merged_type.get());
+
+                for (size_t row = 0; row < input_rows_count; ++row)
+                {
+                    if (merged->isNullAt(row))
+                        data[row] = 0;
+                    else if (dynamic_column)
+                        data[row] = getJSONTypeTag(dynamic_column->getTypeAt(row));
+                    else if (variant_column && variant_type)
+                    {
+                        const auto discriminator = variant_column->globalDiscriminatorAt(row);
+                        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+                            data[row] = 0;
+                        else
+                            data[row] = getJSONTypeTag(variant_type->getVariants().at(discriminator));
+                    }
+                    else
+                        data[row] = getJSONTypeTag(merged_type);
+                }
+                return result;
+            }
+
+            /// The native subcolumn fast path is case-sensitive, and its generic cast does not
+            /// implement function-specific semantics for a real empty first key (for example,
+            /// `JSONLength`, `JSONKey`, `JSONExtractKeys`, and `JSONExtract` with a complex result
+            /// type). Extraction functions keep using their native subcolumn fast path; other
+            /// functions apply their semantics to the already extracted native value.
+            constexpr bool supports_object_subcolumn_fast_path = []()
+            {
+                if constexpr (requires { TImpl<DummyJSONParser>::supports_object_subcolumn_fast_path; })
+                    return TImpl<DummyJSONParser>::supports_object_subcolumn_fast_path;
+                else
+                    return false;
+            }();
+
+            if (first_key_is_empty)
+            {
+                /// Generic `JSONExtract` can usually cast the native value directly. Prefer that
+                /// over a text round-trip, which would lose `Decimal` precision or apply output
+                /// format settings to named tuples.
+                constexpr bool is_extract = std::string_view(TName::name) == std::string_view("JSONExtract")
+                    || std::string_view(TName::name) == std::string_view("JSONExtractCaseInsensitive");
+
+                if constexpr (is_extract)
+                {
+                    if (merged_type->equals(*result_type))
+                        return merged;
+
+                    const auto result_base = removeNullable(result_type);
+                    WhichDataType result_which(result_base);
+                    const bool can_try_native_cast =
+                        !result_which.isArray()
+                        && !result_which.isTuple()
+                        && !result_which.isMap()
+                        && (result_type->isNullable() || result_type->canBeInsideNullable());
+
+                    if (can_try_native_cast)
+                    {
+                        auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
+                        bool cast_failed = false;
+                        for (size_t row = 0; row < input_rows_count; ++row)
+                        {
+                            /// A NULL in the source is a missing value, not a failed cast.
+                            if (!merged->isNullAt(row) && casted->isNullAt(row))
+                            {
+                                cast_failed = true;
+                                break;
+                            }
+                        }
+
+                        if (!cast_failed)
+                            return result_type->isNullable() ? casted : removeNullable(casted);
+
+                        /// Keep successful native casts row by row and use the parser only for
+                        /// the values that could not be cast, so one bad row cannot degrade the
+                        /// precision of the whole block.
+                        auto fallback = runForExtractedJSONValue<TName, TImpl>(
+                            arguments, merged, merged_type, result_type, input_rows_count, last_key,
+                            treat_typed_as_always_present, format_settings);
+                        auto result = result_type->createColumn();
+                        result->reserve(input_rows_count);
+
+                        if (result_type->isNullable())
+                        {
+                            for (size_t row = 0; row < input_rows_count; ++row)
+                            {
+                                if (merged->isNullAt(row) || !casted->isNullAt(row))
+                                    result->insertFrom(*casted, row);
+                                else
+                                    result->insertFrom(*fallback, row);
+                            }
+                        }
+                        else
+                        {
+                            auto casted_values = removeNullable(casted);
+                            for (size_t row = 0; row < input_rows_count; ++row)
+                            {
+                                if (!merged->isNullAt(row) && !casted->isNullAt(row))
+                                    result->insertFrom(*casted_values, row);
+                                else
+                                    result->insertFrom(*fallback, row);
+                            }
+                        }
+
+                        return result;
+                    }
+                }
+
+                if constexpr (!supports_object_subcolumn_fast_path)
+                    return runForExtractedJSONValue<TName, TImpl>(
+                        arguments, merged, merged_type, result_type, input_rows_count, last_key,
+                        treat_typed_as_always_present, format_settings);
+            }
 
             /// JSONHas must be UInt8 {0,1} from path presence. The generic `else` below would
             /// cast the extracted value to UInt8 and silently return the value itself.
@@ -992,6 +1223,8 @@ template <typename JSONParser>
 class JSONHasImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> UInt8";
 
@@ -1162,6 +1395,8 @@ template <typename JSONParser, typename NumberType>
 class JSONExtractNumericImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature =
         std::is_same_v<NumberType, Int64>  ? "(String, ...) -> Int64"  :
@@ -1205,6 +1440,8 @@ template <typename JSONParser>
 class JSONExtractBoolImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> UInt8";
 
@@ -1246,6 +1483,8 @@ template <typename JSONParser>
 class JSONExtractStringImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> String";
 
@@ -1396,6 +1635,8 @@ template <typename JSONParser>
 class JSONExtractRawImpl
 {
 public:
+    static constexpr bool supports_object_subcolumn_fast_path = true;
+
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> String";
 
