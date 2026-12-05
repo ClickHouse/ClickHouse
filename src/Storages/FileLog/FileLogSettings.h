@@ -59,7 +59,7 @@ struct FileLogSettings
 
     void loadFromQuery(ASTStorage & storage_def);
 
-    SettingsChanges getFormatSettings() const;
+    [[nodiscard]] SettingsChanges getFormatSettings() const;
 
     static bool hasBuiltin(std::string_view name);
 
