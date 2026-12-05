@@ -308,15 +308,16 @@ private:
     void revokeAssignment();
     void publishSnapshot();
 
-    /// What a part of a pass of `poll` may still wait for. A pass has two parts that wait for the brokers:
-    /// the offsets to start from (`resolveFetchOffsets`) and the fetches (`sendFetches`). The steps of
-    /// a part go one after another: the committed offsets and the start or the end of every partition that
-    /// has none; the leader of every partition and the connection to every broker that partitions are
-    /// fetched from. A broker that does not answer takes the whole timeout of its step, and several such
-    /// brokers together take many times longer than the poll. So when a broker has not answered a step
-    /// of a part in time and the time of the poll is over, the part starts no other step that waits:
-    /// what is left is done by the next poll, which starts after the offset and after the connection that
-    /// were tried last, so each of them has its turn. A poll lasts for its own time and one timeout of
+    /// What a part of a pass of `poll` may still wait for. A pass has three parts that wait for the brokers:
+    /// the offsets to start from (`resolveFetchOffsets`), the fetches (`sendFetches`) and their responses
+    /// (`receiveFetches`). The steps of a part go one after another: the committed offsets and the start or
+    /// the end of every partition that has none; the leader of every partition and the connection to every
+    /// broker that partitions are fetched from; the rest of every response that has started to come.
+    /// A broker that does not answer takes the whole timeout of its step, and several such brokers together
+    /// take many times longer than the poll. So when a broker has not answered a step of a part in time
+    /// and the time of the poll is over, the part starts no other step that waits: what is left is done by
+    /// the next poll, which starts after the offset, after the connection and after the response that were
+    /// tried last, so each of them has its turn. A poll lasts for its own time and one timeout of
     /// the client for each of the parts at most.
     /// A part does not cut the other one: the offset of a partition whose leader does not answer fails in
     /// every pass, and it would leave the other partitions without their fetches.
@@ -408,6 +409,8 @@ private:
     MapWithMemoryTracking<Int32, Fetcher> fetchers;
     /// The broker that a pass tried to connect to last, see `sendFetches`.
     std::optional<Int32> last_connect_attempt;
+    /// The broker whose response a pass read last, see `receiveFetches`.
+    std::optional<Int32> last_receive_attempt;
     /// The partition whose leader a pass asked for the offset to start from last, see `resolveFetchOffsets`.
     std::optional<TopicPartition> last_offset_reset;
     /// Do not ask the coordinator for the committed offsets before this time (after an error).

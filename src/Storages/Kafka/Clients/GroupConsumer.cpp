@@ -1321,10 +1321,30 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
     if (!waitReadable(waiting, deadline))
         return false;
 
+    /// The brokers whose responses have started to come. A connection is readable from the first byte of
+    /// a response, and a response is read whole: a broker that has sent a part of it and does not send
+    /// the rest is waited for as long as a request takes. Every such broker in one pass is as many times
+    /// that, so the rule of the other parts of a pass is the rule of this one too (see `PassWaits`): when
+    /// a response did not come whole in time and the time of the poll is over, the pass waits for no other
+    /// response. What it has not read stays in its connection for the next poll, which starts with
+    /// the broker after the one that was read last: in the same order every time, the brokers that stop
+    /// in the middle would be waited for again and again, and the ones after them never.
+    VectorWithMemoryTracking<Int32> order;
+    order.reserve(waiting.size());
     for (auto & [node_id, fetcher] : fetchers)
+        if (fetcher.pending && (*fetcher.lease)->responseAvailable())
+            order.push_back(node_id);
+    if (last_receive_attempt)
+        std::rotate(order.begin(), std::upper_bound(order.begin(), order.end(), *last_receive_attempt), order.end());
+
+    PassWaits waits{deadline};
+    for (const Int32 node_id : order)
     {
-        if (!fetcher.pending || !(*fetcher.lease)->responseAvailable())
-            continue;
+        if (!waits.allowed())
+            break;
+
+        auto & fetcher = fetchers.at(node_id);
+        last_receive_attempt = node_id;
         try
         {
             const auto pending = *fetcher.pending;
@@ -1346,6 +1366,7 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
                 dropFetcher(fetcher);
                 throw;
             }
+            waits.onFailure(e);
             failFetcher(node_id, fetcher, e);
         }
     }

@@ -327,6 +327,13 @@ public:
         cut_next_response[toWire(Request::api_key)] = bytes;
     }
 
+    /// The same for every response of the host to the requests of the API.
+    template <typename Request>
+    void cutResponsesOf(const String & host, size_t bytes)
+    {
+        cut_responses_of[{host, toWire(Request::api_key)}] = bytes;
+    }
+
     /// How long the reads that found no data would have waited for a broker that does not answer: of all
     /// connections, in the order of their opening. Such a read of the tests fails at once.
     [[nodiscard]] std::vector<std::chrono::milliseconds> waits() const
@@ -542,6 +549,8 @@ private:
             cut_after = cut->second;
             cut_next_response.erase(cut);
         }
+        if (const auto cut = cut_responses_of.find({seen.host, seen.api_key}); cut != cut_responses_of.end())
+            cut_after = cut->second;
         script(seen.connection, seen.correlation_id, api.response_header_flexible(seen.version), body, cut_after);
         seen.answered = true;
         return true;
@@ -702,6 +711,8 @@ private:
     std::set<std::pair<String, Int16>> never_answered;
     /// The key of the API -> the bytes of the response that are sent.
     std::map<Int16, size_t> cut_next_response;
+    /// The host and the key of the API -> the bytes of every response that are sent.
+    std::map<std::pair<String, Int16>, size_t> cut_responses_of;
 };
 
 GroupConsumerConfig consumerConfig()
@@ -2170,6 +2181,46 @@ GroupConsumerConfig consumerConfigWithRetryBackoff(std::chrono::milliseconds ret
     return config;
 }
 
+/// Three partitions of `t`, each with its own leader: the brokers 2, 3 and 4. A leader answers every fetch
+/// with one record, at the offset that the fetch asks for. The leaders of `stopping` send the first bytes of
+/// every response and not the rest of it. The bootstrap broker and the coordinator of the group work, and
+/// the offsets of the group are committed, so the leaders are needed only for the fetches.
+void makeTheLeadersStopInTheMiddleOfAResponse(Rig & rig, const std::vector<Int32> & stopping)
+{
+    rig.brokers.broker_ids = {1, 2, 3, 4};
+    rig.brokers.topics["t"] = {2, 3, 4};
+    for (Int32 partition = 0; partition < 3; ++partition)
+        rig.brokers.committed[{"t", partition}] = 0;
+    for (const Int32 node_id : stopping)
+        rig.brokers.cutResponsesOf<FetchRequest>(fmt::format("broker-{}", node_id), 10);
+
+    /// A response refers to the records, so the closure owns them.
+    rig.brokers.always<FetchRequest>([blobs = std::make_shared<std::deque<String>>()](const FetchRequest & request)
+    {
+        FetchResponse response;
+        for (const auto & topic : request.topics)
+        {
+            FetchTopicResponse topic_response;
+            topic_response.name = "t";
+            topic_response.topic_id = topicID("t");
+            for (const auto & partition : topic.partitions)
+            {
+                blobs->push_back(recordsBlob(partition.fetch_offset, {"a"}));
+                FetchPartitionResponse partition_response;
+                partition_response.partition_index = partition.partition;
+                partition_response.high_watermark = partition.fetch_offset + 1;
+                partition_response.last_stable_offset = partition.fetch_offset + 1;
+                partition_response.log_start_offset = 0;
+                partition_response.records = blobs->back();
+                topic_response.partitions.push_back(partition_response);
+            }
+            response.responses.push_back(std::move(topic_response));
+        }
+        return response;
+    });
+    rig.expectJoin(1, {{"t", {0, 1, 2}}});
+}
+
 }
 
 TEST(KafkaClientGroupConsumer, APollWithoutTimeLeftStopsAtTheFirstBrokerThatDoesNotAnswer)
@@ -2307,6 +2358,71 @@ TEST(KafkaClientGroupConsumer, AFailureThatIsAnAnswerDoesNotCutThePass)
     rig.brokers.replyFetch({fetched("t", 1, 0, {"a"})});
     EXPECT_EQ(rig.poll(), (Strings{"t[1]@0=a"}));
     EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::LEADER_NOT_AVAILABLE}}));
+}
+
+TEST(KafkaClientGroupConsumer, APollWithoutTimeLeftWaitsForOneResponseThatStopsInTheMiddle)
+{
+    Rig rig(consumerConfigWithRetryBackoff(1h));
+    makeTheLeadersStopInTheMiddleOfAResponse(rig, {2, 3});
+
+    /// The responses of all the leaders have started to come. The poll has no time to wait, and the rest of
+    /// a response that stops in the middle takes the whole timeout of a request: after one of them the poll
+    /// waits for no other. With every such leader in its turn, a poll would last as long as the timeouts of
+    /// all of them together.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+
+    /// The next poll goes on with the next leader,
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors.size(), 2);
+
+    /// and the one after it with the leader whose response has come whole.
+    EXPECT_EQ(rig.poll(), (Strings{"t[2]@0=a"}));
+    EXPECT_EQ(rig.errors.size(), 2);
+    EXPECT_EQ(rig.consumer.getStatistics().fetch_errors, 2);
+    /// The consumer is still a member of the group with the same assignment.
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1] t[2]"}));
+}
+
+TEST(KafkaClientGroupConsumer, APollWithTimeLeftWaitsForEveryResponseThatStopsInTheMiddle)
+{
+    Rig rig(consumerConfigWithRetryBackoff(1h));
+    makeTheLeadersStopInTheMiddleOfAResponse(rig, {2, 3});
+
+    /// The failures of the test take no time, so the time of the poll is not over after them: nothing is
+    /// cut, and the same pass gets to the leader whose response has come whole, which is the last one in
+    /// the order. The poll ends with its record, so the test does not wait for the time of the poll.
+    EXPECT_EQ(rig.poll(60s), (Strings{"t[2]@0=a"}));
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}, {ErrorKind::Timeout, BrokerError::NONE}}));
+}
+
+TEST(KafkaClientGroupConsumer, APollWithoutTimeLeftReadsEveryResponseThatHasComeWhole)
+{
+    Rig rig(consumerConfigWithRetryBackoff(1h));
+    makeTheLeadersStopInTheMiddleOfAResponse(rig, {});
+
+    /// While the brokers answer nothing is cut, whatever the time of the poll is.
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a", "t[1]@0=a", "t[2]@0=a"}));
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, ALeaderAfterOnesWhoseResponsesStopInTheMiddleIsReadInItsTurn)
+{
+    /// Without a pause after a failure the leaders whose responses stop are fetched from again at once, and
+    /// their next responses have started to come by the next poll. If a poll started with them every time,
+    /// it would wait for the first of them again and again, and the leader after them, whose response has
+    /// come whole, would never be read.
+    Rig rig(consumerConfigWithRetryBackoff(0ms));
+    makeTheLeadersStopInTheMiddleOfAResponse(rig, {2, 3});
+
+    /// A poll for each of the two leaders, and then the turn of the third one.
+    Strings records;
+    for (size_t polls = 0; polls < 3 && records.empty(); ++polls)
+    {
+        records = rig.poll();
+        letAMillisecondPass();
+    }
+    EXPECT_EQ(records, (Strings{"t[2]@0=a"}));
 }
 
 TEST(KafkaClientGroupConsumer, APollInterruptedInTheMiddleOfAResponseDoesNotLeaveItsConnectionToTheNextOne)
