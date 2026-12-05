@@ -16,7 +16,7 @@ class MergeTreePatchReader : private boost::noncopyable
 public:
     using ReadResult = MergeTreeRangeReader::ReadResult;
 
-    MergeTreePatchReader(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_);
+    MergeTreePatchReader(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_);
     virtual ~MergeTreePatchReader() = default;
 
     virtual std::vector<PatchReadResultPtr> readPatches(MarkRanges & ranges,
@@ -31,19 +31,22 @@ public:
     const PatchPartInfoForReader & getPatchPart() const { return patch_part; }
     Block getHeader() const { return range_reader.getSampleBlock(); }
     IMergeTreeReader * getReader() const { return reader.get(); }
+    bool extractsSubcolumn(const String & name) const { return subcolumns_to_extract.contains(name); }
 
 protected:
     ReadResult readPatchRanges(MarkRanges ranges);
+    void extractSubcolumns(Block & block) const;
 
     PatchPartInfoForReader patch_part;
     MergeTreeReaderPtr reader;
     MergeTreeRangeReader range_reader;
+    NamesAndTypesList subcolumns_to_extract;
 };
 
 class MergeTreePatchReaderMerge : public MergeTreePatchReader
 {
 public:
-    MergeTreePatchReaderMerge(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_);
+    MergeTreePatchReaderMerge(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_);
 
     std::vector<PatchReadResultPtr> readPatches(
         MarkRanges & ranges,
@@ -63,7 +66,8 @@ private:
 class MergeTreePatchReaderJoin : public MergeTreePatchReader
 {
 public:
-    MergeTreePatchReaderJoin(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, PatchJoinCache * patch_join_cache_);
+    MergeTreePatchReaderJoin(
+        PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_, PatchJoinCache * patch_join_cache_);
 
     std::vector<PatchReadResultPtr> readPatches(
         MarkRanges & ranges,
@@ -83,7 +87,7 @@ private:
 class MergeTreePatchReaderMergeOnKey : public MergeTreePatchReader
 {
 public:
-    MergeTreePatchReaderMergeOnKey(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_);
+    MergeTreePatchReaderMergeOnKey(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_);
 
     std::vector<PatchReadResultPtr> readPatches(
         MarkRanges & ranges,
@@ -103,6 +107,7 @@ private:
 using MergeTreePatchReaderPtr = std::shared_ptr<MergeTreePatchReader>;
 using MergeTreePatchReaders = std::vector<MergeTreePatchReaderPtr>;
 
-MergeTreePatchReaderPtr getPatchReader(PatchPartInfoForReader patch_part, MergeTreeReaderPtr reader, PatchJoinCache * read_join_cache);
+MergeTreePatchReaderPtr getPatchReader(
+    PatchPartInfoForReader patch_part, MergeTreeReaderPtr reader, NamesAndTypesList subcolumns_to_extract, PatchJoinCache * read_join_cache);
 
 }

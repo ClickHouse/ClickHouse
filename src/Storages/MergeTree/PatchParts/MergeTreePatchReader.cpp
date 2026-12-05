@@ -11,6 +11,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/getColumnFromBlock.h>
 #include <base/range.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
@@ -53,11 +54,26 @@ static void fixPatchBlockTypes(Block & block, const IMergeTreeReader & patch_rea
     }
 }
 
-MergeTreePatchReader::MergeTreePatchReader(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_)
+MergeTreePatchReader::MergeTreePatchReader(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_)
     : patch_part(std::move(patch_part_))
     , reader(std::move(reader_))
     , range_reader(reader.get(), {}, nullptr, std::make_shared<ReadStepPerformanceCounters>(), false, reader->canReadIncompleteGranules())
+    , subcolumns_to_extract(std::move(subcolumns_to_extract_))
 {
+}
+
+void MergeTreePatchReader::extractSubcolumns(Block & block) const
+{
+    for (const auto & subcolumn : subcolumns_to_extract)
+    {
+        const auto * parent = block.findByName(subcolumn.getNameInStorage());
+        if (block.has(subcolumn.name) || !parent || !parent->column)
+            continue;
+
+        /// Null if the subcolumn cannot be computed from the column in memory (`product` codes): it is then not patched.
+        if (auto column = tryGetSubcolumnFromBlock(block, subcolumn.getTypeInStorage(), subcolumn))
+            block.insert({column, subcolumn.type, subcolumn.name});
+    }
 }
 
 MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRanges ranges)
@@ -83,8 +99,9 @@ MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRange
     return read_result;
 }
 
-MergeTreePatchReaderMerge::MergeTreePatchReaderMerge(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_)
-    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_))
+MergeTreePatchReaderMerge::MergeTreePatchReaderMerge(
+    PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_)
+    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_), std::move(subcolumns_to_extract_))
 {
     if (patch_part.mode != PatchMode::Merge)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch with mode Merge, got {}", patch_part.mode);
@@ -101,6 +118,8 @@ PatchReadResultPtr MergeTreePatchReaderMerge::readPatch(const MarkRange & range)
 
     if (!patch_part.perform_alter_conversions)
         fixPatchBlockTypes(patch_read_result->block, *reader);
+
+    extractSubcolumns(patch_read_result->block);
 
     if (read_result.num_rows == 0)
         return patch_read_result;
@@ -169,8 +188,9 @@ bool MergeTreePatchReaderMerge::needOldPatch(const ReadResult & main_result, con
     return *main_result.min_part_offset <= *old_patch_result.max_part_offset;
 }
 
-MergeTreePatchReaderJoin::MergeTreePatchReaderJoin(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, PatchJoinCache * patch_join_cache_)
-    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_))
+MergeTreePatchReaderJoin::MergeTreePatchReaderJoin(
+    PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_, PatchJoinCache * patch_join_cache_)
+    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_), std::move(subcolumns_to_extract_))
     , patch_join_cache(patch_join_cache_)
 {
     if (patch_part.mode != PatchMode::Join)
@@ -225,6 +245,7 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
         auto block = sample_block.cloneWithColumns(read_result.columns);
         if (!patch_part.perform_alter_conversions)
             fixPatchBlockTypes(block, *reader);
+        extractSubcolumns(block);
         entry->addBlock(std::move(block));
         results.push_back(std::move(patch_read_result));
         return results;
@@ -254,6 +275,7 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
         auto block = sample_block.cloneWithColumns(read_result.columns);
         if (!patch_part.perform_alter_conversions)
             fixPatchBlockTypes(block, *reader);
+        extractSubcolumns(block);
         return block;
     };
 
@@ -263,8 +285,9 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
     return results;
 }
 
-MergeTreePatchReaderMergeOnKey::MergeTreePatchReaderMergeOnKey(PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_)
-    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_))
+MergeTreePatchReaderMergeOnKey::MergeTreePatchReaderMergeOnKey(
+    PatchPartInfoForReader patch_part_, MergeTreeReaderPtr reader_, NamesAndTypesList subcolumns_to_extract_)
+    : MergeTreePatchReader(std::move(patch_part_), std::move(reader_), std::move(subcolumns_to_extract_))
 {
     if (patch_part.mode != PatchMode::MergeOnKey)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch with mode MergeOnKey, got {}", patch_part.mode);
@@ -281,6 +304,8 @@ PatchReadResultPtr MergeTreePatchReaderMergeOnKey::readPatch(const MarkRange & r
 
     if (!patch_part.perform_alter_conversions)
         fixPatchBlockTypes(patch_read_result->block, *reader);
+
+    extractSubcolumns(patch_read_result->block);
 
     if (read_result.num_rows == 0)
         return patch_read_result;
@@ -405,16 +430,18 @@ bool MergeTreePatchReaderMergeOnKey::needOldPatch(const ReadResult & main_result
     return cmp <= 0;
 }
 
-MergeTreePatchReaderPtr getPatchReader(PatchPartInfoForReader patch_part, MergeTreeReaderPtr reader, PatchJoinCache * read_join_cache)
+MergeTreePatchReaderPtr getPatchReader(
+    PatchPartInfoForReader patch_part, MergeTreeReaderPtr reader, NamesAndTypesList subcolumns_to_extract, PatchJoinCache * read_join_cache)
 {
     switch (patch_part.mode)
     {
         case PatchMode::Merge:
-            return std::make_unique<MergeTreePatchReaderMerge>(std::move(patch_part), std::move(reader));
+            return std::make_unique<MergeTreePatchReaderMerge>(std::move(patch_part), std::move(reader), std::move(subcolumns_to_extract));
         case PatchMode::Join:
-            return std::make_unique<MergeTreePatchReaderJoin>(std::move(patch_part), std::move(reader), read_join_cache);
+            return std::make_unique<MergeTreePatchReaderJoin>(
+                std::move(patch_part), std::move(reader), std::move(subcolumns_to_extract), read_join_cache);
         case PatchMode::MergeOnKey:
-            return std::make_unique<MergeTreePatchReaderMergeOnKey>(std::move(patch_part), std::move(reader));
+            return std::make_unique<MergeTreePatchReaderMergeOnKey>(std::move(patch_part), std::move(reader), std::move(subcolumns_to_extract));
     }
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected patch parts mode {}", patch_part.mode);
