@@ -30,6 +30,7 @@ namespace ProfileEvents
     extern const Event AggregationOptimizedEqualRangesOfKeys;
     extern const Event AdaptiveAggregationProbeBypasses;
     extern const Event AdaptiveAggregationCombinedRows;
+    extern const Event AdaptiveAggregationDirectlyStagedBlocks;
 }
 
 namespace DB
@@ -523,6 +524,7 @@ bool NO_INLINE Aggregator::executeFrozenBypassedImpl(
                 local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
 
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, rows - started_rows);
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationDirectlyStagedBlocks);
         tails.gate.addClosedMisses(rows);
         if (frozen.recordLocalProbeResults(0, rows))
             ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);

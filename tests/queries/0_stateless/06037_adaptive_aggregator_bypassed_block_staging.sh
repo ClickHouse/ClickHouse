@@ -5,11 +5,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # Once a frozen producer of the adaptive aggregator bypasses its probe and the tails are closed, a block of a key-only
-# aggregation or of a lone `count()` by a fixed-width key is staged without the frozen kernel. Each shape prints
-# whether its results equal those of the ordinary aggregation, and whether the probes were bypassed and the tails
-# closed. The keys repeat within a lane, so a key has records staged before and after the bypass, and runs of 3 rows
-# of one key cross the chunks of a block. Three single-lane shapes also print the records staged and the rows that
-# combined into them, which equal those of the frozen kernel.
+# aggregation or of a lone `count()` by a fixed-width key is staged without the frozen kernel. Each shape prints whether
+# its results equal those of the ordinary aggregation, whether the probes were bypassed and the tails closed, and
+# whether the new path staged its blocks (`AdaptiveAggregationDirectlyStagedBlocks`). The keys repeat within a lane, so
+# a key has records staged before and after the bypass, and runs of 3 rows of one key cross the chunks of a block. Three
+# single-lane shapes also print the records staged and the rows that combined into them, which equal those of the frozen
+# kernel.
 #
 # Everything runs in one clickhouse-local process, so the counters in `system.events` belong to these queries. Four
 # UNION ALL lanes feed the four producers, one each, and every local table freezes at its first key.
@@ -19,7 +20,8 @@ LANES="SELECT number FROM (
     UNION ALL SELECT number FROM numbers(2000000, 131072) UNION ALL SELECT number FROM numbers(3000000, 131072))"
 
 counters="SELECT sumIf(value, event = 'AdaptiveAggregationProbeBypasses'), sumIf(value, event = 'AdaptiveAggregationTailClosures'),
-    sumIf(value, event = 'AdaptiveAggregationStagedRecords'), sumIf(value, event = 'AdaptiveAggregationCombinedRows')
+    sumIf(value, event = 'AdaptiveAggregationStagedRecords'), sumIf(value, event = 'AdaptiveAggregationCombinedRows'),
+    sumIf(value, event = 'AdaptiveAggregationDirectlyStagedBlocks')
     FROM system.events"
 queries=""
 function add_shape()
@@ -89,9 +91,10 @@ ${records}
     # A shape prints its result with the adaptive aggregator off, then on, and the cumulative counters.
     $1 == "result" { result[$2, ++results[$2]] = $3 "\t" $4; next }
     $1 == "counters" {
-        print $2 "\tresults match: " (result[$2, 1] == result[$2, 2]) "\tbypassed: " ($3 - bypasses > 0) "\tclosures: " ($4 - closures > 0)
+        print $2 "\tresults match: " (result[$2, 1] == result[$2, 2]) "\tbypassed: " ($3 - bypasses > 0) "\tclosures: " ($4 - closures > 0) "\tdirect: " ($7 - directs > 0)
         bypasses = $3
         closures = $4
+        directs = $7
     }
     # A records shape prints the cumulative counters before and after its query.
     $1 == "records" {
