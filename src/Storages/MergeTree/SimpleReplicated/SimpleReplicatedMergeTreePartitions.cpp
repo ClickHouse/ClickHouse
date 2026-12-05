@@ -264,6 +264,12 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         return true;
     };
 
+    /// As if the server was stopped right after the parts were committed to Keeper, and the data of the parts was not on the disk yet
+    /// (the data of an INSERT is not synced to the disk by default). The fail point remains enabled until it is disabled:
+    /// it is checked again if the query commits its parts once more.
+    bool lose_parts = false;
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_lose_parts_after_commit, { lose_parts = true; });
+
     Int64 first_block_number = 0;
     size_t failed_request_index = 0;
 
@@ -280,6 +286,11 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 return_parts_to_temporary_state();
                 return false;
             }
+
+            /// The replica loses the parts before the transaction, not after it: another replica can fetch a part as soon as
+            /// the part is in the common set, and a part that another replica has is not lost. So nobody has the parts for sure.
+            if (lose_parts)
+                return_parts_to_temporary_state();
 
             request_origins.clear();
 
@@ -444,13 +455,9 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         throw Coordination::Exception::fromMessage(code, "Cannot add parts to the common set of parts");
     }
 
-    /// As if the server was stopped right after the parts were committed to Keeper, and the data of the parts was not on the disk yet
-    /// (the data of an INSERT is not synced to the disk by default). The parts become temporary parts again, and they are removed with the query.
-    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_lose_parts_after_commit,
-    {
-        throw Exception(ErrorCodes::FAULT_INJECTED,
-            "Injected fault: the parts are committed to Keeper, but the replica has lost them");
-    });
+    /// The parts are temporary parts again, and they are removed with the query.
+    if (lose_parts)
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: the parts are committed to Keeper, but the replica has lost them");
 
     /// The parts are in the common set of parts, and they are on the disks of the replica. Make them visible for the queries.
     Strings added_parts;
