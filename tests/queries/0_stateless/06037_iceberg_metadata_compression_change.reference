@@ -1,6 +1,13 @@
+--- data compaction follows the codec of the file
 [2,3]
 [2,3]
 [2,3]
+v5.gz.metadata.json gzip format-version=2
 0
-0
 [2,3]
+--- manifest compaction follows the codec of the file
+v5.gz.metadata.json gzip format-version=2
+[1,2,3,4]
+--- a gzip table reads a plain metadata file
+[1,2]
+[1,2]
