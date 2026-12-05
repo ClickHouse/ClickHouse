@@ -229,11 +229,10 @@ private:
     /** Returns the type of the expression that the alias `alias_name` of `alias_scope`, an enclosing scope of
       * `lookup_scope`, gives a lookup that starts in `lookup_scope`. The alias is resolved for that as such a lookup
       * resolves it, so the answer does not depend on which expressions of the enclosing query are already resolved.
-      * It is resolved in copies of the scopes with a dedicated analyzer, without executing scalar subqueries, so that
-      * asking for the type leaves no trace in the query.
+      * It is resolved in copies of the scopes with a dedicated analyzer, so that asking for the type leaves no trace in
+      * the query. Scalar subqueries are not executed there, unless the alias fails to resolve without their values.
       * Returns nullptr if the alias gives the lookup no expression, which includes an alias that cannot be resolved,
-      * and std::nullopt if the type cannot be determined: the alias does not resolve to an expression, or it fails to
-      * resolve after a scalar subquery in it was resolved without execution.
+      * and std::nullopt if the type cannot be determined because the alias does not resolve to an expression.
       */
     std::optional<DataTypePtr> tryGetTypeOfOuterExpressionAlias(
         const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name);

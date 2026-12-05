@@ -1010,6 +1010,41 @@ static OuterReading expressionArgumentReadingOfIdentifier(const IdentifierLookup
     return readingIsUsableForLookup(type, identifier_lookup) ? OuterReading::READABLE : OuterReading::BLOCKS;
 }
 
+namespace
+{
+
+/// Parts of the identifier consumed by the table name at `start`, "ns.t" eats 2 parts of
+/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match
+size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t start, const String & table_name, bool allow_multipart)
+{
+    if (table_name.empty())
+        return 0;
+
+    if (!allow_multipart)
+        return (start < identifier.getPartsSize() && identifier[start] == table_name) ? 1 : 0;
+
+    const auto & parts = identifier.getParts();
+    size_t part = start;
+    size_t offset = 0;
+
+    while (part < parts.size())
+    {
+        const String & component = parts[part];
+        if (table_name.compare(offset, component.size(), component) != 0)
+            return 0;
+        offset += component.size();
+        ++part;
+        if (offset == table_name.size())
+            return part - start;
+        if (table_name[offset] != '.')
+            return 0;
+        ++offset;
+    }
+    return 0;
+}
+
+}
+
 /// Whether `path_start` is the name by which an enclosing query addresses the table expression. The name of an aliased
 /// table expression is hidden there as well, so only its alias counts then. A materialized CTE is registered under an
 /// internal temporary table name, but the enclosing query addresses it by the name of the CTE.
@@ -1229,9 +1264,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
           * which the enclosing query resolves its expressions. It is resolved aside, in copies of the scopes, see
           * `QueryAnalyzer::tryGetTypeOfOuterExpressionAlias`: the query may not use the alias at all, so asking for
           * its type must not evaluate a scalar subquery, register a correlated column or count as a use of the alias.
-          * An alias that cannot be resolved gives the identifier no reading, unless the failure can come from a scalar
-          * subquery that is not executed there, e.g. because the type of the alias depends on its value. Such an alias,
-          * and an alias that does not resolve to an expression, counts regardless of whether it has the rest.
+          * Scalar subqueries are executed there only if the alias does not resolve without their values, e.g. because its
+          * type depends on one of them. An alias that cannot be resolved gives the identifier no reading. An alias that
+          * does not resolve to an expression counts regardless of whether it has the rest.
           */
         if (inner_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
             && !inner_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
@@ -1635,49 +1670,24 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 continue;
             }
 
-            /// `database.table` addresses a table expression only while it has no alias of its own.
-            if (!outer_table_expression_node->hasAlias() && !outer_table_expression_data.database_name.empty()
-                && path_start == outer_table_expression_data.database_name && identifier[1] == outer_table_expression_data.table_name)
+            /// A qualifier of several parts addresses a table expression only while it has no alias of its own: as `table`,
+            /// when the name of the table is a path in a namespace, such as `ns.t` (`enable_table_namespaces`), or as
+            /// `database.table`. The parts are matched against the name as the enclosing query matches them,
+            /// see `tryResolveIdentifierFromTableExpression`.
+            if (outer_table_expression_node->hasAlias())
+                continue;
+
+            const auto & outer_table_name = outer_table_expression_data.table_name;
+            const bool allow_table_paths = outer_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
+            if (numberOfPartsMatchingTableName(identifier, 0, outer_table_name, allow_table_paths) == identifier_column_qualifier_parts)
+                return true;
+            if (!outer_table_expression_data.database_name.empty() && path_start == outer_table_expression_data.database_name
+                && numberOfPartsMatchingTableName(identifier, 1, outer_table_name, allow_table_paths) + 1 == identifier_column_qualifier_parts)
                 return true;
         }
     }
 
     return false;
-}
-
-namespace
-{
-
-/// Parts of the identifier consumed by the table name at `start`, "ns.t" eats 2 parts of
-/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match
-size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t start, const String & table_name, bool allow_multipart)
-{
-    if (table_name.empty())
-        return 0;
-
-    if (!allow_multipart)
-        return (start < identifier.getPartsSize() && identifier[start] == table_name) ? 1 : 0;
-
-    const auto & parts = identifier.getParts();
-    size_t part = start;
-    size_t offset = 0;
-
-    while (part < parts.size())
-    {
-        const String & component = parts[part];
-        if (table_name.compare(offset, component.size(), component) != 0)
-            return 0;
-        offset += component.size();
-        ++part;
-        if (offset == table_name.size())
-            return part - start;
-        if (table_name[offset] != '.')
-            return 0;
-        ++offset;
-    }
-    return 0;
-}
-
 }
 
 bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLookup & identifier_lookup,
