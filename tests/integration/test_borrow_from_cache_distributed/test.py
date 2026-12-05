@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import write_metadata
 
 cluster = ClickHouseCluster(__file__)
 
@@ -18,6 +19,22 @@ def started_cluster():
         yield cluster
     finally:
         cluster.shutdown()
+
+
+def write_stored_definition(database, table, engine):
+    # A full-definition `ATTACH` is user input and is validated like `CREATE`, so it is rejected by
+    # the same guard. To take the path of a table already recorded in metadata (server startup, a
+    # short `ATTACH TABLE t`), write the stored definition into the metadata of the `Ordinary`
+    # database (on the database disk, which may be remote); the caller replays it with a short
+    # `ATTACH TABLE database.table`.
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.databases WHERE name = '{database}'"
+    ).strip()
+    write_metadata(
+        node,
+        f"{metadata_path}{table}.sql",
+        f"ATTACH TABLE _ (key UInt64) ENGINE = {engine}\n",
+    )
 
 
 def test_distributed_on_borrow_from_cache_disk_is_rejected(started_cluster):
@@ -146,8 +163,8 @@ def test_distributed_on_borrow_from_cache_disk_still_attaches(started_cluster):
     # queue: SELECTs and foreground INSERTs are unaffected, and only a background INSERT (which
     # has to spool the block on the disk with raw filesystem calls) is rejected.
     node.query("DROP DATABASE IF EXISTS ordinary_borrow SYNC")
-    # A full-definition ATTACH (which takes the same non-CREATE loading path as server startup)
-    # needs an `Ordinary` database; `Atomic` requires an explicit UUID for it.
+    # A stored definition is replayed from the metadata directory of an `Ordinary` database;
+    # `Atomic` keeps it under a UUID-based path.
     node.query(
         "CREATE DATABASE ordinary_borrow ENGINE = Ordinary",
         settings={"allow_deprecated_database_ordinary": 1},
@@ -155,12 +172,12 @@ def test_distributed_on_borrow_from_cache_disk_still_attaches(started_cluster):
     node.query(
         "CREATE TABLE ordinary_borrow.underlying (key UInt64) ENGINE = MergeTree ORDER BY key"
     )
-    node.query(
-        """
-        ATTACH TABLE ordinary_borrow.dist_attached (key UInt64)
-        ENGINE = Distributed(test_cluster_local, 'ordinary_borrow', 'underlying', rand(), 'borrowed_policy')
-        """
+    write_stored_definition(
+        "ordinary_borrow",
+        "dist_attached",
+        "Distributed(test_cluster_local, 'ordinary_borrow', 'underlying', rand(), 'borrowed_policy')",
     )
+    node.query("ATTACH TABLE ordinary_borrow.dist_attached")
 
     # The attached table is fully readable and foreground-writable through the local shard.
     node.query(
@@ -174,12 +191,12 @@ def test_distributed_on_borrow_from_cache_disk_still_attaches(started_cluster):
     # a remote shard and check it is rejected with a clear error instead of touching the container's
     # real filesystem root through the placeholder disk path. The block never leaves the node -- the
     # guard throws before anything is written or sent.
-    node.query(
-        """
-        ATTACH TABLE ordinary_borrow.dist_attached_remote (key UInt64)
-        ENGINE = Distributed(test_cluster, 'ordinary_borrow', 'underlying', rand(), 'borrowed_policy')
-        """
+    write_stored_definition(
+        "ordinary_borrow",
+        "dist_attached_remote",
+        "Distributed(test_cluster, 'ordinary_borrow', 'underlying', rand(), 'borrowed_policy')",
     )
+    node.query("ATTACH TABLE ordinary_borrow.dist_attached_remote")
     error = node.query_and_get_error(
         "INSERT INTO ordinary_borrow.dist_attached_remote SETTINGS distributed_foreground_insert = 0 VALUES (2)"
     )
@@ -204,12 +221,12 @@ def test_distributed_on_borrow_from_cache_disk_can_be_renamed(started_cluster):
     node.query(
         "CREATE TABLE ordinary_borrow_rename.underlying (key UInt64) ENGINE = MergeTree ORDER BY key"
     )
-    node.query(
-        """
-        ATTACH TABLE ordinary_borrow_rename.dist_to_rename (key UInt64)
-        ENGINE = Distributed(test_cluster_local, 'ordinary_borrow_rename', 'underlying', rand(), 'borrowed_policy')
-        """
+    write_stored_definition(
+        "ordinary_borrow_rename",
+        "dist_to_rename",
+        "Distributed(test_cluster_local, 'ordinary_borrow_rename', 'underlying', rand(), 'borrowed_policy')",
     )
+    node.query("ATTACH TABLE ordinary_borrow_rename.dist_to_rename")
     node.query(
         "INSERT INTO ordinary_borrow_rename.dist_to_rename SETTINGS distributed_foreground_insert = 1 VALUES (1)"
     )
@@ -252,12 +269,12 @@ def test_distributed_attach_with_legacy_queue_directory_is_rejected(started_clus
         ["bash", "-c", f"mkdir -p '{queue_path}' && echo -n block > '{queue_path}/1.bin'"]
     )
 
-    error = node.query_and_get_error(
-        """
-        ATTACH TABLE ordinary_legacy_queue.dist_legacy_queue (key UInt64)
-        ENGINE = Distributed(test_cluster, 'ordinary_legacy_queue', 'underlying', rand(), 'plain_rewritable_local_policy')
-        """
+    write_stored_definition(
+        "ordinary_legacy_queue",
+        "dist_legacy_queue",
+        "Distributed(test_cluster, 'ordinary_legacy_queue', 'underlying', rand(), 'plain_rewritable_local_policy')",
     )
+    error = node.query_and_get_error("ATTACH TABLE ordinary_legacy_queue.dist_legacy_queue")
     assert "NOT_IMPLEMENTED" in error
     assert "pending async INSERT block written by an earlier version" in error
 
@@ -278,12 +295,12 @@ def test_distributed_attach_with_legacy_queue_directory_is_rejected(started_clus
             f"&& echo -n block > '{queue_path}/tmp/2.bin' && echo -n block > '{queue_path}/broken/3.bin'",
         ]
     )
-    node.query(
-        """
-        ATTACH TABLE ordinary_legacy_queue.dist_legacy_queue (key UInt64)
-        ENGINE = Distributed(test_cluster, 'ordinary_legacy_queue', 'underlying', rand(), 'plain_rewritable_local_policy')
-        """
+    write_stored_definition(
+        "ordinary_legacy_queue",
+        "dist_legacy_queue",
+        "Distributed(test_cluster, 'ordinary_legacy_queue', 'underlying', rand(), 'plain_rewritable_local_policy')",
     )
+    node.query("ATTACH TABLE ordinary_legacy_queue.dist_legacy_queue")
     assert (
         node.query("EXISTS TABLE ordinary_legacy_queue.dist_legacy_queue").strip() == "1"
     )
