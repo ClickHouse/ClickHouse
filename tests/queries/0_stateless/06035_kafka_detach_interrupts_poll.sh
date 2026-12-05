@@ -25,10 +25,15 @@ cleanup()
     trap - EXIT INT TERM
     set +e
 
+    # The order matters. A table that is dropped ends its polls at once, while the `DROP` of a view waits
+    # for the block that its table is reading, which lasts as long as the polls of the test: two minutes
+    # each. So a table that is still attached is dropped before its view, and a table that the test has
+    # detached is attached again only when its view is not there: without a view it does not read.
     for engine in $ENGINES; do
-        $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${name}_${engine}" 2>/dev/null
+        $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${name}_${engine}" 2>/dev/null
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${name}_${engine}_mv" 2>/dev/null
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${name}_${engine}_dst" 2>/dev/null
+        $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${name}_${engine}" 2>/dev/null
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${name}_${engine}" 2>/dev/null
         timeout 10 rpk topic delete "${KAFKA_TOPIC}-${engine}" --brokers "$KAFKA_BROKER" > /dev/null 2>&1
     done
