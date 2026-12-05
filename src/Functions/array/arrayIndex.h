@@ -776,6 +776,13 @@ private:
         return DateTimeUnit::NotDateTime;
     }
 
+    [[nodiscard]] static bool countsDifferentDateTimeUnits(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+    {
+        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
+        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
+        return element_unit != DateTimeUnit::NotDateTime && needle_unit != DateTimeUnit::NotDateTime && element_unit != needle_unit;
+    }
+
     /// A `Date` counts days, a `DateTime` counts seconds since the epoch and a `Time` counts seconds
     /// within a day, and every comparison below reads both sides as the raw numbers they are stored
     /// as, where 19723 days is not 1704067200 seconds. So `has` did not find
@@ -794,11 +801,7 @@ private:
         const auto & element_type = array_type->getNestedType();
         const auto & needle_type = arguments[1].type;
 
-        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
-        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
-
-        if (element_unit == DateTimeUnit::NotDateTime || needle_unit == DateTimeUnit::NotDateTime
-            || element_unit == needle_unit)
+        if (!countsDifferentDateTimeUnits(element_type, needle_type))
             return nullptr;
 
         /// A pair of date or time types always has a common type, which `allowArguments` has already
@@ -1148,6 +1151,10 @@ private:
         const auto needle_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
         if (isFloat(removeNullable(target_type)) && (isNumber(needle_type) || isEnum(needle_type))
             && !right_const->isNullAt(0) && right_const->getDataColumnPtr()->getFloat64(0) == 0.0)
+            return nullptr;
+
+        /// The dictionary is searched for the needle cast to the element type, not in the type such a pair meets in.
+        if (countsDifferentDateTimeUnits(target_type, needle_type))
             return nullptr;
 
         UInt64 index = 0;
