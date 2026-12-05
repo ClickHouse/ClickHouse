@@ -818,18 +818,18 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
     for (const auto & token : tokens_to_read)
     {
-        const size_t upper_bound = sparse_index.upperBound(token);
-        if (upper_bound == 0)
+        size_t idx = sparse_index.upperBound(token);
+        if (idx == 0)
         {
             /// The first token in the sparse index is the dictionary minimum.
             record_missing_token(token);
             continue;
         }
+        --idx;
 
-        const size_t block_idx = upper_bound - 1;
-        auto [it, inserted] = block_id_to_tokens.try_emplace(block_idx);
+        auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
         if (inserted)
-            blocks_ids_to_read.emplace_back(block_idx);
+            blocks_ids_to_read.emplace_back(idx);
 
         it->second.emplace_back(token);
     }

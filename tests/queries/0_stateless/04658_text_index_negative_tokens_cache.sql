@@ -20,8 +20,9 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS index_granularity = 128;
 
+-- Place the missing lookup tokens inside the first dictionary block.
 INSERT INTO text_index_negative_cache
-SELECT number, concat('text_', leftPad(toString(number), 3, '0'))
+SELECT number, if(number = 0, 'aaa', concat('text_', leftPad(toString(number), 3, '0')))
 FROM numbers(256);
 
 DROP VIEW IF EXISTS text_index_negative_cache_stats;
@@ -42,44 +43,43 @@ WHERE event_date >= yesterday()
 ORDER BY event_time_microseconds DESC
 LIMIT 1;
 
--- These missing tokens sort inside the first dictionary block, so a cache miss needs a block read.
 SET use_text_index_negative_tokens_cache = 0;
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_disabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_disabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_disabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_disabled');
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_disabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_disabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_disabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_disabled');
 
 SET use_text_index_negative_tokens_cache = 1;
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_enabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_enabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_enabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_enabled');
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_enabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_enabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_enabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_enabled');
 
 SET use_text_index_negative_tokens_cache = 0;
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_enabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_enabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_enabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_enabled');
 
 SET use_text_index_negative_tokens_cache = 1;
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_enabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_enabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_enabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_enabled');
 
 SYSTEM CLEAR TEXT INDEX TOKENS CACHE;
 
-SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'text_000_missing_enabled');
+SELECT count() FROM text_index_negative_cache WHERE hasAnyTokens(message, 'missing_enabled');
 SYSTEM FLUSH LOGS query_log;
-SELECT * FROM text_index_negative_cache_stats(filter = 'text_000_missing_enabled');
+SELECT * FROM text_index_negative_cache_stats(filter = 'missing_enabled');
 
 DROP VIEW text_index_negative_cache_stats;
 DROP TABLE text_index_negative_cache;
