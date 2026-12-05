@@ -1094,6 +1094,49 @@ def test_partial_table(started_cluster):
     )
 
 
+def test_partial_table_with_generated_column(started_cluster):
+    table = "test_partial_table_with_generated_column"
+
+    pg_manager.create_postgres_table(
+        table,
+        "",
+        f"""CREATE TABLE {table} (
+             key integer PRIMARY KEY,
+             x integer DEFAULT 1,
+             y integer DEFAULT 2,
+             z integer GENERATED ALWAYS AS (key * 2) STORED);
+         """,
+    )
+    pg_manager.execute(f"insert into {table} (key) values (1);")
+    pg_manager.execute(f"insert into {table} (key) values (2);")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[
+            f"materialized_postgresql_tables_list = '{table}(key, z)'",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        columns=["key", "z"],
+    )
+
+    pg_manager.execute(f"insert into {table} (key) values (3);")
+    pg_manager.execute(f"insert into {table} (key) values (4);")
+
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        columns=["key", "z"],
+    )
+
+
 # it is important to check case when table name, with subset of columns, is substring of table with full set of columns
 @pytest.mark.parametrize(
     "table_list",
