@@ -1,8 +1,11 @@
 #pragma once
 
+#include "config.h"
+
 #include <array>
 #include <string_view>
 
+#include <Common/CacheBase.h>
 #include <Common/UniqueLock.h>
 
 #include <atomic>
@@ -39,7 +42,6 @@
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
 #include <base/types.h>
-#include <Poco/LRUCache.h>
 
 
 namespace zkutil
@@ -115,6 +117,11 @@ struct StatisticsCacheCell;
 
 class DeleteBitmapCache;
 using DeleteBitmapCachePtr = std::shared_ptr<DeleteBitmapCache>;
+
+#if USE_ROCKSDB
+class SSTFileReader;
+using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
+#endif
 
 class VersionMetadata;
 class WriteBuffer;
@@ -697,6 +704,12 @@ public:
     /// for this part?" probe; the backend code owns the format.
     std::optional<String> getDenseIndexBackingPath() const;
 
+#if USE_ROCKSDB
+    /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
+    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`.
+    SSTFileReaderPtr getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const;
+#endif
+
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
     /// disk:path otherwise (unique within the process, sufficient for an
@@ -893,7 +906,8 @@ private:
     /// Sometimes we need to calculate the size of all files required to read a specific subcolumn.
     /// We do it on the first request and save it in the subcolumns_sizes_cache.
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
-    mutable Poco::LRUCache<String, ColumnSize> subcolumns_sizes_cache = Poco::LRUCache<String, ColumnSize>(1024);
+    mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
