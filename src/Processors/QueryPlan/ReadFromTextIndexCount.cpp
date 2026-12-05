@@ -42,6 +42,11 @@ namespace ErrorCodes
 namespace
 {
 
+using Predicate = ReadFromTextIndexCount::Predicate;
+
+/// Rows per window of the byte filter that the cursors are applied to.
+constexpr size_t count_window_size = 65536;
+
 /// Reads a token's posting blocks from the postings stream, unioning the blocks that overlap a row range.
 template <typename CheckCancelledCallback>
 class PostingBlockReader
@@ -110,8 +115,6 @@ UInt64 countWithCursors(
     const RowsRange & range,
     const CheckCancelledCallback & check_cancelled)
 {
-    static constexpr size_t window_size = 65536;
-
     std::vector<PostingListCursor *> sorted_cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
     sorted_cursors.reserve(cursors.size());
 
@@ -133,11 +136,11 @@ UInt64 countWithCursors(
     auto & filter_data = filter->getData();
     UInt64 count = 0;
 
-    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += window_size)
+    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += count_window_size)
     {
         check_cancelled();
 
-        const size_t num_rows = std::min(window_size, range.end - row_offset + 1);
+        const size_t num_rows = std::min(count_window_size, range.end - row_offset + 1);
         filter_data.clear();
         filter_data.resize_fill(num_rows, 0);
 
@@ -152,6 +155,228 @@ UInt64 countWithCursors(
     return count;
 }
 
+/// A predicate whose queries are bound to the posting-list cursors of one part.
+struct PredicateCursors
+{
+    Predicate::Type type = Predicate::Type::Query;
+    /// The cursors whose union (`Any`) or intersection (`All`) are the rows of a query; none if the query matches no row.
+    std::vector<PostingListCursor *> cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
+    /// The lists of the cursors: the unread ones, whose row ranges hold their postings, and the folded postings.
+    VectorWithMemoryTracking<const TokenPostingsInfo *> token_infos;
+    PaddedPODArrayPtr folded_postings;
+    TextSearchMode search_mode = TextSearchMode::Any;
+    TextIndexPostingsIntersectionAlgorithm intersection_algorithm = TextIndexPostingsIntersectionAlgorithm::Auto;
+    VectorWithMemoryTracking<PredicateCursors> children;
+    /// The filter of the next operand of `and` and `or`.
+    ColumnUInt8::MutablePtr operand_filter = ColumnUInt8::create();
+};
+
+template <typename BindQuery>
+void bindPredicate(const Predicate & predicate, PredicateCursors & bound, const BindQuery & bind_query)
+{
+    bound.type = predicate.type;
+
+    if (predicate.type == Predicate::Type::Query)
+    {
+        bind_query(*predicate.query, bound);
+        return;
+    }
+
+    bound.children.resize(predicate.children.size());
+    for (size_t i = 0; i < predicate.children.size(); ++i)
+        bindPredicate(predicate.children[i], bound.children[i], bind_query);
+}
+
+/// Sets to 1 the rows of the window where `predicate` is true. `filter` must hold `num_rows` zeros.
+void fillPredicateFilter(PredicateCursors & predicate, ColumnUInt8 & filter, size_t row_offset, size_t num_rows, LazyPostingsStats & stats)
+{
+    auto & data = filter.getData();
+
+    switch (predicate.type)
+    {
+        case Predicate::Type::Query:
+        {
+            if (predicate.cursors.empty())
+                return;
+
+            if (predicate.search_mode == TextSearchMode::Any)
+                lazyUnionPostingLists(filter, predicate.cursors, 0, row_offset, num_rows);
+            else
+                lazyIntersectPostingLists(filter, predicate.cursors, 0, row_offset, num_rows, predicate.intersection_algorithm, stats);
+            return;
+        }
+        case Predicate::Type::Not:
+        {
+            fillPredicateFilter(predicate.children.front(), filter, row_offset, num_rows, stats);
+            for (size_t i = 0; i < num_rows; ++i)
+                data[i] = !data[i];
+            return;
+        }
+        case Predicate::Type::And:
+        case Predicate::Type::Or:
+        {
+            const bool is_and = predicate.type == Predicate::Type::And;
+            auto & operand_data = predicate.operand_filter->getData();
+
+            fillPredicateFilter(predicate.children.front(), filter, row_offset, num_rows, stats);
+
+            for (size_t child = 1; child < predicate.children.size(); ++child)
+            {
+                /// The other operands cannot change a window of all zeros for `and` or all ones for `or`.
+                if (!memchr(data.data(), is_and ? 1 : 0, num_rows))
+                    return;
+
+                operand_data.clear();
+                operand_data.resize_fill(num_rows, 0);
+                fillPredicateFilter(predicate.children[child], *predicate.operand_filter, row_offset, num_rows, stats);
+
+                if (is_and)
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        data[i] &= operand_data[i];
+                }
+                else
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        data[i] |= operand_data[i];
+                }
+            }
+            return;
+        }
+    }
+}
+
+/// The value of `predicate` on the rows without a posting of any of its queries, where every query is false.
+bool valueWithoutPostings(const PredicateCursors & predicate)
+{
+    switch (predicate.type)
+    {
+        case Predicate::Type::Query:
+            return false;
+        case Predicate::Type::Not:
+            return !valueWithoutPostings(predicate.children.front());
+        case Predicate::Type::And:
+            return std::ranges::all_of(predicate.children, valueWithoutPostings);
+        case Predicate::Type::Or:
+            return std::ranges::any_of(predicate.children, valueWithoutPostings);
+    }
+}
+
+/// The first row at or after `row` where `predicate` can differ from `valueWithoutPostings`, without moving the cursors.
+size_t nextChangingRow(const PredicateCursors & predicate, size_t row)
+{
+    constexpr size_t no_row = std::numeric_limits<size_t>::max();
+
+    switch (predicate.type)
+    {
+        case Predicate::Type::Query:
+        {
+            /// `Any` can be true from the first posting of any list, `All` only once every list has had a posting.
+            const bool is_all = predicate.search_mode == TextSearchMode::All;
+            size_t next_row = is_all ? 0 : no_row;
+            size_t num_lists = 0;
+
+            auto add_list_row = [&](size_t list_row)
+            {
+                next_row = is_all ? std::max(next_row, list_row) : std::min(next_row, list_row);
+                ++num_lists;
+            };
+
+            for (const auto * token_info : predicate.token_infos)
+            {
+                const auto & ranges = token_info->ranges;
+                const auto * it = std::lower_bound(ranges.begin(), ranges.end(), row, [](const RowsRange & range, size_t r) { return range.end < r; });
+                add_list_row(it == ranges.end() ? no_row : std::max(row, it->begin));
+            }
+
+            if (predicate.folded_postings)
+            {
+                const auto & postings = *predicate.folded_postings;
+                const auto * it = std::lower_bound(postings.begin(), postings.end(), row);
+                add_list_row(it == postings.end() ? no_row : static_cast<size_t>(*it));
+            }
+
+            return num_lists ? next_row : no_row;
+        }
+        case Predicate::Type::Not:
+            return nextChangingRow(predicate.children.front(), row);
+        case Predicate::Type::And:
+        case Predicate::Type::Or:
+        {
+            /// A false `and` (a true `or`) keeps its value until all its children of that value can change.
+            const bool value = valueWithoutPostings(predicate);
+            const bool use_max = (predicate.type == Predicate::Type::And) != value;
+            size_t next_row = use_max ? 0 : no_row;
+
+            for (const auto & child : predicate.children)
+            {
+                if (use_max && valueWithoutPostings(child) != value)
+                    continue;
+
+                const size_t child_row = nextChangingRow(child, row);
+                next_row = use_max ? std::max(next_row, child_row) : std::min(next_row, child_row);
+            }
+
+            return next_row;
+        }
+    }
+}
+
+/// Counts the rows of the part where `predicate` is true. The windows start at the next row where it can differ
+/// from its value without postings, and the rows before that row all have that value.
+template <typename CheckCancelledCallback, typename LoadWindowCallback>
+UInt64 countPredicateWithCursors(
+    PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled, const LoadWindowCallback & load_window)
+{
+    LazyPostingsStats stats;
+    auto filter = ColumnUInt8::create();
+    auto & filter_data = filter->getData();
+    UInt64 count = 0;
+
+    const bool value_without_postings = valueWithoutPostings(predicate);
+
+    for (size_t row_offset = 0; row_offset < part_rows;)
+    {
+        check_cancelled();
+
+        const size_t next_changing_row = std::min(nextChangingRow(predicate, row_offset), part_rows);
+        if (next_changing_row > row_offset)
+        {
+            if (value_without_postings)
+                count += next_changing_row - row_offset;
+
+            row_offset = next_changing_row;
+            continue;
+        }
+
+        const size_t num_rows = std::min(count_window_size, part_rows - row_offset);
+        filter_data.clear();
+        filter_data.resize_fill(num_rows, 0);
+
+        load_window(row_offset, num_rows);
+        fillPredicateFilter(predicate, *filter, row_offset, num_rows, stats);
+        count += countBytesInFilter(filter_data);
+        row_offset += num_rows;
+    }
+
+    return count;
+}
+
+/// `analyzePostings` already folded the small (single-block) postings into `query_builder.postings` by search mode.
+VectorWithMemoryTracking<const TokenPostingsInfo *> getTokensToRead(const TextIndexAnalyzer & analyzer, const TextIndexAnalyzer::QueryBuilder & query_builder)
+{
+    VectorWithMemoryTracking<const TokenPostingsInfo *> tokens_to_read;
+    tokens_to_read.reserve(query_builder.tokens.size());
+
+    for (const auto & [token, token_info] : query_builder.tokens)
+    {
+        if (!analyzer.hasReadPostings(token))
+            tokens_to_read.push_back(token_info.get());
+    }
+
+    return tokens_to_read;
+}
+
 /// Counts matching rows in one part from the text-index posting metadata, without reading rows.
 /// `check_cancelled` is polled between posting blocks and tokens so a large part stays interruptible.
 template <typename CheckCancelledCallback>
@@ -163,6 +388,7 @@ UInt64 computeCountForPart(
 {
     const auto & data_part = part_with_ranges.data_part;
     const auto & index = resolved.index;
+    const auto & predicate = resolved.predicate;
 
     if (data_part->rows_count == 0)
         return 0;
@@ -175,7 +401,7 @@ UInt64 computeCountForPart(
             index.index->index.name, data_part->name);
 
     /// A single-token count is answered directly from the dictionary cardinality, so posting list is never read.
-    const bool single_token = resolved.query->getTokens().size() == 1;
+    const bool single_token = predicate.type == Predicate::Type::Query && predicate.query->getTokens().size() == 1;
 
     LoadedMergeTreeDataPartInfoForReader part_info(data_part, std::make_shared<AlterConversions>());
 
@@ -211,83 +437,180 @@ UInt64 computeCountForPart(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index->index.name);
 
     const auto & analyzer = granule->getAnalyzer();
-    const auto & tokens = resolved.query->getTokens();
 
     /// One granule per part (GRANULARITY ignored), so the dictionary cardinality is the exact part-wide count; no posting I/O.
     if (single_token)
     {
         const auto & token_infos = analyzer.getAllTokenInfos();
-        auto it = token_infos.find(tokens.front());
+        auto it = token_infos.find(predicate.query->getTokens().front());
         return it == token_infos.end() ? 0 : static_cast<UInt64>(it->second->cardinality);
     }
 
-    const auto & query_builder = analyzer.getQueryBuilder(*resolved.query);
-    if (query_builder.is_failed)
-        return 0;
-
-    /// `analyzePostings` already folded the small (single-block) postings into `query_builder.postings` by search mode.
-    VectorWithMemoryTracking<const TokenPostingsInfo *> tokens_to_read;
-    tokens_to_read.reserve(query_builder.tokens.size());
-
-    for (const auto & [token, token_info] : query_builder.tokens)
-    {
-        if (!analyzer.hasReadPostings(token))
-            tokens_to_read.push_back(token_info.get());
-    }
-
-    if (tokens_to_read.empty())
-        return query_builder.postings ? query_builder.postings->cardinality() : 0;
-
     const auto & settings = resolved.condition->getContext()->getSettingsRef();
-    const auto search_mode = resolved.query->getSearchMode();
+    const TextIndexPostingsIntersectionAlgorithm intersection_algorithm = settings[Setting::text_index_postings_intersection_algorithm];
 
     /// Same conditions as the lazy mode of `MergeTreeReaderTextIndex`: cursors need the per-segment block index of compressed postings.
     const bool use_lazy_mode = settings[Setting::text_index_posting_list_apply_mode] == TextIndexPostingListApplyMode::Lazy
         && granule->getPostingsCodecType() != IPostingListCodec::Type::None
         && granule->getSerializationVersion() >= MergeTreeTextIndexSerializationVersion::V1_WithCodec;
 
-    if (use_lazy_mode)
-    {
-        /// Each cursor seeks its own stream, so the cursors do not invalidate each other's buffered reads.
-        VectorWithMemoryTracking<std::unique_ptr<MergeTreeReaderStream>> cursor_streams;
-        VectorWithMemoryTracking<PostingListCursorPtr> cursors;
-        cursor_streams.reserve(tokens_to_read.size());
-        cursors.reserve(tokens_to_read.size() + 1);
+    auto postings_serialization = PostingsSerialization(
+        PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
+        granule->getSerializationVersion());
 
+    const RowsRange full_range(0, data_part->rows_count - 1);
+
+    /// Each cursor seeks its own stream, so the cursors do not invalidate each other's buffered reads.
+    VectorWithMemoryTracking<std::unique_ptr<MergeTreeReaderStream>> cursor_streams;
+    VectorWithMemoryTracking<PostingListCursorPtr> cursors;
+
+    /// An unread list without lazy mode, whose cursor holds only the postings of the evaluated window.
+    struct WindowedList
+    {
+        const TokenPostingsInfo * token_info = nullptr;
+        std::unique_ptr<MergeTreeReaderStream> stream;
+        PostingListCursorPtr cursor;
+        /// The entry of the query's cursors that points at `cursor`.
+        PostingListCursor ** query_cursor = nullptr;
+        /// `cursor` has every posting from the start of its window up to this row.
+        size_t loaded_end = 0;
+    };
+    VectorWithMemoryTracking<WindowedList> windowed_lists;
+
+    /// Adds the cursors whose union (`Any`) or intersection (`All`) are the rows of a query that has not failed.
+    /// Without lazy mode, an unread list starts with an empty cursor that is loaded for each evaluated window.
+    auto add_query_cursors = [&](const TextIndexAnalyzer::QueryBuilder & query_builder, const VectorWithMemoryTracking<const TokenPostingsInfo *> & tokens_to_read)
+    {
         for (const auto * token_info : tokens_to_read)
         {
-            if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
-
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            cursor_streams.push_back(makeTextIndexInputStream(
+            /// use_page_cache_lookahead: the cursor can skip segments forward, and the block reader seeks to each block.
+            auto stream = makeTextIndexInputStream(
                 part_info,
                 index.index->getFileName(),
                 substreams[2],
                 reader_settings,
                 estimatePostingListBufferSize(*token_info),
-                /*use_page_cache_lookahead=*/ false));
+                /*use_page_cache_lookahead=*/ false);
 
-            cursors.push_back(std::make_shared<PostingListCursor>(
-                *cursor_streams.back(),
-                *token_info,
-                resolved.condition->postingsCache().get(),
-                granule->getIndexIdForCaches()));
+            if (use_lazy_mode)
+            {
+                if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
+
+                cursors.push_back(std::make_shared<PostingListCursor>(
+                    *stream,
+                    *token_info,
+                    resolved.condition->postingsCache().get(),
+                    granule->getIndexIdForCaches()));
+                cursor_streams.push_back(std::move(stream));
+            }
+            else
+            {
+                cursors.push_back(std::make_shared<PostingListCursor>(std::make_shared<PaddedPODArray<UInt32>>()));
+                windowed_lists.push_back(WindowedList{
+                    .token_info = token_info,
+                    .stream = std::move(stream),
+                    .cursor = cursors.back(),
+                    .query_cursor = nullptr,
+                    .loaded_end = 0,
+                });
+            }
         }
 
         /// The folded small postings join the intersection or union as one more cursor over a flat array.
         if (query_builder.postings && !query_builder.postings->isEmpty())
             cursors.push_back(std::make_shared<PostingListCursor>(query_builder.getFlatPostings()));
+    };
+
+    if (predicate.type != Predicate::Type::Query)
+    {
+        PredicateCursors predicate_cursors;
+        bindPredicate(predicate, predicate_cursors, [&](const TextSearchQuery & query, PredicateCursors & query_cursors)
+        {
+            const auto & query_builder = analyzer.getQueryBuilder(query);
+            if (query_builder.is_failed)
+                return;
+
+            query_cursors.token_infos = getTokensToRead(analyzer, query_builder);
+            if (query_builder.postings && !query_builder.postings->isEmpty())
+                query_cursors.folded_postings = query_builder.getFlatPostings();
+
+            const size_t first_cursor = cursors.size();
+            const size_t first_windowed_list = windowed_lists.size();
+            add_query_cursors(query_builder, query_cursors.token_infos);
+            for (size_t i = first_cursor; i < cursors.size(); ++i)
+                query_cursors.cursors.push_back(cursors[i].get());
+
+            query_cursors.search_mode = query.getSearchMode();
+            if (query_cursors.search_mode == TextSearchMode::Any)
+            {
+                sortCursorsForUnion(query_cursors.cursors);
+            }
+            else
+            {
+                sortCursorsForIntersection(query_cursors.cursors);
+                query_cursors.intersection_algorithm = chooseIntersectionAlgorithm(query_cursors.cursors, intersection_algorithm);
+            }
+
+            for (size_t i = first_windowed_list; i < windowed_lists.size(); ++i)
+                windowed_lists[i].query_cursor = &*std::ranges::find(query_cursors.cursors, windowed_lists[i].cursor.get());
+        });
+
+        /// Loads the blocks of each windowed list that overlap the window, unless the list has them already.
+        auto load_window = [&](size_t row_offset, size_t num_rows)
+        {
+            const size_t window_end = row_offset + num_rows;
+
+            for (auto & list : windowed_lists)
+            {
+                if (window_end <= list.loaded_end)
+                    continue;
+
+                const auto & ranges = list.token_info->ranges;
+                const auto * first = std::lower_bound(ranges.begin(), ranges.end(), row_offset, [](const RowsRange & range, size_t r) { return range.end < r; });
+                const auto * last = std::lower_bound(first, ranges.end(), window_end, [](const RowsRange & range, size_t r) { return range.begin < r; });
+
+                PostingList postings;
+                for (const auto * it = first; it != last; ++it)
+                {
+                    check_cancelled();
+                    auto block = MergeTreeIndexGranuleText::readPostingsBlock(
+                        *list.stream, state, *list.token_info, static_cast<size_t>(it - ranges.begin()), postings_serialization, granule->getIndexIdForCaches());
+
+                    if (block)
+                        postings |= *block;
+                }
+
+                auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings.cardinality());
+                postings.toUint32Array(row_ids->data());
+                auto cursor = std::make_shared<PostingListCursor>(std::move(row_ids));
+                *list.query_cursor = cursor.get();
+                list.cursor = std::move(cursor);
+                list.loaded_end = last == ranges.end() ? std::numeric_limits<size_t>::max() : last->begin;
+            }
+        };
+
+        return countPredicateWithCursors(predicate_cursors, data_part->rows_count, check_cancelled, load_window);
+    }
+
+    const auto & query_builder = analyzer.getQueryBuilder(*predicate.query);
+    if (query_builder.is_failed)
+        return 0;
+
+    auto tokens_to_read = getTokensToRead(analyzer, query_builder);
+    if (tokens_to_read.empty())
+        return query_builder.postings ? query_builder.postings->cardinality() : 0;
+
+    const auto search_mode = predicate.query->getSearchMode();
+
+    if (use_lazy_mode)
+    {
+        add_query_cursors(query_builder, tokens_to_read);
 
         /// `rows_range` is the hull of the tokens' rows for `Any` and their overlap for `All`; an empty overlap fails the query.
         chassert(query_builder.rows_range);
-        auto intersection_algorithm = settings[Setting::text_index_postings_intersection_algorithm];
         return countWithCursors(cursors, search_mode, intersection_algorithm, *query_builder.rows_range, check_cancelled);
     }
-
-    auto postings_serialization = PostingsSerialization(
-        PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
-        granule->getSerializationVersion());
 
     /// The blocks of a list are read one by one after a seek each, so the buffer fits the largest segment among the lists.
     size_t largest_segment_bytes = 0;
@@ -309,8 +632,6 @@ UInt64 computeCountForPart(
         postings_serialization,
         granule->getIndexIdForCaches(),
         check_cancelled);
-
-    const RowsRange full_range(0, data_part->rows_count - 1);
 
     if (search_mode != TextSearchMode::All)
     {
