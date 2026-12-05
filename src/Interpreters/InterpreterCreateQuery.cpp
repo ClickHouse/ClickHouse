@@ -256,6 +256,9 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     return result;
 }
 
+void throwIfEngineIsUnknownAndNotGranted(
+    const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context);
+
 }
 
 InterpreterCreateQuery::InterpreterCreateQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
@@ -329,6 +332,16 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
+
+        /// `getRequiredAccess` saw no engine, because it is taken from the stored definition only now.
+        /// So the engine is checked here, as for a short `ATTACH TABLE` in `getTablePropertiesAndNormalizeCreateQuery`.
+        /// It includes the restriction of remote sources, see `ContextAccess::checkRemoteSourcesAllowed`.
+        if (!internal && create.storage->engine)
+        {
+            throwIfEngineIsUnknownAndNotGranted(
+                create.storage->engine->name, /*is_database_engine=*/ true, /*required_before=*/ {}, getContext());
+            getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        }
     }
     else if (!create.storage || !create.storage->engine)
     {

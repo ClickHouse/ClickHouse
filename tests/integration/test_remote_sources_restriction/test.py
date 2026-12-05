@@ -213,3 +213,23 @@ def test_restore_dictionary_with_remote_source():
 
     node.query(f"RESTORE DICTIONARY remote_source_dictionary FROM {backup}", **ALICE)
     cleanup(node)
+
+
+def test_attach_detached_remote_database():
+    # A short `ATTACH DATABASE` takes the engine from the stored definition, which is checked as well.
+    node.query(
+        "CREATE DATABASE remote_source_database ENGINE = Remote('127.0.0.1', system, 'alice', 'alice_password')",
+        **ALICE,
+    )
+    node.query("DETACH DATABASE remote_source_database", **ALICE)
+
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error("ATTACH DATABASE remote_source_database", **ALICE)
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    node.query("ATTACH DATABASE remote_source_database", **ALICE)
+    node.query("DROP DATABASE remote_source_database", **ALICE)
