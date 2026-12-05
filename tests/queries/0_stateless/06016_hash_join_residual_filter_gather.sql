@@ -149,7 +149,9 @@ SELECT 'LEFT SEMI',
 
 SELECT 'A plain String right column with empty values, copied in a batch';
 DROP VIEW IF EXISTS string_r_06016;
-CREATE VIEW string_r_06016 AS SELECT id, k, v, toString(ifNull(s, '')) AS s FROM r_06016;
+-- `CAST`, because `toString` keeps `LowCardinality`, and a `LowCardinality` column is copied one row at a time.
+CREATE VIEW string_r_06016 AS SELECT id, k, v, CAST(ifNull(s, ''), 'String') AS s FROM r_06016;
+SELECT 'Type', toTypeName(s) FROM string_r_06016 LIMIT 1;
 DROP TABLE IF EXISTS string_pairs_06016;
 CREATE TABLE string_pairs_06016 ENGINE = Memory AS
     SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN string_r_06016 AS r ON l.k = r.k WHERE l.v > r.v AND l.s != r.s;
@@ -165,6 +167,26 @@ SELECT 'RIGHT SEMI',
     = (SELECT count(), sum(id) FROM r_06016 WHERE id IN (SELECT rid FROM string_pairs_06016));
 DROP TABLE string_pairs_06016;
 DROP VIEW string_r_06016;
+
+SELECT 'One left row with more than 1024 candidates, so one filter call copies them in a batch';
+-- The pairs of one left row are never split between calls, so this holds for any block size. The left row with
+-- `v = 0` matches no right row. The right row with the empty string fails `l.s != r.s`.
+DROP TABLE IF EXISTS batch_l_06016;
+DROP TABLE IF EXISTS batch_r_06016;
+CREATE TABLE batch_l_06016 (id UInt32, k UInt32, v UInt32, s String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE batch_r_06016 (id UInt32, k UInt32, v UInt32, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO batch_l_06016 VALUES (1, 1, 1000, ''), (2, 1, 0, '');
+INSERT INTO batch_r_06016 SELECT number + 1, 1, number, if(number = 0, '', toString(number % 3)) FROM numbers(1100);
+SELECT 'LEFT ALL', count(), countIf(ifNull(r.id, 0) = 0), sum(r.id)
+    FROM batch_l_06016 AS l LEFT JOIN batch_r_06016 AS r ON l.k = r.k AND l.v > r.v AND l.s != r.s;
+SELECT 'LEFT SEMI', groupArray(l.id)
+    FROM batch_l_06016 AS l LEFT SEMI JOIN batch_r_06016 AS r ON l.k = r.k AND l.v > r.v AND l.s != r.s;
+SELECT 'LEFT ANTI', groupArray(l.id)
+    FROM batch_l_06016 AS l LEFT ANTI JOIN batch_r_06016 AS r ON l.k = r.k AND l.v > r.v AND l.s != r.s;
+SELECT 'RIGHT SEMI', count(), min(r.id), max(r.id)
+    FROM batch_l_06016 AS l RIGHT SEMI JOIN batch_r_06016 AS r ON l.k = r.k AND l.v > r.v AND l.s != r.s;
+DROP TABLE batch_l_06016;
+DROP TABLE batch_r_06016;
 
 SELECT 'Two disjuncts keep the check for rows that both match';
 -- The oracle stays a cross join with a filter.

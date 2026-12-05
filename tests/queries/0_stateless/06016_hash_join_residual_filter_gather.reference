@@ -25,8 +25,14 @@ LEFT ALL	1
 A replicated right column, copied one row at a time
 LEFT SEMI	1
 A plain String right column with empty values, copied in a batch
+Type	String
 Number of pairs	1
 LEFT ALL	1
 RIGHT SEMI	1
+One left row with more than 1024 candidates, so one filter call copies them in a batch
+LEFT ALL	1000	1	500499
+LEFT SEMI	[1]
+LEFT ANTI	[2]
+RIGHT SEMI	999	2	1000
 Two disjuncts keep the check for rows that both match
 LEFT ALL	1
