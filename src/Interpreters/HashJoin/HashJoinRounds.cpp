@@ -265,6 +265,11 @@ bool HashJoin::hasWaitingBlocks() const
     return two_phase && std::ranges::any_of(two_phase->streams, [](const auto & stream) { return !stream.blocks.empty(); });
 }
 
+bool HashJoin::hasWaitingRows() const
+{
+    return two_phase && two_phase->waiting_rows.load(std::memory_order_relaxed);
+}
+
 bool HashJoin::earlyRoundMayFree() const
 {
     if (!two_phase || !two_phase->drops_blocks)
@@ -328,7 +333,7 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
 {
     RoundPlan plan;
     const HashJoinTable & table = *data->tables.front();
-    /// A refresh runs while inserts on arrival and a concurrent round resize the buckets.
+    /// Inserts may resize the buckets meanwhile.
     const size_t current_cells = table.bufferSizeInCellsLocked();
     const size_t current_bytes = JoinSpillBudget::mul(current_cells, table.cellSize());
     const size_t buckets = table.roundBuckets();

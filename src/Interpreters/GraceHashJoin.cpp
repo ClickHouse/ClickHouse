@@ -1124,7 +1124,7 @@ ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
     /// One split moves about half of the in-memory bucket to disk.
     res.spillable_memory_bytes = bytes / 2;
     /// Once a two-phase bucket's table is built and no blocks wait, no table growth remains.
-    res.need_reserved_memory_bytes = (!spill_budget || hash_join->hasWaitingBlocks()) ? JoinSpillBudget::mul(bytes, 3) : bytes;
+    res.need_reserved_memory_bytes = (!spill_budget || hash_join->hasWaitingRows()) ? JoinSpillBudget::mul(bytes, 3) : bytes;
     return res;
 }
 

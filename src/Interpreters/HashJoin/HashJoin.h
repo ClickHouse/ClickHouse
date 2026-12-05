@@ -348,6 +348,8 @@ public:
     StoredBlocksList takeStoredBlocks();
 
     bool hasWaitingBlocks() const;
+    /// `hasWaitingBlocks` while the streams may add blocks.
+    bool hasWaitingRows() const;
     bool limitReached() const;
     bool stopStream(size_t stream);
     size_t getKeyCountEstimate() const;
