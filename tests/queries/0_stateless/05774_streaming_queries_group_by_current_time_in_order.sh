@@ -7,7 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A streaming query with `GROUP BY` the current time returns every group as soon as the time changes.
 # The read of the `STREAM` has many streams, and most of them receive no data, so the aggregation must not wait for them.
 
-SETTINGS="--enable_streaming_queries 1 --enable_parallel_replicas 0 --automatic_parallel_replicas_mode 0 --optimize_aggregation_in_order_by_current_time 1"
+# The test configuration sets `max_rows_to_group_by`, which disables the aggregation in order by the current time
+# for a finite input, such as `STREAM BOUNDED`.
+SETTINGS="--enable_streaming_queries 1 --enable_parallel_replicas 0 --automatic_parallel_replicas_mode 0 --optimize_aggregation_in_order_by_current_time 1 --max_rows_to_group_by 0"
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS t_stream_by_time;
