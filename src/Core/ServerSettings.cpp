@@ -1276,10 +1276,7 @@ See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
     DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
-    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
-Default value for the per-disk `wait_for_blob_removal` setting.
-When enabled, the server waits for background blob removal to complete before acknowledging the operation.
-)", 0) \
+    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(Former default value for the per-disk `wait_for_blob_removal` setting. The setting is deprecated and has no effect: disk transactions do not wait for background blob removal, and the queue of blobs pending removal is persisted by the `persistent_removal_log` disk setting instead.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, max_materialized_views_count_for_table, 0, R"(
 A limit on the number of materialized views attached to a table.
 
