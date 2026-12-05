@@ -371,10 +371,16 @@ public:
         bool check_row_limits,
         bool skip_ranges_analysis,
         bool report_index_usage,
-        bool stop_at_first_match);
+        bool stop_at_first_match,
+        bool allow_exact_count_optimization = true);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
+    /// Collect speculative proofs after the caller has analyzed the ordinary read and checked its row limits.
+    /// These ranges can bridge gaps, so intersect them with the ordinary selection before using them.
+    /// Do not check execution row limits on this temporary analysis, report the index usage, or enable exact-count candidate policy.
+    AnalysisResultPtr selectRangesToReadForPredicateElimination() const;
+
     /// Analyze ranges only for an intermediate cardinality estimate, without enforcing row limits,
     /// memoizing the result or reporting the index usage. The executed read analyzes again after its final mode is known.
     /// `allow_query_condition_cache_ = false` also bypasses the query condition cache: an estimate runs
@@ -521,6 +527,13 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
+    /// Lower the number of streams when another read shares the pipeline width with this one.
+    void limitNumStreams(size_t num_streams)
+    {
+        requested_num_streams = std::min(requested_num_streams, std::max<size_t>(1, num_streams));
+        if (output_streams_limit)
+            output_streams_limit = std::min(output_streams_limit, requested_num_streams);
+    }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -826,6 +839,8 @@ public:
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);
 
 private:
+    AnalysisResultPtr selectRangesToReadImpl(bool find_exact_ranges, bool allow_exact_count_optimization, bool check_row_limits) const;
+
     /// The name this read is coordinated under, which every replica must announce identically.
     String getParallelReplicasStreamId() const;
 
