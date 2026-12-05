@@ -87,12 +87,15 @@ void Reader::readTail()
             "Invalid footer length {} and metadata length {} in ORC file {} of size {}",
             postscript.footer_length, postscript.metadata_length, stream->getName(), file_size);
 
-    if (tail_length > tail_size)
+    const UInt64 read_length = options.read_stripe_statistics ? tail_length : tail_length - postscript.metadata_length;
+    if (read_length > tail_size)
     {
-        tail.resize(tail_length);
-        tail_size = tail_length;
+        tail.resize(read_length);
+        tail_size = read_length;
         stream->read(tail.data(), tail_size, file_size - tail_size);
     }
+    if (tail_length <= tail_size)
+        metadata_data = tail.substr(tail_size - tail_length, postscript.metadata_length);
 
     std::string_view footer_data = std::string_view(tail).substr(tail_size - 1 - postscript_length - postscript.footer_length, postscript.footer_length);
     footer.parse(decompress(footer_data, "footer"));
@@ -122,18 +125,60 @@ void Reader::readTail()
                 "Malformed stripe information at stripe index {} in ORC file {}: offset={}, indexLength={}, dataLength={}, footerLength={}, fileLength={}",
                 i, stream->getName(), stripe.offset, stripe.index_length, stripe.data_length, stripe.footer_length, file_size);
     }
+}
 
-    std::string_view metadata_data = std::string_view(tail).substr(
-        tail_size - 1 - postscript_length - postscript.footer_length - postscript.metadata_length, postscript.metadata_length);
-    if (!metadata_data.empty())
-        metadata.emplace().parse(decompress(metadata_data, "metadata"), footer.stripes.size(), footer.types.size());
-    else
-        metadata.emplace();
+void Reader::loadMetadata()
+{
+    if (stripe_statistics_ranges)
+        return;
+
+    std::string data = std::exchange(metadata_data, {});
+    if (data.size() != postscript.metadata_length)
+    {
+        /// The metadata section is just before the footer. `readTail` checked that it is inside the file.
+        data.resize(postscript.metadata_length);
+        stream->read(data.data(), data.size(),
+            stream->getLength() - 1 - postscript_length - postscript.footer_length - postscript.metadata_length);
+    }
+    if (!data.empty())
+        data = decompress(data, "metadata");
+
+    auto ranges = Proto::Metadata::findStripeStatistics(data, footer.stripes.size());
+    metadata_data = std::move(data);
+    stripe_statistics_ranges = std::move(ranges);
 }
 
 const Proto::Metadata & Reader::getMetadata()
 {
+    if (metadata)
+        return *metadata;
+
+    loadMetadata();
+    Proto::Metadata result;
+    result.parse(metadata_data, footer.stripes.size(), footer.types.size());
+    metadata.emplace(std::move(result));
+    std::string().swap(metadata_data);
+    stripe_statistics_ranges.reset();
     return *metadata;
+}
+
+VectorWithMemoryTracking<Proto::ColumnStatistics> Reader::getStripeStatistics(size_t stripe_index)
+{
+    if (metadata)
+    {
+        if (metadata->stripe_stats.size() != footer.stripes.size())
+            return {};
+        return metadata->stripe_stats.at(stripe_index).col_stats;
+    }
+
+    loadMetadata();
+    if (stripe_statistics_ranges->size() != footer.stripes.size())
+        return {};
+
+    const auto [offset, size] = stripe_statistics_ranges->at(stripe_index);
+    Proto::StripeStatistics result;
+    result.parse(std::string_view(metadata_data).substr(offset, size), footer.types.size());
+    return std::move(result.col_stats);
 }
 
 std::string Reader::decompress(std::string_view data, const std::string & name) const
@@ -764,11 +809,8 @@ void RowReader::startNextStripe()
                 stripe_footer = reader.readStripeFooter(current_stripe);
                 current_timestamps_shifted = areTimestampsShifted(getWriterTimezone(*stripe_footer));
             }
-        }
-        const auto & stripe_statistics = reader.getMetadata().stripe_stats;
-        if (search_argument && stripe_statistics.size() == footer.stripes.size())
-        {
-            const auto & stats = stripe_statistics[current_stripe].col_stats;
+
+            const auto stats = reader.getStripeStatistics(current_stripe);
             is_stripe_needed = stats.empty() || evaluateStatistics(stats, current_timestamps_shifted);
         }
 
