@@ -330,7 +330,9 @@ private:
     /// transactional branch stages removals (persisting `removal_tid` to shared part metadata)
     /// while leader, but the final `COMMIT TRANSACTION` goes through `TransactionLog` without any
     /// leadership or epoch re-check, so a leader that lost its lease could finalize the removal
-    /// after failover. Fail closed at admission instead.
+    /// after failover. Fail closed at admission instead. The same for the partition commands that are not a
+    /// part of a transaction at all (`DROP DETACHED`, `FREEZE`, the moves between disks): they change the
+    /// shared storage at once, and `ROLLBACK` does not take that back (see `alterPartition`).
     void throwIfTransactionalPartitionOpUnderLeaderElection(const MergeTreeTransactionPtr & txn, std::string_view command) const;
 
     /// Synchronous destructive cleanup run at the end of `truncate` / `dropPart` / `dropPartition`.

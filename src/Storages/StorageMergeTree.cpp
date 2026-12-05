@@ -7612,7 +7612,8 @@ void StorageMergeTree::throwIfTransactionalPartitionOpUnderLeaderElection(const 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
         "{} inside a transaction is not supported for tables with the leader_election setting: "
         "the final COMMIT TRANSACTION is not fenced by the leadership lease, so a leader that "
-        "lost its lease could finalize the operation after failover",
+        "lost its lease could finalize the operation after failover, and what the operation "
+        "changes on the shared storage at once is not taken back by ROLLBACK",
         command);
 }
 
@@ -7689,6 +7690,17 @@ Pipe StorageMergeTree::alterPartition(
     /// shared object storage. `FREEZE`/`UNFREEZE` write to the table's disks, which are
     /// shared object storage under `leader_election`, so there they are leader-only; only
     /// for tables without `leader_election` do they stay node-local and unrestricted.
+    ///
+    /// No partition command of a table with `leader_election` runs inside a transaction. The commands that
+    /// publish parts would be finalized by a `COMMIT` that the lease does not fence, and the other ones
+    /// (`DROP DETACHED`, `FREEZE` / `UNFREEZE`, the moves between disks and volumes) are not a part of a
+    /// transaction at all: they change the shared storage at once, and `ROLLBACK` does not take that back.
+    /// The interpreter refuses a query that names the table itself, because its disks do not support
+    /// transactions; a query that names an `Alias` table in front of it with
+    /// `throw_on_unsupported_query_inside_transaction` disabled gets here.
+    if (const auto txn = query_context->getCurrentTransaction(); txn && leader_election_ptr && !commands.empty())
+        throwIfTransactionalPartitionOpUnderLeaderElection(txn, commands.front().typeToString());
+
     for (const auto & command : commands)
     {
         switch (command.type)
