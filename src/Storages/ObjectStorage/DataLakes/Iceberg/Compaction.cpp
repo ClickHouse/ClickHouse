@@ -51,7 +51,6 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int FILE_ALREADY_EXISTS;
-    extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int LIMIT_EXCEEDED;
     extern const int NOT_IMPLEMENTED;
