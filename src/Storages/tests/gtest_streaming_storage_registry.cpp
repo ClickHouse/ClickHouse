@@ -13,7 +13,6 @@
 
 using namespace DB;
 
-
 /// Each test generates fresh UUIDs, so concurrent or sequential tests
 /// do not collide in the singleton registry.
 class StreamingStorageRegistryTest : public ::testing::Test
@@ -140,7 +139,7 @@ public:
 
     std::string getName() const override { return "Counting"; }
 
-    void shutdown(bool is_drop = false) override
+    void shutdown(bool is_drop) override
     {
         UNUSED(is_drop);
         ++shutdown_count;
@@ -154,8 +153,8 @@ public:
 constexpr size_t tables_num = 1024;
 }
 
-/// `StreamingStorageRegistry::shutdown` enqueues one callback per registered table; the callbacks
-/// own their `StorageID` copies, and every registered table must be shut down exactly once.
+/// `shutdown` latches the singleton registry (`registerTable` throws afterwards), so this test is
+/// declared last on purpose; every registered table must still be shut down exactly once.
 TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
 {
     const ContextMutablePtr context = getContext().context;
