@@ -70,7 +70,9 @@ public:
     [[nodiscard]] bool isOpen() const { return open; }
 
     /// Starts a block, and returns whether its misses look the tails up. Closed tails reopen when the watch
-    /// has taken the credit back, or for a try.
+    /// has taken the credit back, or for a try. A second call for the same block returns the same answer and
+    /// changes nothing, so a caller may ask before it decides which code stages the block (see
+    /// `Aggregator::executeFrozenBypassed`).
     bool startBlock()
     {
         if (!open && (credit >= credit_floor || closed_misses >= retry_misses))
