@@ -241,6 +241,7 @@ if (TARGET ch_contrib::aws_s3)
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/input_validator.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/model_discovery.cpp"
         "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/secure_logger.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/sts_endpoint.cpp"
     )
 
     add_library(_ai-sdk-cpp-bedrock ${AI_SDK_BEDROCK_SOURCES})
