@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Formats/FormatFactory.h>
 #include <Formats/FormatSettings.h>
 
 #include "config.h"
@@ -15,6 +16,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
@@ -39,8 +41,11 @@
 #include <absl/container/inlined_vector.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
@@ -1174,6 +1179,280 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
+/// `path.:`Type`` reads the default of `Type` where the path is missing or has another type, so a needle equal to
+/// it cannot prune. A subcolumn of the read, such as `.size0`, is not the stored text. `path[].key` is named like
+/// one but reads the elements of the stored array.
+struct TypedRead
+{
+    bool is_subcolumn_of_read = false;
+    bool is_path_in_json = false;  /// `path[].key`
+    DataTypePtr read_type;  /// null if this is not a typed read
+    DataTypePtr type;       /// null then, or if `Type` can hold NULL
+};
+
+/// Whether the type read is `JSON`, possibly inside `Array`, `Nullable` or `LowCardinality`.
+static bool typeReadIsJSON(std::string_view type_name)
+{
+    while (!type_name.empty() && type_name.back() == ')')
+    {
+        const auto left = type_name.find('(');
+        const auto prefix = type_name.substr(0, left);
+        if (left == std::string_view::npos || (prefix != "Array" && prefix != "Nullable" && prefix != "LowCardinality"))
+            break;
+        type_name = type_name.substr(left + 1, type_name.size() - left - 2);
+    }
+    return type_name == "JSON";
+}
+
+/// `.key.key2`: identifiers only, no `.size0`-like subcolumn of an array.
+static bool isPathInsideJSON(std::string_view text)
+{
+    auto is_subcolumn_of_array = [](std::string_view identifier)
+    {
+        for (const auto prefix : {std::string_view("size"), std::string_view("length")})
+            if (identifier.size() > prefix.size() && identifier.starts_with(prefix)
+                && std::ranges::all_of(identifier.substr(prefix.size()), [](char c) { return c >= '0' && c <= '9'; }))
+                return true;
+        return false;
+    };
+
+    if (text.empty() || text.front() != '.')
+        return false;
+    while (!text.empty())
+    {
+        if (text.front() != '.')
+            return false;
+        text.remove_prefix(1);
+        size_t identifier_size = 0;
+        while (identifier_size < text.size() && (isAlphaNumericASCII(text[identifier_size]) || text[identifier_size] == '_'))
+            ++identifier_size;
+        if (identifier_size == 0 || isNumericASCII(text[0]) || is_subcolumn_of_array(text.substr(0, identifier_size)))
+            return false;
+        text.remove_prefix(identifier_size);
+    }
+    return true;
+}
+
+static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
+{
+    const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
+    const auto & name = subcolumn.getColumnName();
+    const auto type_start = name.find(":`");
+    if (type_start == String::npos)
+        return {};
+
+    TypedRead read;
+    const auto type_end = name.find('`', type_start + 2);
+    read.is_subcolumn_of_read = type_end == String::npos || type_end + 1 != name.size();
+    read.is_path_in_json = type_end != String::npos && read.is_subcolumn_of_read
+        && typeReadIsJSON(std::string_view(name).substr(type_start + 2, type_end - type_start - 2))
+        && isPathInsideJSON(std::string_view(name).substr(type_end + 1));
+    const auto * dag_node = subcolumn.getDAGNode();
+    if (!read.is_subcolumn_of_read && dag_node)
+    {
+        read.read_type = dag_node->result_type;
+        if (!canContainNull(*read.read_type))
+            read.type = read.read_type;
+    }
+    return read;
+}
+
+/// A `String` needle as it is: rendering it would pad a `FixedString` again.
+static String needleText(const Field & value, const DataTypePtr & type)
+{
+    return value.getType() == Field::Types::String ? value.safeGet<String>() : serializeFieldAsText(value, type);
+}
+
+/// A subcolumn of the read, except for a plain predicate over the elements of `path[].key`, which had the index.
+static bool typedReadIsSubcolumnOfRead(const TypedRead & read, bool string_conversion)
+{
+    return read.is_subcolumn_of_read && !(read.is_path_in_json && !string_conversion);
+}
+
+static bool typedReadIsSafeToPrune(
+    const TypedRead & read, bool string_conversion, const String & function_name, const String & needle_text)
+{
+    if (typedReadIsSubcolumnOfRead(read, string_conversion))
+        return false;
+    if (!read.type)
+        return true;
+    if (function_name != "equals")
+        return false;
+    return needle_text != serializeFieldAsText(read.type->getDefault(), read.type);
+}
+
+static bool isCastOrToString(const RPNBuilderTreeNode & node)
+{
+    if (!node.isFunction())
+        return false;
+    const auto name = node.toFunctionNode().getFunctionName();
+    return name == "CAST" || name == "_CAST" || name == "toString";
+}
+
+/// The DAG node of `toString()` or a cast to `String`, which compares the value's text.
+static const ActionsDAG::Node * stringConversionOfJSONPath(const RPNBuilderTreeNode & node)
+{
+    if (!isCastOrToString(node))
+        return nullptr;
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && WhichDataType(*removeLowCardinalityAndNullable(dag_node->result_type)).isString() ? dag_node : nullptr;
+}
+
+/// Whether the cast is to `String` or to an array of `String`: it compares the text.
+static bool castComparesText(const RPNBuilderTreeNode & node)
+{
+    if (!isCastOrToString(node))
+        return false;
+    const auto * dag_node = node.getDAGNode();
+    if (!dag_node)
+        return false;
+    auto type = removeLowCardinalityAndNullable(dag_node->result_type);
+    while (const auto * array = checkAndGetDataType<DataTypeArray>(type.get()))
+        type = removeLowCardinalityAndNullable(array->getNestedType());
+    return WhichDataType(*type).isString();
+}
+
+/// Whether the type is `FixedString` or a `Variant` with a `FixedString` alternative.
+static bool hasFixedString(const DataTypePtr & type)
+{
+    const auto plain = removeLowCardinalityAndNullable(type);
+    const auto which = WhichDataType(*plain);
+    if (which.isFixedString())
+        return true;
+    if (!which.isVariant())
+        return false;
+    for (const auto & alternative : assert_cast<const DataTypeVariant &>(*plain).getVariants())
+        if (WhichDataType(*removeLowCardinalityAndNullable(alternative)).isFixedString())
+            return true;
+    return false;
+}
+
+/// Whether the session's format settings change a rendering: the index text keeps the declared defaults.
+static bool formatSettingsChangeRendering(const ContextPtr & context)
+{
+    static const std::pair<DataTypePtr, MutableColumnPtr> probes[] = {
+        {DataTypeFactory::instance().get("Bool"), [] { auto c = ColumnUInt8::create(); c->insertValue(1); c->insertValue(0); return c; }()},
+        {DataTypeFactory::instance().get("Float64"), [] { auto c = ColumnFloat64::create(); c->insertValue(0.25); c->insertValue(1e-7); return c; }()},
+        {DataTypeFactory::instance().get("Array(Float64)"), [] { auto n = ColumnFloat64::create(); n->insertValue(0.25); n->insertValue(1.5); n->insertValue(1e-7); auto o = ColumnArray::ColumnOffsets::create(); o->insertValue(2); o->insertValue(3); return ColumnArray::create(std::move(n), std::move(o)); }()},
+        {DataTypeFactory::instance().get("DateTime64(6, 'UTC')"), [] { auto c = ColumnDecimal<DateTime64>::create(6, 0); c->insertValue(123000); return c; }()},
+        {DataTypeFactory::instance().get("Decimal(18, 6)"), [] { auto c = ColumnDecimal<Decimal128>::create(6, 0); c->insertValue(Decimal128(1500000)); return c; }()},
+    };
+    const auto session_settings = getFormatSettings(context);
+    const auto & default_settings = getDefaultFormatSettings();
+    const auto render = [](const DataTypePtr & type, const IColumn & column, size_t row, const FormatSettings & settings)
+    {
+        WriteBufferFromOwnString buf;
+        type->getDefaultSerialization()->serializeText(column, row, buf, settings);
+        return buf.str();
+    };
+    for (const auto & [type, column] : probes)
+        for (size_t row = 0; row < column->size(); ++row)
+            if (render(type, *column, row, session_settings) != render(type, *column, row, default_settings))
+                return true;
+    return false;
+}
+
+/// A `Date` or `Time` fragment, or a digit for a token or a pattern: a time zone changes only the digits.
+static bool mayTouchTimeZoneDependentText(std::string_view text, bool token_or_pattern)
+{
+    auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (token_or_pattern)
+        return std::ranges::any_of(text, is_digit);
+
+    for (size_t i = 0; i < text.size();)
+    {
+        if (!is_digit(text[i]))
+        {
+            ++i;
+            continue;
+        }
+        size_t digits = 0;
+        while (i + digits < text.size() && is_digit(text[i + digits]))
+            ++digits;
+        /// `YYYY-MM-DD` or `hh:mm:ss`
+        if (digits >= 2 && digits <= 4 && i + digits + 5 < text.size()
+            && (text[i + digits] == '-' || text[i + digits] == ':')
+            && is_digit(text[i + digits + 1]) && is_digit(text[i + digits + 2])
+            && text[i + digits + 3] == text[i + digits]
+            && is_digit(text[i + digits + 4]) && is_digit(text[i + digits + 5]))
+            return true;
+        i += digits;
+    }
+    return false;
+}
+
+static bool needleMayTouchTimeZoneDependentText(const Field & value, bool token_or_pattern)
+{
+    if (value.getType() == Field::Types::String)
+        return mayTouchTimeZoneDependentText(value.safeGet<String>(), token_or_pattern);
+    if (value.getType() != Field::Types::Array)
+        return true;
+    return std::ranges::any_of(value.safeGet<Array>(), [&](const Field & element) { return needleMayTouchTimeZoneDependentText(element, token_or_pattern); });
+}
+
+/// An undeclared path, or a `DateTime` without an explicit time zone in the declared type or in the type read.
+static bool jsonPathMayHoldTimeZoneDependentText(
+    const RPNBuilderTreeNode & node,
+    const JSONSubcolumnIndexInfo & json_info,
+    const JSONIndexArgumentTypes & json_argument_types)
+{
+    const auto read = classifyTypedRead(node);
+    if (read.read_type)
+        return mayDependOnSessionTimeZone(read.read_type);
+    const auto path_type = getTypedPathType(json_info, json_argument_types);
+    return !path_type || mayDependOnSessionTimeZone(*path_type);
+}
+
+/// Whether the argument or the node is `toString()` or a cast to `String`.
+static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, const RPNBuilderTreeNode & node)
+{
+    return stringConversionOfJSONPath(argument) || stringConversionOfJSONPath(node);
+}
+
+/// Whether a conversion of the JSON path compares the stored text, rendered at the declared default format settings.
+/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped.
+static bool conversionOfJSONPathIsSafeToPrune(
+    const RPNBuilderTreeNode & argument,
+    const RPNBuilderTreeNode & node,
+    const JSONSubcolumnIndexInfo & json_info,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const ContextPtr & context)
+{
+    const auto path_type = getTypedPathType(json_info, json_argument_types);
+
+    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL: pruning would turn the
+    /// failure into a result.
+    const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
+    const auto * subcolumn_dag = subcolumn.getDAGNode();
+    const bool nullable_subcolumn = (subcolumn_dag && isNullableOrLowCardinalityNullable(subcolumn_dag->result_type))
+        || (path_type && isNullableOrLowCardinalityNullable(*path_type));
+    if (nullable_subcolumn)
+    {
+        for (auto current = argument; current.isFunction() && current.getDAGNode() != subcolumn_dag;)
+        {
+            const auto * dag_node = current.getDAGNode();
+            if (!dag_node || !isNullableOrLowCardinalityNullable(dag_node->result_type))
+                return false;
+            const auto function = current.toFunctionNode();
+            if (function.getArgumentsSize() == 0)
+                break;
+            current = function.getArgumentAt(0);
+        }
+    }
+
+    /// A cast to another type compares the value, not its text; it may be wrapped.
+    if (isCastOrToString(argument) && !castComparesText(argument))
+        return false;
+    if (isCastOrToString(node) && !castComparesText(node))
+        return false;
+    if (!isStringConversionOfJSONPath(argument, node))
+        return true;
+    if (formatSettingsChangeRendering(context))
+        return false;
+    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops.
+    return !path_type || !hasFixedString(*path_type);
+}
+
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
 {
     VectorWithMemoryTracking<std::string_view> needles;
@@ -1337,6 +1616,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
     bool candidate_for_exact_mode = true;
+    std::optional<TypedRead> json_typed_read;
+    bool json_string_conversion = false;
     if (traverseMapElementValueNode(function_node, index_column_node, value_field))
     {
         has_index_column = true;
@@ -1346,8 +1627,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
     }
-    else if (tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
+    else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types, {}, true))
     {
+        const bool string_conversion = isStringConversionOfJSONPath(argument_node, index_column_node);
+        json_string_conversion = string_conversion;
+        if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
+            return false;
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
@@ -1359,6 +1644,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             && WhichDataType(removeLowCardinalityAndNullable(argument_node.getDAGNode()->result_type)).isStringOrFixedString())
             is_special_text_index_function = true;
 
+        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does
+        /// not keep.
+        const WhichDataType needle_type(*removeLowCardinalityAndNullable(value_type));
+        if (needle_type.isVariant() || needle_type.isDynamic())
+            return false;
+
         /// Convert non-string values to their text representation to match the format produced by `JSONAllValues`.
         /// Keep array values as-is for special text index functions.
         if (!is_special_text_index_function && !WhichDataType(value_type).isStringOrFixedString())
@@ -1366,6 +1657,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             value_field = serializeFieldAsText(value_field, value_type);
             value_type = std::make_shared<DataTypeString>();
         }
+
+        /// The index renders a `DateTime` without an explicit time zone in the time zone of the INSERT session.
+        if (string_conversion
+            && jsonPathMayHoldTimeZoneDependentText(index_column_node, *json_info, json_argument_types)
+            && needleMayTouchTimeZoneDependentText(value_field, function_name != "equals"))
+            return false;
+
+        json_typed_read = classifyTypedRead(index_column_node);
     }
 
     if (!has_index_column && !has_map_keys_column && !has_map_values_column)
@@ -1387,6 +1686,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!tryNormalizeNeedlePadding(value_field, value_type, context))
             return false;
     }
+
+    /// After the padding normalization: the comparison applies it to the needle as well.
+    if (json_typed_read && !typedReadIsSafeToPrune(*json_typed_read, json_string_conversion, function_name, needleText(value_field, value_type)))
+        return false;
 
     const auto & settings = getContext()->getSettingsRef();
 
@@ -2614,6 +2917,9 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     /// The index is built on the argument itself, not on `mapValues` of its map, the array of `arrayJoin` or a JSON path.
     bool has_index_for_argument = false;
     bool padded = false;
+    std::optional<RPNBuilderTreeNode> json_node;
+    std::optional<JSONSubcolumnIndexInfo> json_path_info;
+    bool json_path_conversion = false;
 
     auto has_index = [&](const RPNBuilderTreeNode & argument)
     {
@@ -2631,7 +2937,16 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             has_index_for_argument = true;
             return true;
         }
-        return tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types).has_value();
+        if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types, {}, true))
+        {
+            if (!conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext()))
+                return false;
+            json_node = node;
+            json_path_info = *json_info;
+            json_path_conversion = isStringConversionOfJSONPath(argument, node);
+            return true;
+        }
+        return false;
     };
 
     const bool lhs_is_tuple = lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple";
@@ -2689,9 +3004,36 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     if (!WhichDataType(set_column_values.getDataType()).isStringOrFixedString())
         return false;
 
-    size_t total_row_count = prepared_set->getTotalRowCount();
-    const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
     /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
+    const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
+
+    if (json_path_conversion && jsonPathMayHoldTimeZoneDependentText(*json_node, *json_path_info, json_argument_types))
+        for (size_t i = 0; i < set_column_values.size(); ++i)
+            if (mayTouchTimeZoneDependentText(std::string_view(set_column_values.getDataAt(i)), false))
+                return false;
+
+    /// A set element equal to the default of a type-specific read may match a granule with no token of it.
+    if (json_node)
+    {
+        const auto read = classifyTypedRead(*json_node);
+        if (typedReadIsSubcolumnOfRead(read, json_path_conversion))
+            return false;
+        if (read.type)
+        {
+            const auto default_text = serializeFieldAsText(read.type->getDefault(), read.type);
+            for (size_t i = 0; i < set_column_values.size(); ++i)
+            {
+                /// The comparison drops the padding of a `FixedString` element.
+                String element(set_column_values.getDataAt(i));
+                if (set_is_fixed_string)
+                    element.resize(withoutTrailingZeros(element).size());
+                if (element == default_text)
+                    return false;
+            }
+        }
+    }
+
+    size_t total_row_count = prepared_set->getTotalRowCount();
     const bool has_fixed_string = set_is_fixed_string || indexed_fixed_string_size.has_value();
     const FixedStringNeedleContext context{
         .semantics = FixedStringPaddingSemantics::BothStripped,

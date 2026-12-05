@@ -1,0 +1,180 @@
+results: plain subcolumn
+[1,4]
+[2,6]
+results: toString-wrapped (index path)
+[1,4]
+[2,6]
+results: toString-wrapped (brute force, no skip indexes)
+[1,4]
+[2,6]
+results: toString-wrapped, padded FixedString constant (the tokenizer splits at zero bytes, index used)
+[1,4]
+[1,4]
+index condition: toString-wrapped, padded FixedString constant (index used)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 2/4']
+index condition: plain subcolumn, absent value
+['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["absent"])','Parts: 0/1','Granules: 0/4']
+results: toString-wrapped non-string value
+[7]
+[7]
+index condition: toString-wrapped, absent value
+['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["absent"])','Parts: 0/1','Granules: 0/4']
+index condition: toString-wrapped, LIKE
+['Parts: 1 | Granules: 4','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: [])','Parts: 1/1','Granules: 4/4']
+index condition: toString-wrapped, absent non-string value
+['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["999"])','Parts: 0/1','Granules: 0/4']
+index condition: toString-wrapped, a format setting that changes no rendering (index used)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 2/4']
+render settings: conversion-wrapped predicates must not use the index
+results: DateTime64 path, default settings (index still used)
+[1]
+[1]
+index condition: toString-wrapped DateTime64, default settings (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["00", "01", "123000", "2024"])','Parts: 1/1','Granules: 1/3']
+results: DateTime64 path, cut_trailing_zeros (rendered text differs from indexed text)
+[1]
+[1]
+[1]
+[1]
+index condition: toString-wrapped, cut_trailing_zeros (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: CAST-wrapped, cut_trailing_zeros (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+results: Bool path, cast to a non-String type (the index stores the text, not the value)
+[1]
+[1]
+results: Bool path, cast to a non-String type under a wrapper (no pruning)
+[1]
+[1]
+index condition: Bool path, cast to a non-String type under a wrapper (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+results: Bool path, custom representation
+[1]
+[1]
+typed FixedString path: the index keeps the trailing zero bytes that toString() and CAST drop
+results: FixedString path, padded value
+[1]
+[1]
+[1]
+[1]
+[1,2]
+[1,2]
+index condition: FixedString path (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+typed Nullable path: toString() keeps NULL, a cast to String does not (no pruning for the cast)
+results: Nullable path, toString-wrapped (NULL compares as false)
+[1]
+[1]
+index condition: Nullable path, toString-wrapped (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["ab"])','Parts: 1/1','Granules: 1/3']
+index condition: Nullable path, CAST-wrapped (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: Nullable path, toNullable(CAST-wrapped) (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+Nullable JSON column: a path reads as Nullable while the column is NULL
+results: Nullable JSON column, toString-wrapped (index used)
+[2]
+[2]
+index condition: Nullable JSON column, toString-wrapped (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["ab"])','Parts: 1/1','Granules: 1/2']
+index condition: Nullable JSON column, CAST-wrapped (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+typed Variant path with a FixedString alternative: the index keeps the trailing zero bytes
+results: Variant path, FixedString value
+[1]
+[1]
+index condition: Variant path with a FixedString alternative (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+type-specific read of a path: a missing or other-typed path reads the type default
+results: type-specific read, needle equal to the default text (no pruning)
+[1,2,3]
+[1,2,3]
+[1,2,3]
+[1,2,3]
+results: length of a type-specific read (no pruning)
+[3]
+[3]
+results: type-specific read, needle other than the default (index used)
+[3]
+[3]
+index condition: type-specific read, needle equal to the default (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: length of a type-specific read (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: type-specific read, needle other than the default (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["[1,2]"])','Parts: 1/1','Granules: 1/3']
+a format setting that changes the rendering: the index keeps the default rendering
+results: Array(Float64) path, output_format_float_precision = 1
+[1]
+[1]
+index condition: Array(Float64) path, output_format_float_precision = 1 (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+typed DateTime path without an explicit time zone: the index text is rendered in the time zone of the session that wrote the part
+results: Array(DateTime) path without a time zone (no pruning)
+[1]
+[1]
+index condition: Array(DateTime) path without a time zone (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+index condition: DateTime(UTC) path (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1','Name: vals','Condition: (mode: All; tokens: ["2024-01-01 00:00:00"])','Parts: 1/1','Granules: 1/1']
+results: DateTime(UTC) path, session time zone Asia/Tokyo (index used)
+[1]
+[1]
+index condition: DateTime(UTC) path, session time zone Asia/Tokyo (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1','Name: vals','Condition: (mode: All; tokens: ["2024-01-01 00:00:00"])','Parts: 1/1','Granules: 1/1']
+needle padding and Variant constants: the comparison drops the padding, the text searched for keeps it
+results: Variant constant with a FixedString alternative (no pruning)
+[2]
+[2]
+index condition: Variant constant (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+results: padded FixedString constant (no single token covers every padding)
+[2]
+[2]
+padded FixedString constant equal to the default of a type-specific read (no pruning)
+results: padded FixedString constant equal to the default
+[1,2,3]
+[1,2,3]
+index condition: padded FixedString constant equal to the default (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+a needle that may be a rendering of a DateTime without an explicit time zone cannot prune an undeclared path; other needles keep the index under any session time zone
+index condition: DateTime-shaped needle on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: other needle under a session time zone (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 1/2']
+index condition: DateTime-shaped needle under a session time zone (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: token with a digit and a letter on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: pattern with a digit and a letter on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a regexp with a digit matches the rendering of a DateTime in the time zone of the session, not the one of the part
+results: regexp anchored at a digit
+[1]
+[1]
+index condition: regexp with a digit on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: regexp without a digit on an undeclared path (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [" do", "azy", "dog", "laz", "y d", "zy "])','Parts: 1/1','Granules: 1/2']
+a path read as JSON with a subpath keeps the index for plain predicates and for casts to an array of strings; a text conversion of it cannot prune
+results: plain predicate over the elements
+[1]
+[1]
+index condition: plain predicate over the elements (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["bug"])','Parts: 1/1','Granules: 1/3']
+results: cast to an array of strings
+[1]
+[1]
+index condition: cast to an array of strings (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["bug", "enhancement"])','Parts: 1/1','Granules: 1/3']
+results: cast to another type
+[1]
+[1]
+index condition: cast to another type (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+results: text conversion of the elements
+[1]
+[1]
+index condition: text conversion of the elements (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']

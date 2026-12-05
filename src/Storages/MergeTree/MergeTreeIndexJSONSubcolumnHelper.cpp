@@ -5,6 +5,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TypeTree.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -173,9 +175,10 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const Block & header,
     const String & json_function_name,
     const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn,
+    bool unwrap_to_string)
 {
-    return tryMatchNodeToJSONIndex(node, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn);
+    return tryMatchNodeToJSONIndex(node, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn, unwrap_to_string);
 }
 
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
@@ -183,7 +186,8 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const Names & index_columns,
     const String & json_function_name,
     const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn,
+    bool unwrap_to_string)
 {
     auto json_info = tryMatchJSONSubcolumnToIndex(node.getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
 
@@ -195,9 +199,42 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
         if ((fname == "CAST" || fname == "_CAST") && func.getArgumentsSize() == 2)
             json_info = tryMatchJSONSubcolumnToIndex(
                 func.getArgumentAt(0).getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
+        else if (unwrap_to_string && fname == "toString" && func.getArgumentsSize() == 1)
+            json_info = tryMatchJSONSubcolumnToIndex(
+                func.getArgumentAt(0).getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
     }
 
     return json_info;
+}
+
+bool mayDependOnSessionTimeZone(const DataTypePtr & type)
+{
+    return anyInTypeTree(*type, [](const IDataType & nested)
+    {
+        /// `Dynamic` may hold such a `DateTime`.
+        if (WhichDataType(nested).isDynamic())
+            return true;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&nested))
+            return !date_time->hasExplicitTimeZone();
+        if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&nested))
+            return !date_time64->hasExplicitTimeZone();
+        return false;
+    });
+}
+
+std::optional<DataTypePtr> getTypedPathType(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types)
+{
+    auto it = json_argument_types.find(json_info.header_position);
+    if (it == json_argument_types.end())
+        return std::nullopt;
+    const auto * object_type = typeid_cast<const DataTypeObject *>(it->second.get());
+    if (!object_type)
+        return std::nullopt;
+    const auto & typed_paths = object_type->getTypedPaths();
+    auto path_it = typed_paths.find(json_info.path);
+    if (path_it == typed_paths.end())
+        return std::nullopt;
+    return path_it->second;
 }
 
 bool isJSONPathFilterSafe(

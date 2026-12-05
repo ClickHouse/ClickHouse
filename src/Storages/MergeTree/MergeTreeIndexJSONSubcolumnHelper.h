@@ -66,12 +66,14 @@ class RPNBuilderTreeNode; /// forward declaration to avoid heavy include
 /// Like `tryMatchJSONSubcolumnToIndex`, but also handles CAST / `::` syntax.
 /// Given a tree node, tries direct column-name match first, then unwraps
 /// `CAST(json.path, 'Type')` / `_CAST(json.path, 'Type')` and retries.
+/// `toString()` is unwrapped only on request: the `bloom_filter` callers cannot serve it.
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const RPNBuilderTreeNode & node,
     const Block & header,
     const String & json_function_name,
     const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {},
+    bool unwrap_to_string = false);
 
 /// Overload that works with a list of index column names instead of a Block.
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
@@ -79,7 +81,14 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const Names & index_columns,
     const String & json_function_name,
     const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {},
+    bool unwrap_to_string = false);
+
+/// Whether the type has a `DateTime` or `DateTime64` without an explicit time zone, or a `Dynamic`.
+bool mayDependOnSessionTimeZone(const DataTypePtr & type);
+
+/// The declared type of the matched subcolumn, if it is a typed path of its `JSON` column.
+std::optional<DataTypePtr> getTypedPathType(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types);
 
 /// Check if a JSON path filter is safe to use for index skipping.
 /// When a JSON path is absent in a granule, the expression evaluates to:
