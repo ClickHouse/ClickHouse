@@ -478,7 +478,9 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         select_query_options.only_analyze,
         select_query_options.positional_arguments_already_resolved,
         storage && storage == context->getViewSource() ? storage : nullptr,
-        select_query_options.view_source_in_subqueries);
+        select_query_options.view_source_in_subqueries,
+        /*allow_compound_table_identifier_qualification=*/true,
+        select_query_options.subquery_depth);
 
     /// We should not apply any query tree level optimizations on shards
     /// because it can lead to a changed header.
