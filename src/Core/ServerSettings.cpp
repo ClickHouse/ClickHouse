@@ -1335,7 +1335,7 @@ The replica name in ZooKeeper.
     DECLARE(UInt64, global_profiler_cpu_time_period_ns, default_global_profiler_period_ns, R"(Period for CPU clock timer of global profiler (in nanoseconds). Set 0 value to turn off the CPU clock global profiler. Recommended value is at least 10000000 (100 times a second) for single queries or 1000000000 (once a second) for cluster-wide profiling. Defaults to 0 in MemorySanitizer builds, where the sampling profiler is disabled.)", 0) \
     DECLARE(Bool, enable_azure_sdk_logging, false, R"(Enables logging from Azure sdk)", 0) \
     DECLARE(Bool, s3queue_disable_streaming, false, "Disable streaming in S3Queue even if the table is created and there are attached materialized views", 0) \
-    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS) into attached materialized views", 0) \
+    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS, Pulsar) into attached materialized views", 0) \
     DECLARE(UInt64, stream_kafka_locks_refresh_polls, 15, "Number of polls after which a Kafka consumer with offsets in Keeper re-checks which partitions it owns", 0) \
     DECLARE(UInt64, max_entries_for_hash_table_stats, 10'000, R"(How many entries hash table statistics collected during aggregation is allowed to have)", 0) \
     DECLARE(String, merge_workload, "default", R"(
@@ -2291,7 +2291,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(Bool, startup_scripts_throw_on_error, false, R"(If set to true, the server will not start if an error occurs during script execution.)", 0, "startup_scripts.throw_on_error") \
     DECLARE(UInt64, keeper_server_socket_receive_timeout_sec, DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC, R"(Keeper socket receive timeout.)", 0, "keeper_server.socket_receive_timeout_sec") \
     DECLARE(UInt64, keeper_server_socket_send_timeout_sec, DBMS_DEFAULT_SEND_TIMEOUT_SEC, R"(Keeper socket send timeout.)", 0, "keeper_server.socket_send_timeout_sec") \
-    DECLARE(String, hdfs_libhdfs3_conf, "", R"(Points libhdfs3 to the right location for its config.)", 0, "hdfs.libhdfs3_conf") \
+    DECLARE(String, hdfs_libhdfs3_conf, "", R"(The path to the configuration file of the HDFS client in the format of `hdfs-site.xml`, for example, with the namenode HA. The name is kept from libhdfs3, the HDFS client library that was used before.)", 0, "hdfs.libhdfs3_conf") \
     DECLARE(String, config_file, "config.xml", R"(Points to the server config file.)", 0, "config-file")
 
 // clang-format on
@@ -2503,6 +2503,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "macros",
         "interserver_http_credentials",
         "replica_group_name",
+        "is_shadow_replica",
 
         /// Storage
         "storage_configuration",
@@ -2940,12 +2941,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
     /// section pass validation. So gate the scan on the handler type and the single
     /// consumed field. We iterate only the known handler-group prefixes, never the growing
     /// exemption set, so a discovered payload key can never be mistaken for a handler group.
-    ///
-    /// Read `response_content` with `getRawString`, exactly as `createStaticHandlerFactory`
-    /// does. `getString` would expand Poco `${...}` references first, so a value like
-    /// `${ref}` (with `<ref>config://payload</ref>` elsewhere) would record `payload` as
-    /// referenced here, while `StaticRequestHandler` sees the raw `${ref}` text and never
-    /// reads `payload` — exempting `payload` on that basis is a false negative.
     {
         static const String config_prefix = "config://";
         for (const auto & group : handler_group_paths)
@@ -2962,11 +2957,11 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                 String path = group + "." + rule + ".handler.response_content";
                 if (!config.has(path))
                     continue;
-                String value = config.getRawString(path);
+                String value = config.getString(path);
                 if (value.starts_with(config_prefix))
                 {
                     /// `StaticRequestHandler::writeResponse` reads the referenced path with
-                    /// `getRawString(referenced_path, "Ok.\n")`: when the full path is absent it
+                    /// `getString(referenced_path, "Ok.\n")`: when the full path is absent it
                     /// serves the default `Ok.\n` and never consumes the referenced section. So a
                     /// `config://payload.suffix` whose exact path `payload.suffix` does not exist
                     /// must not exempt the top-level `<payload>` — doing so would whitelist a

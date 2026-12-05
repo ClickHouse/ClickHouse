@@ -1091,11 +1091,11 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
 
 }
 
-std::vector<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
 {
-    std::vector<std::tuple<size_t, size_t, size_t>> priorities;
+    VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> priorities;
     priorities.reserve(variant_types.size());
-    std::vector<size_t> order;
+    VectorWithMemoryTracking<size_t> order;
     order.reserve(variant_types.size());
     const auto & priority_map = getTypesTextDeserializePriorityMap();
     for (size_t i = 0; i != variant_types.size(); ++i)
