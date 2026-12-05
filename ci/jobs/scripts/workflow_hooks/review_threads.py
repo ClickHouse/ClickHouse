@@ -23,6 +23,9 @@ recorded verdict disagrees with the live thread state and the last `PR`
 workflow run must be re-run (previously succeeded jobs are restored from the
 CI cache, so only the previously skipped jobs actually run). Its scheduled
 `poll` job finds the PRs whose threads were resolved after the run finished.
+After a full pipeline there is nothing to replay, so it re-runs only the
+`Finish Workflow` job that recorded the block: the job, the workflow commit
+status and the report turn green again, without a new commit.
 """
 
 import json
