@@ -168,6 +168,18 @@ public:
         BitMask = 3,    // it must be 0b11
     };
 
+    static constexpr bool isMaskVariant(Variant variant) { return variant == Variant::ByteMask || variant == Variant::BitMask; }
+
+    /// The largest header of the mask variants: four values of an 8-byte type.
+    static constexpr UInt32 MAX_MASK_HEADER_SIZE = 4 * sizeof(UInt64);
+
+    /// The compressed size is at most the uncompressed size, plus the cookie and the header, plus the padding of the last
+    /// matrix block, which stores a multiple of 8 bytes per bit-plane however few values it has.
+    static constexpr UInt32 maxCompressedDataSize(UInt32 uncompressed_size, bool with_mask)
+    {
+        return uncompressed_size + MAX_COMPRESSED_BLOCK_SIZE + COOKIE_SIZE + (with_mask ? MAX_MASK_HEADER_SIZE : HEADER_SIZE);
+    }
+
     // type_idx_ is required for compression, but not for decompression.
     CompressionCodecT64(std::optional<TypeIndex> type_idx_, Variant variant_);
 
@@ -182,7 +194,7 @@ protected:
 
     [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override
     {
-        return uncompressed_size + MAX_COMPRESSED_BLOCK_SIZE + COOKIE_SIZE + HEADER_SIZE;
+        return maxCompressedDataSize(uncompressed_size, isMaskVariant(variant));
     }
 
     [[nodiscard]] bool isCompression() const override { return true; }
@@ -812,6 +824,7 @@ template <typename T, bool full, bool with_mask = false>
 UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
 {
     const T64Layout<T> layout = computeT64Layout<T, with_mask>(src, bytes_size);
+    chassert(CompressionCodecT64::COOKIE_SIZE + layout.total_size <= CompressionCodecT64::maxCompressedDataSize(bytes_size, with_mask));
 
     memcpy(dst, src, layout.bytes_to_skip);
     src += layout.bytes_to_skip;
