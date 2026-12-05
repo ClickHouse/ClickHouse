@@ -62,7 +62,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/NetException.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/NamedCollections/NamedCollections.h>
@@ -187,11 +187,18 @@ namespace
 {
     /// The request body of `url` may contain secrets (e.g. a token in the payload). The masking of secret arguments
     /// applies to the formatted `url` call, but errors that happen while the expression or the query in `body` is
-    /// analyzed, planned or executed print it on their own (e.g. the scope of an unknown identifier, or a value that
-    /// cannot be converted), and the message reaches the client, `system.query_log.exception` and the server log.
-    /// Replace the message of such errors with a generic one, keeping the error code. Network errors are passed as is:
-    /// they happen while the body is written to the request, do not include it, and their type decides whether the
-    /// request is retried.
+    /// analyzed, planned, serialized or executed print it on their own (e.g. the scope of an unknown identifier, a value
+    /// that cannot be converted, a type that the output format does not support, or the host of a nested `url` that
+    /// cannot be resolved), and the message reaches the client, `system.query_log.exception` and the server log.
+    /// Replace the message of such errors with a generic one, keeping the error code. Must be called in a `catch` block.
+    [[noreturn]] void throwHiddenBodyError(std::string_view action)
+    {
+        throw Exception(getCurrentExceptionCode(),
+            "Cannot {} the `body` argument of table function `url`. The error message is hidden, because the argument "
+            "may contain secrets. Run the expression separately to see the error",
+            action);
+    }
+
     template <typename F>
     decltype(auto) hideSecretsInBodyErrors(std::string_view action, F && f)
     {
@@ -199,18 +206,43 @@ namespace
         {
             return std::forward<F>(f)();
         }
-        catch (const NetException &)
+        catch (...)
         {
-            throw;
-        }
-        catch (const Exception & e)
-        {
-            throw Exception(e.code(),
-                "Cannot {} the `body` argument of table function `url`. The error message is hidden, because the argument "
-                "may contain secrets. Run the expression separately to see the error",
-                action);
+            throwHiddenBodyError(action);
         }
     }
+
+    /// Forwards the serialized body to the request and remembers an error of writing to it. Such an error (e.g. a
+    /// network error) does not include the body, and its type decides whether the request is retried, so it is passed
+    /// as is, unlike the errors of the body query itself, which may come from its own sources (e.g. a nested `url`).
+    class BodyRequestWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
+    {
+    public:
+        explicit BodyRequestWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+        std::exception_ptr getWriteException() const { return write_exception; }
+
+    private:
+        void nextImpl() override
+        {
+            if (!offset())
+                return;
+
+            try
+            {
+                out.write(working_buffer.begin(), offset());
+                out.next();
+            }
+            catch (...)
+            {
+                write_exception = std::current_exception();
+                throw;
+            }
+        }
+
+        WriteBuffer & out;
+        std::exception_ptr write_exception;
+    };
 
     ContextMutablePtr getBodyFormatContext(const IStorageURLBase::Body & body, const ContextPtr & context)
     {
@@ -422,10 +454,11 @@ std::function<void(WriteBuffer &)> IStorageURLBase::Body::makeCallback(const Con
     /// between sources that may run in parallel; a pipeline can be executed only once, so exactly one
     /// invocation takes the prepared one and every other invocation builds its own.
     auto prepared_pipeline = std::make_shared<PreflightedBodyPipeline>(buildBodyQueryPipeline(*this, body_context));
+    hideSecretsInBodyErrors("serialize", [&]
     {
         NullWriteBuffer null_buf;
         auto preflight_format = body_context->getOutputFormat(body_format, null_buf, materializeBlock(prepared_pipeline->getHeader()));
-    }
+    });
 
     return [body_copy = *this, body_format, body_context, prepared_pipeline](WriteBuffer & out)
     {
@@ -433,19 +466,31 @@ std::function<void(WriteBuffer &)> IStorageURLBase::Body::makeCallback(const Con
         QueryPipelineBuilder builder = prepared.has_value() ? std::move(*prepared) : buildBodyQueryPipeline(body_copy, body_context);
 
         /// The caller finalizes `out` after the callback returns.
-        auto out_format = body_context->getOutputFormat(body_format, out, materializeBlock(builder.getHeader()));
-        out_format->setAutoFlush();
+        BodyRequestWriteBuffer body_out(out);
+        try
+        {
+            auto out_format = body_context->getOutputFormat(body_format, body_out, materializeBlock(builder.getHeader()));
+            out_format->setAutoFlush();
 
-        auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
-        pipeline.complete(std::move(out_format));
-        /// The callback runs synchronously in a thread of the enclosing query that already holds a CPU slot
-        /// and keeps it while waiting for the body to be written. Acquiring another slot here could deadlock
-        /// under a CPU workload limit (the body subquery may itself read from `url` and need one more slot),
-        /// so execute the body in the calling thread, reusing its allocation.
-        pipeline.setNumThreads(1);
-        pipeline.setConcurrencyControl(false);
-        CompletedPipelineExecutor executor(pipeline);
-        hideSecretsInBodyErrors("execute", [&] { executor.execute(); });
+            auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
+            pipeline.complete(std::move(out_format));
+            /// The callback runs synchronously in a thread of the enclosing query that already holds a CPU slot
+            /// and keeps it while waiting for the body to be written. Acquiring another slot here could deadlock
+            /// under a CPU workload limit (the body subquery may itself read from `url` and need one more slot),
+            /// so execute the body in the calling thread, reusing its allocation.
+            pipeline.setNumThreads(1);
+            pipeline.setConcurrencyControl(false);
+            CompletedPipelineExecutor executor(pipeline);
+            executor.execute();
+            body_out.finalize();
+        }
+        catch (...)
+        {
+            body_out.cancel();
+            if (auto write_exception = body_out.getWriteException())
+                std::rethrow_exception(write_exception);
+            throwHiddenBodyError("execute");
+        }
     };
 }
 
