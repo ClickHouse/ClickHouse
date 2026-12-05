@@ -6,7 +6,7 @@
 
 #include <GPU/GPUTypes.cuh>
 
-#include <Interpreters/HashTablesStatistics.h>
+#include <GPU/QueryPlan/GPUGroupsStatistics.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
 #include <optional>
@@ -41,7 +41,7 @@ public:
         Names keys_,
         std::vector<Aggregate> aggregates_,
         std::optional<Columns> result_over_no_rows_,
-        StatsCollectingParams stats_collecting_params_ = {},
+        GPUGroupsStatistics statistics_ = {},
         bool use_hash_table_ = true);
 
     String getName() const override { return "GPUAggregating"; }
@@ -71,8 +71,8 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
-    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupsStatistics`.
-    const StatsCollectingParams stats_collecting_params;
+    /// Of the aggregation this one replaces, by its key.
+    const GPUGroupsStatistics statistics;
     /// See `GPU::GroupByOptions::allow_hash_table`.
     const bool use_hash_table;
     Layout layout;

@@ -977,7 +977,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
             std::move(keys),
             std::move(columns->aggregates),
             std::move(result_over_no_rows),
-            params.stats_collecting_params,
+            GPUGroupsStatistics(params.stats_collecting_params),
             context->getSettingsRef()[Setting::gpu_aggregation_hash_table]),
         top,
         "GROUP BY on the device, one row per group");
