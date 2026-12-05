@@ -254,6 +254,16 @@ public:
         return true;
     }
 
+    /// The arguments of the nested functions are not known here, so each of them answers for its least stable case.
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override
+    {
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & f : nested_functions)
+            res = std::max(res, f->getStability({}));
+
+        return res;
+    }
+
     bool isInjective(const ColumnsWithTypeAndName & sample_block) const override
     {
         for (const auto & f : nested_functions)

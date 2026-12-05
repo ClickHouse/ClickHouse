@@ -9,6 +9,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Functions/ComparisonOrderDomain.h>
+#include <Functions/FunctionStability.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <optional>
@@ -367,6 +368,17 @@ public:
       */
     virtual bool isServerConstant() const { return false; }
 
+    /** Tells if the result of the function for the same arguments can change with the configuration of the server,
+      * with a new release, or when a user redefines an object, although the function is deterministic.
+      * See `FunctionStability`. A function that is not stable should not be used in the expressions
+      * whose results are stored with the data, such as the keys and the indices of a table.
+      *
+      * The answer can depend on the arguments: `toStartOfDay` is stable for a `DateTime('UTC')`, and it is not
+      * for a `DateTime` without a time zone. `arguments` contain the types of the arguments and the values
+      * of the constant ones, as for `isInjective`. If `arguments` are empty, the answer is for the least stable case.
+      */
+    virtual FunctionStability getStability(const ColumnsWithTypeAndName & /*arguments*/) const { return FunctionStability::Stable; }
+
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
       * And allows to use the index not only when it is written, for example `date >= const`, but also, for example, `toMonth(date) >= 11`.
@@ -507,6 +519,8 @@ public:
     virtual bool isDeterministicInScopeOfQuery() const { return true; }
     virtual bool isInjective(const ColumnsWithTypeAndName &) const { return false; }
     virtual bool isServerConstant() const { return false; }
+    /// See the comment for the same method in `IFunctionBase`.
+    virtual FunctionStability getStability(const ColumnsWithTypeAndName & /*arguments*/) const { return FunctionStability::Stable; }
     virtual bool isVolumeReducing() const { return false; }
     virtual bool isShortCircuit(IFunctionBase::ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }
     /// Returns true for higher-order functions that accept a lambda expression as an argument
@@ -792,6 +806,8 @@ public:
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
+    /// See the comment for the same method in `IFunctionBase`.
+    [[nodiscard]] virtual FunctionStability getStability(const ColumnsWithTypeAndName & /*arguments*/) const { return FunctionStability::Stable; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }

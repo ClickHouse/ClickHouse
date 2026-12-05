@@ -3015,6 +3015,9 @@ struct ToRelativeHourNumImpl
 {
     static constexpr auto name = "toRelativeHourNum";
 
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
+
     ALWAYS_INLINE static auto execute(Int64 t, const DateLUTImpl & time_zone)
     {
         if constexpr (precision_ == ResultPrecision::Extended)
@@ -3054,6 +3057,9 @@ struct ToRelativeMinuteNumImpl
 {
     static constexpr auto name = "toRelativeMinuteNum";
 
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
+
     static auto execute(Int64 t, const DateLUTImpl & time_zone)
     {
         if constexpr (precision_ == ResultPrecision::Extended)
@@ -3089,6 +3095,9 @@ template <ResultPrecision precision_>
 struct ToRelativeSecondNumImpl
 {
     static constexpr auto name = "toRelativeSecondNum";
+
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
 
     static auto execute(Int64 t, const DateLUTImpl &)
     {
@@ -3241,6 +3250,9 @@ struct ToYYYYMMDDImpl
 struct ToYYYYMMDDhhmmssImpl
 {
     static constexpr auto name = "toYYYYMMDDhhmmss";
+
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
 
     static UInt64 execute(Int64 t, const DateLUTImpl & time_zone)
     {

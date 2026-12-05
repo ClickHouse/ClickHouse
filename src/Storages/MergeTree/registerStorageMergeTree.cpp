@@ -1212,6 +1212,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
 
+    /// Not for a `RESTORE` either: a table that was created with such a function stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+        MergeTreeData::checkStabilityOfKeyExpressions(metadata, nullptr, local_settings);
+
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
         MergeTreeData::checkStoredExpressions(
             metadata, args.getLocalContext(), /*analyze_ttl_defaults=*/args.mode != LoadingStrictnessLevel::RESTORE);
@@ -1397,6 +1401,8 @@ For a detailed description of the parameters, see the [CREATE TABLE](/reference/
 `ORDER BY` — The sorting key.
 
 A tuple of column names or arbitrary expressions. Example: `ORDER BY (CounterID + 1, EventDate)`.
+
+The expressions of the sorting key, the partitioning key and the data skipping indexes are calculated when data is written, and the data is stored according to their results. They must be deterministic. A function whose result for the same arguments can change with a new release, with the server configuration, or with a redefinition of a user-defined object (for example, an executable user-defined function) is not allowed in them either, unless the setting `allow_unstable_functions_in_keys` is enabled. The functions whose result depends on a time zone other than UTC, such as `toStartOfDay` of a `DateTime` without a time zone, can be forbidden by disabling the setting `allow_time_zone_dependent_functions_in_keys`.
 
 If no primary key is defined (i.e. `PRIMARY KEY` was not specified), ClickHouse uses the sorting key as primary key.
 

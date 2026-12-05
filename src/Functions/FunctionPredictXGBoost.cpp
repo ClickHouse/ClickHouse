@@ -87,6 +87,7 @@ public:
 
     /// A dictionary can be reloaded (retrained) under the same name.
     [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

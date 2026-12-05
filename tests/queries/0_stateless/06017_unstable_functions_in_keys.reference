@@ -1,0 +1,13 @@
+rejected in the keys and in the skip indices
+rejected inside a lambda
+an executable user-defined function
+allowed outside of the keys
+https://example.com/?lang=en
+allowed with the setting
+https://example.com/?lang=de	2
+https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en	1
+an existing table is loaded and altered
+https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en	1	0
+a new use is rejected in ALTER
+url, removeGarbageParametersFromURL(other)
+idx	removeGarbageParametersFromURL(url)

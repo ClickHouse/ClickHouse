@@ -41,8 +41,14 @@ public:
     FunctionDateTrunc(
         FunctionOverloadResolverPtr to_start_of_interval_,
         IntervalKind::Kind datepart_kind_,
-        std::optional<Date32RoundingNarrowing> date32_narrowing_)
-        : to_start_of_interval(to_start_of_interval_), datepart_kind(datepart_kind_), date32_narrowing(date32_narrowing_) {}
+        std::optional<Date32RoundingNarrowing> date32_narrowing_,
+        bool result_is_date_time_)
+        : to_start_of_interval(to_start_of_interval_)
+        , datepart_kind(datepart_kind_)
+        , date32_narrowing(date32_narrowing_)
+        , result_is_date_time(result_is_date_time_)
+    {
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -58,6 +64,13 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
+
+    /// As for `toStartOfInterval`: the time zone takes part when the argument or the result is a date with time.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfDateTimeFunction(
+            arguments, /*time_zone_arg_num=*/ 2, /*datetime_arg_num=*/ 1, /*uses_time_zone_for_dates=*/ result_is_date_time);
+    }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -91,6 +104,8 @@ private:
     FunctionOverloadResolverPtr to_start_of_interval;
     IntervalKind::Kind datepart_kind;
     std::optional<Date32RoundingNarrowing> date32_narrowing;
+    /// Whether the result is `DateTime` or `DateTime64`.
+    bool result_is_date_time;
 };
 
 
@@ -264,7 +279,8 @@ public:
         if (args.size() >= 2 && isDate32(removeLowCardinalityAndNullable(args[1].type)))
             date32_narrowing = describeDate32RoundingNarrowing(return_type, datepart_kind, 1);
 
-        auto function = std::make_shared<FunctionDateTrunc>(to_start_of_interval, datepart_kind, date32_narrowing);
+        const bool result_is_date_time = isDateTimeOrDateTime64(removeLowCardinalityAndNullable(return_type));
+        auto function = std::make_shared<FunctionDateTrunc>(to_start_of_interval, datepart_kind, date32_narrowing, result_is_date_time);
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)

@@ -213,6 +213,16 @@ public:
                 Transform::name);
     }
 
+private:
+    /// A result that is a point in time is made of a date with the time zone.
+    [[nodiscard]] bool usesTimeZoneForDates() const override
+    {
+        if constexpr (std::is_same_v<ToDataType, DataTypeDateTime> || std::is_same_v<ToDataType, DataTypeDateTime64>
+            || std::is_same_v<ToDataType, DataTypeTime> || std::is_same_v<ToDataType, DataTypeTime64>)
+            return true;
+        else
+            return IFunctionDateOrDateTime<Transform>::usesTimeZoneForDates();
+    }
 };
 
 }

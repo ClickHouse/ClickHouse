@@ -919,6 +919,8 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_unstable_functions_in_keys", Field(UInt64{1}));
+        refresh_context->setSetting("allow_time_zone_dependent_functions_in_keys", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);

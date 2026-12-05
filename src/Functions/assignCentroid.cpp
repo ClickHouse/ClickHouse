@@ -495,6 +495,7 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool isDeterministic() const override { return false; } /// dictionary form depends on external, mutable state
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
     bool isSuitableForConstantFolding() const override { return false; }
     /// Only kicks in when every argument is constant, and `getArgumentsThatAreAlwaysConstant` keeps the
     /// centroids a `ColumnConst` even then, which is what the matrix builder expects.

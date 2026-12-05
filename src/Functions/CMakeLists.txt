@@ -14,6 +14,7 @@ set(DBMS_FUNCTIONS
     TypeMismatchStrictness.cpp # shouldThrowOnVariantTypeMismatch, shouldThrowOnDynamicTypeMismatch (Used by the Variant/Dynamic adaptors above)
     FunctionFactory.cpp # FunctionFactory::instance() (Many AST visitors, analyzer passes, some storages...)
     FunctionHelpers.cpp # convertConstTupleToConstantElements, checkAndGetColumnConstStringOrFixedString, checkAndGetNestedArrayOffset ...)
+    FunctionStability.cpp # getExpressionStability (Used by the lambda functions in FunctionsMiscellaneous.h, MergeTreeData.cpp)
     FunctionsLogical.cpp # createInternalFunctionAndOverloadResolve / createInternalFunctionOrOverloadResolver ... (Multiple)
     if.cpp # createInternalFunctionIfOverloadResolver (Used by MultiIfToIfPass.cpp)
     multiIf.cpp # createInternalMultiIfOverloadResolver (Used by IfChainToMultiIfPass.cpp)
@@ -67,6 +68,7 @@ extract_into_parent_list(clickhouse_functions_headers dbms_headers
     IFunction.h
     FunctionFactory.h
     FunctionHelpers.h
+    FunctionStability.h
     extractTimeZoneFromFunctionArguments.h
     FunctionsLogical.h
     CastOverloadResolver.h
