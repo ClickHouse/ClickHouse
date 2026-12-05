@@ -1308,16 +1308,20 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(
     std::optional<size_t> snapshot_version_,
     DB::UInt128 & used_credentials_fingerprint)
 {
+    /// Published before the kernel calls below, which may throw.
+    auto * engine_builder = helper_.createBuilderWithFingerprint(credentials_fingerprint);
+    used_credentials_fingerprint = credentials_fingerprint;
+
+    /// Simulates the kernel rejecting the credentials the engine is built with. It fires after the
+    /// fingerprint is published, like a real stale-token error, so the caller compares the refreshed
+    /// credentials against the ones actually used and does not mistake an unset fingerprint for a rotation.
     fiu_do_on(DB::FailPoints::delta_kernel_force_stale_token_error,
     {
+        ::free_engine_builder(engine_builder);
         throw DB::Exception(
             DB::ErrorCodes::DELTA_KERNEL_ERROR,
             "ExpiredToken: forced by delta_kernel_force_stale_token_error failpoint");
     });
-
-    /// Published before the kernel calls below, which may throw.
-    auto * engine_builder = helper_.createBuilderWithFingerprint(credentials_fingerprint);
-    used_credentials_fingerprint = credentials_fingerprint;
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
