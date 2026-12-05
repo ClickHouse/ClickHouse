@@ -107,22 +107,14 @@ std::vector<UInt64> pullPayloads(const Processors & sources, ProcessorPtr merge,
     return payloads;
 }
 
-/// Merges `sources` through `GroupLimitSortedTransform` and returns the payloads of the output rows. With
-/// `dynamic_inputs`, the inputs are added after the transform is constructed.
+/// Merges `sources` through `GroupLimitSortedTransform` and returns the payloads of the output rows.
 std::vector<UInt64> mergePayloads(
     const SharedHeaders & headers, const NameAndTypePair & seen_rows, SharedHeader output_header,
-    std::vector<Chunks> sources, size_t block_size, Window window, bool dynamic_inputs, SortDescription key_description)
+    std::vector<Chunks> sources, size_t block_size, Window window, SortDescription key_description)
 {
     auto merge = std::make_shared<GroupLimitSortedTransform>(
-        "GroupLimitSortedTransform", dynamic_inputs ? SharedHeaders{} : headers, std::move(output_header),
-        std::move(key_description), seen_rows, /*precedence_description=*/ SortDescription{}, window.offset, window.end,
-        block_size, /*max_block_size_bytes=*/ 0, !dynamic_inputs);
-    if (dynamic_inputs)
-    {
-        for (size_t i = 0; i < sources.size(); ++i)
-            merge->addInput(*headers[i]);
-        merge->setHaveAllInputs();
-    }
+        "GroupLimitSortedTransform", headers, std::move(output_header), std::move(key_description), seen_rows,
+        /*precedence_description=*/ SortDescription{}, window.offset, window.end, block_size, /*max_block_size_bytes=*/ 0);
     Processors source_processors;
     for (size_t i = 0; i < sources.size(); ++i)
         source_processors.push_back(std::make_shared<SourceFromChunks>(headers[i], std::move(sources[i])));
@@ -133,7 +125,7 @@ std::vector<UInt64> mergePayloads(
 /// seen counts holds input rows, which reach the merge without the seen-rows column, as input runs do.
 std::vector<UInt64> mergePayloads(
     const SharedHeader & header, std::vector<Chunks> sources, size_t block_size, Window window,
-    bool dynamic_inputs = false, SortDescription key_description = keyDescription())
+    SortDescription key_description = keyDescription())
 {
     const auto input_header = inputRowsHeader(header);
     const size_t seen_rows_pos = header->getPositionByName("seen_rows");
@@ -151,7 +143,7 @@ std::vector<UInt64> mergePayloads(
     }
     return mergePayloads(
         headers, {"seen_rows", header->getByName("seen_rows").type}, input_header, std::move(sources), block_size,
-        window, dynamic_inputs, std::move(key_description));
+        window, std::move(key_description));
 }
 
 /// The window of `DISTINCT` with its expected payloads, and a ranked window with its own.
@@ -342,7 +334,7 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
 
 TEST(GroupLimitSortedAlgorithm, SeenRowsAndFirstPayloadsAcrossInputs)
 {
-    /// Inputs of input rows and of seen rows interleave in every registration order. Equal keys take their
+    /// Inputs of input rows and of seen rows interleave in every order. Equal keys take their
     /// input rows in source order, also when the earlier source has to refill first.
     const auto header = makeHeader();
     const WindowCases cases{{{0, 1}, {102, 104, 204}}, {{0, 2}, {100, 101, 102, 103, 104, 203, 204}}};
@@ -364,7 +356,7 @@ TEST(GroupLimitSortedAlgorithm, SeenRowsAndFirstPayloadsAcrossInputs)
         std::vector<Chunks> ordered;
         for (const auto source : order)
             ordered.push_back(std::move(sources[source]));
-        EXPECT_EQ(mergePayloads(header, std::move(ordered), block_size, window, /*dynamic_inputs=*/ true), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(ordered), block_size, window), expected);
     }
 }
 
@@ -459,18 +451,17 @@ TEST(GroupLimitSortedAlgorithm, EmptyInputsAndChunks)
     const auto header = makeHeader();
     const WindowCases cases{{{0, 1}, {100, 102}}, {{0, 2}, {100, 101, 102}}};
     for (const auto & [window, expected] : cases)
-    for (const bool dynamic_inputs : {false, true})
     {
-        SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << "), dynamic_inputs=" << dynamic_inputs);
-        EXPECT_TRUE(mergePayloads(header, {}, 2, window, dynamic_inputs).empty());
-        EXPECT_TRUE(mergePayloads(header, std::vector<Chunks>(2), 2, window, dynamic_inputs).empty());
+        SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << ")");
+        EXPECT_TRUE(mergePayloads(header, {}, 2, window).empty());
+        EXPECT_TRUE(mergePayloads(header, std::vector<Chunks>(2), 2, window).empty());
         std::vector<Chunks> sources(2);
         sources[0].push_back(makeChunk(*header, {}, 0));
         sources[0].push_back(makeChunk(*header, {1u}, 100));
         sources[0].push_back(makeChunk(*header, {}, 0));
         sources[0].push_back(makeChunk(*header, {1u, 2u}, 101));
         sources[0].push_back(makeChunk(*header, {}, 0));
-        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, dynamic_inputs), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window), expected);
     }
 }
 
@@ -488,7 +479,7 @@ TEST(GroupLimitSortedAlgorithm, CompositeKeysAndDescendingOrder)
         sources[0].push_back(makeChunk(*header, {1u, 2u}, 100));
         sources[1].push_back(makeChunk(*header, {1u, 2u}, 200));
         sources[2].push_back(makeChunk(*header, {1u, 2u}, 100));
-        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, /*dynamic_inputs=*/ false, description), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, description), expected);
     }
 }
 
@@ -586,10 +577,9 @@ TEST(GroupLimitSortedAlgorithm, KeyOnlySeenRowsAndDifferentInputLayouts)
         {{0, 2}, {100, 101, 200, 102, 103, 104, 201, 202, 203, 105, 204}}};
     for (const auto & [window, expected] : cases)
     for (const size_t block_size : {1, 2, 64})
-    for (const bool dynamic_inputs : {false, true})
     {
         SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << "), block_size="
-            << block_size << ", dynamic_inputs=" << dynamic_inputs);
+            << block_size);
         std::vector<Chunks> inputs(3);
         inputs[0].push_back(makeChunk(*input_header, {1u, 2u, 3u, 4u}, 100));
         inputs[0].push_back(makeChunk(*input_header, {4u, 8u}, 104));
@@ -601,7 +591,7 @@ TEST(GroupLimitSortedAlgorithm, KeyOnlySeenRowsAndDifferentInputLayouts)
         inputs[2].push_back(makeChunk(*reordered_header, {2u, 5u, 6u}, 200));
         inputs[2].push_back(makeChunk(*reordered_header, {7u, 9u}, 203));
         EXPECT_EQ(mergePayloads({input_header, seen_header, reordered_header}, seen_rows, input_header,
-            std::move(inputs), block_size, window, dynamic_inputs, keyDescription()), expected);
+            std::move(inputs), block_size, window, keyDescription()), expected);
     }
 }
 

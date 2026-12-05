@@ -48,17 +48,19 @@ public:
         size_t max_block_size_bytes_);
 
     /// The order of the inputs: the keys, followed by `seen_rows_column` descending if set, which places the seen rows
-    /// of a group, whose counts are positive, before its input rows independently of input registration.
+    /// of a group, whose counts are positive, before its input rows whatever the order of the inputs.
     static SortDescription inputSortDescription(SortDescription key_description, const std::optional<String> & seen_rows_column);
 
     [[nodiscard]] const char * getName() const override { return "GroupLimitSortedAlgorithm"; }
-    void addInput(SharedHeader header);
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
     Status merge() override;
     [[nodiscard]] MergedStats getMergedStats() const override { return merged_data.getMergedStats(); }
 
 private:
+    /// Adds the source of an input with the given header, which the constructor calls for every input in order.
+    void addInput(SharedHeader header);
+
     /// The window `[0, 1)`: input-row chunks are unique, so batches are merged without comparing their rows.
     Status mergeDistinctRows();
     /// Any other window: rows are ranked one by one within their key.
