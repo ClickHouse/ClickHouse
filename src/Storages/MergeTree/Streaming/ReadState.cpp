@@ -4,6 +4,7 @@
 
 #include <Interpreters/Streaming/Utils.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace DB
@@ -25,13 +26,12 @@ void ReadState::startReadRound(const ClassifiedPartitions & partitions)
         partition_last_read_time[partition_id] = now;
 }
 
-void ReadState::finishReadRound(const std::map<std::string, int64_t> & end_block_numbers)
+void ReadState::finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers)
 {
-    for (const auto & [partition_id, end_block_number] : end_block_numbers)
+    for (const auto & partition_id : partitions.pending_partitions)
     {
         auto & position = partition_cursors[partition_id];
-        position.block_number = end_block_number + 1;
-        position.block_offset = -1;
+        position = std::max(position, PartitionCursor{end_block_numbers.at(partition_id) + 1, -1});
     }
 }
 

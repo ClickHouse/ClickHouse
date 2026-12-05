@@ -3,8 +3,6 @@
 
 #include <Processors/ISource.h>
 
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
@@ -34,19 +32,19 @@ bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int
 VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
     const MergeTreeData & storage,
     const ReadState & state,
-    const std::map<String, Int64> & end_block_numbers)
+    const std::set<String> & pending_partitions,
+    const std::map<String, Int64> & safe_block_numbers)
 {
     VectorWithMemoryTracking<ReadyPart> ready_parts;
 
     for (const auto & part : storage.getDataPartsVectorForInternalUsage())
     {
         const auto & partition_id = part->info.getPartitionId();
-        const auto end_block_number = end_block_numbers.find(partition_id);
-        if (end_block_number == end_block_numbers.end())
+        if (!pending_partitions.contains(partition_id))
             continue;
 
         const auto cursor = state.getPartitionCursor(partition_id);
-        if (!isReadyPart(*part, cursor.block_number, end_block_number->second))
+        if (!isReadyPart(*part, cursor.block_number, safe_block_numbers.at(partition_id)))
             continue;
 
         const bool is_first_of_partition = ready_parts.empty() || ready_parts.back().partition_id != partition_id;
@@ -68,30 +66,27 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
     return ready_parts;
 }
 
-void applyBudget(
+std::map<String, Int64> applyBudget(
     const MergeTreeData & storage,
     const ReadState & state,
-    ReadBudget & budget,
-    std::map<String, Int64> & end_block_numbers)
+    const std::set<String> & pending_partitions,
+    const std::map<String, Int64> & safe_block_numbers,
+    ReadBudget & budget)
 {
-    MapWithMemoryTracking<String, Int64> allowed_block_numbers;
-    SetWithMemoryTracking<String> exhausted_partitions;
-
-    for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, end_block_numbers))
-    {
+    std::map<String, Int64> end_block_numbers;
+    for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, pending_partitions, safe_block_numbers))
         if (budget.tryAccount(ready_part.rows, ready_part.bytes))
-            allowed_block_numbers[ready_part.partition_id] = ready_part.part->info.max_block;
+            end_block_numbers[ready_part.partition_id] = ready_part.part->info.max_block;
+
+    for (const auto & partition_id : pending_partitions)
+    {
+        if (budget.isExhausted())
+            end_block_numbers.try_emplace(partition_id, state.getPartitionCursor(partition_id).block_number - 1);
         else
-            exhausted_partitions.insert(ready_part.partition_id);
+            end_block_numbers[partition_id] = safe_block_numbers.at(partition_id);
     }
 
-    for (const auto & partition_id : exhausted_partitions)
-    {
-        if (allowed_block_numbers.contains(partition_id))
-            end_block_numbers[partition_id] = allowed_block_numbers.at(partition_id);
-        else
-            end_block_numbers.erase(partition_id);
-    }
+    return end_block_numbers;
 }
 
 void disableProgressReport(const Pipe & pipe)
@@ -109,13 +104,9 @@ ReadManager::ReadManager(const ReadRoundContext & context_, ReadBudget & budget_
 {
 }
 
-ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const
+ReadRound ReadManager::build(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
 {
-    auto end_block_numbers = std::move(safe_block_numbers);
-    std::erase_if(end_block_numbers, [&](const auto & entry) { return !partitions.pending_partitions.contains(entry.first); });
-
-    applyBudget(context.storage, state, budget, end_block_numbers);
-
+    auto end_block_numbers = applyBudget(context.storage, state, partitions.pending_partitions, safe_block_numbers, budget);
     auto pipeline = buildReadRoundPipeline(context, state, partitions, end_block_numbers);
     if (pipeline.has_value())
         disableProgressReport(pipeline->pipe);
@@ -123,7 +114,7 @@ ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions parti
     return ReadRound{
         .pipeline = std::move(pipeline),
         .end_block_numbers = std::move(end_block_numbers),
-        .partitions = std::move(partitions),
+        .partitions = partitions,
     };
 }
 

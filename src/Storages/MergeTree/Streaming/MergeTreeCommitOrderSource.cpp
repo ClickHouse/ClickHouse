@@ -199,7 +199,7 @@ void MergeTreeCommitOrderSource::startRound()
 
 void MergeTreeCommitOrderSource::finishRound()
 {
-    read_state.finishReadRound(current_round->end_block_numbers);
+    read_state.finishReadRound(current_round->partitions, current_round->end_block_numbers);
     finished_rounds += 1;
 
     LOG_TEST(log, "Finished read round #{}", finished_rounds);
@@ -302,7 +302,7 @@ void MergeTreeCommitOrderSource::work()
     if (!has_work)
         return;
 
-    pending_round = read_manager.build(read_state, std::move(classification), std::move(safe_block_numbers));
+    pending_round = read_manager.build(read_state, classification, safe_block_numbers);
     if (!pending_round->pipeline.has_value())
     {
         startRound();

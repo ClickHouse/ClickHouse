@@ -52,8 +52,6 @@ FilterDAGInfo buildPartitionFilter(
     const Block & input_header,
     const ContextPtr & context)
 {
-    chassert(end_block_number >= last_emitted_position.block_number);
-
     /// Build the cursor filter:
     ///   _partition_id = '<partition_id>'
     ///   AND _block_number <= <end_block_number>

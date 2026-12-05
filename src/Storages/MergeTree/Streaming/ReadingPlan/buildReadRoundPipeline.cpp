@@ -189,13 +189,13 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     ReadRoundPipeline result;
     Pipes pipes;
 
-    for (const auto & [partition_id, end_block_number] : end_block_numbers)
+    for (const auto & partition_id : partitions.pending_partitions)
     {
         auto pipe = buildPartitionReadingPipeline(
             reading_context,
             state,
             partition_id,
-            end_block_number,
+            end_block_numbers.at(partition_id),
             storage_snapshot,
             opt_settings,
             result.resources);

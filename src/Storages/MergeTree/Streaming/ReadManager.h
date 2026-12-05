@@ -26,7 +26,7 @@ class ReadManager
 public:
     ReadManager(const ReadRoundContext & context_, ReadBudget & budget_);
 
-    [[nodiscard]] ReadRound build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const;
+    [[nodiscard]] ReadRound build(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const;
 
 private:
     const ReadRoundContext & context;
