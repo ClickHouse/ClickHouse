@@ -41,3 +41,6 @@ deflate: OK
 deflate_fast: OK
 lzma: OK
 no_compression: OK
+The deprecated number of the method zstd
+changed headers: OK
+restored: OK

@@ -1141,6 +1141,60 @@ TEST(ZipArchiveReaderTest, SeekCurOutsideWorkingBufferUsesLogicalPosition)
 }
 
 
+/// A seek inside of the data that the buffer already has, while the file is read from the beginning.
+/// The size and the checksum are calculated of what is given out to the buffer, whatever part of it is read then,
+/// so they are still verified at the end of the file, and they match.
+TEST(ZipArchiveReaderTest, SeekInsideBufferWhileReadingSequentially)
+{
+    const String data = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+    for (const char * method : {"store", "deflate"})
+    {
+        SCOPED_TRACE(method);
+
+        String archive_in_memory;
+        {
+            auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
+            writer->setCompression(method, IArchiveWriter::kDefaultCompressionLevel);
+            auto out = writer->writeFile("file.txt");
+            writeString(data, *out);
+            out->finalize();
+            writer->finalize();
+        }
+
+        auto read_archive_func
+            = [&]() -> std::unique_ptr<SeekableReadBuffer> { return std::make_unique<ReadBufferFromString>(archive_in_memory); };
+        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
+        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
+
+        String piece(10, 0);
+        ASSERT_EQ(in->read(piece.data(), 10), 10);
+        EXPECT_EQ(piece, data.substr(0, 10));
+
+        /// Back.
+        EXPECT_EQ(in->seek(2, SEEK_SET), 2);
+        ASSERT_EQ(in->read(piece.data(), 5), 5);
+        EXPECT_EQ(piece.substr(0, 5), data.substr(2, 5));
+
+        /// Forward.
+        EXPECT_EQ(in->seek(3, SEEK_CUR), 10);
+
+        String rest;
+        readStringUntilEOF(rest, *in);
+        EXPECT_EQ(rest, data.substr(10));
+        EXPECT_TRUE(in->eof());
+
+        /// The whole file again, with a seek to the beginning: the file of the method `store` can be read from any position.
+        if (std::string_view(method) == "store")
+        {
+            EXPECT_EQ(in->seek(0, SEEK_SET), 0);
+            readStringUntilEOF(rest, *in);
+            EXPECT_EQ(rest, data);
+        }
+    }
+}
+
+
 /// A `SeekableReadBuffer` whose callbacks can be switched into a failing mode AFTER the
 /// archive has been opened. The flag is held by an externally-owned `shared_ptr` so the
 /// test can flip it between the successful open and the first post-open callback.

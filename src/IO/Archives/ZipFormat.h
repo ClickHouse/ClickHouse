@@ -63,6 +63,9 @@ constexpr UInt16 METHOD_STORE = 0;
 constexpr UInt16 METHOD_DEFLATE = 8;
 constexpr UInt16 METHOD_BZIP2 = 12;
 constexpr UInt16 METHOD_LZMA = 14;
+/// The number of the method `zstd` in the version 6.3.7 of the specification. The version 6.3.8 has replaced it by 93,
+/// but there are archives with it: it is accepted when reading.
+constexpr UInt16 METHOD_ZSTD_DEPRECATED = 20;
 constexpr UInt16 METHOD_ZSTD = 93;
 constexpr UInt16 METHOD_XZ = 95;
 /// Not a compression method: the entry is encrypted with AES, and the real method is in the extra field.

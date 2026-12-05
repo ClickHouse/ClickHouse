@@ -195,6 +195,7 @@ $CLICKHOUSE_LOCAL --config-file "$DATA_DIR/config.xml" --path "$DATA_DIR/data" -
     BACKUP TABLE t TO File('$DATA_DIR/backups/deflate_fast.zip') SETTINGS compression_method = 'deflate', compression_level = 1 FORMAT Null;
     BACKUP TABLE t TO File('$DATA_DIR/backups/lzma.zip') SETTINGS compression_method = 'lzma', compression_level = 3 FORMAT Null;
     BACKUP TABLE t TO File('$DATA_DIR/backups/no_compression.zip') SETTINGS compression_method = 'lzma', compression_level = 0 FORMAT Null;
+    BACKUP TABLE t TO File('$DATA_DIR/backups/zstd.zip') SETTINGS compression_method = 'zstd' FORMAT Null;
 "
 
 python3 - "$DATA_DIR/backups" <<'EOF'
@@ -227,5 +228,45 @@ for name, method in expected_methods.items():
             problems.append("attributes")
         print(name + ":", "OK" if not problems else "FAIL: " + ", ".join(problems))
 EOF
+
+echo "The deprecated number of the method zstd"
+# The method `zstd` has the number 93. The specification had the number 20 for it before that, and there are
+# archives with it. Python changes the number in every local header and every record of the central directory.
+python3 - "$DATA_DIR/backups/zstd.zip" "$DATA_DIR/backups/zstd_deprecated.zip" <<'EOF'
+import struct
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    offsets = [info.header_offset for info in archive.infolist()]
+    pos = archive.start_dir
+
+with open(sys.argv[1], "rb") as f:
+    data = bytearray(f.read())
+
+changed = 0
+for offset in offsets:
+    assert data[offset : offset + 4] == b"PK\x03\x04"
+    if struct.unpack_from("<H", data, offset + 8)[0] == 93:
+        struct.pack_into("<H", data, offset + 8, 20)
+        changed += 1
+for _ in offsets:
+    assert data[pos : pos + 4] == b"PK\x01\x02"
+    if struct.unpack_from("<H", data, pos + 10)[0] == 93:
+        struct.pack_into("<H", data, pos + 10, 20)
+        changed += 1
+    name_size, extra_size, comment_size = struct.unpack_from("<HHH", data, pos + 28)
+    pos += 46 + name_size + extra_size + comment_size
+
+with open(sys.argv[2], "wb") as f:
+    f.write(data)
+print("changed headers:", "OK" if changed >= 10 and changed % 2 == 0 else "FAIL: %d" % changed)
+EOF
+
+RESULT=$($CLICKHOUSE_LOCAL --config-file "$DATA_DIR/config.xml" --path "$DATA_DIR/data_restored" --query "
+    RESTORE TABLE t FROM File('$DATA_DIR/backups/zstd_deprecated.zip') FORMAT Null;
+    SELECT count(), sum(x), sum(cityHash64(s)) FROM t;
+" 2>&1)
+[ "$RESULT" == "$REFERENCE" ] && echo "restored: OK" || echo "restored: FAIL: $RESULT"
 
 rm -rf "$DATA_DIR"

@@ -456,6 +456,7 @@ bool isMethodSupported(UInt16 method)
         case ZipFormat::METHOD_STORE:
         case ZipFormat::METHOD_DEFLATE:
         case ZipFormat::METHOD_LZMA:
+        case ZipFormat::METHOD_ZSTD_DEPRECATED:
         case ZipFormat::METHOD_ZSTD:
         case ZipFormat::METHOD_XZ:
             return true;
@@ -478,6 +479,7 @@ std::unique_ptr<ReadBuffer> createDecompressingReadBuffer(std::unique_ptr<ReadBu
             return std::make_unique<LZMAReadBuffer>(
                 std::move(in),
                 (flags & ZipFormat::FLAG_LZMA_END_OF_STREAM_MARKER) ? std::nullopt : std::make_optional(uncompressed_size));
+        case ZipFormat::METHOD_ZSTD_DEPRECATED:
         case ZipFormat::METHOD_ZSTD:
             return std::make_unique<ZstdInflatingReadBuffer>(std::move(in));
         case ZipFormat::METHOD_XZ:
