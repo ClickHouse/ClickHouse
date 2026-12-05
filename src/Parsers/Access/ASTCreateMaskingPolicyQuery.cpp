@@ -1,5 +1,7 @@
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
+#include <Parsers/updateTreeHashField.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
+#include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 
@@ -108,6 +110,45 @@ void ASTCreateMaskingPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSet
 
     if (priority)
         formatPriority(*priority, ostr, settings);
+}
+
+
+void ASTCreateMaskingPolicyQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+{
+    IAST::updateTreeHashImpl(hash_state, ignore_aliases);
+    /// Fold the semantic fields kept outside `children`. See the header comment for why the
+    /// rewrite-rule matcher needs this. Only formatter-emitted state is folded — in particular
+    /// `roles` is folded exactly when the formatter emits the `TO` clause — so the hash survives
+    /// the format -> parse round-trip that the debug-build AST consistency check requires.
+    hash_state.update(alter);
+    hash_state.update(attach);
+    hash_state.update(if_exists);
+    hash_state.update(if_not_exists);
+    hash_state.update(or_replace);
+
+    updateTreeHashField(hash_state, name);
+    updateTreeHashField(hash_state, database);
+    updateTreeHashField(hash_state, table_name);
+    updateTreeHashField(hash_state, cluster);
+    updateTreeHashField(hash_state, storage_name);
+    updateTreeHashField(hash_state, new_name);
+
+    /// `update_assignments` and `where_condition` are children and are hashed as such; their presence
+    /// tells which child is which.
+    hash_state.update(static_cast<bool>(update_assignments));
+    hash_state.update(static_cast<bool>(where_condition));
+
+    const bool emits_roles = roles && (!roles->empty() || alter);
+    hash_state.update(emits_roles);
+    if (emits_roles)
+        roles->updateTreeHash(hash_state, ignore_aliases);
+
+    /// `priority` is an `std::optional`: fold its presence and value, not its raw bytes (the
+    /// storage of an empty optional is unspecified, and an omitted `PRIORITY` clause must differ
+    /// from an explicit `PRIORITY 0`).
+    hash_state.update(priority.has_value());
+    if (priority)
+        hash_state.update(*priority);
 }
 
 

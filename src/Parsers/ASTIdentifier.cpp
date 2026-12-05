@@ -196,6 +196,17 @@ void ASTIdentifier::setShortName(const String & new_name)
 
 void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
+    /// Only the '.'-joined `full_name` reaches the default hash (via `getID`), which loses the
+    /// part structure: `` `a.b` `` (one part) and `a.b` (two parts) would share a tree hash. For
+    /// a parametrised compound identifier (`a.{x:Identifier}`) `full_name` is empty, so without
+    /// this fold the literal parts would not be hashed at all. The rewrite-rule matcher treats an
+    /// equal `getTreeHash(true)` as semantic equality.
+    hash_state.update(name_parts.size());
+    for (const auto & part : name_parts)
+    {
+        hash_state.update(part.size());
+        hash_state.update(part);
+    }
     ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -515,6 +526,22 @@ void ASTTableIdentifier::resetTable(const String & database_name, const String &
 void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     hash_state.update(uuid);
+
+    /// A path of more than two parts (`db.ns.t`, see `enable_table_namespaces`) names the table `ns.t`
+    /// of the database `db`, and is formatted so (``db.`ns.t` ``), which is parsed back into two parts.
+    /// Fold the parts as the formatter writes them, so the tree hash survives the round-trip.
+    if (name_parts.size() > 2)
+    {
+        const String table_name = getTableName();
+        hash_state.update(static_cast<size_t>(2));
+        hash_state.update(name_parts[0].size());
+        hash_state.update(name_parts[0]);
+        hash_state.update(table_name.size());
+        hash_state.update(table_name);
+        ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+        return;
+    }
+
     ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 

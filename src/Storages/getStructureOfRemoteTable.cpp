@@ -35,6 +35,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
     extern const int NO_REMOTE_SHARD_AVAILABLE;
 }
 
@@ -81,6 +82,16 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
         /// Request for a table description
         query = "DESC TABLE " + table_id.getFullTableName();
     }
+
+    /// A query rewritten by a query rule while only the structure of its result is requested must not run another
+    /// query while it is built, and `EXPLAIN ANALYZE` refuses to do so under `Context::isRewrittenQueryOnlyDescribed`.
+    /// That flag stays in this server: the other server receives `DESC TABLE` as an ordinary query, and the description
+    /// of a table there can run a query (a `view` of an `EXPLAIN ANALYZE`, a view defined on it). So the structure is not
+    /// requested from another server for such a query at all.
+    if (context->isRewrittenQueryOnlyDescribed())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The query was rewritten by a query rule into a statement that requests the structure of a table from another server, "
+            "which is not allowed when only the result structure of the query is requested");
 
     ColumnsDescription res;
     auto new_context = ClusterProxy::updateSettingsForCluster(cluster, context, context->getSettingsRef(), table_id);
