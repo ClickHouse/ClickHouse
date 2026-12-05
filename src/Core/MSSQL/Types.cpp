@@ -783,10 +783,10 @@ void ValueReader::readSmallValue(const char * data, size_t size, IColumn & colum
                 size, expected, backQuote(column_name), type.getName());
     };
 
-    auto to_epoch_seconds = [&](Int64 days_since_epoch, UInt32 seconds_of_day) -> Int64
+    auto to_epoch_seconds = [&](Int64 days_since_epoch, UInt32 seconds_of_day)
     {
         if (time_zone_is_utc)
-            return days_since_epoch * SECONDS_PER_DAY + seconds_of_day;
+            return Int64(days_since_epoch * SECONDS_PER_DAY + seconds_of_day);
 
         const auto date = getCivilDate(days_since_epoch);
         return time_zone.makeDateTime(
