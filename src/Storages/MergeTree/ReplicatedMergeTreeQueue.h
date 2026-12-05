@@ -175,6 +175,9 @@ private:
     /// Mapping from znode path to Mutations Status
     std::map<String, MutationStatus> mutations_by_znode;
 
+    /// Mutations forgotten by `clear`, kept until they are loaded again or their progress state is dropped.
+    StringSet mutations_cleared;
+
     /// Mutations whose entries were removed before the mutations were finished on this replica,
     /// that is, the killed ones, see `isMutationKilled`. The queries waiting for such a mutation are woken up
     /// when its entry is removed, so the names are needed for a short time only, and only the latest ones are kept.
