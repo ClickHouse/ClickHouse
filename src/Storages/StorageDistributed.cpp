@@ -40,6 +40,7 @@
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/escapeForFileName.h>
+#include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
@@ -211,6 +212,11 @@ namespace DistributedSetting
     extern const DistributedSettingsBool flush_on_detach;
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
+}
+
+namespace FailPoints
+{
+    extern const char distributed_async_insert_queue_pause_after_version_snapshot[];
 }
 
 namespace ErrorCodes
@@ -2092,21 +2098,46 @@ std::shared_ptr<DistributedAsyncInsertDirectoryQueue> StorageDistributed::getDir
     const std::string key(disk_path + name);
 
     std::lock_guard lock(cluster_nodes_mutex);
-    auto & node_data = cluster_nodes_data[key];
-    /// If the node changes, you need to recreate the DistributedAsyncInsertDirectoryQueue
-    if (!node_data.directory_queue
-        || (node_data.clusters_version < getContext()->getClustersVersion() && node_data.addresses != parseAddresses(name)))
+    auto it = cluster_nodes_data.find(key);
+    if (it == cluster_nodes_data.end() || !it->second.directory_queue)
     {
-        node_data.addresses = parseAddresses(name);
-        node_data.clusters_version = getContext()->getClustersVersion();
-        node_data.connection_pool = DistributedAsyncInsertDirectoryQueue::createPool(node_data.addresses, *this);
-        node_data.directory_queue = std::make_shared<DistributedAsyncInsertDirectoryQueue>(
-            *this, disk, relative_data_path + name,
-            node_data.connection_pool,
+        /// Build the node off the map. `operator[]` would insert a default entry, whose
+        /// `directory_queue` is null, before `parseAddresses` or `createPool` can throw
+        /// (`CLUSTER_DOESNT_EXIST` after `DROP CLUSTER`). `system.distribution_queue`,
+        /// `SYSTEM FLUSH DISTRIBUTED`, `TRUNCATE` and `RENAME` then dereference that null.
+        ///
+        /// Sample the version before the topology. `parseAddresses` and `getClustersVersion` take
+        /// `clusters_mutex` separately, so an `ALTER CLUSTER` can land between them. Recording the
+        /// version first keeps it behind the addresses when that happens, and the queue refreshes
+        /// the pool. Recording it afterwards can store the new version with the old host, after
+        /// which the queue skips the refresh and keeps sending to the removed host.
+        const auto clusters_version = getContext()->getClustersVersion();
+        FailPointInjection::pauseFailPoint(FailPoints::distributed_async_insert_queue_pause_after_version_snapshot);
+
+        /// One cluster object for the addresses and the pool. A later `getCluster` could already
+        /// be the next `ALTER CLUSTER` and would lend that generation's pool to this generation's addresses.
+        const auto cluster = getCluster();
+        auto addresses = parseAddresses(name, *cluster);
+        auto pool = DistributedAsyncInsertDirectoryQueue::createPool(addresses, *cluster, *this);
+        ClusterNodeData new_node;
+        new_node.directory_queue = std::make_shared<DistributedAsyncInsertDirectoryQueue>(
+            *this, disk, relative_data_path + name, name,
+            std::move(addresses),
+            clusters_version,
+            std::move(pool),
             async_insert_blocker,
             getContext()->getDistributedSchedulePool());
+        auto queue = new_node.directory_queue;
+        cluster_nodes_data.insert_or_assign(key, std::move(new_node));
+        return queue;
     }
-    return node_data.directory_queue;
+
+    /// If the node changes, only replace the connection pool of the existing queue. A new queue over the same
+    /// directory would start a second sender, which could send a file that the old one is still sending.
+    /// The queue also refreshes the pool itself before each send, for the files queued before the change.
+    auto queue = it->second.directory_queue;
+    queue->refreshPoolIfClustersChanged();
+    return queue;
 }
 
 std::vector<DistributedAsyncInsertDirectoryQueue::Status> StorageDistributed::getDirectoryQueueStatuses() const
@@ -2119,13 +2150,12 @@ std::vector<DistributedAsyncInsertDirectoryQueue::Status> StorageDistributed::ge
     return statuses;
 }
 
-Cluster::Addresses StorageDistributed::parseAddresses(const std::string & name) const
+Cluster::Addresses StorageDistributed::parseAddresses(const std::string & name, const Cluster & cluster) const
 {
     Cluster::Addresses addresses;
 
-    const auto & cluster = getCluster();
-    const auto & shards_info = cluster->getShardsInfo();
-    const auto & shards_addresses = cluster->getShardsAddresses();
+    const auto & shards_info = cluster.getShardsInfo();
+    const auto & shards_addresses = cluster.getShardsAddresses();
 
     auto address = Cluster::Address::tryParseFullString(name);
 
@@ -2841,7 +2871,9 @@ Instead of the database name, you can use a constant expression that returns a s
 
 ## Clusters {#distributed-clusters}
 
-Clusters are configured in the [server configuration file](/concepts/features/configuration/server-config/configuration-files):
+Clusters can be defined in the [server configuration file](/concepts/features/configuration/server-config/configuration-files) or with SQL using [`CREATE CLUSTER`](/reference/statements/create/cluster). SQL-managed clusters are stored in [SQL cluster metadata storage](/concepts/features/configuration/server-config/sql-clusters) and appear in [`system.clusters`](/reference/system-tables/clusters) with `source = 'SQL'`.
+
+The XML format below is still supported:
 
 ```xml
 <remote_servers>
@@ -2926,7 +2958,7 @@ You can specify as many clusters as you wish in the configuration.
 
 To view your clusters, use the `system.clusters` table.
 
-The `Distributed` engine allows working with a cluster like a local server. However, the cluster's configuration cannot be specified dynamically, it has to be configured in the server config file. Usually, all servers in a cluster will have the same cluster config (though this is not required). Clusters from the config file are updated on the fly, without restarting the server.
+The `Distributed` engine allows working with a cluster like a local server. Config-defined clusters are updated on the fly, without restarting the server. SQL-managed clusters are loaded at startup and updated immediately when created, altered, or dropped with DDL. Usually, all servers in a cluster will have the same cluster config (though this is not required).
 
 If you need to send a query to an unknown set of shards and replicas each time, you do not need to create a `Distributed` table – use the `remote` table function instead. See the section [Table functions](/reference/functions/table-functions/index).
 

@@ -18,6 +18,7 @@
 #include <Disks/IDisk.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/StringUtils.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
@@ -68,6 +69,11 @@ namespace DistributedSetting
     extern const DistributedSettingsMilliseconds background_insert_sleep_time_ms;
     extern const DistributedSettingsUInt64 background_insert_split_batch_on_failure;
     extern const DistributedSettingsBool fsync_directories;
+}
+
+namespace FailPoints
+{
+    extern const char distributed_async_insert_queue_pause_in_create_pool[];
 }
 
 namespace ErrorCodes
@@ -122,10 +128,16 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     StorageDistributed & storage_,
     const DiskPtr & disk_,
     const std::string & relative_path_,
+    const std::string & name_,
+    Cluster::Addresses addresses_,
+    size_t clusters_version_,
     ConnectionPoolWithFailoverPtr pool_,
     ActionBlocker & monitor_blocker_,
     const BackgroundSchedulePoolPtr & bg_pool)
     : storage(storage_)
+    , name(name_)
+    , addresses(std::move(addresses_))
+    , clusters_version(clusters_version_)
     , pool(std::move(pool_))
     , disk(disk_)
     , relative_path(relative_path_)
@@ -165,6 +177,85 @@ DistributedAsyncInsertDirectoryQueue::~DistributedAsyncInsertDirectoryQueue()
         pending_files.clearAndFinish();
         task_handle->deactivate();
     }
+}
+
+namespace
+{
+
+/// `Address::operator==` identifies a replica (host, port, user, ...). The queue's connection pool
+/// also snapshots the inter-server secret, compression, priority, chunked protocol and quota key
+/// (`ConnectionPoolFactory::Key`). A change to only those fields must still replace the pool:
+/// `PoolWithFailoverBase` copies `priority` once, at construction.
+bool addressesChanged(const Cluster::Addresses & lhs, const Cluster::Addresses & rhs)
+{
+    if (lhs != rhs)
+        return true;
+    for (size_t i = 0; i < lhs.size(); ++i)
+    {
+        const auto & left = lhs[i];
+        const auto & right = rhs[i];
+        if (left.cluster != right.cluster
+            || left.cluster_secret != right.cluster_secret
+            || left.compression != right.compression
+            || left.priority.value != right.priority.value
+            || left.proto_send_chunked != right.proto_send_chunked
+            || left.proto_recv_chunked != right.proto_recv_chunked
+            || left.quota_key != right.quota_key)
+            return true;
+    }
+    return false;
+}
+
+}
+
+void DistributedAsyncInsertDirectoryQueue::refreshPoolIfClustersChanged()
+{
+    std::lock_guard refresh_lock{refresh_mutex};
+
+    /// Sample the version before the topology: an `ALTER CLUSTER` between the two then leaves the recorded
+    /// version behind the addresses, and the next call refreshes the pool again. Recording it afterwards could
+    /// store the new version with the old addresses, after which every call would skip the refresh.
+    const auto current_clusters_version = storage.getContext()->getClustersVersion();
+    if (current_clusters_version <= clusters_version)
+        return;
+
+    /// One cluster object for the addresses and the pool. A later `getCluster` could already be the next
+    /// `ALTER CLUSTER` and would lend that generation's pool to this generation's addresses.
+    /// A dropped cluster has no new topology: the files already queued keep the pool they have. The version
+    /// is not recorded, so a cluster created again under the same name is picked up.
+    const auto cluster = storage.tryGetCluster();
+    if (!cluster)
+        return;
+
+    auto new_addresses = storage.parseAddresses(name, *cluster);
+
+    /// The shard or the replica of this directory is no longer in the cluster (e.g. `ALTER CLUSTER` or a config
+    /// reload removed it). There is no new endpoint for the files already queued, so they keep the pool they have,
+    /// as for a dropped cluster: a pool with no nested pools could never send them. If the shard or the replica is
+    /// added back, the clusters version changes again, and the pool is refreshed then.
+    if (new_addresses.empty())
+    {
+        clusters_version = current_clusters_version;
+        return;
+    }
+
+    if (addressesChanged(addresses, new_addresses))
+    {
+        /// Build the replacement pool before publishing the addresses. If `createPool` throws, neither changes,
+        /// and the next call retries.
+        auto new_pool = createPool(new_addresses, *cluster, storage);
+        addresses = std::move(new_addresses);
+        std::lock_guard pool_lock{pool_mutex};
+        pool = std::move(new_pool);
+    }
+    clusters_version = current_clusters_version;
+}
+
+ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::getPool()
+{
+    refreshPoolIfClustersChanged();
+    std::lock_guard lock{pool_mutex};
+    return pool;
 }
 
 void DistributedAsyncInsertDirectoryQueue::flushAllData(const SettingsChanges & settings_changes)
@@ -286,13 +377,17 @@ void DistributedAsyncInsertDirectoryQueue::run()
 }
 
 
-ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(const Cluster::Addresses & addresses, const StorageDistributed & storage)
+ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(
+    const Cluster::Addresses & addresses, const Cluster & cluster, const StorageDistributed & storage)
 {
-    const auto pool_factory = [&storage] (const Cluster::Address & address) -> ConnectionPoolPtr
+    const auto & shards_info = cluster.getShardsInfo();
+    const auto & shards_addresses = cluster.getShardsAddresses();
+
+    const auto pool_factory = [&] (const Cluster::Address & address) -> ConnectionPoolPtr
     {
-        const auto & cluster = storage.getCluster();
-        const auto & shards_info = cluster->getShardsInfo();
-        const auto & shards_addresses = cluster->getShardsAddresses();
+        /// The cluster snapshot is already fixed. An `ALTER CLUSTER` while this is paused must not
+        /// make the queue store that snapshot's addresses and another generation's pool.
+        FailPointInjection::pauseFailPoint(FailPoints::distributed_async_insert_queue_pause_in_create_pool);
 
         /// Existing connections pool have a higher priority.
         for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
@@ -309,7 +404,14 @@ ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(c
                     address.port == replica_address.port &&
                     address.default_database == replica_address.default_database &&
                     address.secure == replica_address.secure &&
-                    address.bind_host == replica_address.bind_host)
+                    address.bind_host == replica_address.bind_host &&
+                    address.cluster == replica_address.cluster &&
+                    address.cluster_secret == replica_address.cluster_secret &&
+                    address.compression == replica_address.compression &&
+                    address.priority.value == replica_address.priority.value &&
+                    address.proto_send_chunked == replica_address.proto_send_chunked &&
+                    address.proto_recv_chunked == replica_address.proto_recv_chunked &&
+                    address.quota_key == replica_address.quota_key)
                 {
                     return shards_info[shard_index].per_replica_pools[replica_index];
                 }
@@ -463,8 +565,9 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         insert_settings.applyChanges(settings_changes);
 
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
-        auto results = pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
-        auto result = pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
+        const auto current_pool = getPool();
+        auto results = current_pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
+        auto result = current_pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
         auto connection = std::move(result.entry);
 
         LOG_DEBUG(log, "Sending `{}` to {} ({} rows, {} bytes)",
