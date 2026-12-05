@@ -79,18 +79,9 @@ void ISource::progress(size_t read_rows, size_t read_bytes)
     read_progress.read_bytes += read_bytes;
 }
 
-void ISource::setReportProgress(bool report_progress_)
-{
-    std::lock_guard lock(read_progress_mutex);
-    report_progress = report_progress_;
-}
-
 std::optional<ISource::ReadProgress> ISource::getReadProgress()
 {
     std::lock_guard lock(read_progress_mutex);
-    if (!report_progress)
-        return {};
-
     if (finished && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0)
         return {};
 

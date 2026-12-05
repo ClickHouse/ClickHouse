@@ -18,7 +18,6 @@ private:
     std::mutex read_progress_mutex;
     ReadProgressCounters read_progress;
     std::atomic_bool read_progress_was_set = false;
-    bool report_progress = true;
     bool auto_progress = true;
 
 protected:
@@ -52,7 +51,6 @@ public:
 
     /// Default implementation for all the sources.
     std::optional<ReadProgress> getReadProgress() override;
-    void setReportProgress(bool report_progress_);
 
     void addTotalRowsApprox(size_t value);
     void addTotalBytes(size_t value);
