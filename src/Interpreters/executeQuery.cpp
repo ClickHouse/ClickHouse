@@ -5115,7 +5115,7 @@ void executeQuery(
 
     /// Everything that reports progress through the context reaches the output format too, not only the
     /// caller's callback (`X-ClickHouse-Summary`), so the format sees the same counters as the summary.
-    const auto caller_progress_callback = context->getProgressCallback();
+    auto caller_progress_callback = context->getProgressCallback();
     auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
     context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
     {
@@ -5126,7 +5126,8 @@ void executeQuery(
     /// The context may serve the next query (startup scripts), and the format must not outlive the response.
     SCOPE_EXIT({
         output_format_for_progress->set(nullptr);
-        context->setProgressCallback(caller_progress_callback);
+        /// Moved: a copy could allocate and throw out of the scope guard.
+        context->setProgressCallback(std::move(caller_progress_callback));
     });
 
     try
