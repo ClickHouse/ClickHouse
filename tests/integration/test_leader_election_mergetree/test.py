@@ -6163,37 +6163,88 @@ SHARED_UUID_MUTATIONS = "12345678-abcd-abcd-abcd-12345678ab70"
 def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
     """Mutations run on the leader, and the next leader finishes what the previous one left.
 
-    The disks of the policy have hard links enabled (the default of `plain_rewritable`). In the
-    directory of a `leader_election` table a hard link is made as a copy, so a mutation copies the
-    files it does not change, and no node has to know the number of links to a blob that another
-    node made. The entry of a mutation is a file on the shared storage: a node that takes over
-    loads the entries of the previous leader, finishes the ones that are not done, and gives its
-    own mutations the versions above them.
+    The disks of the policy have hard links enabled (the default of `plain_rewritable`), and the
+    parts of the table are wide, so a mutation links the files it does not change. The links are
+    stored on the shared storage, and only the leader adds and removes them: it removes a source
+    part without the blobs that a mutated part links, also the parts that the previous leader
+    made, because it lists the storage when it takes over. The entry of a mutation is a file on
+    the shared storage: a node that takes over loads the entries of the previous leader, finishes
+    the ones that are not done, and gives its own mutations the versions above them.
     """
     table = "test_mutations"
     for node in (node1, node2):
         ensure_node_up(node)
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
+    # The source parts are removed soon, so that the blobs they share with the mutated parts
+    # outlive them within the test.
+    settings = (
+        f"{TABLE_SETTINGS}, min_bytes_for_wide_part = 0,"
+        " min_bytes_for_full_part_storage = 0, old_parts_lifetime = 1,"
+        " cleanup_delay_period = 1, max_cleanup_delay_period = 1,"
+        " cleanup_delay_period_random_add = 0"
+    )
+
     def rows(node):
         return node.query(f"SELECT count(), sum(y) FROM {table} WHERE x > 0").strip()
 
+    def blob_of_column_x(node):
+        """The blob of the file of the column `x` in the active part with the rows of the test."""
+        return node.query(
+            f"SELECT remote_path FROM system.remote_data_paths"
+            f" WHERE position(local_path, '{SHARED_UUID_MUTATIONS}') > 0"
+            f" AND endsWith(local_path, '/' || (SELECT name FROM system.parts"
+            f" WHERE database = currentDatabase() AND table = '{table}' AND active"
+            f" AND partition_id = '1') || '/x.bin')"
+        ).strip()
+
+    def has_no_outdated_parts(node):
+        """Whether the only directories of parts on the storage are the ones of the active parts.
+
+        A part that is being removed is not shown in `system.parts` anymore, so this looks at
+        the directories on the disk.
+        """
+        directory = f"extract(local_path, '{SHARED_UUID_MUTATIONS}/([^/]+)/')"
+        return (
+            node.query(
+                f"SELECT count() FROM (SELECT DISTINCT {directory} AS directory"
+                f" FROM system.remote_data_paths"
+                f" WHERE position(local_path, '{SHARED_UUID_MUTATIONS}/') > 0)"
+                f" WHERE directory != '' AND directory NOT IN (SELECT name FROM system.parts"
+                f" WHERE database = currentDatabase() AND table = '{table}' AND active)"
+            ).strip()
+            == "0"
+        )
+
     try:
+        # The rows with `x = 0` that `wait_for_leader` inserts go to another partition, so the
+        # rows of the test are in one part that is changed only by the mutations, not by a merge.
         node1.query(
             f"CREATE TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
-            f" ENGINE = MergeTree ORDER BY x SETTINGS {TABLE_SETTINGS}"
+            f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {settings}"
         )
         node2.query(
             f"ATTACH TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
-            f" ENGINE = MergeTree ORDER BY x SETTINGS {TABLE_SETTINGS}"
+            f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {settings}"
         )
         leader, followers = wait_for_leader([node1, node2], table_name=table)
         follower = followers[0]
 
         leader.query(f"INSERT INTO {table} SELECT number + 1, number + 1 FROM numbers(10)")
+        blob_of_source_part = blob_of_column_x(leader)
+        assert blob_of_source_part
         leader.query(
             f"ALTER TABLE {table} UPDATE y = y + 100 WHERE x > 0 SETTINGS mutations_sync = 1"
         )
+        assert rows(leader) == "10\t1055"
+        # The mutation does not change the column `x`: its file in the new part is a hard link.
+        assert blob_of_column_x(leader) == blob_of_source_part
+
+        # The leader removes the source part, and the blob stays for the part that links it.
+        assert _wait_until(lambda: has_no_outdated_parts(leader)), (
+            "The leader did not remove the source part of the mutation"
+        )
+        assert blob_of_column_x(leader) == blob_of_source_part
         assert rows(leader) == "10\t1055"
         assert _wait_until(lambda: rows(follower) == "10\t1055"), (
             f"The follower does not see the result of the mutation: {rows(follower)}"
@@ -6220,10 +6271,12 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
             f" {rows(follower)}"
         )
 
+        blob_of_source_part = blob_of_column_x(follower)
         follower.query(
             f"ALTER TABLE {table} UPDATE y = 0 WHERE x = 2 SETTINGS mutations_sync = 1"
         )
         assert rows(follower) == "9\t852"
+        assert blob_of_column_x(follower) == blob_of_source_part
         assert (
             follower.query(
                 f"SELECT count(), countIf(is_done) FROM system.mutations"
@@ -6231,6 +6284,19 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
             ).strip()
             == "3\t3"
         )
+
+        # The new leader has counted the links by its own listing of the storage: it removes
+        # the parts of the previous leader and its own ones without the blob that is still linked.
+        assert _wait_until(lambda: has_no_outdated_parts(follower)), (
+            "The new leader did not remove the source parts of the mutations"
+        )
+        assert (
+            follower.query(
+                f"CHECK TABLE {table} SETTINGS check_query_single_value_result = 1"
+            ).strip()
+            == "1"
+        )
+        assert rows(follower) == "9\t852"
 
         leader.start_clickhouse()
         assert _wait_until(lambda: rows(leader) == "9\t852"), (

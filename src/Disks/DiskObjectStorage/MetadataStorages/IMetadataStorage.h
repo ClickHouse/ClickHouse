@@ -339,9 +339,12 @@ public:
     /// coordinate these writes among themselves (a `MergeTree` table with `leader_election` does it with a lease).
     /// The state that a storage keeps only in the memory of one server is not coordinated by that, so from this call
     /// and for the lifetime of the storage object:
-    /// - a hard link from or to a file under `path` is made as a copy (see `createHardLink`): the number of links to a
-    ///   blob is known only to the server that created the links, and another server would remove a blob that is
-    ///   still linked;
+    /// - a hard link between a file under `path` and a file outside of it is made as a copy (see `createHardLink`):
+    ///   the two files are written by different servers, each of them knows only the links that it made itself or
+    ///   found when it loaded the storage, and would remove a blob that is still linked from the other side. A hard
+    ///   link between two files under `path` stays a hard link: only one server at a time writes under `path`;
+    /// - what a removal under `path` leaves behind when it is not finished can be deleted by any server without the
+    ///   knowledge of the links;
     /// - the copy of the whole metadata that the storage publishes for its readers, if any, is published only when it
     ///   is known to be not older than the copy it replaces.
     /// A storage that cannot do this must not be used by several writers, so the default refuses.

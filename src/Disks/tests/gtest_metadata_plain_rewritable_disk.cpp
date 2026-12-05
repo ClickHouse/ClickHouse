@@ -4658,3 +4658,150 @@ TEST_F(MetadataPlainRewritableDiskTest, ReadOnlyLoadOfPendingReplace)
 
     read_only_metadata->shutdown();
 }
+
+/// Under a directory that other servers write to as well (the directory of a `MergeTree` table with `leader_election`),
+/// a hard link between two files of the directory is a hard link: only one server at a time writes there, so it knows the
+/// links. A hard link that crosses the border of the directory is a copy: the two files are written by different servers.
+TEST_F(MetadataPlainRewritableDiskTest, HardLinksUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "HardLinksUnderPathSharedWithOtherServers";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/");
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part_1");
+        tx->createDirectoryRecursive("table/part_2");
+        tx->createDirectoryRecursive("another_table/part");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/data").serialize(), "of the table");
+        tx->createMetadataFile("table/part_1/data", {StoredObject("data", "data", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("another_table/part/data").serialize(), "of another table");
+        tx->createMetadataFile("another_table/part/data", {StoredObject("data", "data", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createHardLink("table/part_1/data", "table/part_2/data");
+        tx->createHardLink("table/part_1/data", "another_table/part/from_table");
+        tx->createHardLink("another_table/part/data", "table/part_2/from_another_table");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    for (size_t load = 0; load < 2; ++load)
+    {
+        if (load)
+            metadata = restartMetadataStorage(test);
+
+        const auto blob_of_table = metadata->getStorageObjects("table/part_1/data").front().remote_path;
+        const auto blob_of_another_table = metadata->getStorageObjects("another_table/part/data").front().remote_path;
+
+        /// Inside the directory.
+        EXPECT_EQ(metadata->getStorageObjects("table/part_2/data").front().remote_path, blob_of_table);
+        EXPECT_EQ(metadata->getHardlinkCount("table/part_1/data"), 1);
+
+        /// Out of the directory and into it.
+        const auto copy_from_table = metadata->getStorageObjects("another_table/part/from_table").front().remote_path;
+        EXPECT_NE(copy_from_table, blob_of_table);
+        EXPECT_EQ(readObject(object_storage, copy_from_table), "of the table");
+        EXPECT_EQ(metadata->getHardlinkCount("another_table/part/from_table"), 0);
+
+        const auto copy_from_another_table = metadata->getStorageObjects("table/part_2/from_another_table").front().remote_path;
+        EXPECT_NE(copy_from_another_table, blob_of_another_table);
+        EXPECT_EQ(readObject(object_storage, copy_from_another_table), "of another table");
+        EXPECT_EQ(metadata->getHardlinkCount("another_table/part/data"), 0);
+    }
+}
+
+/// A server that starts deletes what an unfinished removal has left, and keeps the blobs that are linked from the files
+/// that it has listed. When another server writes to the storage, that listing is not a state of the storage at one
+/// moment: it may lack a directory with a link (created after the directories were listed) while its source is already
+/// removed. So a removal under a directory that other servers write to leaves only the blobs that it deletes itself
+/// in the lists of the directories, and the server that starts does not need to know the links.
+TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "UnfinishedRemovalUnderPathSharedWithOtherServers";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/");
+
+    /// The second part is the first one after a mutation: it links one file and has its own version of another one.
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part_1");
+        tx->createDirectoryRecursive("table/part_2");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/linked").serialize(), "linked");
+        tx->createMetadataFile("table/part_1/linked", {StoredObject("linked", "linked", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/own").serialize(), "old");
+        tx->createMetadataFile("table/part_1/own", {StoredObject("own", "own", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_2/own").serialize(), "new");
+        tx->createMetadataFile("table/part_2/own", {StoredObject("own", "own", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createHardLink("table/part_1/linked", "table/part_2/linked");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const auto linked_blob = metadata->getStorageObjects("table/part_2/linked").front().remote_path;
+    const auto old_blob = metadata->getStorageObjects("table/part_1/own").front().remote_path;
+    const auto metadata_object_of_part_1 = createMetadataObjectPath(metadata, "table/part_1/");
+    const auto metadata_object_of_part_2 = createMetadataObjectPath(metadata, "table/part_2/");
+    EXPECT_EQ(metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+
+    /// The server dies right after the removal of the first part is committed.
+    {
+        FailPointInjection::enableFailPoint("plain_object_storage_fail_on_finalize");
+        SCOPE_EXIT(FailPointInjection::disableFailPoint("plain_object_storage_fail_on_finalize"));
+
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table/part_1", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    EXPECT_FALSE(metadata->existsDirectory("table/part_1"));
+    EXPECT_TRUE(object_storage->exists(StoredObject(old_blob)));
+    EXPECT_TRUE(object_storage->exists(StoredObject(linked_blob)));
+
+    /// What is left of the directory lists the blob that the removal deletes, and not the one that it keeps.
+    {
+        const auto leftover = parsePrefixPath(readObject(object_storage, metadata_object_of_part_1));
+        EXPECT_TRUE(leftover.logical_path.starts_with(PlainRewritableLayout::REMOVED_NAME_PREFIX)) << leftover.logical_path;
+        EXPECT_TRUE(leftover.has_explicit_file_list);
+        ASSERT_EQ(leftover.files.size(), 1);
+        EXPECT_EQ(leftover.files.front().name, "own");
+    }
+
+    /// Another server starts, and its listing lacks the directory with the link.
+    const auto metadata_of_part_2 = readObject(object_storage, metadata_object_of_part_2);
+    object_storage->removeObjectIfExists(StoredObject(metadata_object_of_part_2));
+    metadata = restartMetadataStorage(test);
+    writeObject(object_storage, metadata_object_of_part_2, metadata_of_part_2);
+
+    EXPECT_FALSE(object_storage->exists(StoredObject(metadata_object_of_part_1)));
+    EXPECT_FALSE(object_storage->exists(StoredObject(old_blob)));
+    EXPECT_TRUE(object_storage->exists(StoredObject(linked_blob)));
+
+    /// The file of the second part is intact.
+    metadata = restartMetadataStorage(test);
+    EXPECT_EQ(sorted(metadata->listDirectory("table")), (std::vector<std::string>{"part_2"}));
+    EXPECT_EQ(metadata->getStorageObjects("table/part_2/linked").front().remote_path, linked_blob);
+    EXPECT_EQ(readObject(object_storage, linked_blob), "linked");
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part_2/own").front().remote_path), "new");
+
+    /// And the blob is deleted with its last link.
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
+}

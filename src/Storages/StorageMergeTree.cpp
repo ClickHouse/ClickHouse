@@ -481,14 +481,22 @@ StorageMergeTree::StorageMergeTree(
         }
 
         /// The lease coordinates what the nodes do with the table, but not what a disk keeps only in the memory of one
-        /// node. On `plain_rewritable` that is the number of links to a blob shared by several directories
+        /// node. On `plain_rewritable` that is the number of links to a blob shared by several files
         /// (`enable_hard_links`, on by default) and the snapshot of the whole disk that every writable disk publishes for
-        /// the read-only ones (`metadata_snapshot_enabled`, on by default): a node that loads the disk recomputes the
-        /// links from its own listing, which may be older than a link that the leader has just made, and a node whose
-        /// state is older than the snapshot would replace it. So the directory of the table is declared to the disk as
-        /// written by other servers, before anything is written to it: a hard link from or to it is made as a copy, so
-        /// every blob of the table has exactly one link, and the snapshot is replaced only by a state that is known to
-        /// be not older. Only after every disk is validated: the declaration changes how the disk publishes the snapshot,
+        /// the read-only ones (`metadata_snapshot_enabled`, on by default): a node counts the links from its own listing
+        /// of the disk, which may be older than a link that another node has just made, and a node whose state is older
+        /// than the snapshot would replace it. So the directory of the table is declared to the disk as written by other
+        /// servers, before anything is written to it.
+        ///
+        /// The links between the files of the table stay hard links (a mutation links the files it does not change):
+        /// they are stored on the disk, and only the leader adds and removes them and the blobs, with the counts of the
+        /// listing that it made when it took over (see `loadNewlyAppearedParts`) and of its own changes since then.
+        /// A hard link that crosses the directory of the table is made as a copy, because the file on the other side
+        /// is written under another lease or under none. What an unfinished removal leaves on the disk lists only the
+        /// blobs that the removal deletes, because a node that starts deletes it by a listing that may miss a link.
+        /// And the snapshot is replaced only by a state that is known to be not older.
+        ///
+        /// Only after every disk is validated: the declaration changes how the disk publishes the snapshot,
         /// and it stays in effect for as long as the server works.
         for (const auto & disk : getDisks())
             disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease);

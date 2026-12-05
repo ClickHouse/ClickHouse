@@ -1827,22 +1827,33 @@ void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOthe
     snapshot_write_task->schedule();
 }
 
-bool MetadataStorageFromPlainRewritableObjectStorage::isUnderPathSharedWithOtherServers(const NormalizedPath & path) const
+std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getPathSharedWithOtherServers(const NormalizedPath & path) const
 {
     if (!shared_with_other_servers.load(std::memory_order_relaxed))
-        return false;
+        return std::nullopt;
 
     const auto & path_string = path.native();
     std::lock_guard lock(shared_paths_mutex);
+
+    const std::string * res = nullptr;
     for (const auto & shared_path : shared_paths)
     {
-        if (shared_path.empty())
-            return true;
+        const bool contains = shared_path.empty()
+            || (path_string.starts_with(shared_path) && (path_string.size() == shared_path.size() || path_string[shared_path.size()] == '/'));
 
-        if (path_string.starts_with(shared_path) && (path_string.size() == shared_path.size() || path_string[shared_path.size()] == '/'))
-            return true;
+        if (contains && (!res || shared_path.size() > res->size()))
+            res = &shared_path;
     }
-    return false;
+
+    if (!res)
+        return std::nullopt;
+    return *res;
+}
+
+bool MetadataStorageFromPlainRewritableObjectStorage::crossesPathSharedWithOtherServers(
+    const NormalizedPath & path_from, const NormalizedPath & path_to) const
+{
+    return getPathSharedWithOtherServers(path_from) != getPathSharedWithOtherServers(path_to);
 }
 
 bool MetadataStorageFromPlainRewritableObjectStorage::existsFile(const std::string & path) const
@@ -2220,6 +2231,7 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
+        /*leave_only_removed_blobs_in_leftovers=*/ metadata_storage.getPathSharedWithOtherServers(normalizePath(path)).has_value(),
         removed_objects));
 }
 
@@ -2236,11 +2248,11 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::createHardLink(
     materializeVirtualDirectory(normalized_path_to.parent_path());
 
     /// A real hard link would make the metadata of the target directory unreadable by older servers, so it is opt-in.
-    /// And a blob must not get another link under a directory that other servers write to: only this server would know
-    /// the number of its links (see `registerPathSharedWithOtherServers`).
+    /// And a blob must not be linked from both sides of the border of a directory that other servers write to: the two
+    /// files are not written under the same lease, so the server that writes one of them would not know the link of
+    /// the other one in time (see `registerPathSharedWithOtherServers`). Inside one such directory the link is real.
     if (!metadata_storage.hard_links_enabled
-        || metadata_storage.isUnderPathSharedWithOtherServers(normalized_path_from)
-        || metadata_storage.isUnderPathSharedWithOtherServers(normalized_path_to))
+        || metadata_storage.crossesPathSharedWithOtherServers(normalized_path_from, normalized_path_to))
     {
         /// The copy is a new file with its own blob. In an implicit target directory the blob goes to the default location.
         /// A directory in the explicit form (written while hard links were enabled) may still have a blob at the default

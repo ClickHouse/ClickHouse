@@ -455,10 +455,18 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
                 ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
         });
 
-        rewriteSingleDirectory(sub_path_from, sub_path_to, remote_info.value(), *write_buf);
+        const auto file_list_to_write = file_lists_to_write.find(subdir);
+        rewriteSingleDirectory(
+            sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);
     }
 
     fs_tree->moveDirectory(path_from, path_to);
+}
+
+void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setFileListsToWrite(
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_)
+{
+    file_lists_to_write = std::move(file_lists_to_write_);
 }
 
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
@@ -1255,12 +1263,14 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    bool leave_only_removed_blobs_in_leftovers_,
     StoredObjects & removed_objects_)
     : path(std::move(path_))
     , fs_tree(std::move(fs_tree_))
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , leave_only_removed_blobs_in_leftovers(leave_only_removed_blobs_in_leftovers_)
     , removed_objects(removed_objects_)
     , log(getLogger("MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation"))
 {
@@ -1272,6 +1282,47 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     move_to_tmp_op = std::make_unique<MetadataStorageFromPlainObjectStorageMoveDirectoryOperation>(path / "", tmp_path / "", fs_tree, object_storage, layout, metrics);
 }
 
+UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo>
+MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWithoutKeptBlobs() const
+{
+    const auto subtree = fs_tree->getSubtreeRemoteInfo(path);
+
+    /// A blob stays if it has more links than there are in the subtree. It is the same decision as `execute` makes
+    /// for every file after the move, when it takes the links of the subtree away one by one.
+    UnorderedMapWithMemoryTracking<std::string, uint32_t> links_in_subtree;
+    for (const auto & [subdir, remote_info] : subtree)
+    {
+        if (!remote_info.has_value())
+            continue;
+
+        for (const auto & [filename, file_info] : remote_info->files)
+            ++links_in_subtree[getBlobKey(remote_info.value(), filename, file_info)];
+    }
+
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> res;
+    for (const auto & [subdir, remote_info] : subtree)
+    {
+        if (!remote_info.has_value())
+            continue;
+
+        auto file_list = remote_info.value();
+        std::erase_if(file_list.files, [&](const auto & file)
+        {
+            const auto blob_key = getBlobKey(remote_info.value(), file.first, file.second);
+            return fs_tree->getBlobLinkCount(blob_key) > links_in_subtree.at(blob_key);
+        });
+
+        if (file_list.files.size() == remote_info->files.size())
+            continue;
+
+        /// Without the explicit file list, a blob that stays under the prefix of the directory would be listed as its file.
+        file_list.has_explicit_file_list = true;
+        res.emplace(subdir, std::move(file_list));
+    }
+
+    return res;
+}
+
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 {
     if (normalizePath(path).empty())
@@ -1279,6 +1330,9 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 
     if (fs_tree->existsDirectory(path))
     {
+        if (leave_only_removed_blobs_in_leftovers)
+            move_to_tmp_op->setFileListsToWrite(getFileListsWithoutKeptBlobs());
+
         /// The marker has to be there before the subtree is moved under the reserved name, so that a load
         /// never sees the moved subtree unmarked, which would make it look like ordinary data.
         /// The move rewrites the directories one at a time, so until it is complete the marker says that the

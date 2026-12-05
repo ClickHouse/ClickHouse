@@ -3121,9 +3121,10 @@ object storage is the least one. So the nodes of the table must have the same di
 priorities of its volumes may be changed.
 The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
 for the directory of the table, because the lease does not coordinate them between the nodes.
-With `enable_hard_links` (the default), a hard link from or to the directory of the table is made as a copy of the
-file on the object storage, so no blob of the table is shared between two files: a mutation copies the files that it
-does not change instead of linking them.
+With `enable_hard_links` (the default), a hard link between two files of the table is a hard link: a mutation links
+the files that it does not change. The links are stored on the object storage, and only the leader changes them.
+A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
+the file on the object storage, because the other file is not written under the lease of the table.
 With `metadata_snapshot_enabled` (the default), a node replaces the snapshot of the disk only with a state that is
 known to be not older than the snapshot. While one node makes all the changes on the disk, it keeps the snapshot up
 to date. When several nodes change the disk at the same time (they lead different tables), the snapshot is marked as

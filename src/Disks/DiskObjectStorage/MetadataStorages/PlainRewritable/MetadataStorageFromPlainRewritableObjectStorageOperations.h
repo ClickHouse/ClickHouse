@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <filesystem>
 #include <memory>
@@ -105,6 +106,8 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
+    /// See `setFileListsToWrite`.
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
@@ -117,6 +120,12 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
+
+    /// The metadata objects of these directories of the subtree (by the keys of `FsSnapshot::getSubtreeRemoteInfo`) are
+    /// written under the new path with the given file lists instead of the ones the directories have. The state in
+    /// memory is not affected, and `undo` writes the file lists that the directories have.
+    /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
+    void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
 
     void execute() override;
     void undo() override;
@@ -385,6 +394,8 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// See the constructor.
+    const bool leave_only_removed_blobs_in_leftovers;
     StoredObjects & removed_objects;
 
     const LoggerPtr log;
@@ -399,13 +410,32 @@ private:
     bool move_tried = false;
     bool marker_written = false;
 
+    /// The file lists of the directories of the subtree without the files whose blobs stay, see the constructor.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> getFileListsWithoutKeptBlobs() const;
+
 public:
+    /// The removal keeps the blobs that are linked from the files outside of the subtree. What it leaves on the object
+    /// storage if the process dies before `finalize` is deleted by the initial load of the next server that starts,
+    /// and that load keeps the blobs that are linked from the files that it has listed.
+    ///
+    /// If other servers write to the storage (see `IMetadataStorage::registerPathSharedWithOtherServers`), that listing
+    /// is not a state of the storage at one moment: a server that started may have missed a link that another server
+    /// was making, and have listed the directory of its source after that directory was removed. So with
+    /// `leave_only_removed_blobs_in_leftovers` the directories are moved under the reserved name without the files
+    /// whose blobs stay, in the explicit form: the leftovers list only the blobs that this removal deletes, as decided
+    /// by the server that removes (the only one that knows the links to these blobs), and nothing links to them anymore.
+    ///
+    /// The price is that a removal that is rolled back by the initial load (the process died before the removal was
+    /// committed) returns the directories without these files. So it is for the paths where a directory that is being
+    /// removed is not used again, which is the case for a `MergeTree` table: it renames a part before removing it, and
+    /// removes it again when it finds it.
     MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(
         std::filesystem::path path_,
         std::shared_ptr<FsSnapshot> fs_tree_,
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        bool leave_only_removed_blobs_in_leftovers_,
         StoredObjects & removed_objects_);
 
     void execute() override;
