@@ -403,3 +403,130 @@ ${CLICKHOUSE_CLIENT} -q "
 
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_ttl_groupby;"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_groupby;"
+
+# -------------------------------------------------------------------
+# Case 8: Rows TTL + move TTL - short-circuited
+# The empty part keeps the move TTL entry that `TTLTransform` writes for zero rows.
+# -------------------------------------------------------------------
+echo "-- Case 8: Rows TTL + move TTL is short-circuited"
+
+# `IF EXISTS`: the storage policy of the run may have no disk `default`.
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE t_ttl_drop_move
+    (
+        id UInt64,
+        value String,
+        event_time DateTime DEFAULT now() - INTERVAL 2 DAY
+    )
+    ENGINE = MergeTree()
+    ORDER BY id
+    TTL event_time + INTERVAL 1 HOUR TO DISK IF EXISTS 'default', event_time + INTERVAL 1 DAY
+    SETTINGS
+        ttl_only_drop_parts = 1,
+        merge_with_ttl_timeout = 0,
+        min_bytes_for_wide_part = 1,
+        remove_empty_parts = 0;
+
+    SYSTEM STOP MERGES t_ttl_drop_move;
+
+    INSERT INTO t_ttl_drop_move (id, value) SELECT number, randomString(100) FROM numbers(100);
+    INSERT INTO t_ttl_drop_move (id, value) SELECT number, randomString(100) FROM numbers(100);
+
+    SYSTEM START MERGES t_ttl_drop_move;
+"
+
+wait_for_ttl_merge_and_flush_logs "t_ttl_drop_move"
+
+${CLICKHOUSE_CLIENT} -q "
+    SELECT
+        merge_reason,
+        rows,
+        read_rows
+    FROM system.part_log
+    WHERE
+        database = currentDatabase()
+        AND table = 't_ttl_drop_move'
+        AND event_type = 'MergeParts'
+        AND merge_reason = 'TTLDropMerge'
+    ORDER BY event_time DESC
+    LIMIT 1;
+"
+
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_ttl_drop_move;"
+
+${CLICKHOUSE_CLIENT} -q "
+    SELECT
+        move_ttl_info.expression,
+        arrayMap(x -> toUnixTimestamp(x), move_ttl_info.min),
+        arrayMap(x -> toUnixTimestamp(x), move_ttl_info.max)
+    FROM system.parts
+    WHERE
+        database = currentDatabase()
+        AND table = 't_ttl_drop_move'
+        AND active;
+"
+
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_drop_move;"
+
+# -------------------------------------------------------------------
+# Case 9: Rows TTL + recompression TTL - short-circuited
+# The empty part keeps the recompression TTL entry that `TTLTransform` writes for zero rows.
+# -------------------------------------------------------------------
+echo "-- Case 9: Rows TTL + recompression TTL is short-circuited"
+
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE t_ttl_drop_recompress
+    (
+        id UInt64,
+        value String,
+        event_time DateTime DEFAULT now() - INTERVAL 2 DAY
+    )
+    ENGINE = MergeTree()
+    ORDER BY id
+    TTL event_time + INTERVAL 1 HOUR RECOMPRESS CODEC(ZSTD(1)), event_time + INTERVAL 1 DAY
+    SETTINGS
+        ttl_only_drop_parts = 1,
+        merge_with_ttl_timeout = 0,
+        min_bytes_for_wide_part = 1,
+        remove_empty_parts = 0;
+
+    SYSTEM STOP MERGES t_ttl_drop_recompress;
+
+    INSERT INTO t_ttl_drop_recompress (id, value) SELECT number, randomString(100) FROM numbers(100);
+    INSERT INTO t_ttl_drop_recompress (id, value) SELECT number, randomString(100) FROM numbers(100);
+
+    SYSTEM START MERGES t_ttl_drop_recompress;
+"
+
+wait_for_ttl_merge_and_flush_logs "t_ttl_drop_recompress"
+
+${CLICKHOUSE_CLIENT} -q "
+    SELECT
+        merge_reason,
+        rows,
+        read_rows
+    FROM system.part_log
+    WHERE
+        database = currentDatabase()
+        AND table = 't_ttl_drop_recompress'
+        AND event_type = 'MergeParts'
+        AND merge_reason = 'TTLDropMerge'
+    ORDER BY event_time DESC
+    LIMIT 1;
+"
+
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_ttl_drop_recompress;"
+
+${CLICKHOUSE_CLIENT} -q "
+    SELECT
+        recompression_ttl_info.expression,
+        arrayMap(x -> toUnixTimestamp(x), recompression_ttl_info.min),
+        arrayMap(x -> toUnixTimestamp(x), recompression_ttl_info.max)
+    FROM system.parts
+    WHERE
+        database = currentDatabase()
+        AND table = 't_ttl_drop_recompress'
+        AND active;
+"
+
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_drop_recompress;"
