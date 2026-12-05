@@ -4,8 +4,9 @@
 -- (37 to 45 when three 8-byte columns reach 128 KiB first) and 100000 groups of 2-element arrays 18 to 32, instead of
 -- one per bucket, while 40000 keys of 2 KB keep one chunk per bucket. One thread ends a chunk before it would exceed
 -- `max_block_size` rows: 4 chunks. A result of states, with states in its key, or with a `Dynamic` column, which can
--- hold states, keeps a chunk per bucket. Each cell compares its result with the ordinary aggregation, and counts the
--- chunks that reach the next step: every row adds the reciprocal of its block size.
+-- hold states, keeps a chunk per bucket. Each cell compares its result with the ordinary aggregation (the `Dynamic` one
+-- with its rows computed directly: the ordinary aggregation of its states takes about 1 GB), and counts the chunks that
+-- reach the next step: every row adds the reciprocal of its block size.
 
 SET max_threads = 8, max_threads_min_free_memory_per_thread = 0, max_block_size = 65409,
     compile_aggregate_expressions = 0, optimize_aggregation_in_order = 0,
@@ -87,9 +88,8 @@ SELECT 'state keys', round(sum(1 / blockSize()))
 FROM (SELECT s FROM (SELECT sumState(number) AS s FROM numbers(200000) GROUP BY number) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'state keys';
 
-SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
-FROM (SELECT number % 200000 AS k, any(number::Dynamic) AS d FROM numbers(200000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'dynamic', count(), sum(cityHash64(number % 200000, toString(number)))
+FROM numbers(200000);
 SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
 FROM (SELECT number % 200000 AS k, any(number::Dynamic) AS d FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1;
