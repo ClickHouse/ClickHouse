@@ -570,11 +570,11 @@
     M(JoinDelayedJoinedTransformBlockCount, "Number of blocks emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinDelayedJoinedTransformRowCount, "Number of rows emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinSpillingHashJoinSwitchedToGraceJoin, "Number of times a HashJoin was switched to GraceHashJoin due to memory limit in SpillingHashJoin.", ValueType::Number) \
+    M(JoinSpillingHashJoinBytesAtSwitch, "Bytes the `HashJoin` of a `SpillingHashJoin` held when it switched to `GraceHashJoin` or `MergeJoin`.", ValueType::Bytes) \
     M(JoinSpillingHashJoinSwitchedToMergeJoin, "Number of times a HashJoin was switched to MergeJoin due to memory limit in SpillingHashJoin. MergeJoin is chosen instead of GraceHashJoin when the query plan requires the join to keep the row order of the left stream.", ValueType::Number) \
     M(HashJoinBuiltWithParallelLayout, "Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.", ValueType::Number) \
     M(HashJoinBuiltWithSerialLayout, "Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.", ValueType::Number) \
-    M(JoinRobinHoodHalvedBuckets, "Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
-    M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
+    M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing past the memory limit, or was sized in that mode because the usual size would not fit under the spill threshold or the memory limit. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
@@ -2058,6 +2058,9 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterLookupsBeforeBuildFinished, "Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered", ValueType::Number) \
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
+    M(HashJoinSaveKeysMicroseconds, "Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams.", ValueType::Microseconds) \
+    M(HashJoinRounds, "Number of rounds of hash joins. A round inserts the waiting right blocks into hash tables sized for their keys.", ValueType::Number) \
+    M(HashJoinRoundMicroseconds, "Elapsed time of the rounds of hash joins (see `HashJoinRounds`).", ValueType::Microseconds) \
     \
     M(JoinBuildRowStoreMicroseconds, "Elapsed time transforming the right JOIN side payload into row-major format.", ValueType::Microseconds) \
     \

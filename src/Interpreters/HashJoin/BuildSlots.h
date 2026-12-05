@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
@@ -22,6 +23,11 @@ namespace DB
 class BuildSlots
 {
 public:
+    /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
+    static constexpr size_t min_keys_per_bucket = 128;
+    /// A bucket that a round sized grows only once it is filled above this, see `HashJoinTable::roundMaxFillPercent`.
+    static constexpr size_t round_max_fill_percent = 75;
+
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
         , reserved(num_slots, 0)
@@ -45,34 +51,95 @@ public:
         return res;
     }
 
-    /// Reserving every bucket up front would be serial work before the build. So each slot reserves its
-    /// share of `reserve_keys_` keys at its first insert, under its own lock.
-    void setReserve(size_t reserve_keys_) { reserve_keys = reserve_keys_; }
-
-    /// Call under the lock of `slot`. On the first insert of `slot` into `map`, reserves the
-    /// slot's share of `reserve_keys` over the slot's buckets, and at least `min_keys_per_bucket` keys in each.
-    /// Returns the share of `reserve_keys`. The caller uses it only for `HashJoinPreallocatedElementsInHashTables`.
+    /// The cells of the buffers of `map`. Reads the buckets of each slot under its lock, so inserts may run meanwhile.
     template <typename Map>
-    size_t reserveOnFirstInsert(Map & map, size_t slot)
+    [[nodiscard]] size_t bufferSizeInCells(const Map & map) const
     {
-        /// A `PartitionedFixedHashTable` has all its cells from the start.
         if constexpr (is_partitioned_fixed_table<Map>)
-            return 0;
+            return map.getBufferSizeInCells();
         else
         {
-            if (reserved[slot])
-                return 0;
-            const size_t keys_per_bucket = std::max<size_t>(reserve_keys / Map::NUM_BUCKETS, min_keys_per_bucket);
-            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                map.impls[bucket].reserve(keys_per_bucket);
-            reserved[slot] = 1;
-            return reserve_keys / slots.size();
+            size_t res = 0;
+            for (size_t slot = 0; slot < slots.size(); ++slot)
+            {
+                std::lock_guard lock(slots[slot].mutex);
+                for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+                    res += map.impls[bucket].getBufferSizeInCells();
+            }
+            return res;
         }
     }
 
-    /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to. Slots are taken in
-    /// whatever order they come free.
-    void insert(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<void(size_t)> insert_slot)
+    /// Call under the lock of `slot`. On the first insert of `slot` into `map` in an unsized round, reserves `min_keys_per_bucket`
+    /// keys in each bucket of the slot, so that the buckets grow from the size of a `TwoLevelHashTableGrower<>` bucket.
+    template <typename Map>
+    void reserveOnFirstInsert(Map & map, size_t slot)
+    {
+        if constexpr (!is_partitioned_fixed_table<Map>)
+        {
+            if (reserved[slot])
+                return;
+            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+                map.impls[bucket].reserve(min_keys_per_bucket);
+            reserved[slot] = 1;
+        }
+    }
+
+    /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`, and grow only once
+    /// filled above `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at its first insert
+    /// of the round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
+    void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
+    {
+        round_cells = cells;
+        round_max_fill = max_fill_percent;
+        round_robin_hood = robin_hood;
+        ++round;
+        for (auto & slot : slots)
+            slot.growth_stop.refuse = !may_grow;
+    }
+
+    /// The buckets of the next round grow as the keys come. Call while no insert runs.
+    void allowGrowth()
+    {
+        for (auto & slot : slots)
+            slot.growth_stop.refuse = false;
+    }
+
+    /// Use under the lock of `slot`.
+    JoinGrowthStop & growthStop(size_t slot) { return slots[slot].growth_stop; }
+
+    /// Call under the lock of `slot`. Sizes the buckets of `slot` for the round if it did not yet.
+    template <typename Map>
+    void sizeForRound(Map & map, size_t slot)
+    {
+        if constexpr (!is_partitioned_fixed_table<Map>)
+        {
+            if (slots[slot].sized_round == round)
+                return;
+            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+            {
+                map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
+                map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
+            }
+            slots[slot].sized_round = round;
+        }
+    }
+
+    /// Call under the lock of `slot`. The highest fill of the buckets of `slot`, in percent. A `PartitionedFixedHashTable` has
+    /// all its cells, so it reports 0.
+    template <typename Map>
+    [[nodiscard]] size_t maxFillPercent(const Map & map, size_t slot) const
+    {
+        size_t res = 0;
+        if constexpr (!is_partitioned_fixed_table<Map>)
+            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+                res = std::max(res, map.impls[bucket].size() * 100 / map.impls[bucket].getBufferSizeInCells());
+        return res;
+    }
+
+    /// Calls `f(slot)` under the lock of every slot that `per_slot` gives rows to. Slots are taken in whatever order they come
+    /// free. Inserts call it, and so do lookups that may run while other threads insert.
+    void forEachLocked(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<void(size_t)> f) const
     {
         const size_t num_slots = slots.size();
         std::vector<char> pending(num_slots);
@@ -101,7 +168,7 @@ public:
                     continue;
 
                 made_progress = true;
-                insert_slot(slot);
+                f(slot);
                 pending[slot] = 0;
                 --slots_left;
                 wait_from = (slot + 1) % num_slots;
@@ -118,7 +185,7 @@ public:
                 slot = (slot + 1) % num_slots;
 
             std::lock_guard lock(slots[slot].mutex);
-            insert_slot(slot);
+            f(slot);
             pending[slot] = 0;
             --slots_left;
             wait_from = (slot + 1) % num_slots;
@@ -128,17 +195,22 @@ public:
 private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
-        std::mutex mutex;
+        mutable std::mutex mutex;
+        /// The growers of the buckets of the slot point to it once a round sized them.
+        JoinGrowthStop growth_stop;
+        /// The last round that sized the buckets of the slot. Used under `mutex`.
+        size_t sized_round = 0;
     };
-
-    /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
-    static constexpr size_t min_keys_per_bucket = 128;
 
     std::vector<Slot> slots;
 
-    size_t reserve_keys = 0;
     /// Per slot. A slot's flag is used only under its lock.
     std::vector<char> reserved;
+
+    size_t round_cells = 0;
+    size_t round_max_fill = 0;
+    bool round_robin_hood = false;
+    size_t round = 0;
 };
 
 }

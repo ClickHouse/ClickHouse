@@ -3,6 +3,9 @@
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 
+#include <atomic>
+#include <limits>
+
 namespace DB
 {
 
@@ -26,8 +29,8 @@ public:
     /// Requests to increase the size of a running allocation by `increase_size`.
     /// The request is processed by the scheduler thread.
     /// On approval `ResourceAllocation::increaseApproved` will be called.
-    /// `increase_size` must be positive.
-    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size) = 0;
+    /// `increase_size` must be positive. A `non_evicting` increase may be refused instead, see `IncreaseRequest::non_evicting`.
+    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting) = 0;
 
     /// Requests to decrease the size of a running allocation by `decrease_size`.
     /// The request is processed by the scheduler thread.
@@ -66,6 +69,16 @@ public:
     /// and marks the queue as unusable. Any further calls will throw an exception.
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
+
+    /// Called by a limit on the scheduler thread, see `IncreaseRequest::non_evicting`.
+    void refuseIncrease(IncreaseRequest & request)
+    {
+        request.refused = true;
+        scheduleActivation();
+    }
+
+    /// `min_max_allocated` for readers outside the scheduler thread: the lowest `max_memory` of the workloads above.
+    std::atomic<ResourceCost> published_hard_limit{std::numeric_limits<ResourceCost>::max()};
 };
 
 }

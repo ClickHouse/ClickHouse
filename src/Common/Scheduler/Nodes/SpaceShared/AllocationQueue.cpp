@@ -80,7 +80,7 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
 }
 
-void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size)
+void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting)
 {
     chassert(increase_size > 0);
 
@@ -95,7 +95,8 @@ void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, Resour
     // into the hierarchy (it makes `apply(IncreaseRequest)` increment `allocations`). Use the
     // sticky `admitted` flag — not `allocated == 0` — because an allocation that has been admitted
     // and then shrunk back to zero must not be re-admitted on a later grow.
-    allocation.increase.prepare(increase_size, allocation.admitted ? IncreaseRequest::Kind::Regular : IncreaseRequest::Kind::Initial);
+    allocation.increase.prepare(
+        increase_size, allocation.admitted ? IncreaseRequest::Kind::Regular : IncreaseRequest::Kind::Initial, non_evicting);
     increasing_allocations.insert(allocation);
     if (&allocation == &*increasing_allocations.begin())
         scheduleActivation();
@@ -297,6 +298,7 @@ void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
 {
     std::lock_guard lock(mutex);
     min_max_allocated = new_value;
+    published_hard_limit.store(new_value, std::memory_order_relaxed);
 
     // Reject pending allocations that can never succeed because they exceed the new limit.
     // Unlink the allocation from every intrusive container before notifying the owner — see
@@ -513,6 +515,15 @@ void AllocationQueue::processActivation()
                 if (!allocation.decreasing_hook.is_linked())
                     decreasing_allocations.push_back(allocation);
             }
+        }
+
+        // Withdraw the increase that a limit refused, if it is still the next one
+        if (!increasing_allocations.empty() && increasing_allocations.begin()->increase.refused)
+        {
+            ResourceAllocation & allocation = *increasing_allocations.begin();
+            increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
+            updateFairKey(allocation, allocation.allocated - allocation.reclaiming);
+            allocation.increaseRefused();
         }
 
         // Update requests

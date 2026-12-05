@@ -63,10 +63,15 @@ HashJoinTable::HashJoinTable(
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
+    /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
+    robin_hood_buckets = layout.two_level ? robin_hood_mode : RobinHoodMode::Never;
 
+    /// The arenas are counted only after each insert, so one insert can go past the spill budget by the keys and row lists it
+    /// adds, rounded up to arena chunks. A round starts only if the arenas it estimates would fit.
+    static constexpr size_t arena_linear_growth_threshold = 4 * 1024 * 1024;
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
-        arenas.push_back(std::make_unique<Arena>());
+        arenas.push_back(std::make_unique<Arena>(/*initial_size_=*/4096, /*growth_factor_=*/2, arena_linear_growth_threshold));
 }
 
 size_t HashJoinTable::arenaBytes() const
@@ -172,6 +177,37 @@ size_t HashJoinTable::bufferBytes() const
 size_t HashJoinTable::bufferSizeInCells() const
 {
     return std::visit([&](const auto & maps_) { return maps_.getBufferSizeInCells(key_type); }, maps);
+}
+
+size_t HashJoinTable::bufferSizeInCellsLocked() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        {
+            return maps_.visit(
+                key_type,
+                [&]<typename Table>(const std::shared_ptr<Table> & table) -> size_t
+                { return table ? slots.bufferSizeInCells(*table) : 0; });
+        },
+        maps);
+}
+
+size_t HashJoinTable::roundBuckets() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        {
+            return maps_.visit(
+                key_type,
+                []<typename Table>(const std::shared_ptr<Table> &) -> size_t
+                {
+                    if constexpr (is_partitioned_fixed_table<Table>)
+                        return 0;
+                    else
+                        return Table::NUM_BUCKETS;
+                });
+        },
+        maps);
 }
 
 size_t HashJoinTable::cellSize() const
@@ -469,24 +505,6 @@ void visitAsofMapWithBucketBuffers(const HashJoin::MapsVariant & maps, HashJoin:
         });
 }
 
-/// Calls `f(map)` on the map of type `type` if its buckets can be halved in the Robin Hood mode.
-template <typename F>
-void visitMapWithRobinHoodBuckets(const HashJoin::MapsVariant & maps, HashJoin::Type type, F && f)
-{
-    std::visit(
-        [&](const auto & maps_)
-        {
-            maps_.visit(
-                type,
-                [&]<typename Table>(const std::shared_ptr<Table> & map)
-                {
-                    if constexpr (requires { map->impls[0].halveInRobinHoodMode(); })
-                        if (map)
-                            f(*map);
-                });
-        },
-        maps);
-}
 }
 
 HashJoinTable::ParallelClearWork HashJoinTable::parallelClearWork() const
@@ -511,28 +529,6 @@ void HashJoinTable::clearInParallel(size_t num_jobs, absl::FunctionRef<void(std:
                     table.impls[bucket].clearAndShrink();
             });
     });
-}
-
-size_t HashJoinTable::bytesFreedByHalvingBucket(size_t bucket) const
-{
-    size_t freed = 0;
-    visitMapWithRobinHoodBuckets(
-        maps, key_type, [&]<typename Table>(const Table & table) { freed = table.impls[bucket].bytesFreedByHalving(); });
-    return freed;
-}
-
-size_t HashJoinTable::halveBucket(size_t bucket)
-{
-    size_t freed = 0;
-    visitMapWithRobinHoodBuckets(
-        maps,
-        key_type,
-        [&]<typename Table>(Table & table)
-        {
-            static_assert(Table::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS);
-            freed = table.impls[bucket].halveInRobinHoodMode();
-        });
-    return freed;
 }
 
 void HashJoinTable::releaseMaps()

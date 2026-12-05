@@ -6,12 +6,8 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
-#include <base/scope_guard.h>
-#include <Common/FailPoint.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
-#include <Common/formatReadable.h>
+#include <Common/Scheduler/MemoryReservation.h>
 #include <Common/logger_useful.h>
 
 #include <base/unit.h>
@@ -21,6 +17,7 @@
 
 namespace ProfileEvents
 {
+extern const Event JoinSpillingHashJoinBytesAtSwitch;
 extern const Event JoinSpillingHashJoinSwitchedToGraceJoin;
 extern const Event JoinSpillingHashJoinSwitchedToMergeJoin;
 }
@@ -31,11 +28,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-}
-
-namespace FailPoints
-{
-extern const char spilling_hash_join_halving_does_not_fit[];
 }
 
 namespace
@@ -61,7 +53,8 @@ SpillingHashJoin::SpillingHashJoin(
     size_t max_num_buckets_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    bool any_take_last_row_)
+    bool any_take_last_row_,
+    std::optional<size_t> max_bytes_before_external_join_)
     : log(getLogger("SpillingHashJoin"))
     , table_join(std::move(table_join_))
     , left_sample_block(std::move(left_sample_block_))
@@ -70,16 +63,35 @@ SpillingHashJoin::SpillingHashJoin(
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
-    , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
+    , max_bytes_before_external_join(max_bytes_before_external_join_.value_or(table_join->maxBytesBeforeExternalJoin()))
+    , can_spill(max_bytes_before_external_join > 0 && tmp_data && GraceHashJoin::isSupported(table_join))
 {
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
-    hash_join->keepRightBlocksForAnotherAlgorithm();
-    hash_join->setSpillThreshold(max_bytes_before_external_join);
+    if (can_spill)
+    {
+        spill_budget = std::make_shared<JoinSpillBudget>(max_bytes_before_external_join);
+        hash_join->keepRightBlocksForAnotherAlgorithm();
+        hash_join->setSpillBudget(spill_budget, /*limit_stops_each_stream=*/true);
+    }
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
 }
 
 SpillingHashJoin::~SpillingHashJoin() = default;
+
+template <typename F>
+decltype(auto) SpillingHashJoin::failIfThrows(const char * what, F && fn)
+{
+    try
+    {
+        return fn();
+    }
+    catch (...)
+    {
+        fail(what);
+        throw;
+    }
+}
 
 bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context)
 {
@@ -99,28 +111,49 @@ void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
 {
     chassert(grace_join || merge_join);
 
-    const size_t num_build_streams = hash_join->getMaxBuildThreads();
-
-    if (next_build_stream_to_convert.load(std::memory_order_acquire) >= num_build_streams)
+    if (all_blocks_claimed.load(std::memory_order_acquire))
         return;
 
     while (true)
     {
-        size_t stream = next_build_stream_to_convert.fetch_add(1);
-        if (stream >= num_build_streams)
-            break;
-
-        auto blocks = hash_join->releaseBuildStreamBlocks(stream);
-        while (!blocks.empty())
+        HashJoin::TakenStoredBlock taken_block;
         {
-            addBlockToExternalJoin(blocks.front(), blocks.front().rows(), context.callerChecksLimits());
-            blocks.pop_front();
+            std::lock_guard lock(convert_mutex);
+            taken_block = hash_join->takeStoredBlock(next_build_stream_to_convert);
+            if (!taken_block)
+            {
+                all_blocks_claimed.store(true, std::memory_order_release);
+                return;
+            }
         }
+
+        if (grace_join)
+        {
+            grace_join->addTakenBlock(std::move(taken_block), context.callerChecksLimits());
+            continue;
+        }
+
+        const Block block = taken_block.materialize();
+        addBlockToExternalJoin(block, block.rows(), context.callerChecksLimits());
     }
+}
+
+bool SpillingHashJoin::addBlockAfterSwitch(const Block & block, size_t num_rows, JoinBuildContext context)
+{
+    throwIfFailed();
+    tryConvertBuildStreams(context);
+    if (!hash_join->limitReached())
+        return addBlockToExternalJoin(block, num_rows, context);
+    /// The in-memory join decides where each stream stops, so the external join takes the block without checking the limits.
+    if (!hash_join->stopStream(context.getStream()))
+        addBlockToExternalJoin(block, num_rows, context.callerChecksLimits());
+    return false;
 }
 
 std::string SpillingHashJoin::getName() const
 {
+    if (!can_spill)
+        return hash_join->getName();
     static constexpr auto name_format = "SpillingHashJoin({})";
 
     return fmt::format(name_format, hash_join->getName());
@@ -131,12 +164,41 @@ bool SpillingHashJoin::isCloneForShardSupported() const
     return state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
 }
 
+bool SpillingHashJoin::isCloneSupported() const
+{
+    return !can_spill && state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
+}
+
+std::shared_ptr<IJoin> SpillingHashJoin::clone(
+    const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const
+{
+    auto cloned = std::make_shared<SpillingHashJoin>(
+        table_join_,
+        std::move(left_sample_block_),
+        std::move(right_sample_block_),
+        tmp_data,
+        initial_num_buckets,
+        max_num_buckets,
+        hash_join->getBuildLayout(),
+        HashJoinStatsCollectingParams{},
+        any_take_last_row,
+        /*max_bytes_before_external_join_=*/0);
+    if (keep_left_block_order)
+        cloned->keepLeftPipelineInOrder();
+    return cloned;
+}
+
 std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     const std::shared_ptr<TableJoin> & table_join_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     size_t num_shards) const
 {
+    /// A shard has one stream.
+    const size_t share = max_bytes_before_external_join / std::max<size_t>(1, num_shards);
+    const size_t least_share = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream);
+    const size_t shard_threshold = can_spill ? std::max<size_t>({1, share, least_share}) : 0;
+
     /// A shard is built by one stream, so its in-memory join has the serial layout. The statistics of
     /// the sizes of the hash table are about the whole right side: a shard neither uses nor updates them.
     auto shard_join = std::make_shared<SpillingHashJoin>(
@@ -148,12 +210,8 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
         max_num_buckets,
         HashJoinBuildLayout::oneBucket(1),
         HashJoinStatsCollectingParams{},
-        any_take_last_row);
-
-    /// A shard has one stream.
-    const size_t share = max_bytes_before_external_join / std::max<size_t>(1, num_shards);
-    const size_t least_share = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream);
-    shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
+        any_take_last_row,
+        shard_threshold);
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
@@ -193,193 +251,123 @@ std::string SpillingHashJoin::getAlgorithm() const
 
 bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context)
 {
-    /// Fast path: already switched to the external join (no switch lock needed).
     if (state.load(std::memory_order_acquire) != State::COLLECTING)
+        return addBlockAfterSwitch(block, num_rows, context);
+
     {
-        throwIfSwitchFailed();
-        /// Help convert the HashJoin build streams into the external join.
-        tryConvertBuildStreams(context);
-        return addBlockToExternalJoin(block, num_rows, context);
+        std::shared_lock lock(switch_mutex);
+        if (state.load(std::memory_order_relaxed) != State::COLLECTING)
+        {
+            lock.unlock();
+            return addBlockAfterSwitch(block, num_rows, context);
+        }
+
+        bool refused = false;
+        bool res = false;
+        try
+        {
+            res = hash_join->tryAddBlockToJoin(block, context, refused);
+        }
+        catch (...)
+        {
+            lock.unlock();
+            std::unique_lock ulock(switch_mutex);
+            fail("Adding a block to the in-memory join failed");
+            throw;
+        }
+        if (!refused)
+            return res;
     }
 
-    takePartInHalving();
-
-    /// The hash table buffer grows in power-of-two steps. Doubling from X to 2X allocates the new
-    /// buffer while the old one is still alive, transiently using 3X memory. We must trigger the
-    /// switch BEFORE the inner `addBlockToJoin` runs (and possibly doubles the buffer); a check
-    /// that runs after the call would race with the doubling and observe the OOM only as an
-    /// allocator exception. Threshold is half of `max_bytes_before_external_join` so that after
-    /// the switch the live buffer (already at half) plus the conversion peak still fit under the
-    /// configured cap.
-    const auto reaches_threshold
-        = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
-    if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
-        switchToExternalJoin(context);
-
-    /// Re-check: we may have just switched.
-    if (state.load(std::memory_order_acquire) != State::COLLECTING)
-    {
-        throwIfSwitchFailed();
-        tryConvertBuildStreams(context);
-        return addBlockToExternalJoin(block, num_rows, context);
-    }
-
-    /// Shared so build threads do not serialize, but still excludes them while it is drained.
-    std::shared_lock lock(switch_mutex);
-
-    if (state.load(std::memory_order_acquire) != State::COLLECTING)
-    {
-        throwIfSwitchFailed();
-        return addBlockToExternalJoin(block, num_rows, context);
-    }
-
-    return hash_join->addBlockToJoin(block, num_rows, context);
+    chassert(can_spill);
+    switchToExternalJoin(context);
+    return addBlockAfterSwitch(block, num_rows, context);
 }
 
 ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
 {
-    if (state.load(std::memory_order_acquire) != State::COLLECTING)
+    if (wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
+        return {};
+
+    const State cur_state = state.load(std::memory_order_acquire);
+    if (cur_state != State::COLLECTING)
     {
-        /// Nothing to report for the MergeJoin fallback either: it writes the right side through
-        /// its disk writer as it arrives, so a pinned join holds no spillable memory.
-        if (!grace_join)
+        if (cur_state != State::GRACE_HASH_JOIN)
             return {};
 
         auto res = grace_join->getMemoryStats();
-        if (getMaxBuildThreads() > 1)
+        if (!all_blocks_claimed.load(std::memory_order_acquire))
         {
-            /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamBlocks`.
-            const auto unconverted_bytes = hash_join->getTotalByteCount();
-            res.spillable_memory_bytes += unconverted_bytes;
-            res.need_reserved_memory_bytes += unconverted_bytes;
+            const auto unconverted_bytes = hash_join->getRawByteCount();
+            res.spillable_memory_bytes = JoinSpillBudget::add(res.spillable_memory_bytes, unconverted_bytes);
+            res.need_reserved_memory_bytes = JoinSpillBudget::add(res.need_reserved_memory_bytes, unconverted_bytes);
         }
         return res;
     }
 
     ProcessorMemoryStats res;
-    res.spillable_memory_bytes = hash_join->getTotalByteCount();
-    /// The released blocks stay alive while the grace join re-inserts them.
+    res.spillable_memory_bytes = hash_join->getRawByteCount();
     res.need_reserved_memory_bytes = res.spillable_memory_bytes;
     return res;
 }
 
 size_t SpillingHashJoin::spill(size_t at_least_bytes)
 {
-    if (!at_least_bytes)
+    if (!at_least_bytes || wave_stage.load(std::memory_order_acquire) == WaveStage::Sealed)
         return 0;
 
-    throwIfSwitchFailed();
-
-    if (state.load(std::memory_order_acquire) == State::COLLECTING)
-    {
-        size_t before = getTotalByteCount();
-        switchToExternalJoin(JoinBuildContext::serial(), /*spill_immediately=*/true);
-        size_t after = getTotalByteCount();
-        /// Check the new grace bucket's spillable estimate before requesting a repartition.
-        return before > after ? before - after : 0;
-    }
-
-    /// The MergeJoin fallback spills by construction, so a pinned join has nothing more to
-    /// release here (`grace_join` stays null).
-    return grace_join ? grace_join->spill(at_least_bytes) : 0;
-}
-
-namespace
-{
-
-/// Halving allocates the new bucket buffers before it frees the old ones, so near the memory limit it fails where a spill would not.
-bool fitsInMemory(size_t bytes)
-{
-    fiu_do_on(FailPoints::spilling_hash_join_halving_does_not_fit, { return false; });
-    const auto available_memory = getAvailableMemoryForSpilling();
-    return !available_memory || *available_memory > bytes;
-}
-
-}
-
-bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold, size_t num_threads)
-{
-    {
-        std::unique_lock halving_lock(halving_mutex);
-        if (halving_open)
-        {
-            halving_lock.unlock();
-            takePartInHalving();
-            return state.load(std::memory_order_acquire) == State::COLLECTING && !reaches_threshold(hash_join->getTotalByteCount());
-        }
-        halving_open = true;
-        halving_next_bucket = 0;
-    }
-    SCOPE_EXIT({
-        std::lock_guard halving_lock(halving_mutex);
-        halving_open = false;
-        halving_cv.notify_all();
-    });
-
     std::unique_lock lock(switch_mutex);
-    if (state.load(std::memory_order_relaxed) != State::COLLECTING)
-        return false;
-
-    const size_t total_bytes = hash_join->getTotalByteCount();
-    /// Another thread may have halved the hash tables meanwhile.
-    if (!reaches_threshold(total_bytes))
-        return true;
-
-    const auto halving = hash_join->estimateHalvingHashTables();
-    if (!halving.freed_bytes || reaches_threshold(total_bytes - halving.freed_bytes) || !fitsInMemory(num_threads * halving.peak_bytes))
-        return false;
-
-    Stopwatch watch;
+    throwIfFailed();
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
     {
-        std::lock_guard halving_lock(halving_mutex);
-        halving_started = true;
-    }
-    halving_cv.notify_all();
-    {
-        /// Inserts resume once `lock` is released, so the other threads must be done with their buckets before that.
-        SCOPE_EXIT({ waitForHalvingHelpers(); });
-        hash_join->halveHashTables(halving_next_bucket);
-    }
-    LOG_DEBUG(
-        log,
-        "Halved the hash tables in the Robin Hood mode, which freed {}, in {} ms",
-        ReadableSize(total_bytes - hash_join->getTotalByteCount()),
-        watch.elapsedMilliseconds());
-    return true;
-}
-
-void SpillingHashJoin::takePartInHalving()
-{
-    if (!halving_open.load(std::memory_order_acquire))
-        return;
-
-    std::unique_lock halving_lock(halving_mutex);
-    halving_cv.wait(halving_lock, [this] { return !halving_open || halving_started; });
-    if (halving_open && halving_started)
-    {
-        ++halving_helpers;
-        halving_lock.unlock();
+        /// Stop active wave workers outside `switch_mutex` and fence them with `wave_mutex` before closing.
+        lock.unlock();
+        hash_join->stopLastRound();
+        std::unique_lock wave_lock(wave_mutex);
+        lock.lock();
+        throwIfFailed();
+        if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
         {
-            SCOPE_EXIT({
-                std::lock_guard helpers_lock(halving_mutex);
-                --halving_helpers;
-                halving_cv.notify_all();
-            });
-            hash_join->halveHashTables(halving_next_bucket);
+            failIfThrows("A build wave of the in-memory join failed", [&] { hash_join->closeLastRound(); });
+            wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
         }
-        halving_lock.lock();
     }
-    halving_cv.wait(halving_lock, [this] { return !halving_open; });
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Sealed)
+        return 0;
+
+    if (state.load(std::memory_order_relaxed) != State::COLLECTING)
+    {
+        lock.unlock();
+        return grace_join ? grace_join->spill(at_least_bytes) : 0;
+    }
+
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Idle)
+    {
+        const size_t freed
+            = failIfThrows("An early round of the in-memory join failed", [&] { return hash_join->tryFreeByEarlyRound(at_least_bytes); });
+        if (freed > 0)
+            return freed;
+    }
+
+    const size_t before = hash_join->getRawByteCount();
+    switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/true);
+    const size_t after = getTotalByteCount();
+    return before > after ? before - after : 0;
 }
 
-void SpillingHashJoin::waitForHalvingHelpers()
+void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context)
 {
-    std::unique_lock halving_lock(halving_mutex);
-    halving_started = false;
-    halving_cv.wait(halving_lock, [this] { return halving_helpers == 0; });
+    {
+        std::unique_lock lock(switch_mutex);
+        if (state.load(std::memory_order_relaxed) != State::COLLECTING)
+            return;
+        switchUnderLock(context, /*spill_immediately=*/false);
+    }
+
+    tryConvertBuildStreams(context);
 }
 
-void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill_immediately)
+void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_immediately)
 {
     /// The target is pinned at plan time: MergeJoin when the plan requires the left stream's row
     /// order (the pipeline was then built without the delayed-block transforms GraceHashJoin
@@ -418,109 +406,182 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             tmp_data,
             any_take_last_row,
             max_bytes_before_external_join,
-            getMaxBuildThreads());
+            getMaxBuildThreads(),
+            spill_budget);
         grace_join->initialize(*left_sample_block);
         return grace_join;
     };
 
-    {
-        std::unique_lock lock(switch_mutex);
+    const size_t held_bytes = hash_join->getTotalByteCount();
+    LOG_DEBUG(
+        log,
+        "{}, switching to {}: {} holds {} bytes and {} keys",
+        spill_immediately ? "Spill requested under memory pressure" : "Memory spill threshold reached",
+        keep_left_block_order ? "MergeJoin (the plan requires the left block order)" : "GraceHashJoin",
+        hash_join->getName(),
+        held_bytes,
+        hash_join->getTotalRowCount());
+    ProfileEvents::increment(switch_event);
+    ProfileEvents::increment(ProfileEvents::JoinSpillingHashJoinBytesAtSwitch, held_bytes);
 
-        if (state.load(std::memory_order_relaxed) != State::COLLECTING)
-            return;
-
-        LOG_DEBUG(
-            log,
-            "{}, switching to {}: {} holds {} bytes in {} rows",
-            spill_immediately ? "Spill requested under memory pressure" : "Memory spill threshold reached",
-            keep_left_block_order ? "MergeJoin (the plan requires the left block order)" : "GraceHashJoin",
-            hash_join->getName(),
-            hash_join->getTotalByteCount(),
-            hash_join->getTotalRowCount());
-        ProfileEvents::increment(switch_event);
-
-        chosen_join = make_external_join();
-
-        /// `spill` has no build-stream identity. Replay under the exclusive lock before publishing
-        /// the new join, so its `serial` context cannot overlap another insert into that join.
-        if (spill_immediately)
+    failIfThrows(
+        keep_left_block_order ? "Switching the join to MergeJoin failed" : "Switching the join to GraceHashJoin failed",
+        [&]
         {
-            try
-            {
-                hash_join->releaseJoinMaps();
+            chosen_join = make_external_join();
+            hash_join->releaseJoinMaps();
+            /// `spill` has no build-stream identity. Replay under the exclusive lock before publishing
+            /// the new join, so its `serial` context cannot overlap another insert into that join.
+            if (spill_immediately)
                 tryConvertBuildStreams(context);
-            }
-            catch (...)
-            {
-                /// The maps are freed and some blocks may be gone too, so neither join can take another block.
-                /// A retry would build the external join from what is left. Threads waiting on the lock must see
-                /// the failure, not `COLLECTING`.
-                switch_error_code = getCurrentExceptionCode();
-                switch_error_message = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
-                state.store(State::FAILED, std::memory_order_release);
-                throw;
-            }
-        }
+        });
 
-        state.store(target_state, std::memory_order_release);
-        QueryExecutionCounters::addUsedJoinAlgorithm(target_algorithm);
-    }
-
-    if (spill_immediately)
-        return;
-
-    /// Every insert into the in-memory join holds `switch_mutex` shared, so none runs any more, and threads
-    /// queued on the lock need not wait for the free. Freeing before the conversion lowers its peak.
-    hash_join->releaseJoinMaps();
-    tryConvertBuildStreams(context);
+    state.store(target_state, std::memory_order_release);
+    QueryExecutionCounters::addUsedJoinAlgorithm(target_algorithm);
 }
 
-void SpillingHashJoin::throwIfSwitchFailed() const
+void SpillingHashJoin::fail(const String & what)
 {
-    /// Each thread gets its own exception, because the pipeline appends to the message of the one it catches.
+    if (state.load(std::memory_order_relaxed) == State::FAILED)
+        return;
+    failure_code = getCurrentExceptionCode();
+    failure_message = fmt::format("{}: {}", what, getCurrentExceptionMessage(/*with_stacktrace=*/false));
+    state.store(State::FAILED, std::memory_order_release);
+}
+
+void SpillingHashJoin::throwIfFailed() const
+{
     if (state.load(std::memory_order_acquire) == State::FAILED)
-        throw Exception(
-            switch_error_code,
-            "Switching the join to {} failed: {}",
-            keep_left_block_order ? "MergeJoin" : "GraceHashJoin",
-            switch_error_message);
+        throw Exception(failure_code, "{}", failure_message);
+}
+
+void SpillingHashJoin::onBuildStreamFinished(size_t stream)
+{
+    std::shared_lock lock(switch_mutex);
+    if (state.load(std::memory_order_relaxed) == State::COLLECTING)
+        hash_join->onStreamInputFinished(stream);
 }
 
 void SpillingHashJoin::onBuildPhaseFinish()
 {
-    throwIfSwitchFailed();
+    std::unique_lock lock(switch_mutex);
+    throwIfFailed();
+    wave_stage.store(WaveStage::BuildTablesPending, std::memory_order_release);
+}
 
-    if (state.load(std::memory_order_acquire) == State::COLLECTING)
+size_t SpillingHashJoin::beginNextBuildWave()
+{
+    std::unique_lock lock(switch_mutex);
+    throwIfFailed();
+
+    const WaveStage stage = wave_stage.load(std::memory_order_relaxed);
+    if (stage == WaveStage::Idle || stage == WaveStage::Sealed)
+        return 0;
+
+    const auto collecting = [this] { return state.load(std::memory_order_relaxed) == State::COLLECTING; };
+    if (stage == WaveStage::BuildTablesPending || stage == WaveStage::BuildingTables)
     {
-        /// Safety net for the terminal block: the proactive pre-insert check in `addBlockToJoin`
-        /// fires only on subsequent calls. If the very last block pushed total bytes past
-        /// `max_bytes_before_external_join` without a follow-up insert to trigger the switch,
-        /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
-        /// The last build thread runs this, so it halves alone.
-        const auto reaches_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
-        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, /*num_threads=*/1))
+        static constexpr auto wave_failed = "A build wave of the in-memory join failed";
+        bool fit = true;
+        if (stage == WaveStage::BuildingTables)
+            fit = failIfThrows(wave_failed, [&] { return hash_join->closeLastRound(); });
+        else if (collecting())
         {
-            switchToExternalJoin(JoinBuildContext::serial());
+            const size_t workers = failIfThrows(wave_failed, [&] { return hash_join->openLastRound(/*checked=*/true, fit); });
+            if (fit && workers > 0)
+            {
+                wave_stage.store(WaveStage::BuildingTables, std::memory_order_release);
+                return workers;
+            }
         }
-        else
-        {
-            LOG_DEBUG(
-                log,
-                "All blocks fit in memory ({} bytes, {} rows), promoting HashJoin",
-                hash_join->getTotalByteCount(),
-                hash_join->getTotalRowCount());
-            chosen_join = hash_join;
-            state.store(State::IN_MEMORY_JOIN, std::memory_order_release);
-        }
+        if (!fit && collecting())
+            switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/false);
+        wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
     }
 
-    chosen_join->onBuildPhaseFinish();
+    if (can_spill && collecting())
+    {
+        /// Must run outside `switch_mutex` so a scheduler-triggered `spill` can switch to the external join before seal.
+        lock.unlock();
+        syncJoinBuildWaveBeforeSeal(&spillable);
+        lock.lock();
+        throwIfFailed();
+    }
 
-    /// The switch to `GraceHashJoin` can only happen while collecting, and that is over: whatever
-    /// right blocks were kept in case it did are now dead weight for the whole probe phase, so a
-    /// join that stores only the keys can drop them.
-    if (state.load(std::memory_order_acquire) == State::IN_MEMORY_JOIN)
+    if (collecting())
+    {
+        LOG_DEBUG(
+            log,
+            "All blocks fit in memory ({} bytes, {} keys), promoting HashJoin",
+            hash_join->getTotalByteCount(),
+            hash_join->getTotalRowCount());
+        chosen_join = hash_join;
+        state.store(State::IN_MEMORY_JOIN, std::memory_order_release);
+    }
+    else if (!all_blocks_claimed.load(std::memory_order_acquire))
+    {
+        wave_stage.store(WaveStage::ConvertingBuildStreams, std::memory_order_release);
+        return keep_left_block_order || hash_join->getRawByteCount() == 0 ? 1 : getMaxBuildThreads();
+    }
+
+    wave_stage.store(WaveStage::Sealed, std::memory_order_release);
+    lock.unlock();
+    chosen_join->onBuildPhaseFinish();
+    if (chosen_join == hash_join && can_spill)
         hash_join->dropRightBlocksKeptForAnotherAlgorithm();
+    if (chosen_join->hasPostBuildPhase())
+        chosen_join->runPostBuildPhase();
+    return 0;
+}
+
+void SpillingHashJoin::runBuildWave(size_t stream)
+{
+    std::shared_lock wave_lock(wave_mutex);
+    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
+    if (stage == WaveStage::BuildingTables || stage == WaveStage::ConvertingBuildStreams)
+    {
+        try
+        {
+            if (stage == WaveStage::BuildingTables)
+                hash_join->runBuildWave(stream);
+            else
+                tryConvertBuildStreams(JoinBuildContext::forStream(stream, getMaxBuildThreads()));
+        }
+        catch (...)
+        {
+            std::unique_lock lock(switch_mutex);
+            fail(
+                stage == WaveStage::BuildingTables ? "A build wave of the in-memory join failed"
+                                                   : "Converting the build streams to the external join failed");
+            throw;
+        }
+    }
+}
+
+void SpillingHashJoin::cancelBuildWaves()
+{
+    hash_join->stopLastRound();
+    std::unique_lock wave_lock(wave_mutex);
+    std::unique_lock lock(switch_mutex);
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
+    {
+        try
+        {
+            hash_join->closeLastRound();
+        }
+        catch (...) /// Ok: `fail` saves it for `throwIfFailed`
+        {
+            fail("A build wave of the in-memory join failed");
+        }
+    }
+    wave_stage.store(WaveStage::Sealed, std::memory_order_release);
+}
+
+void SpillingHashJoin::runPostBuildPhase()
+{
+    /// One worker takes every share of a wave.
+    while (beginNextBuildWave())
+        runBuildWave(0);
 }
 
 bool SpillingHashJoin::canPreserveLeftBlockOrder() const
@@ -528,6 +589,8 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// The in-memory join processes the probe side when the build fits under the threshold, so it
     /// must preserve the order on its own.
     bool in_memory_join_preserves_order = hash_join->preservesLeftBlockOrder();
+    if (!can_spill)
+        return in_memory_join_preserves_order;
 
     /// Hash-key equality must survive the switch: the hash join matches the key's byte
     /// representation while MergeJoin matches with `compareAt`, and for some types the two
@@ -583,19 +646,6 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
     chosen_join->onProbePhaseFinish(matched_right_rows);
-}
-
-bool SpillingHashJoin::hasPostBuildPhase() const
-{
-    /// `FillingRightJoinSideTransform` asks this right after `onBuildPhaseFinish`, so `chosen_join`
-    /// is already set. Stay defensive anyway: with no chosen join there is nothing to post-process.
-    return chosen_join && chosen_join->hasPostBuildPhase();
-}
-
-void SpillingHashJoin::runPostBuildPhase()
-{
-    if (chosen_join)
-        chosen_join->runPostBuildPhase();
 }
 
 void SpillingHashJoin::setEnableLazyColumnsIndexing(bool value)

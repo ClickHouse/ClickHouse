@@ -795,34 +795,32 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
         auto concurrent_right_filling_transform = [&](const OutputPortRawPtrs & outports)
         {
             Processors processors;
+            auto coordinator = join->hasBuildWaves() && outports.size() > 1
+                ? std::make_shared<JoinBuildCoordinatorTransform>(join, outports.size())
+                : nullptr;
+            auto coordinator_output = coordinator ? coordinator->getOutputs().begin() : OutputPorts::iterator{};
             size_t next_stream = 0;
-            if (min_block_size_rows > 0 || min_block_size_bytes > 0)
+            for (const auto & outport : outports)
             {
-                for (const auto & outport : outports)
+                auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
+                    right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
+                if (wire_seal_gates)
+                    filling_transforms_for_seal.push_back(adding_joined.get());
+                if (coordinator)
+                    connect(*coordinator_output++, *adding_joined->addBuildWavePort());
+                if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
                     connect(*outport, squashing->getInputs().front());
-                    processors.emplace_back(squashing);
-                    auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
-                        right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
-                    if (wire_seal_gates)
-                        filling_transforms_for_seal.push_back(adding_joined.get());
                     connect(squashing->getOutputPort(), adding_joined->getInputs().front());
-                    processors.emplace_back(std::move(adding_joined));
+                    processors.emplace_back(std::move(squashing));
                 }
-            }
-            else
-            {
-                for (const auto & outport : outports)
-                {
-                    auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
-                        right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
-                    if (wire_seal_gates)
-                        filling_transforms_for_seal.push_back(adding_joined.get());
+                else
                     connect(*outport, adding_joined->getInputs().front());
-                    processors.emplace_back(std::move(adding_joined));
-                }
+                processors.emplace_back(std::move(adding_joined));
             }
+            if (coordinator)
+                processors.emplace_back(std::move(coordinator));
             return processors;
         };
         right->transform(concurrent_right_filling_transform);

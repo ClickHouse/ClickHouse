@@ -586,7 +586,7 @@ QueryPlanStepPtr JoinStep::clone() const
     ///
     /// The contract is deliberately limited to the algorithms that already implement
     /// `IJoin::clone`: `HashJoin`, `ConcurrentHashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
-    /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
+    /// `JoinSwitcher` (`join_algorithm = 'auto'`), a `SpillingHashJoin` that can spill, `MergeJoin` /
     /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
     /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
     /// the behavior of every join shape before this change, not a regression introduced here.

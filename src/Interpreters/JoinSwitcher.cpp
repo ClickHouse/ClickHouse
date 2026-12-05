@@ -1,6 +1,7 @@
 #include <Common/typeid_cast.h>
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/QueryExecutionCounters.h>
@@ -38,8 +39,10 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
     /// HashJoin with external limits check
 
     join->addBlockToJoin(block, num_rows, context.callerChecksLimits());
-    size_t rows = join->getTotalRowCount();
-    size_t bytes = join->getTotalByteCount();
+    /// The keys of the blocks that wait for a round are not in the tables yet.
+    const auto * hash_join = assert_cast<const HashJoin *>(join.get());
+    size_t rows = hash_join->getKeyCountEstimate();
+    size_t bytes = JoinSpillBudget::add(join->getTotalByteCount(), hash_join->getNextRoundBytes());
 
     if (!limits.softCheck(rows, bytes))
         return switchJoin(context);
@@ -50,13 +53,25 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
 void JoinSwitcher::onBuildPhaseFinish()
 {
     join->onBuildPhaseFinish();
+}
 
-    /// The switch to `MergeJoin` only happens while blocks are being added, and that is over: if it
-    /// did not happen, nothing will take the right blocks now, so a join that stores only the keys
-    /// can drop them.
-    std::lock_guard lock(switch_mutex);
-    if (!switched)
-        assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+void JoinSwitcher::runPostBuildPhase()
+{
+    {
+        std::lock_guard lock(switch_mutex);
+        if (!switched)
+        {
+            /// The estimate that `addBlockToJoin` checks may miss the tables that the last round built.
+            if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+                switchJoin(JoinBuildContext::serial());
+            /// The switch to `MergeJoin` happens no later than here: if it did not happen, nothing will take the
+            /// right blocks now, so a join that stores only the keys can drop them.
+            else
+                assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+        }
+    }
+    if (join->hasPostBuildPhase())
+        join->runPostBuildPhase();
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const
@@ -77,12 +92,15 @@ void JoinSwitcher::keepLeftPipelineInOrder()
 bool JoinSwitcher::switchJoin(JoinBuildContext context)
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
-    BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
+    BlocksList right_blocks = hash_join->releaseJoinedBlocks();
 
     /// Destroy old join & create new one.
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
+    /// A switch after the build phase comes after the totals of the right side.
+    if (const Block & totals = hash_join->getTotals(); !totals.empty())
+        merge_join->setTotals(totals);
     join = std::move(merge_join);
 
     bool success = true;

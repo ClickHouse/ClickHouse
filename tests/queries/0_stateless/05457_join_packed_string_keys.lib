@@ -115,7 +115,7 @@ function settings_of()
         parallel1) echo "join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0" ;;
         # With the packed keys, a join that keeps every right row starts below the threshold and crosses it after a
         # few right blocks. The other settings keep the size of the build as it is measured here.
-        spill) echo "join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 2, max_bytes_before_external_join = 8000000, max_bytes_ratio_before_external_join = 0, grace_hash_join_initial_buckets = 2, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, collect_hash_table_stats_during_joins = 0, enable_hash_join_row_store = 0, query_plan_join_swap_table = 'false', enable_robin_hood_hash_under_memory_pressure = 0" ;;
+        spill) echo "join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 2, max_bytes_before_external_join = 3000000, max_bytes_ratio_before_external_join = 0, grace_hash_join_initial_buckets = 2, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, collect_hash_table_stats_during_joins = 0, enable_hash_join_row_store = 0, query_plan_join_swap_table = 'false', enable_robin_hood_hash_under_memory_pressure = 0" ;;
         fsm) echo "join_algorithm = 'full_sorting_merge'" ;;
     esac
 }
@@ -247,10 +247,9 @@ rm -f "$OUT_OFF" "$OUT_ON"
 # With the setting on, every `parallel_hash` join on a single `String` key must use the packed keys, and no other join
 # may: not `full_sorting_merge`, and not the joins on `LowCardinality(Nullable(String))` keys or on the keys of `neg`.
 #
-# The spilling joins that keep every right row must switch to `grace_hash` after they have inserted rows with packed
-# keys. The others keep a smaller hash table, which may stay below the threshold. Fewer than all the rows of `b_big` go
-# in before the switch, and `grace_hash` inserts all of them again with packed keys. So a join that switched inserts
-# more packed keys than `b_big` has rows.
+# The spilling joins that keep every right row must switch to `grace_hash`. The others keep a smaller hash table, which
+# may stay below the threshold. `grace_hash` inserts every row of `b_big` with packed keys, so a join that switched
+# inserts at least as many packed keys as `b_big` has rows.
 $CLICKHOUSE_CLIENT -q "
     SYSTEM FLUSH LOGS query_log;
 
@@ -274,6 +273,6 @@ $CLICKHOUSE_CLIENT -q "
     WHERE algorithm = 'spill' AND NOT spilled AND (config LIKE '%_ALL' OR config LIKE '%:RIGHT_%')
     ORDER BY ALL;
     SELECT 'grace after the switch kept exact keys', config FROM used
-    WHERE expected = 1 AND algorithm = 'spill' AND spilled AND inline_keys + hashed_keys <= (SELECT count() FROM b_big)
+    WHERE expected = 1 AND algorithm = 'spill' AND spilled AND inline_keys + hashed_keys < (SELECT count() FROM b_big)
     ORDER BY ALL;
 "

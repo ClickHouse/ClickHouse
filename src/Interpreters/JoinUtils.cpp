@@ -813,20 +813,42 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
     }
 }
 
-template <Fn<size_t(size_t)> Sharder>
-static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Block & block, size_t num_shards, Sharder sharder)
+static PaddedPODArray<UInt32> hashKeysForScatter(const Strings & key_columns_names, const Block & block)
 {
-    size_t num_rows = block.rows();
-    size_t num_cols = block.columns();
-
-    PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
+    PaddedPODArray<UInt32> hash(block.rows(), WEAK_HASH32_INITIAL_VALUE);
     for (const auto & key_name : key_columns_names)
     {
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
         ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
-        key_col->computeHashInto(0, num_rows, hash.data(), false);
+        key_col->computeHashInto(0, block.rows(), hash.data(), false);
     }
-    auto selector = hashToSelector(hash, sharder);
+    return hash;
+}
+
+std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block)
+{
+    const auto hash = hashKeysForScatter(key_columns_names, block);
+    if (hash.empty())
+        return std::nullopt;
+
+    /// Branch-free, so that the loop vectorizes.
+    const UInt32 first_hash = hash[0];
+    UInt32 diff = 0;
+    for (const UInt32 row_hash : hash)
+        diff |= row_hash ^ first_hash;
+    if (diff)
+        return std::nullopt;
+    return first_hash;
+}
+
+/// Frees each column of `block` once it is scattered, if `block` holds the last reference to it.
+template <Fn<size_t(size_t)> Sharder>
+static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, Block block, size_t num_shards, Sharder sharder)
+{
+    size_t num_cols = block.columns();
+
+    const auto hash = hashKeysForScatter(key_columns_names, block);
+    IColumn::Selector selector = hashToSelector(hash, sharder);
 
     Blocks result;
     result.reserve(num_shards);
@@ -837,7 +859,9 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
 
     for (size_t i = 0; i < num_cols; ++i)
     {
-        auto dispatched_columns = block.getByPosition(i).column->scatter(num_shards, selector);
+        auto & column = block.getByPosition(i).column;
+        auto dispatched_columns = column->scatter(num_shards, selector);
+        column.reset();
         chassert(result.size() == dispatched_columns.size());
         for (size_t block_index = 0; block_index < num_shards; ++block_index)
         {
@@ -847,26 +871,34 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
     return result;
 }
 
-static Blocks scatterBlockByHashPow2(const Strings & key_columns_names, const Block & block, size_t num_shards)
-{
-    size_t mask = num_shards - 1;
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards, [mask](size_t hash) { return hash & mask; });
-}
-
-static Blocks scatterBlockByHashGeneric(const Strings & key_columns_names, const Block & block, size_t num_shards)
-{
-    /// Use the "fastrange" method from Daniel Lemire:
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards,
-        [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; });
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards)
+static Blocks scatterBlockByHashDispatch(const Strings & key_columns_names, Block block, size_t num_shards)
 {
     if (num_shards == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of shards must be positive");
     if (likely(isPowerOf2(num_shards)))
-        return scatterBlockByHashPow2(key_columns_names, block, num_shards);
-    return scatterBlockByHashGeneric(key_columns_names, block, num_shards);
+    {
+        size_t mask = num_shards - 1;
+        return scatterBlockByHashImpl(key_columns_names, std::move(block), num_shards, [mask](size_t hash) { return hash & mask; });
+    }
+    /// Use the "fastrange" method from Daniel Lemire:
+    return scatterBlockByHashImpl(
+        key_columns_names, std::move(block), num_shards, [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; });
+}
+
+Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards)
+{
+    return scatterBlockByHashDispatch(key_columns_names, block, num_shards);
+}
+
+Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards)
+{
+    if (num_shards == 1)
+    {
+        Blocks result;
+        result.emplace_back(std::move(block));
+        return result;
+    }
+    return scatterBlockByHashDispatch(key_columns_names, std::move(block), num_shards);
 }
 
 template<typename T>

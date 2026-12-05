@@ -33,6 +33,10 @@ public:
     /// Previously requested increase is approved. It is called from the scheduler thread.
     virtual void increaseApproved(const IncreaseRequest & increase) = 0;
 
+    /// A limit refused the previously requested non-evicting increase, see `IncreaseRequest::non_evicting`. It is called from the
+    /// scheduler thread, and only for an allocation that asks for such increases.
+    virtual void increaseRefused() {}
+
     /// Previously requested decrease is approved. It is called from the scheduler thread.
     virtual void decreaseApproved(const DecreaseRequest & decrease) = 0;
 

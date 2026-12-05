@@ -308,6 +308,16 @@ public:
         return emplaceImpl<true>(key_holder, data, 0);
     }
 
+    /// Like `emplaceKey`, with `hash_value` = `data.hash` of the key of `row`, computed before. The caller guarantees what
+    /// `emplaceKeyHolder` asks for.
+    template <typename Data>
+    ALWAYS_INLINE EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
+    {
+        static_assert(!nullable && !Derived::has_pre_computed_hashes);
+        auto key_holder = static_cast<Derived &>(*this).getKeyHolder(row, pool);
+        return emplaceImpl<false>(key_holder, data, hash_value);
+    }
+
     template <typename Data>
     ALWAYS_INLINE FindResult findKey(Data & data, size_t row, Arena & pool)
     {

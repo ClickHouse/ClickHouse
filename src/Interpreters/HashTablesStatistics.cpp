@@ -147,27 +147,6 @@ std::optional<AggregationEntry> getSizeHint(const DB::StatsCollectingParams & st
     return std::nullopt;
 }
 
-std::optional<HashJoinEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params)
-{
-    if (stats_collecting_params.isCollectionAndUseEnabled())
-    {
-        if (auto hint = DB::getHashTablesStatistics<HashJoinEntry>().getSizeHint(stats_collecting_params))
-        {
-            if (hint->ht_size > stats_collecting_params.max_size_to_preallocate)
-            {
-                LOG_TRACE(
-                    getLogger("HashTablesStatistics"),
-                    "No space were preallocated in hash tables because 'max_size_to_preallocate' has too small value: {}, should be at "
-                    "least {}",
-                    stats_collecting_params.max_size_to_preallocate,
-                    hint->ht_size);
-            }
-            return hint;
-        }
-    }
-    return std::nullopt;
-}
-
 std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollectingParams & stats_collecting_params)
 {
     if (stats_collecting_params.isCollectionAndUseEnabled())

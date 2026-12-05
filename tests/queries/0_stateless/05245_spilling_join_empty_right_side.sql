@@ -1,11 +1,9 @@
 -- Tags: no-parallel-replicas
 
 -- An empty right side through the order-preserving spill path: the spill threshold must not
--- change the result of a valid join against an empty table. The threshold checks compare
--- bytes only, so a build whose hash tables preallocate their buffers (a fixed map for a
--- UInt8 key) can switch to the external join without a single stored row; the external
--- `MergeJoin` and its never-fed `SortedBlocksWriter` must finalize to zero spilled blocks
--- instead of failing with "Can't initialize pipeline with empty pipe".
+-- change the result of a valid join against an empty table. An empty build has nothing to
+-- spill, so it stays in memory even when its preallocated hash table (a fixed map for a UInt8
+-- key) is above the threshold.
 
 -- Disable force_primary_key_reverse_order: the reference pins the read type in the sorting key direction
 SET force_primary_key_reverse_order = 0;
@@ -89,10 +87,9 @@ SELECT
         SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 0
     ));
 
-SELECT '-- A UInt8 key preallocates the fixed hash map: the empty build switches to MergeJoin';
+SELECT '-- A UInt8 key preallocates the fixed hash map: the empty build stays in memory';
 
--- A fixed map allocates its whole buffer up front, so the byte threshold trips with zero stored
--- rows and the pinned external MergeJoin finalizes a never-fed disk writer.
+-- A fixed map allocates its whole buffer up front, above the 1-byte threshold, with zero stored rows.
 DROP TABLE IF EXISTS er_flags;
 CREATE TABLE er_flags (id UInt8, payload String) ENGINE = MergeTree ORDER BY tuple();
 
@@ -101,10 +98,9 @@ SELECT count(), countIf(payload = ''), arraySort(groupArray(materialize(t))) = g
     LEFT JOIN er_flags ON toUInt8(er_events.id) = er_flags.id
     ORDER BY er_events.t
 )
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_threads = 1, log_comment = '05245_empty_switch_merge';
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_threads = 1, log_comment = '05245_empty_in_memory';
 
--- Correctness only (the INNER in-order pin depends on the virtual-row bounds, so the empty
--- build may switch to either external join): zero rows either way.
+-- Correctness only: zero rows.
 SELECT count() FROM (
     SELECT er_events.t AS t FROM er_events
     INNER JOIN er_flags ON toUInt8(er_events.id) = er_flags.id
@@ -138,17 +134,17 @@ SELECT count(), countIf(v > 0), countIf(payload != ''), countIf(v > 0 AND payloa
 SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 8, max_bytes_before_external_join = 1000000,
          log_comment = '05245_full_all_filtered_parallel_hash';
 
-SELECT '-- The switches happened';
+SELECT '-- The empty build stayed in memory, the all-filtered builds switched';
 
 SYSTEM FLUSH LOGS system.query_log;
 
 SELECT
     log_comment,
-    if(ProfileEvents['JoinSpillingHashJoinSwitchedToMergeJoin'] >= 1, 'OK',
-       format('Fail: no switch to MergeJoin, query_id="{}"', query_id))
+    if(ProfileEvents['JoinSpillingHashJoinSwitchedToMergeJoin'] = 0 AND ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] = 0, 'OK',
+       format('Fail: the empty build switched to an external join, query_id="{}"', query_id))
 FROM system.query_log
 WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday()
-    AND log_comment LIKE '05245_empty_switch_merge%' AND query_kind = 'Select'
+    AND log_comment LIKE '05245_empty_in_memory%' AND query_kind = 'Select'
 ORDER BY log_comment;
 
 SELECT

@@ -9,12 +9,10 @@
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 
 namespace ProfileEvents
 {
-    extern const Event JoinBuildPostProcessingMicroseconds;
     extern const Event JoinBuildTableRowCount;
     extern const Event JoinProbeTableRowCount;
     extern const Event JoinResultRowCount;
@@ -349,10 +347,20 @@ FillingRightJoinSideTransform::FillingRightJoinSideTransform(
 
 InputPort * FillingRightJoinSideTransform::addTotalsPort()
 {
-    if (inputs.size() > 1)
+    if (totals_input)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Totals port was already added to FillingRightJoinSideTransform");
 
-    return &inputs.emplace_back(inputs.front().getHeader(), this);
+    totals_input = &inputs.emplace_back(inputs.front().getHeader(), this);
+    return totals_input;
+}
+
+InputPort * FillingRightJoinSideTransform::addBuildWavePort()
+{
+    if (build_wave_input)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Build wave port was already added to FillingRightJoinSideTransform");
+
+    build_wave_input = &inputs.emplace_back(Block(), this);
+    return build_wave_input;
 }
 
 OutputPort * FillingRightJoinSideTransform::addSealPort(SealPayloadGetter seal_payload_getter_)
@@ -432,17 +440,16 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return Status::Ready;
     }
 
-    if (inputs.size() > 1)
+    if (totals_input)
     {
-        auto & totals_input = inputs.back();
-        if (!totals_input.isFinished())
+        if (!totals_input->isFinished())
         {
-            totals_input.setNeeded();
+            totals_input->setNeeded();
 
-            if (!totals_input.hasData())
+            if (!totals_input->hasData())
                 return Status::NeedData;
 
-            chunk = totals_input.pull(true);
+            chunk = totals_input->pull(true);
             for_totals = true;
             return Status::Ready;
         }
@@ -452,6 +459,17 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         chunk.setColumns(inputs.front().getHeader().cloneEmpty().getColumns(), 0);
         for_totals = true;
         return Status::Ready;
+    }
+
+    if (build_wave_input)
+    {
+        if (!build_stream_finished)
+        {
+            build_stream_finished = true;
+            notify_build_stream_finished = true;
+            return Status::Ready;
+        }
+        return prepareBuildWave();
     }
 
     if (finish_counter->isLast())
@@ -472,11 +490,47 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     return Status::Finished;
 }
 
+IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
+{
+    if (build_wave_input->hasData())
+    {
+        /// Keep the port marked not-needed until `runBuildWave` finishes in `work`, so the coordinator
+        /// observes `canPush` again only after every participating stream completes the wave.
+        build_wave_input->pull(/*set_not_needed=*/true);
+        run_build_wave = true;
+        return Status::Ready;
+    }
+
+    if (!build_wave_input->isFinished())
+    {
+        build_wave_input->setNeeded();
+        return Status::NeedData;
+    }
+
+    completed_the_build = build_context.getStream() == 0;
+    finishSealPort(/*emit=*/true);
+    outputs.front().finish();
+    return Status::Finished;
+}
+
 void FillingRightJoinSideTransform::work()
 {
+    if (notify_build_stream_finished)
+    {
+        notify_build_stream_finished = false;
+        join->onBuildStreamFinished(build_context.getStream());
+        return;
+    }
+
+    if (run_build_wave)
+    {
+        run_build_wave = false;
+        join->runBuildWave(build_context.getStream());
+        return;
+    }
+
     if (post_build_phase)
     {
-        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
         join->runPostBuildPhase();
         return;
     }
@@ -494,6 +548,63 @@ void FillingRightJoinSideTransform::work()
     }
 
     set_totals = for_totals;
+}
+
+JoinBuildCoordinatorTransform::JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams)
+    : IProcessor(InputPorts{}, OutputPorts(num_streams, Block()))
+    , join(std::move(join_))
+{
+}
+
+IProcessor::Status JoinBuildCoordinatorTransform::prepare()
+{
+    if (all_waves_done)
+    {
+        for (auto & output : outputs)
+            output.finish();
+        return Status::Finished;
+    }
+
+    for (auto & output : outputs)
+    {
+        if (output.isFinished())
+        {
+            join->cancelBuildWaves();
+            for (auto & other : outputs)
+                other.finish();
+            return Status::Finished;
+        }
+    }
+
+    for (auto & output : outputs)
+    {
+        if (!output.canPush())
+            return Status::PortFull;
+    }
+
+    if (pending_workers > 0)
+    {
+        auto output = outputs.begin();
+        for (size_t i = 0; i < pending_workers; ++i, ++output)
+            output->push(Chunk(Columns{}, 1));
+        pending_workers = 0;
+        return Status::PortFull;
+    }
+
+    return Status::Ready;
+}
+
+void JoinBuildCoordinatorTransform::work()
+{
+    if (!build_phase_finished)
+    {
+        build_phase_finished = true;
+        join->onBuildPhaseFinish();
+    }
+
+    const size_t workers = join->beginNextBuildWave();
+    all_waves_done = workers == 0;
+    pending_workers = std::min(workers, outputs.size());
 }
 
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
@@ -656,6 +767,8 @@ DelayedJoinedBlocksTransform::DelayedJoinedBlocksTransform(size_t num_streams, J
 {
     if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
         set_spillables.add(actions->getActionsDAG());
+    if (auto * join_spillable = join->getSpillable())
+        set_spillables.add(join_spillable);
 }
 
 void DelayedJoinedBlocksTransform::work()
@@ -664,14 +777,10 @@ void DelayedJoinedBlocksTransform::work()
         return;
 
     /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
-    if (!build_done)
-    {
-        build = join->getDelayedBlocksBuild(outputs.size());
-        if (build)
-            return;
-    }
+    build = join->getDelayedBlocksBuild(outputs.size());
+    if (build)
+        return;
 
-    build_done = false;
     delayed_blocks = join->getDelayedBlocks();
     finished = finished || delayed_blocks == nullptr;
 }
@@ -721,7 +830,6 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
             output.push(std::move(chunk));
         }
         build = nullptr;
-        build_done = true;
         return Status::PortFull;
     }
 

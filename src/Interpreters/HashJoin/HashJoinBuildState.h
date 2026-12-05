@@ -1,0 +1,271 @@
+#pragma once
+
+#include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/JoinKeySketch.h>
+#include <Interpreters/JoinUtils.h>
+#include <Common/CacheLine.h>
+#include <Common/SharedMutex.h>
+#include <Common/Stopwatch.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <limits>
+
+namespace DB
+{
+
+class QueryStatus;
+using QueryStatusPtr = std::shared_ptr<QueryStatus>;
+
+/// A stored block that waits for its insert, and what `HashJoin::prepareWaitingBlock` prepared for it.
+struct HashJoinWaitingBlock
+{
+    /// In the list of build stream `stream`.
+    HashJoin::StoredBlocksList::iterator block;
+    size_t stream = 0;
+    /// Empty when the keys were built ahead (`hashed`, packed `String`): the insert then reads only `saved_keys.prebuilt_keys`.
+    VectorWithMemoryTracking<WaitingKeySource> key_sources;
+    /// The null map merged from several `Nullable` keys, or the null map of keys built ahead. Otherwise the insert takes the
+    /// null map of its key column again.
+    ColumnPtr null_map_holder;
+    ConstNullMapPtr null_map = nullptr;
+    JoinCommon::JoinMask join_mask;
+    /// With `OR`, the keys of clause `i` end at `clause_key_ends[i]` in `key_sources`, and its `ON` mask is `clause_masks[i]`.
+    VectorWithMemoryTracking<size_t> clause_key_ends;
+    VectorWithMemoryTracking<JoinCommon::JoinMask> clause_masks;
+    SavedKeys saved_keys;
+    /// A direct insert stopped in this block at a full bucket. Keys in the tables point into it, so the round keeps it.
+    bool partly_inserted = false;
+    /// The stored columns were copied to fit when the block was added, so a round that shrinks does not copy them again.
+    bool shrunk = false;
+    /// What all of the above allocates beyond the stored columns. It counts in `waiting_size` and `spill_budget`.
+    size_t bytes = 0;
+
+    void clearMetadata(HashJoin & join);
+};
+
+/// A waiting block before its store, and the key columns and null map that `HashJoin::prepareWaitingBlock` read.
+struct HashJoinPreparedBlock
+{
+    HashJoinWaitingBlock waiting;
+    ColumnRawPtrs key_columns;
+    ColumnPtr null_map_holder;
+    ConstNullMapPtr null_map = nullptr;
+};
+
+/// What the build streams and the rounds of a `HashJoin` share.
+struct HashJoinBuildState
+{
+    struct alignas(CH_CACHE_LINE_SIZE) Stream
+    {
+        /// Only the stream appends under shared `round_mutex`. A round takes the blocks under exclusive `round_mutex`.
+        VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
+        /// Written only by the stream. Created at its first block, and then published for the refresh.
+        std::unique_ptr<JoinKeySketch> sketch;
+        std::atomic<JoinKeySketch *> published{nullptr};
+        /// The rows of the blocks the stream stored, raised only after the sketch took their keys.
+        std::atomic<size_t> sketched_rows{0};
+        /// The stream stopped at a `break` limit: the blocks it brings from now on are not joined, and a round joins none of
+        /// its blocks after `joins_up_to`.
+        std::atomic<bool> stopped{false};
+        size_t joins_up_to = std::numeric_limits<size_t>::max();
+        /// Guards the list of the stream's stored blocks while a concurrent round erases from it, see `HashJoinRound::concurrent`.
+        std::mutex list_mutex;
+
+        /// Block `block_no` of the stream is the last it joins, with a `break` limit reached.
+        void stopAt(size_t block_no)
+        {
+            stopped.store(true, std::memory_order_relaxed);
+            joins_up_to = std::min(joins_up_to, block_no);
+        }
+    };
+
+    explicit HashJoinBuildState(size_t num_streams)
+        : streams(num_streams)
+    {
+    }
+
+    JoinKeySketch & sketchOf(size_t stream)
+    {
+        auto & stream_state = streams[stream];
+        if (!stream_state.sketch)
+        {
+            stream_state.sketch = std::make_unique<JoinKeySketch>();
+            stream_state.published.store(stream_state.sketch.get(), std::memory_order_release);
+        }
+        return *stream_state.sketch;
+    }
+
+    void setFailure()
+    {
+        std::lock_guard lock(failure_mutex);
+        if (!failure)
+        {
+            failure = std::current_exception();
+            failed.store(true, std::memory_order_release);
+        }
+    }
+
+    void throwIfFailed() const
+    {
+        if (failed.load(std::memory_order_acquire))
+            std::rethrow_exception(failure);
+    }
+
+    /// Shared while blocks are added; exclusive across an early round.
+    SharedMutex round_mutex;
+
+    /// Coordinates the build streams that help an active multi-worker early round.
+    std::mutex early_mutex;
+    std::condition_variable early_cv;
+    std::shared_ptr<HashJoinRound> active_early_round;
+    std::atomic<bool> early_round_busy{false};
+    /// The busy round is concurrent: blocks are added while it ends, also after its blocks ran out. Guarded by `early_mutex`.
+    bool busy_round_concurrent = false;
+    std::atomic<bool> early_round_overflowed{false};
+    std::atomic<uint64_t> rounds_completed{0};
+
+    std::atomic<bool> failed{false};
+    std::exception_ptr failure;
+    std::mutex failure_mutex;
+
+    std::shared_ptr<HashJoinRound> last_round;
+    std::mutex last_round_mutex;
+    std::condition_variable last_round_cv;
+    size_t last_round_workers = 0;
+    bool last_round_stopped = false;
+
+    VectorWithMemoryTracking<Stream> streams;
+    std::atomic<size_t> finished_streams{0};
+
+    /// The rows of the waiting blocks, and their count at the last refresh.
+    std::atomic<size_t> waiting_rows{0};
+    std::atomic<size_t> rows_at_refresh{0};
+    /// The bytes of the keys of the waiting rows of a `String` map, which its arena copies for each new key.
+    std::atomic<size_t> waiting_key_bytes{0};
+    std::atomic<bool> refreshing{false};
+
+    /// Published by the refresh: what the next round would reserve and its arena would take, for the memory stats of a bucket of
+    /// `GraceHashJoin`.
+    std::atomic<size_t> next_round_bytes{0};
+    /// The same for the smallest tables that the next round would accept, for the spill check of each block.
+    std::atomic<size_t> next_round_min_bytes{0};
+    /// The keys that the tables would hold after the next round.
+    std::atomic<size_t> estimated_keys{0};
+
+    /// The union of the sketches. Only the thread that claimed `refreshing`, or `HashJoin::openRound` while no block is added,
+    /// touches it.
+    JoinKeySketch::Union sketches;
+    std::atomic<double> repeated_share{0};
+
+    /// Bytes currently acquired in `spill_budget` for hash table cells, post-build flags, and arenas.
+    std::atomic<size_t> maps_budget_bytes{0};
+    /// Reserved hash table buffer growth not yet consumed by `accountInsertedMapBytes`.
+    std::atomic<size_t> unconsumed_table_reserve{0};
+    /// Cell-indexed `used_flags` bytes already included in `maps_budget_bytes`.
+    size_t cell_flags_reserved = 0;
+
+    /// Set once a block came with the limits of the join to check.
+    std::atomic<bool> checks_limits{false};
+
+    /// Fixed before the first block, by the constructor of `HashJoin` and `HashJoin::setSpillBudget`.
+    /// The budget has no limit: nothing is refused, and the tables of a round may grow.
+    bool unlimited = false;
+    bool drops_blocks = false;
+    bool string_keys = false;
+    String right_condition_column;
+    bool limit_stops_each_stream = false;
+    /// Set by `addBlockToJoin` when an early round should insert the waiting blocks, and cleared by the round.
+    std::atomic<bool> round_wanted{false};
+    /// The rows of the blocks that rounds and direct inserts took, kept or dropped, and of the blocks dropped unstored.
+    std::atomic<size_t> rows_taken{0};
+
+    /// After an early round that dropped at least 15 of every 16 of its rows, each block of a join that drops blocks goes
+    /// straight into the tables. A block that fills a bucket above `direct_insert_max_fill_percent` ends it: the blocks
+    /// after it wait again, and the next round sizes the tables again.
+    static constexpr size_t direct_insert_max_fill_percent = 60;
+    std::atomic<bool> inserts_directly{false};
+    /// The sketches do not count the keys that the direct inserts added. A round adds them up under the exclusive lock:
+    /// `direct_keys` are those added before the last round, and the tables held `keys_after_round` after it.
+    size_t direct_keys = 0;
+    std::atomic<size_t> keys_after_round{0};
+    /// An early round that dropped no block turns the keys-stopped test off for the rest of the build.
+    std::atomic<bool> keys_stopped_test_off{false};
+    /// A round reached a `break` limit.
+    std::atomic<bool> limit_reached{false};
+
+    /// The keys-stopped test of the refresh: the estimate and the rows at the end of the last window, and how many quiet
+    /// windows came in a row. Only the refresh touches it, and a round starts it again.
+    struct KeysStoppedTest
+    {
+        bool started = false;
+        size_t keys = 0;
+        size_t rows = 0;
+        size_t quiet_windows = 0;
+        size_t quiet_rows = 0;
+        bool fired = false;
+    };
+    KeysStoppedTest keys_stopped;
+
+    /// Resets per-round waiting counters once `openRound` takes the waiting blocks.
+    void startWaiting()
+    {
+        waiting_rows.store(0, std::memory_order_relaxed);
+        rows_at_refresh.store(0, std::memory_order_relaxed);
+        waiting_key_bytes.store(0, std::memory_order_relaxed);
+        next_round_bytes.store(0, std::memory_order_relaxed);
+        next_round_min_bytes.store(0, std::memory_order_relaxed);
+        round_wanted.store(false, std::memory_order_relaxed);
+        keys_stopped = {};
+    }
+};
+
+/// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time.
+struct HashJoinRound
+{
+    explicit HashJoinRound(HashJoin & join_)
+        : join(join_)
+    {
+    }
+    ~HashJoinRound();
+
+    HashJoin & join;
+    VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
+    enum class BlockState : uint8_t
+    {
+        Waiting,
+        Kept,
+        Dropped
+    };
+    /// Each worker writes the states of the blocks it takes.
+    VectorWithMemoryTracking<BlockState> block_states;
+    /// Number of kept blocks already at the front of each build stream's list before `blocks`.
+    VectorWithMemoryTracking<size_t> kept_before;
+    std::atomic<size_t> next_block{0};
+    std::atomic<size_t> workers{0};
+    /// Active helper threads in `helpEarlyRound`, guarded by `HashJoinBuildState::early_mutex`.
+    size_t helpers = 0;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> full{false};
+    /// How many streams may insert: 1 when the limits are checked or the join has one slot.
+    size_t max_workers = 1;
+    /// Uninserted block + metadata bytes excluded from per-block `SizeLimits` checks.
+    size_t not_inserted_bytes = 0;
+    bool checks_limits = false;
+    bool checked = false;
+    bool keys_stopped = false;
+    /// Opened by the keys-stopped test with the direct inserts on: its inserts and its close run under shared
+    /// `round_mutex`, while the streams go on.
+    bool concurrent = false;
+    bool last = false;
+    bool closed = false;
+    bool shrinks = false;
+    bool earlier_blocks_shrunk = false;
+    QueryStatusPtr query_status;
+    /// What `MemoryReservation::tryReserveGrowth` holds for the tables of the round, until its end.
+    size_t reserved_growth = 0;
+    Stopwatch watch;
+};
+
+}

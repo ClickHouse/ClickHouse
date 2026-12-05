@@ -77,6 +77,19 @@ public:
     // Sync actual size with MemoryTracker, issues and waits increase/decrease requests as needed.
     void syncWithMemoryTracker(const MemoryTracker * memory_tracker);
 
+    /// Holds `bytes` on top of what `memory_tracker` counts and the growth already held, until `releaseGrowth`. Only the part above
+    /// the allocation goes to the scheduler, as an increase that evicts no allocation; returns false if a workload limit has no
+    /// room for it. Allocating the bytes meanwhile does not ask the scheduler again.
+    [[nodiscard]] bool tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
+    void releaseGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
+
+    /// The workload's hard `max_memory` limit minus `current_query_bytes`. Other queries of the workload are not subtracted.
+    [[nodiscard]] size_t getHardLimitRoom(Int64 current_query_bytes) const;
+
+    /// Called before `spillable` stops accepting spills, holding no lock that `spill` takes. Reports what `spillable` holds and
+    /// waits for the scheduler to process the report, so that a spill that the soft limit asks for runs before the call returns.
+    void syncAndSpillBeforeSeal(ISpillable * spillable, const MemoryTracker * memory_tracker);
+
     ResourceCost getTotalReclaimable();
     void registerSpillable(const ISpillable * spillable);
     void unregisterSpillable(const ISpillable * spillable, const IProcessor * owner);
@@ -93,12 +106,14 @@ public:
 
     [[nodiscard]] ResourceCost takeSpillRequest(
         const ISpillable * spillable, ResourceCost spillable_bytes, const IProcessor * scheduled_owner = nullptr);
-    [[nodiscard]] ResourceCost getMinBytesToSpill() const { return min_bytes_to_spill; }
+    /// Spills `spillable` for the claim `spill_request` that `takeSpillRequest` returned, and settles the claim.
+    void runSpill(ISpillable * spillable, ResourceCost spill_request, ResourceCost spillable_bytes, const MemoryTracker * memory_tracker);
     ResourceCost finishSpill(const ISpillable * spillable, ResourceCost settled_bytes);
     /// Return a failed claim to pending demand; query cancellation will retire it after workers stop.
     void cancelSpill(const ISpillable * spillable, ResourceCost bytes);
 
 private:
+    ResourceCost takeSpillRequestLocked(const ISpillable * spillable, ResourceCost spillable_bytes);
     void throwIfNeeded();
     void reportReclaimable(bool force = false);
     void notifySpillRequested();
@@ -112,6 +127,7 @@ private:
     void killAllocation(const std::exception_ptr & reason) override;
     void spillAllocation(ResourceCost additional_bytes) override;
     void increaseApproved(const IncreaseRequest & increase) override;
+    void increaseRefused() override;
     void decreaseApproved(const DecreaseRequest & decrease) override;
     void allocationFailed(const std::exception_ptr & reason) override;
 
@@ -146,6 +162,15 @@ private:
     ResourceCost actual_size = 0; // real size of the resource used by the allocation
     ResourceCost enqueued_demand = 0; // amount added to demand_increment when increase was enqueued
     ResourceCost enqueued_decrease = 0; // size of the in-flight decrease request
+    /// `syncWithMemoryTracker` keeps the allocation at `growth_floor` or above while `tryReserveGrowth` holds `growth_bytes`.
+    ResourceCost growth_bytes = 0;
+    ResourceCost growth_floor = 0;
+    /// `increaseApproved` moves it to `growth_floor`, so that a concurrent `syncWithMemoryTracker` does not give the bytes back.
+    ResourceCost requested_growth_floor = 0;
+    bool growth_refused = false;
+    /// Taken before `mutex` by `tryReserveGrowth` and `releaseGrowth`. The joins of a query share the reservation, and the
+    /// refusal and the floor belong to one growth request at a time.
+    std::mutex growth_mutex;
 
     /// Helper struct. Holds postponed ProfileEvents increments to be executed from a query thread.
     struct Metrics
@@ -177,4 +202,5 @@ private:
 
 using MemoryReservationPtr = std::unique_ptr<MemoryReservation>;
 
+void syncJoinBuildWaveBeforeSeal(ISpillable * spillable);
 }

@@ -170,6 +170,9 @@ public:
 
     InputPort * addTotalsPort();
 
+    /// Adds the input from `JoinBuildCoordinatorTransform`, for a join with `hasBuildWaves`.
+    InputPort * addBuildWavePort();
+
     /// An optional payload for the seal: the completed runtime filter built from this join's
     /// build side, if there is one.
     using SealPayloadGetter = std::function<RuntimeFilterConstPtr()>;
@@ -189,11 +192,17 @@ private:
     /// Emit the seal (if this transform completed the build and emit is allowed) and finish
     /// the seal port.
     void finishSealPort(bool emit);
+    Status prepareBuildWave();
 
     JoinPtr join;
     ISpillable * const spillable = join->getSpillable();
     FinishCounterPtr finish_counter;
     const JoinBuildContext build_context;
+    InputPort * totals_input = nullptr;
+    InputPort * build_wave_input = nullptr;
+    bool notify_build_stream_finished = false;
+    bool build_stream_finished = false;
+    bool run_build_wave = false;
     Chunk chunk;
     bool stop_reading = false;
     bool for_totals = false;
@@ -204,6 +213,27 @@ private:
     SealPayloadGetter seal_payload_getter;
     bool seal_done = false;
     bool completed_the_build = false;
+};
+
+/// Coordinates multi-stream build waves (`IJoin::hasBuildWaves`). One output port per build stream connects
+/// to that stream's `FillingRightJoinSideTransform`, gating wave transitions until all active streams finish.
+class JoinBuildCoordinatorTransform final : public IProcessor
+{
+public:
+    JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams);
+    String getName() const override { return "JoinBuildCoordinator"; }
+
+    Status prepare() override;
+    void work() override;
+
+    std::span<ISpillable * const> getSpillables() override { return {&spillable, spillable ? 1uz : 0uz}; }
+
+private:
+    JoinPtr join;
+    ISpillable * const spillable = join->getSpillable();
+    bool build_phase_finished = false;
+    size_t pending_workers = 0;
+    bool all_waves_done = false;
 };
 
 class DelayedBlocksTask : public ChunkInfoCloneable<DelayedBlocksTask>
@@ -234,8 +264,8 @@ using DelayedBlocksTaskPtr = std::shared_ptr<const DelayedBlocksTask>;
 ///
 /// It gives the same task to every `DelayedJoinedBlocksWorkerTransform` and waits until all of them are idle again
 /// before the next task. When the join has a build that the workers can share (`IJoin::getDelayedBlocksBuild`), the
-/// workers first get that build as a task, and the delayed blocks after it. This way the build runs on the threads
-/// of the pipeline, as many as the executor gives to the workers.
+/// workers first get each part of that build as a task, and the delayed blocks after it. This way the build runs on
+/// the threads of the pipeline, as many as the executor gives to the workers.
 class DelayedJoinedBlocksTransform final : public IProcessor
 {
 public:
@@ -254,8 +284,6 @@ private:
 
     /// The build to send to the workers.
     DelayedBlocksBuildPtr build = nullptr;
-    /// The workers have done the build of the delayed blocks that come next.
-    bool build_done = false;
     IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;
 };

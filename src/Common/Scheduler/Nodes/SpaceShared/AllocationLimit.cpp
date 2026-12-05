@@ -263,7 +263,12 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
             // memory that is about to be released, so the eviction may be unnecessary. The increase
             // stays blocked, and every decrease approval re-runs this via `reapply_constraint`; once
             // the releases prove insufficient and no decrease is pending, the eviction fires.
-            if (!allocation_to_kill && decrease == nullptr)
+            if (new_increase->non_evicting)
+            {
+                if (decrease == nullptr)
+                    new_increase->allocation.queue.refuseIncrease(*new_increase);
+            }
+            else if (!allocation_to_kill && decrease == nullptr)
             {
                 String details;
                 allocation_to_kill = selectAllocationToKill(*new_increase, max_allocated, details);

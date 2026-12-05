@@ -475,7 +475,8 @@ void optimizeJoinByShards(QueryPlan::Node & root)
         {
             const auto & join = join_step->getJoin();
 
-            auto * hash_join = typeid_cast<HashJoin *>(join.get());
+            const auto * spilling_join = typeid_cast<SpillingHashJoin *>(join.get());
+            const bool hash_join = typeid_cast<HashJoin *>(join.get()) || (spilling_join && !spilling_join->canSpill());
             auto * full_sorting_merge_join = typeid_cast<FullSortingMergeJoin *>(join.get());
             bool is_algo_supported = hash_join || full_sorting_merge_join;
 

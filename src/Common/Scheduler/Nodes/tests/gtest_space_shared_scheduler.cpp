@@ -221,7 +221,7 @@ struct SpillableAllocation : public ResourceAllocation
             }
         }
         if (inc > 0)
-            queue.increaseAllocation(*this, inc);
+            queue.increaseAllocation(*this, inc, /*non_evicting=*/false);
         else if (dec > 0)
             queue.decreaseAllocation(*this, dec);
         waitSynced();
@@ -464,6 +464,68 @@ TEST(SchedulerSpaceShared, ReservationWithMemoryTracker)
         // Reset tracker - destructor handles the decrease
         tracker.adjustWithUntrackedMemory(-4000);
         EXPECT_EQ(tracker.get(), 0);
+    }
+}
+
+
+/// Two joins of one query reserve the growth of their rounds on the same reservation. The first round ends having allocated
+/// half of its growth, and a third round fits in what the query does not hold.
+TEST(SchedulerSpaceShared, ReleasedGrowthLowersTheFloor)
+{
+    SpaceSharedTest t;
+
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ResourceLink link;
+    link.allocation_queue = queue;
+
+    MemoryTracker tracker;
+    {
+        MemoryReservation reservation(link, "growth", 1000, 1);
+        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        tracker.adjustWithUntrackedMemory(2000);
+        reservation.releaseGrowth(&tracker, 4000);
+        /// The query holds 2000 and 4000 of growth: 4001 more is over the limit, 4000 is not.
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4001));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 4000);
+        reservation.releaseGrowth(&tracker, 4000);
+        tracker.adjustWithUntrackedMemory(-2000);
+    }
+}
+
+
+/// The memory that a query reserved up front holds its growth: only the growth above it asks the scheduler for more.
+TEST(SchedulerSpaceShared, GrowthFitsInTheReservedSize)
+{
+    SpaceSharedTest t;
+
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ResourceLink link;
+    link.allocation_queue = queue;
+
+    MemoryTracker tracker;
+    {
+        MemoryReservation reservation(link, "growth", 8000, 1);
+        tracker.adjustWithUntrackedMemory(2000);
+        /// 2000 + 4000 fits in the 8000 reserved, and 4000 more needs 2000 above them, up to the limit.
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 1));
+        /// A round ends having allocated nothing: the query holds 2000 and 4000 of growth again.
+        reservation.releaseGrowth(&tracker, 4000);
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 4000);
+        reservation.releaseGrowth(&tracker, 4000);
+        tracker.adjustWithUntrackedMemory(-2000);
     }
 }
 
@@ -997,8 +1059,8 @@ TEST(SchedulerSpaceShared, SpillReordersGrowthAndEviction)
             EXPECT_EQ(queue->selectAllocationToSpill(1, details), &larger);
         };
 
-        queue->increaseAllocation(a, 1000);
-        queue->increaseAllocation(b, 4000);
+        queue->increaseAllocation(a, 1000, /*non_evicting=*/false);
+        queue->increaseAllocation(b, 4000, /*non_evicting=*/false);
         queue->processActivation();
         expect_order(a, b); // Pending growth makes `b` larger despite its smaller allocation.
 
@@ -1036,9 +1098,9 @@ TEST(SchedulerSpaceShared, SpillReselectionDuringIncreaseApproval)
         r.execute([&]
         {
             c.reportReclaimable(200);
-            queue->increaseAllocation(a, 100);
-            queue->increaseAllocation(b, 100);
-            queue->increaseAllocation(c, 250);
+            queue->increaseAllocation(a, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(b, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(c, 250, /*non_evicting=*/false);
             queue->processActivation();
             ASSERT_NE(t.scheduler.increase, nullptr);
             ASSERT_EQ(&t.scheduler.increase->allocation, &a);
@@ -1902,7 +1964,7 @@ struct ManualAllocation : public ResourceAllocation
             std::unique_lock lock(mutex);
             increase_enqueued = true;
         }
-        queue.increaseAllocation(*this, size);
+        queue.increaseAllocation(*this, size, /*non_evicting=*/false);
     }
 
     /// Requests a decrease without waiting for the approval.
