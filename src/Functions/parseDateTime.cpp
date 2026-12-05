@@ -174,23 +174,20 @@ namespace
         static constexpr Int32 min_year = return_type == ReturnType::DateTime64 ? 0 : 1970;
         static constexpr Int32 max_year = return_type == ReturnType::DateTime64 ? 9999 : 2106;
 
-        /// If both week_date_format and week_date_format is false, date is composed of year, month and day
+        /// The date is built from year, month and day, from year and day of year, or from week-year, week and day of week.
+        /// Which one is decided by dateMode().
         Int32 year = 1970; /// year, range [1970, 2106]
         Int32 month = 1; /// month of year, range [1, 12]
         Int32 day = 1; /// day of month, range [1, 31]
 
         Int32 week = 1; /// ISO week of year, range [1, 53]
         Int32 day_of_week = 1; /// day of week, range [1, 7], 1 represents Monday, 2 represents Tuesday...
-        bool week_date_format
-            = false; /// If true, date is composed of week year(reuse year), week of year(use week) and day of week(use day_of_week)
 
         Int32 day_of_year = 1; /// day of year, range [1, 366]
-        bool day_of_year_format = false; /// If true, date is composed of year(reuse year), day of year(use day_of_year)
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
         bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
-        bool has_calendar_date = false; /// Whether month or day of month or day of year was explicitly specified.
 
         Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
         bool has_week_year = false;
@@ -230,11 +227,8 @@ namespace
 
             week = 1;
             day_of_week = 1;
-            week_date_format = false;
-            has_calendar_date = false;
 
             day_of_year = 1;
-            day_of_year_format = false;
 
             is_year_of_era = false;
             has_year = false;
@@ -307,11 +301,6 @@ namespace
             week_year = week_year_;
             has_week_year = true;
             week_year_starts_week_date = starts_week_date;
-            if (starts_week_date && !has_calendar_date)
-            {
-                week_date_format = true;
-                day_of_year_format = false;
-            }
             return {};
         }
 
@@ -344,9 +333,6 @@ namespace
 
             month = month_;
             has_month = true;
-            week_date_format = false;
-            day_of_year_format = false;
-            has_calendar_date = true;
             return {};
         }
 
@@ -358,15 +344,6 @@ namespace
 
             week = week_;
             has_week = true;
-
-            /// Parsing month or day will always be considered first over week number
-            /// Result won't depend on the order of specifiers
-            if (!has_calendar_date)
-            {
-                week_date_format = true;
-                day_of_year_format = false;
-            }
-
             return {};
         }
 
@@ -378,9 +355,6 @@ namespace
 
             day_of_year = day_of_year_;
             has_day_of_year = true;
-            day_of_year_format = true;
-            week_date_format = false;
-            has_calendar_date = true;
             return {};
         }
 
@@ -392,9 +366,6 @@ namespace
 
             day = day_of_month;
             has_day_of_month = true;
-            week_date_format = false;
-            day_of_year_format = false;
-            has_calendar_date = true;
             return {};
         }
 
@@ -406,15 +377,6 @@ namespace
 
             day_of_week = day_of_week_;
             has_day_of_week = true;
-
-            /// Parsing month or day will always be considered first over day of the week
-            /// Result won't depend on the order of specifiers
-            if (!has_calendar_date)
-            {
-                week_date_format = true;
-                day_of_year_format = false;
-            }
-
             return {};
         }
 
@@ -622,6 +584,27 @@ namespace
             return res;
         }
 
+        enum class DateMode : uint8_t
+        {
+            Calendar, /// year, month, day of month
+            DayOfYear, /// year, day of year
+            WeekDate, /// ISO week-year, week, day of week
+        };
+
+        /// Decides how the date is built from the parsed fields, independent of the order of the specifiers.
+        /// The most specific fields win: a month or day of month, then a day of year, then a week or day of week.
+        /// Fields of the other forms are ignored. A week-year alone gives a week date only for Joda `xxxx`.
+        DateMode dateMode() const
+        {
+            if (has_month || has_day_of_month)
+                return DateMode::Calendar;
+            if (has_day_of_year)
+                return DateMode::DayOfYear;
+            if (has_week || has_day_of_week || (has_week_year && week_year_starts_week_date))
+                return DateMode::WeekDate;
+            return DateMode::Calendar;
+        }
+
         /// The year used when the format has none: 2000 if any date field was parsed, otherwise 1970.
         Int32 defaultYear() const
         {
@@ -661,14 +644,21 @@ namespace
             const Int32 hour_of_day = is_hour_of_half_day && !is_am ? hour + 12 : hour;
 
             // Convert the parsed date/time into a timestamp.
+            const DateMode mode = dateMode();
             const Int32 calendar_year = calendarYear();
             Int32 days_since_epoch = 0;
-            if (week_date_format)
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(isoWeekYear(), week, day_of_week))
-            else if (day_of_year_format)
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(calendar_year, day_of_year))
-            else
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(calendar_year, month, day))
+            switch (mode)
+            {
+                case DateMode::WeekDate:
+                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(isoWeekYear(), week, day_of_week))
+                    break;
+                case DateMode::DayOfYear:
+                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(calendar_year, day_of_year))
+                    break;
+                case DateMode::Calendar:
+                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(calendar_year, month, day))
+                    break;
+            }
 
             Int64 seconds_since_epoch = days_since_epoch * 86400UZ + hour_of_day * 3600UZ + minute * 60UZ + second;
 
@@ -681,7 +671,7 @@ namespace
                 auto local_month = static_cast<UInt8>(month);
                 auto local_day = static_cast<UInt8>(day);
                 /// For a week date or a day of the year, take the calendar date from the day number.
-                if (week_date_format || day_of_year_format)
+                if (mode != DateMode::Calendar)
                 {
                     const auto values = time_zone.getValues(ExtendedDayNum(days_since_epoch));
                     local_year = values.year;
