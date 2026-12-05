@@ -581,6 +581,18 @@ struct Reader
         std::atomic<bool> skipped_by_top_k {false};
     };
 
+    /// A row group left by the filters of `prefilterRowGroups`, not prepared for reading yet.
+    struct RowGroupCandidate
+    {
+        const parq::RowGroup * meta = nullptr;
+        size_t row_group_idx = 0;
+        size_t start_global_row_idx = 0;
+        std::pair<size_t, size_t> requested_rows_slice {0, 0};
+        Hyperrectangle hyperrectangle;
+        std::optional<Range> top_k_sort_column_range;
+        bool need_to_process = false;
+    };
+
     struct Step
     {
         ExpressionActions actions;
@@ -599,6 +611,8 @@ struct Reader
     const parq::FileMetaData & file_metadata() const { return file_footer ? file_footer->metadata : empty_file_metadata; }
     static const parq::FileMetaData empty_file_metadata;
     DequeWithMemoryTracking<RowGroup> row_groups;
+    /// Filled by `prefilterRowGroups`, moved to `row_groups` by `initRowGroups`.
+    VectorWithMemoryTracking<RowGroupCandidate> row_group_candidates;
 
     /// Don't get confused in different column numberings (sorry there are so many):
     ///  * In parquet metadata, columns are listed in array `schema`.
@@ -667,6 +681,8 @@ struct Reader
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
     std::optional<size_t> top_k_primitive_idx;
+    /// Whether the type of that column lets statistics bound a row group (see `getTopKSortColumnRange`).
+    bool top_k_sort_column_type_has_ranges = false;
     bool top_k_dictionary_bound = false;
     /// TopN dynamic filtering: whether this file physically stores the sort column. If it doesn't,
     /// the reader only produces type defaults for it while the threshold comes from the values the
@@ -677,6 +693,12 @@ struct Reader
     std::optional<size_t> top_k_best_value_column_pos;
     /// `row_groups` are ordered by the TopN sort column's statistics instead of file position.
     bool row_groups_ordered_by_top_k = false;
+    /// Set by `ParquetV3BlockInputFormat::getTopKSortColumnBound`: `prefilterRowGroups` only finds the candidate row
+    /// groups and their sort column ranges, without keeping their statistics or ordering them for reading.
+    bool prefilter_only_for_top_k_bound = false;
+    /// `prefilterRowGroups` left the key condition to `getTopKSortColumnBound`, which checks only the row groups
+    /// that can change the bound.
+    bool top_k_bound_checks_key_condition = false;
 
     /// Columns cache, see `ReadOptions::columns_cache` and `initColumnsCache`.
     /// The rows of a row group are cached in chunks of this many rows (the target rows of a stripe of the
@@ -709,6 +731,8 @@ struct Reader
         SharedFileColumnChunksPtr shared_column_chunks_ = nullptr,
         KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr);
     void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection);
+    /// The part of `prefilterAndInitRowGroups` that fills `row_group_candidates`, without preparing to read them.
+    void prefilterRowGroups(const RowGroupSelection & row_group_selection);
     /// Takes or parses the column chunks of `primitive_columns`; called by prefilterAndInitRowGroups.
     void parseColumnChunks();
     /// Takes from the cache, from `shared_column_chunks`, or parses those of `column_indices` (sorted, unique)
@@ -813,6 +837,10 @@ struct Reader
     /// top-K heap, so the row group can be skipped without reading its column data. The threshold
     /// only ever tightens, so a `false` result is safely revisited by the row filter later.
     bool topKShouldSkipRowGroup(const RowGroup & row_group) const;
+    /// The smallest minimum (ascending order) or the largest maximum (descending order) of the sort column
+    /// over the `row_group_candidates` that the key condition keeps; nullopt if such a row group has no usable
+    /// statistics for it. Sets `no_rows_to_read` if the condition keeps none of them.
+    std::optional<Field> getTopKSortColumnBound(bool & no_rows_to_read) const;
     bool topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const;
     void refineTopKRangeFromDictionary(RowGroup & row_group) const;
     /// Folds the sort column of a chunk delivered from the row group into RowGroup::top_k_best_value.
@@ -894,6 +922,7 @@ private:
     bool spatialBboxStatsHaveNoNulls(size_t row_group_idx, size_t spatial_key_condition_idx) const;
     /// Returns false if the range is inverted (min > max): such statistics must be ignored.
     [[nodiscard]] bool adjustRangeFromIndexIfNeeded(Range & range, const PrimitiveColumnInfo & column_info, bool can_be_null) const;
+    void initRowGroups();
     void prepareBloomFilterCondition();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
