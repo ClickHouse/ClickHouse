@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <Core/ConstantValue.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
@@ -498,14 +499,17 @@ static bool areTupleElementsMatchedByName(const DataTypeTuple & src_type, const 
 /// have a name in common (source elements without a counterpart are dropped, destination elements
 /// without a counterpart get default values) and by position otherwise. The tuples nested in tuples,
 /// in `Array`, in `Map` and in `Nullable` are processed too, e.g. `[tuple('b', 'a')(1, 2)]` inserted into
-/// `Array(Tuple(a Int32, b Int32))`. Returns the type of the converted value; the positional
-/// `convertFieldToType` does the rest.
-static DataTypePtr convertNamedTuplesToDestinationLayout(Field & value, const DataTypePtr & src_type, const IDataType & dst_type)
+/// `Array(Tuple(a Int32, b Int32))`.
+///
+/// `getNamedTuplesDestinationLayoutType` returns the type of the converted value and
+/// `convertNamedTuplesToDestinationLayout` converts the value. The type is derived from the source and
+/// destination types alone, never from the value, so that it describes every element consistently,
+/// including empty arrays and maps and `NULL` elements: the cast of the converted value (for the
+/// destinations with a dynamic structure) must not reorder the already moved elements a second time.
+/// The positional `convertFieldToType` does the rest.
+static DataTypePtr getNamedTuplesDestinationLayoutType(const DataTypePtr & src_type, const IDataType & dst_type)
 {
     checkStackSize();
-
-    if (value.isNull())
-        return src_type;
 
     const DataTypePtr src_type_not_nullable = removeNullable(src_type);
     const DataTypePtr dst_type_not_nullable = removeNullable(removeLowCardinality(dst_type.getPtr()));
@@ -515,17 +519,10 @@ static DataTypePtr convertNamedTuplesToDestinationLayout(Field & value, const Da
         return src_type->isNullable() ? makeNullable(type) : type;
     };
 
-    if (value.getType() == Field::Types::Tuple)
+    if (const auto * src_tuple_type = typeid_cast<const DataTypeTuple *>(src_type_not_nullable.get()))
     {
-        const auto * src_tuple_type = typeid_cast<const DataTypeTuple *>(src_type_not_nullable.get());
         const auto * dst_tuple_type = typeid_cast<const DataTypeTuple *>(dst_type_not_nullable.get());
-        if (!src_tuple_type || !dst_tuple_type)
-            return src_type;
-
-        auto & src_value = value.safeGet<Tuple>();
-        const auto & src_element_types = src_tuple_type->getElements();
-        const auto & dst_element_types = dst_tuple_type->getElements();
-        if (src_value.size() != src_element_types.size())
+        if (!dst_tuple_type)
             return src_type;
 
         /// No mapping: the tuples are matched by position and have different sizes.
@@ -534,28 +531,18 @@ static DataTypePtr convertNamedTuplesToDestinationLayout(Field & value, const Da
         if (!source_positions)
             return src_type;
 
-        Tuple converted_value;
-        converted_value.reserve(dst_element_types.size());
+        const auto & src_element_types = src_tuple_type->getElements();
+        const auto & dst_element_types = dst_tuple_type->getElements();
+
         DataTypes converted_types;
         converted_types.reserve(dst_element_types.size());
-
         for (size_t i = 0; i < dst_element_types.size(); ++i)
         {
             if (const auto & source_position = (*source_positions)[i])
-            {
-                /// A source element is used at most once: the element names of a tuple are unique.
-                converted_value.push_back(std::move(src_value[*source_position]));
-                converted_types.push_back(convertNamedTuplesToDestinationLayout(
-                    converted_value.back(), src_element_types[*source_position], *dst_element_types[i]));
-            }
+                converted_types.push_back(getNamedTuplesDestinationLayoutType(src_element_types[*source_position], *dst_element_types[i]));
             else
-            {
-                converted_value.push_back(dst_element_types[i]->getDefault());
                 converted_types.push_back(dst_element_types[i]);
-            }
         }
-
-        value = std::move(converted_value);
 
         if (areTupleElementsMatchedByName(*src_tuple_type, *dst_tuple_type))
             return with_source_nullability(std::make_shared<DataTypeTuple>(converted_types, dst_tuple_type->getElementNames()));
@@ -564,55 +551,123 @@ static DataTypePtr convertNamedTuplesToDestinationLayout(Field & value, const Da
         return with_source_nullability(std::make_shared<DataTypeTuple>(converted_types));
     }
 
-    if (value.getType() == Field::Types::Array)
+    if (const auto * src_array_type = typeid_cast<const DataTypeArray *>(src_type_not_nullable.get()))
     {
-        const auto * src_array_type = typeid_cast<const DataTypeArray *>(src_type_not_nullable.get());
         const auto * dst_array_type = typeid_cast<const DataTypeArray *>(dst_type_not_nullable.get());
-        if (!src_array_type || !dst_array_type)
+        if (!dst_array_type)
             return src_type;
 
-        DataTypePtr converted_nested_type = src_array_type->getNestedType();
-        for (auto & element : value.safeGet<Array>())
-        {
-            auto converted_type = convertNamedTuplesToDestinationLayout(element, src_array_type->getNestedType(), *dst_array_type->getNestedType());
-            if (!element.isNull())
-                converted_nested_type = std::move(converted_type);
-        }
-
-        return with_source_nullability(std::make_shared<DataTypeArray>(converted_nested_type));
+        return with_source_nullability(std::make_shared<DataTypeArray>(
+            getNamedTuplesDestinationLayoutType(src_array_type->getNestedType(), *dst_array_type->getNestedType())));
     }
 
-    if (value.getType() == Field::Types::Map)
+    if (const auto * src_map_type = typeid_cast<const DataTypeMap *>(src_type_not_nullable.get()))
     {
-        const auto * src_map_type = typeid_cast<const DataTypeMap *>(src_type_not_nullable.get());
         const auto * dst_map_type = typeid_cast<const DataTypeMap *>(dst_type_not_nullable.get());
-        if (!src_map_type || !dst_map_type)
+        if (!dst_map_type)
             return src_type;
 
-        DataTypePtr converted_key_type = src_map_type->getKeyType();
-        DataTypePtr converted_value_type = src_map_type->getValueType();
-        for (auto & entry : value.safeGet<Map>())
-        {
-            if (entry.getType() != Field::Types::Tuple)
-                continue;
-
-            auto & key_and_value = entry.safeGet<Tuple>();
-            if (key_and_value.size() != 2)
-                continue;
-
-            auto key_type = convertNamedTuplesToDestinationLayout(key_and_value[0], src_map_type->getKeyType(), *dst_map_type->getKeyType());
-            if (!key_and_value[0].isNull())
-                converted_key_type = std::move(key_type);
-
-            auto value_type = convertNamedTuplesToDestinationLayout(key_and_value[1], src_map_type->getValueType(), *dst_map_type->getValueType());
-            if (!key_and_value[1].isNull())
-                converted_value_type = std::move(value_type);
-        }
-
-        return with_source_nullability(std::make_shared<DataTypeMap>(converted_key_type, converted_value_type));
+        return with_source_nullability(std::make_shared<DataTypeMap>(
+            getNamedTuplesDestinationLayoutType(src_map_type->getKeyType(), *dst_map_type->getKeyType()),
+            getNamedTuplesDestinationLayoutType(src_map_type->getValueType(), *dst_map_type->getValueType())));
     }
 
     return src_type;
+}
+
+/// Converts the value in the way `getNamedTuplesDestinationLayoutType` describes, see above.
+static void convertNamedTuplesToDestinationLayout(Field & value, const DataTypePtr & src_type, const IDataType & dst_type)
+{
+    checkStackSize();
+
+    if (value.isNull())
+        return;
+
+    const DataTypePtr src_type_not_nullable = removeNullable(src_type);
+    const DataTypePtr dst_type_not_nullable = removeNullable(removeLowCardinality(dst_type.getPtr()));
+
+    if (const auto * src_tuple_type = typeid_cast<const DataTypeTuple *>(src_type_not_nullable.get()))
+    {
+        const auto * dst_tuple_type = typeid_cast<const DataTypeTuple *>(dst_type_not_nullable.get());
+        if (!dst_tuple_type)
+            return;
+
+        const auto source_positions = tryGetTupleCastElementPositions(*src_tuple_type, *dst_tuple_type);
+        if (!source_positions)
+            return;
+
+        auto & src_value = value.safeGet<Tuple>();
+        const auto & src_element_types = src_tuple_type->getElements();
+        const auto & dst_element_types = dst_tuple_type->getElements();
+        if (src_value.size() != src_element_types.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Tuple value has {} elements, but its type {} has {}",
+                src_value.size(), src_tuple_type->getName(), src_element_types.size());
+
+        Tuple converted_value;
+        converted_value.reserve(dst_element_types.size());
+        for (size_t i = 0; i < dst_element_types.size(); ++i)
+        {
+            if (const auto & source_position = (*source_positions)[i])
+            {
+                /// A source element is used at most once: the element names of a tuple are unique.
+                converted_value.push_back(std::move(src_value[*source_position]));
+                convertNamedTuplesToDestinationLayout(converted_value.back(), src_element_types[*source_position], *dst_element_types[i]);
+            }
+            else
+            {
+                converted_value.push_back(dst_element_types[i]->getDefault());
+            }
+        }
+
+        value = std::move(converted_value);
+    }
+    else if (const auto * src_array_type = typeid_cast<const DataTypeArray *>(src_type_not_nullable.get()))
+    {
+        const auto * dst_array_type = typeid_cast<const DataTypeArray *>(dst_type_not_nullable.get());
+        if (!dst_array_type)
+            return;
+
+        for (auto & element : value.safeGet<Array>())
+            convertNamedTuplesToDestinationLayout(element, src_array_type->getNestedType(), *dst_array_type->getNestedType());
+    }
+    else if (const auto * src_map_type = typeid_cast<const DataTypeMap *>(src_type_not_nullable.get()))
+    {
+        const auto * dst_map_type = typeid_cast<const DataTypeMap *>(dst_type_not_nullable.get());
+        if (!dst_map_type)
+            return;
+
+        for (auto & entry : value.safeGet<Map>())
+        {
+            auto & key_and_value = entry.safeGet<Tuple>();
+            convertNamedTuplesToDestinationLayout(key_and_value.at(0), src_map_type->getKeyType(), *dst_map_type->getKeyType());
+            convertNamedTuplesToDestinationLayout(key_and_value.at(1), src_map_type->getValueType(), *dst_map_type->getValueType());
+        }
+    }
+}
+
+/// Whether a value of this type can hold a value whose actual type is only known at run time
+/// (`Dynamic`, `Variant`, `JSON`), e.g. a named tuple inside `Dynamic`. Such a value cannot go through a
+/// `Field`: it loses the actual type, including the tuple element names, so the conversion would match
+/// the tuple elements by position.
+static bool containsTypeKnownAtRunTime(const IDataType & type)
+{
+    checkStackSize();
+
+    if (isDynamic(type) || isVariant(type) || isObject(type))
+        return true;
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+        return containsTypeKnownAtRunTime(*nullable_type->getNestedType());
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        return containsTypeKnownAtRunTime(*array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+        return containsTypeKnownAtRunTime(*map_type->getKeyType()) || containsTypeKnownAtRunTime(*map_type->getValueType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        for (const auto & element_type : tuple_type->getElements())
+            if (containsTypeKnownAtRunTime(*element_type))
+                return true;
+    }
+    return false;
 }
 
 /// `convertFieldToType` cannot reject a conversion that drops source fields. Mirror the guard of
@@ -900,6 +955,52 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     std::pair<Field, DataTypePtr> value_raw = evaluateConstantExpression(ast, context);
 
+    auto throw_cannot_insert_null = [&]
+    {
+        buf->rollbackToCheckpoint();
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column of type '{}' at: {}",
+                        type.getName(), String(buf->position(),
+                        std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+    };
+
+    /// Cast with the insert context so that the named-tuple insert guard
+    /// (`allow_named_tuple_conversion_with_extra_source_fields`) applies here too, consistently
+    /// with `INSERT ... SELECT`. `castColumn` would build the cast with a null context, falling
+    /// back to the permissive default and silently dropping differently named source tuple fields
+    /// (e.g. `Tuple(json JSON)` into `Tuple(data JSON)`).
+    auto insert_cast_value = [&](const ColumnWithTypeAndName & from_argument)
+    {
+        auto cast_function = createInternalCast(from_argument, type.getPtr(), CastType::nonAccurate, {}, context);
+        ColumnsWithTypeAndName cast_arguments
+        {
+            from_argument,
+            {DataTypeString().createColumnConst(1, type.getName()), std::make_shared<DataTypeString>(), ""}
+        };
+        auto casted_column = cast_function->execute(cast_arguments, type.getPtr(), 1, /* dry_run = */ false);
+        column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
+    };
+
+    /// A value whose actual type is only known at run time (e.g. a named tuple inside `Dynamic` or
+    /// `Variant`) loses that type in a `Field`. Evaluate it as a column instead and cast the column,
+    /// exactly as `INSERT ... SELECT` does, so that the tuple elements are matched by name and the
+    /// insert guard applies.
+    if (containsTypeKnownAtRunTime(*value_raw.second))
+    {
+        auto column_value = evaluateConstantExpressionAsColumn(ast, context);
+        if (column_value.isNull() && !canContainNull(type))
+        {
+            if (format_settings.null_as_default)
+            {
+                type.insertDefaultInto(column);
+                return false;
+            }
+            throw_cannot_insert_null();
+        }
+
+        insert_cast_value(ColumnWithTypeAndName(column_value.getColumn(), column_value.getType(), ""));
+        return true;
+    }
+
     Field & expression_value = value_raw.first;
 
     if (!settings[Setting::allow_named_tuple_conversion_with_extra_source_fields])
@@ -908,7 +1009,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Bring named tuples to the destination layout first, so that `null_as_default` below fills
     /// defaults against the right destination elements (e.g. `tuple('b', 'a')(NULL, NULL)` into
     /// `Tuple(a UInt8, b String)` must default `a` to `0` and `b` to `''`, not the other way round).
-    value_raw.second = convertNamedTuplesToDestinationLayout(expression_value, value_raw.second, type);
+    convertNamedTuplesToDestinationLayout(expression_value, value_raw.second, type);
+    value_raw.second = getNamedTuplesDestinationLayoutType(value_raw.second, type);
 
     if (format_settings.null_as_default)
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
@@ -927,36 +1029,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             type.insertDefaultInto(column);
             return false;
         }
-        buf->rollbackToCheckpoint();
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column of type '{}' at: {}",
-                        type.getName(), String(buf->position(),
-                        std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+        throw_cannot_insert_null();
     }
 
     /// Insert value into the column.
     /// For Dynamic type we cannot just insert Field as we lose information about the data type.
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
-    {
-        ColumnWithTypeAndName from_argument(value_raw.second->createColumnConst(1, expression_value), value_raw.second, "");
-        /// Cast with the insert context so that the named-tuple insert guard
-        /// (`allow_named_tuple_conversion_with_extra_source_fields`) applies here too, consistently
-        /// with `INSERT ... SELECT`. `castColumn` would build the cast with a null context, falling
-        /// back to the permissive default and silently dropping differently named source tuple fields
-        /// (e.g. `Tuple(json JSON)` into `Tuple(data JSON)`).
-        auto cast_function = createInternalCast(from_argument, type.getPtr(), CastType::nonAccurate, {}, context);
-        ColumnsWithTypeAndName cast_arguments
-        {
-            from_argument,
-            {DataTypeString().createColumnConst(1, type.getName()), std::make_shared<DataTypeString>(), ""}
-        };
-        auto casted_column = cast_function->execute(cast_arguments, type.getPtr(), 1, /* dry_run = */ false);
-        column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
-    }
+        insert_cast_value(ColumnWithTypeAndName(value_raw.second->createColumnConst(1, expression_value), value_raw.second, ""));
     else
-    {
         column.insert(value);
-    }
     return true;
 }
 
