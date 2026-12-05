@@ -1,5 +1,7 @@
 -- Tags: memory-engine
 
+-- ALTER TABLE ... UPDATE and MATERIALIZE COLUMN of a Memory table column added by ADD COLUMN after rows were inserted.
+
 DROP TABLE IF EXISTS t_update;
 CREATE TABLE t_update (k UInt64) ENGINE = Memory;
 INSERT INTO t_update VALUES (1), (2);
