@@ -195,6 +195,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(nats_pause_before_building_insert_pipeline) \
     PAUSEABLE_ONCE(nats_pause_before_checking_direct_select_connection) \
     PAUSEABLE_ONCE(keeper_map_delete_pause_before_multi) \
+    PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
     PAUSEABLE(dummy_pausable_failpoint) \
@@ -318,6 +319,7 @@ static struct InitFiu
     ONCE(backup_fail_lock_file_write_after_commit) \
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
+    ONCE(backup_coordination_finish_zk_fail_before_op) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \

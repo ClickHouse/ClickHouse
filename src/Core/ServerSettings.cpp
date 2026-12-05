@@ -3689,6 +3689,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
     const MemoryPressureThresholds memory_pressure_thresholds = getMemoryPressureThresholds();
 
+    /// A process may lack a cache, e.g. `clickhouse-client` evaluating `getServerSetting` in `INSERT ... VALUES`.
+    auto cache_max_size = [](const auto & cache) { return std::to_string(cache ? cache->maxSizeInBytes() : 0); };
+    const auto query_result_cache = context->getQueryResultCache();
+
     ChangeableSettingsMap changeable_settings
         = {
             {"max_server_memory_usage", {std::to_string(total_memory_tracker.getHardLimit()), ChangeableWithoutRestart::Yes}},
@@ -3758,21 +3762,21 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"background_streaming_schedule_pool_size",
                 {std::to_string(CurrentMetrics::get(CurrentMetrics::BackgroundStreamingSchedulePoolSize)), ChangeableWithoutRestart::IncreaseOnly}},
 
-            {"mark_cache_size", {std::to_string(context->getMarkCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"uncompressed_cache_size", {std::to_string(context->getUncompressedCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"index_mark_cache_size", {std::to_string(context->getIndexMarkCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"index_uncompressed_cache_size", {std::to_string(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"mmap_cache_size", {std::to_string(context->getMMappedFileCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"query_condition_cache_size", {std::to_string(context->getQueryConditionCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"encryption_header_cache_size", {std::to_string(context->getEncryptionHeaderCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"primary_index_cache_size", {std::to_string(context->getPrimaryIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"statistics_cache_size", {std::to_string(context->getStatisticsCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"mark_cache_size", {cache_max_size(context->getMarkCache()), ChangeableWithoutRestart::Yes}},
+            {"uncompressed_cache_size", {cache_max_size(context->getUncompressedCache()), ChangeableWithoutRestart::Yes}},
+            {"index_mark_cache_size", {cache_max_size(context->getIndexMarkCache()), ChangeableWithoutRestart::Yes}},
+            {"index_uncompressed_cache_size", {cache_max_size(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)), ChangeableWithoutRestart::Yes}},
+            {"mmap_cache_size", {cache_max_size(context->getMMappedFileCache()), ChangeableWithoutRestart::Yes}},
+            {"query_condition_cache_size", {cache_max_size(context->getQueryConditionCache()), ChangeableWithoutRestart::Yes}},
+            {"encryption_header_cache_size", {cache_max_size(context->getEncryptionHeaderCache()), ChangeableWithoutRestart::Yes}},
+            {"primary_index_cache_size", {cache_max_size(context->getPrimaryIndexCache()), ChangeableWithoutRestart::Yes}},
+            {"statistics_cache_size", {cache_max_size(context->getStatisticsCache()), ChangeableWithoutRestart::Yes}},
             {"columns_cache_size", {std::to_string(context->getColumnsCache() ? context->getColumnsCache()->configuredMaxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
-            {"vector_similarity_index_cache_size", {std::to_string(context->getVectorSimilarityIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_tokens_cache_size", {std::to_string(context->getTextIndexTokensCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_header_cache_size", {std::to_string(context->getTextIndexHeaderCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_postings_cache_size", {std::to_string(context->getTextIndexPostingsCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"query_cache_max_size_in_bytes", {std::to_string(context->getQueryResultCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"vector_similarity_index_cache_size", {cache_max_size(context->getVectorSimilarityIndexCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_tokens_cache_size", {cache_max_size(context->getTextIndexTokensCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_header_cache_size", {cache_max_size(context->getTextIndexHeaderCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_postings_cache_size", {cache_max_size(context->getTextIndexPostingsCache()), ChangeableWithoutRestart::Yes}},
+            {"query_cache_max_size_in_bytes", {cache_max_size(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
@@ -3913,10 +3917,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     }
 #endif
 #if USE_PARQUET
-    if (context->getParquetMetadataCache())
+    if (const auto parquet_metadata_cache = context->tryGetParquetMetadataCache())
         changeable_settings.insert(
             {"parquet_metadata_cache_size",
-             {std::to_string(context->getParquetMetadataCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+             {std::to_string(parquet_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
 #endif
 
     /// The seccomp filter is installed once at startup and cannot be changed afterwards, so a reloaded
