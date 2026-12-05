@@ -1348,8 +1348,9 @@ def test_encrypted_disk_rejects_embedded_rocksdb():
 
 
 def test_encrypted_disk_filelog_create_rejected_attach_kept():
-    """`FileLog` reads and watches files via local POSIX APIs, so a fresh `CREATE` must reject a
-    `user_files_policy` disk that is not plain local. `ATTACH` (and metadata replay at startup)
+    """`FileLog` reads and watches files via local POSIX APIs, so a fresh definition (`CREATE`, or
+    an `ATTACH` stating the whole definition) must reject a `user_files_policy` disk that is not
+    plain local. Replay of a stored definition (a short `ATTACH` and metadata loading at startup)
     must keep the previous contract of the engine's path check instead: log the error and keep
     the table inert, so enabling such a policy never makes an existing `FileLog` table fail to
     load."""
@@ -1359,10 +1360,27 @@ def test_encrypted_disk_filelog_create_rejected_attach_kept():
     )
     assert "not a plain local filesystem disk" in err, err
 
-    node_encrypted.query(
+    # A full-definition `ATTACH` is user input, so it is validated like `CREATE`.
+    err = node_encrypted.query_and_get_error(
         f"ATTACH TABLE filelog_enc UUID '{uuid.uuid4()}' (x String) "
         "ENGINE = FileLog('filelog_enc_dir', 'CSV')"
     )
+    assert "not a plain local filesystem disk" in err, err
+
+    # Simulate a table that existed before the policy was enabled: put its stored definition into
+    # the database metadata directory and replay it with a short `ATTACH`.
+    metadata_path = node_encrypted.query(
+        "SELECT metadata_path FROM system.databases WHERE name = currentDatabase()"
+    ).strip()
+    node_encrypted.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"echo \"ATTACH TABLE _ UUID '{uuid.uuid4()}' (x String) "
+            f"ENGINE = FileLog('filelog_enc_dir', 'CSV')\" > {metadata_path.rstrip('/')}/filelog_enc.sql",
+        ]
+    )
+    node_encrypted.query("ATTACH TABLE filelog_enc")
     assert (
         node_encrypted.query(
             "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'filelog_enc'"
