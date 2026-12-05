@@ -4,6 +4,7 @@
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
@@ -25,6 +26,11 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionSkippedMovingFileSegments;
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheBackgroundRemovedInvalidatedEntries;
+    extern const Event FilesystemCachePriorityIncreaseBufferFull;
+    extern const Event FilesystemCachePriorityIncreaseBufferHalfFull;
+    extern const Event FileSegmentFailToIncreasePriority;
+    extern const Event FilesystemCacheAppliedPriorityIncreases;
+    extern const Event FilesystemCacheApplyPriorityIncreasesMicroseconds;
 }
 
 namespace DB
@@ -345,6 +351,45 @@ size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
         ++removed;
     }
     return removed;
+}
+
+void LRUFileCachePriority::setMaintenance(const Maintenance & maintenance_)
+{
+    /// Creates the buffers of priority increases even if batching is disabled, so that a reload can enable it:
+    /// hits use the buffers without a lock, so they cannot be created later.
+    pending_priority_increases.emplace(maintenance_.settings.batch_priority_increase_buffer_size);
+    IFileCachePriority::setMaintenance(maintenance_);
+}
+
+bool LRUFileCachePriority::isBatchPriorityIncreaseEnabled() const
+{
+    return maintenance && maintenance->settings.batch_priority_increase_enabled.load(std::memory_order_relaxed);
+}
+
+void LRUFileCachePriority::applyAllPendingPriorityIncreases()
+{
+    if (!pending_priority_increases)
+        return;
+
+    /// Only what is pending now, so that the task ends while hits keep adding.
+    size_t increases_to_apply_count = pending_priority_increases->getSizeApprox();
+    if (!increases_to_apply_count)
+        return;
+
+    assertNotSealed("applyAllPendingPriorityIncreases");
+    while (increases_to_apply_count)
+    {
+        const size_t max_increases_to_apply
+            = maintenance->settings.batch_priority_increase_max_applied_per_lock.load(std::memory_order_relaxed);
+        /// Declared before the lock, so that the popped `weak_ptr`s are released after it.
+        PriorityIncreases increases;
+        auto lock = getPriorityGuard().writeLock();
+        pending_priority_increases->pop(increases, max_increases_to_apply, lock);
+        if (increases.empty())
+            break;
+        applyPriorityIncreases(increases, lock);
+        increases_to_apply_count -= std::min(increases_to_apply_count, increases.size());
+    }
 }
 
 LRUFileCachePriority::LRUQueue::iterator
@@ -739,6 +784,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
 IFileCachePriority::PriorityDumpPtr LRUFileCachePriority::dump()
 {
     assertNotSealed("dump");
+    applyAllPendingPriorityIncreases();
     auto lock = getPriorityGuard().readLock();
     std::vector<FileSegmentInfo> res;
     FileCacheReserveStat stat{};
@@ -797,24 +843,108 @@ bool LRUFileCachePriority::tryIncreasePriority(
     CacheStateGuard &)
 {
     assertNotSealed("tryIncreasePriority");
-    /// Best-effort promotion: skip rather than block if the (per-priority) guard is contended.
+
+    const auto & lru_iterator = dynamic_cast<const LRUFileCachePriority::LRUIterator &>(iterator);
+    chassert(lru_iterator.cache_priority == this);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    chassert(iterator.getEntry()->getState() == Entry::State::Active);
+#endif
+
+    if (!isBatchPriorityIncreaseEnabled())
+    {
+        /// Best-effort: lose this increase rather than block if the guard is contended.
+        auto lock = getPriorityGuard().tryWriteLock();
+        if (!lock.owns_lock())
+        {
+            ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
+            return false;
+        }
+
+        auto it = lru_iterator.get();
+        moveEvictionPosIfEqual(it, lock);
+        queue.splice(queue.end(), queue, it);
+        return true;
+    }
+
+    /// Copies the iterator's `weak_ptr` rather than locking it, so that a hit touches the entry's control block once.
+    PriorityIncrease increase{lru_iterator.entry, lru_iterator.get()};
+    switch (pending_priority_increases->tryAdd(increase))
+    {
+        case PendingPriorityIncreases::AddResult::Added:
+            return true;
+        case PendingPriorityIncreases::AddResult::AddedAndHalfFull:
+            ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferHalfFull);
+            maintenance->priority_increases_job.wake();
+            return true;
+        case PendingPriorityIncreases::AddResult::Full:
+            break;
+    }
+
+    /// The maintenance task did not keep up. Apply the buffer if the queue is not locked, otherwise lose the increase rather than wait.
+    ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferFull);
+    PriorityIncreases increases;
     auto lock = getPriorityGuard().tryWriteLock();
     if (!lock.owns_lock())
+    {
+        ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
+        /// A run of the task may have left this buffer above half, so no half-full wake would come.
+        maintenance->priority_increases_job.wake();
+        return false;
+    }
+    pending_priority_increases->popBufferOfCurrentThread(increases, lock);
+    increases.push_back(std::move(increase));
+    applyPriorityIncreases(increases, lock);
+    return true;
+}
+
+bool LRUFileCachePriority::applyPriorityIncrease(const PriorityIncrease & increase, const CachePriorityGuard::WriteLock & lock)
+{
+    /// The iterator is valid while the entry is in the queue, and `remove` sets `Removed` under the write lock.
+    /// Other entries which are not `Active` are about to leave the queue, so they are not moved either.
+    const auto entry = increase.entry.lock();
+    if (!entry || entry->getState() != Entry::State::Active)
         return false;
 
-    const auto & entry = iterator.getEntry();
-    chassert(entry->getState() == Entry::State::Active);
-
-    auto it = dynamic_cast<const LRUFileCachePriority::LRUIterator &>(iterator).get();
-    moveEvictionPosIfEqual(it, lock);
-    queue.splice(queue.end(), queue, it);
+    moveEvictionPosIfEqualImpl(increase.iterator, lock);
+    queue.splice(queue.end(), queue, increase.iterator);
     return true;
+}
+
+void LRUFileCachePriority::applyPriorityIncreases(const PriorityIncreases & increases, const CachePriorityGuard::WriteLock & lock)
+{
+    if (increases.empty())
+        return;
+
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheApplyPriorityIncreasesMicroseconds);
+    size_t applied = 0;
+    {
+        /// A moved entry may be where an eviction pass stopped; locked once for the batch rather than per increase.
+        std::lock_guard eviction_pos_lock(eviction_pos_mutex);
+        for (const auto & increase : increases)
+            applied += applyPriorityIncrease(increase, lock);
+    }
+    if (applied)
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheAppliedPriorityIncreases, applied);
 }
 
 IFileCachePriority::EntryPtr LRUFileCachePriority::LRUIterator::getEntry() const
 {
-    assertValid();
-    return entry.lock();
+    return getEntryOrThrow();
+}
+
+IFileCachePriority::EntryPtr LRUFileCachePriority::LRUIterator::getEntryOrThrow() const
+{
+    const bool is_iterator_valid = iterator != LRUQueue::iterator{};
+    auto entry_ptr = entry.lock();
+    if (!entry_ptr || !is_iterator_valid)
+    {
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Attempt to use invalid iterator (entry: {}, iterator: {})",
+            bool(entry_ptr), is_iterator_valid);
+    }
+    chassert(entry_ptr == *iterator);
+    return entry_ptr;
 }
 
 bool LRUFileCachePriority::LRUIterator::isValid(const CachePriorityGuard::WriteLock &) const
@@ -923,16 +1053,7 @@ void LRUFileCachePriority::LRUIterator::decrementSize(size_t size)
 
 bool LRUFileCachePriority::LRUIterator::assertValid() const
 {
-    const bool is_iterator_valid = iterator != LRUQueue::iterator{};
-    auto entry_ptr = entry.lock();
-    if (!entry_ptr || !is_iterator_valid)
-    {
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Attempt to use invalid iterator (entry: {}, iterator: {})",
-            bool(entry_ptr), is_iterator_valid);
-    }
-    chassert(entry_ptr == *iterator);
+    [[maybe_unused]] const auto entry_ptr = getEntryOrThrow();
     return true;
 }
 
@@ -1056,9 +1177,14 @@ void LRUFileCachePriority::setEvictionPos(EvictionCursor cursor, LRUQueue::itera
     evictionPos(cursor) = it;
 }
 
-void LRUFileCachePriority::moveEvictionPosIfEqual(LRUQueue::iterator it, const CachePriorityGuard::WriteLock &)
+void LRUFileCachePriority::moveEvictionPosIfEqual(LRUQueue::iterator it, const CachePriorityGuard::WriteLock & lock)
 {
     std::lock_guard lk(eviction_pos_mutex);
+    moveEvictionPosIfEqualImpl(it, lock);
+}
+
+void LRUFileCachePriority::moveEvictionPosIfEqualImpl(LRUQueue::iterator it, const CachePriorityGuard::WriteLock &)
+{
     for (auto * pos : {&reserve_eviction_pos, &background_eviction_pos, &promotion_eviction_pos})
     {
         if (*pos != LRUQueue::iterator{} && *pos == it)

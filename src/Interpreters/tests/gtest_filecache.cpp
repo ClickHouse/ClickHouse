@@ -27,6 +27,8 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileSegment.h>
+#include <Interpreters/FileCache/PendingPriorityIncreases.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/SLRUFileCachePriority.h>
 #if CLICKHOUSE_CLOUD
@@ -134,6 +136,10 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
+    extern const FileCacheSettingsBool lru_batch_priority_increase;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_applied_per_lock;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_delay_ms;
 }
 
 void printRanges(const auto & segments)
@@ -481,6 +487,9 @@ TEST_F(FileCacheTest, LRUPolicy)
     settings[FileCacheSetting::boundary_alignment] = 1;
     settings[FileCacheSetting::load_metadata_asynchronously] = false;
     settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    /// The test checks the exact eviction order right after hits. A buffered hit is applied only by the next insert, after
+    /// the eviction which it would have changed, so this order holds only when every hit moves its segment at once.
+    settings[FileCacheSetting::lru_batch_priority_increase] = false;
 
     const size_t file_size = INT_MAX; // the value doesn't really matter because boundary_alignment == 1.
 
@@ -4863,6 +4872,363 @@ TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeDropsUnusedSegments)
         EXPECT_EQ(normal_writer.write(bytesAt(data.size() / 2, data.substr(data.size() / 2)), role), data.size() / 2);
     }
     EXPECT_TRUE(cached(written_by_normal_writer));
+}
+
+
+TEST_F(FileCacheTest, LRUPendingPriorityIncreases)
+{
+    /// A hit is applied to the queue later, in a batch. Check that it still protects the segment
+    /// from eviction, and that a hit pending for an invalidated segment does no harm.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const std::string cache_path = caches_dir / "cache_pending_priority_increases" / "";
+    if (fs::exists(cache_path))
+        fs::remove_all(cache_path);
+    fs::create_directories(cache_path);
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_path;
+    settings[FileCacheSetting::max_size] = 100;
+    settings[FileCacheSetting::max_elements] = 4;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    /// So that the maintenance task does not apply the hits while the test checks them.
+    settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] = 3600 * 1000;
+
+    auto cache = std::make_shared<DB::FileCache>("pending_priority_increases", settings);
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = -1;
+
+    std::vector<DB::FileCacheKey> keys;
+    for (size_t i = 0; i < 6; ++i)
+        keys.push_back(DB::FileCacheKey::fromPath("pending_key_" + std::to_string(i)));
+
+    auto add = [&](size_t i)
+    {
+        auto holder = cache->getOrSet(keys[i], 0, 1, file_size, {}, 0, user);
+        auto segment = holder->getSingleFileSegment();
+        ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        ASSERT_TRUE(segment->reserve(1, 1000, failure_reason));
+        download(cache_path, *segment);
+        FileSegment::complete(std::move(segment), /*allow_background_download=*/false, /*force_shrink_to_downloaded_size=*/false);
+    };
+    auto hit = [&](size_t i)
+    {
+        auto holder = cache->getOrSet(keys[i], 0, 1, file_size, {}, 0, user);
+        ASSERT_EQ(holder->front().state(), State::DOWNLOADED);
+        holder->front().increasePriority();
+    };
+    auto cached = [&](size_t i)
+    {
+        const auto infos = cache->getFileSegmentInfos(user.user_id);
+        return std::ranges::any_of(infos, [&](const auto & info) { return info.key == keys[i]; });
+    };
+
+    for (size_t i = 0; i < 4; ++i)
+        add(i);
+
+    hit(0);
+
+    hit(1);
+    cache->removeFileSegment(keys[1], 0, user.user_id);
+
+    /// Applies the hits, unless the first run of the maintenance task already did.
+    cache->dumpQueue();
+    ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
+
+    add(4);
+    add(5);
+
+    ASSERT_TRUE(cached(0));
+    ASSERT_FALSE(cached(1));
+    ASSERT_FALSE(cached(2));
+    ASSERT_TRUE(cached(3));
+    ASSERT_TRUE(cached(4));
+    ASSERT_TRUE(cached(5));
+
+    cache.reset();
+    if (fs::exists(cache_path))
+        fs::remove_all(cache_path);
+}
+
+
+TEST_F(FileCacheTest, FileCacheMaintenanceAppliesPriorityIncreases)
+{
+    /// The maintenance task applies a hit when its buffer becomes half full, and otherwise after the maximum delay.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto check = [&](const std::string & name, size_t buffer_size, size_t max_delay_ms)
+    {
+        const std::string cache_path = caches_dir / name / "";
+        if (fs::exists(cache_path))
+            fs::remove_all(cache_path);
+        fs::create_directories(cache_path);
+
+        DB::FileCacheSettings settings;
+        settings[FileCacheSetting::path] = cache_path;
+        settings[FileCacheSetting::max_size] = 100;
+        settings[FileCacheSetting::max_elements] = 4;
+        settings[FileCacheSetting::boundary_alignment] = 1;
+        settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+        settings[FileCacheSetting::load_metadata_asynchronously] = false;
+        settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = buffer_size;
+        settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] = max_delay_ms;
+
+        auto cache = std::make_shared<DB::FileCache>(name, settings);
+        cache->initialize();
+
+        const auto & user = FileCache::getCommonOrigin();
+        const auto key = DB::FileCacheKey::fromPath(name + "_key");
+        {
+            auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
+            auto segment = holder->getSingleFileSegment();
+            ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+            std::string failure_reason;
+            ASSERT_TRUE(segment->reserve(1, 1000, failure_reason));
+            download(cache_path, *segment);
+            FileSegment::complete(std::move(segment), /*allow_background_download=*/false, /*force_shrink_to_downloaded_size=*/false);
+        }
+
+        auto hit_and_wait_until_applied = [&]
+        {
+            auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
+            holder->front().increasePriority();
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (cache->getPendingPriorityIncreasesApprox() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
+        };
+
+        /// The first run of the maintenance task applies everything pending, whatever the delay. It has run once the
+        /// first hit is applied, so the second hit checks what applies it.
+        hit_and_wait_until_applied();
+        hit_and_wait_until_applied();
+
+        cache.reset();
+        fs::remove_all(cache_path);
+    };
+
+    /// One increase fills a buffer of 2 to half, and the maximum delay is too long to apply it.
+    check("cache_priority_increases_half_full", /* buffer_size */ 2, /* max_delay_ms */ 3600 * 1000);
+    /// One increase does not fill a buffer of 32 to half, so only the maximum delay applies it.
+    check("cache_priority_increases_max_delay", /* buffer_size */ 32, /* max_delay_ms */ 10);
+}
+
+namespace ProfileEvents
+{
+    extern const Event FilesystemCachePriorityIncreaseBufferFull;
+    extern const Event FilesystemCacheAppliedPriorityIncreases;
+}
+
+TEST_F(FileCacheTest, LRUPendingPriorityIncreasesBuffer)
+{
+    /// The maintenance task is not started, so that it does not apply the increases while the test checks them.
+    ServerUUID::setRandomForUnitTests();
+    FileCacheMaintenanceTask maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "test");
+    LRUFileCachePriority priority(IFileCachePriority::QueueType::Main, /* max_size */100, /* max_elements */10);
+    FileCacheSettings settings;
+    settings[FileCacheSetting::lru_batch_priority_increase] = true;
+    settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = 2;
+    settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock] = 64;
+    priority.registerMaintenanceJobs(maintenance_task, settings);
+
+    std::string cache_path = std::filesystem::path(caches_dir) / "test_pending_priority_increases_buffer";
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
+    auto key = DB::FileCacheKey::fromPath("pending_buffer_key");
+    auto origin = FileCache::getCommonOrigin();
+    auto key_metadata = std::make_shared<KeyMetadata>(key, std::make_shared<const FileCacheOriginInfo>(origin), &cache_metadata);
+    CacheStateGuard state_guard;
+
+    std::vector<IFileCachePriority::IteratorPtr> iterators;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        auto state_lock = state_guard.lock();
+        iterators.push_back(priority.add(key_metadata, i * 10, 10, &state_lock));
+    }
+
+    auto queue_offsets = [&]
+    {
+        auto lock = priority.getPriorityGuard().readLock();
+        std::vector<size_t> offsets;
+        for (const auto & entry : priority.queue)
+            offsets.push_back(entry->offset);
+        return offsets;
+    };
+    auto hit = [&](size_t i) { ASSERT_TRUE(priority.tryIncreasePriority(*iterators[i], true, state_guard)); };
+
+    auto & events = ProfileEvents::global_counters;
+    const auto buffer_full_before = events[ProfileEvents::FilesystemCachePriorityIncreaseBufferFull];
+    const auto applied_before = events[ProfileEvents::FilesystemCacheAppliedPriorityIncreases];
+
+    hit(0);
+    hit(1);
+    ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 2u);
+    ASSERT_EQ(queue_offsets(), (std::vector<size_t>{0, 10, 20, 30}));
+
+    /// The buffer is full: the hit applies the buffer and itself.
+    hit(2);
+    ASSERT_EQ(events[ProfileEvents::FilesystemCachePriorityIncreaseBufferFull], buffer_full_before + 1);
+    ASSERT_EQ(events[ProfileEvents::FilesystemCacheAppliedPriorityIncreases], applied_before + 3);
+    ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 0u);
+    ASSERT_EQ(queue_offsets(), (std::vector<size_t>{30, 0, 10, 20}));
+
+    /// The emptied buffer fills to half again.
+    hit(3);
+    priority.applyAllPendingPriorityIncreases();
+    ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 0u);
+    ASSERT_EQ(queue_offsets(), (std::vector<size_t>{0, 10, 20, 30}));
+
+    hit(0);
+
+    /// A hit which finds its buffer full while the queue is locked loses its increase instead of waiting.
+    hit(1);
+    {
+        auto lock = priority.getPriorityGuard().readLock();
+        ASSERT_FALSE(priority.tryIncreasePriority(*iterators[2], true, state_guard));
+    }
+    ASSERT_EQ(events[ProfileEvents::FilesystemCachePriorityIncreaseBufferFull], buffer_full_before + 2);
+    ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 2u);
+    ASSERT_EQ(queue_offsets(), (std::vector<size_t>{0, 10, 20, 30}));
+}
+
+namespace
+{
+
+using QueueNodes = std::list<IFileCachePriority::EntryPtr>;
+
+/// Iterators of distinct list nodes, which identify increases without entries.
+std::vector<QueueNodes::iterator> makeIterators(QueueNodes & nodes)
+{
+    std::vector<QueueNodes::iterator> iterators;
+    for (auto it = nodes.begin(); it != nodes.end(); ++it)
+        iterators.push_back(it);
+    return iterators;
+}
+
+}
+
+TEST_F(FileCacheTest, PendingPriorityIncreasesOneThread)
+{
+    /// The increases of one thread go to one buffer. Over many passes around the buffer it fills, reports half full once per
+    /// filling, reports full and is popped in order, whole or up to a limit.
+    constexpr size_t buffer_size = 4;
+    constexpr size_t passes = 100;
+    QueueNodes nodes(buffer_size * passes + 1);
+    const auto iterators = makeIterators(nodes);
+
+    PendingPriorityIncreases pending(buffer_size);
+    CachePriorityGuard guard;
+    const auto lock = guard.writeLock();
+    size_t half_full_adds = 0;
+    auto add = [&](size_t i)
+    {
+        PriorityIncrease increase{{}, iterators[i]};
+        const auto result = pending.tryAdd(increase);
+        half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
+        return result != PendingPriorityIncreases::AddResult::Full;
+    };
+
+    for (size_t pass = 0; pass < passes; ++pass)
+    {
+        const size_t first = pass * buffer_size;
+        for (size_t i = 0; i < buffer_size; ++i)
+            ASSERT_TRUE(add(first + i));
+        ASSERT_FALSE(add(first + buffer_size));
+        ASSERT_EQ(half_full_adds, pass + 1);
+        ASSERT_EQ(pending.getSizeApprox(), buffer_size);
+
+        PriorityIncreases increases;
+        if (pass % 2 == 0)
+        {
+            pending.popBufferOfCurrentThread(increases, lock);
+        }
+        else
+        {
+            pending.pop(increases, 1, lock);
+            ASSERT_EQ(increases.size(), 1u);
+            pending.pop(increases, buffer_size, lock);
+        }
+        ASSERT_EQ(increases.size(), buffer_size);
+        for (size_t i = 0; i < buffer_size; ++i)
+            ASSERT_TRUE(increases[i].iterator == iterators[first + i]);
+        ASSERT_EQ(pending.getSizeApprox(), 0u);
+    }
+}
+
+TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
+{
+    /// More writers than buffers, so that writers share buffers, and one reader popping while they add.
+    /// Every increase is popped exactly once, and the increases of each writer in the order it added them.
+    constexpr size_t buffer_size = 8;
+    constexpr size_t increases_per_writer = 2000;
+    const size_t writers_count = 2 * static_cast<size_t>(getNumberOfCPUCoresToUse());
+    QueueNodes nodes(writers_count * increases_per_writer);
+    const auto iterators = makeIterators(nodes);
+    std::unordered_map<const IFileCachePriority::EntryPtr *, size_t> index_of_node;
+    for (size_t i = 0; i < iterators.size(); ++i)
+        index_of_node[&*iterators[i]] = i;
+
+    PendingPriorityIncreases pending(buffer_size);
+    CachePriorityGuard guard;
+    std::atomic<size_t> half_full_adds = 0;
+    std::atomic<size_t> finished_writers = 0;
+
+    std::vector<std::thread> writers;
+    for (size_t writer = 0; writer < writers_count; ++writer)
+    {
+        writers.emplace_back([&, writer]
+        {
+            for (size_t i = 0; i < increases_per_writer; ++i)
+            {
+                PriorityIncrease increase{{}, iterators[writer * increases_per_writer + i]};
+                auto result = pending.tryAdd(increase);
+                while (result == PendingPriorityIncreases::AddResult::Full)
+                {
+                    std::this_thread::yield();
+                    result = pending.tryAdd(increase);
+                }
+                half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
+            }
+            ++finished_writers;
+        });
+    }
+
+    std::vector<size_t> next_of_writer(writers_count, 0);
+    size_t popped = 0;
+    while (true)
+    {
+        const bool all_finished = finished_writers == writers_count;
+        PriorityIncreases increases;
+        pending.pop(increases, PriorityIncreases::capacity(), guard.writeLock());
+        for (const auto & increase : increases)
+        {
+            const size_t index = index_of_node.at(&*increase.iterator);
+            const size_t writer = index / increases_per_writer;
+            EXPECT_EQ(index % increases_per_writer, next_of_writer[writer]);
+            next_of_writer[writer] = index % increases_per_writer + 1;
+        }
+        popped += increases.size();
+        if (increases.empty())
+        {
+            /// Writers which finished before the pop have published everything, so an empty pop means the end.
+            if (all_finished)
+                break;
+            std::this_thread::yield();
+        }
+    }
+
+    for (auto & writer : writers)
+        writer.join();
+    ASSERT_EQ(popped, writers_count * increases_per_writer);
+    ASSERT_EQ(pending.getSizeApprox(), 0u);
+    ASSERT_GT(half_full_adds, 0u);
 }
 
 namespace

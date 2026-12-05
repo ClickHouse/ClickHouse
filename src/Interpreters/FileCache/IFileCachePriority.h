@@ -414,6 +414,12 @@ public:
     /// Applies the settings of this priority which can be changed at runtime. Called on the top-level priority.
     void reloadSettings(const FileCacheSettings & settings);
 
+    /// Applies the priority increases pending at the time of the call.
+    virtual void applyAllPendingPriorityIncreases() = 0;
+
+    /// The number of priority increases recorded and not applied yet.
+    virtual size_t getPendingPriorityIncreasesApprox() const = 0;
+
     struct UsageStat
     {
         size_t size = 0;
@@ -529,6 +535,8 @@ protected:
         FileCachePrioritySettings settings;
         /// Woken by a queue in which the number of invalidated entries reaches the threshold.
         FileCacheMaintenanceTask::JobHandle invalidated_entries_cleanup_job;
+        /// Woken by a buffer of priority increases which becomes half full or is found full.
+        FileCacheMaintenanceTask::JobHandle priority_increases_job;
     };
 
     /// Gives this priority the `Maintenance` of its top-level priority. A wrapper must pass the call on to its
