@@ -126,9 +126,9 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
-/// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
-/// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
-/// have to count to cover the relation, deleted rows included.
+/// NDV is clamped by the caller to the estimated row count and to the bounds of the filter; the value
+/// range and NULL fraction describe the selected parts regardless of the filter. `described_rows` are
+/// the rows the statistics have to count to cover the relation, deleted rows included.
 static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStatisticsPtr & stats, UInt64 described_rows)
 {
     ColumnStats result;
@@ -162,6 +162,30 @@ static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStati
     return result;
 }
 
+using DistinctCountBounds = ConditionSelectivityEstimator::RPNElement::DistinctCountBounds;
+
+/// Takes the bounds of `from` into `to`, the smaller one where both bound a column: both hold where a conjunction is TRUE.
+static void mergeDistinctCountBounds(DistinctCountBounds & to, const DistinctCountBounds & from)
+{
+    for (const auto & [column_name, bound] : from)
+    {
+        auto [it, inserted] = to.try_emplace(column_name, bound);
+        if (!inserted)
+            it->second = std::min(it->second, bound);
+    }
+}
+
+/// Whether a column of `type` that equals one of `n` values has at most `n` distinct values. Not so for `Dynamic` and
+/// `Variant`, where `d = 5` holds for a 5 of each numeric type; composite types are left out as well. For floats, `0.0`
+/// and `-0.0` are equal, but they are also one group of `GROUP BY`, which is what the distinct count estimates.
+static bool canBoundDistinctCountByEquality(const DataTypePtr & type)
+{
+    WhichDataType which(removeLowCardinalityAndNullable(type));
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isEnum()
+        || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || which.isStringOrFixedString() || which.isUUID()
+        || which.isIPv4() || which.isIPv6();
+}
+
 RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const
 {
     /// walk through the tree and calculate selectivity for every rpn node.
@@ -193,6 +217,13 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                     rpn_stack.push(&element);
                 else
                 {
+                    /// Each operand bounds the distinct values where the conjunction is TRUE. Taken before the operands
+                    /// are finalized, which leaves only their selectivity.
+                    if (element.function == RPNElement::FUNCTION_AND)
+                    {
+                        element.distinct_count_bounds = left_element->getDistinctCountBounds();
+                        mergeDistinctCountBounds(element.distinct_count_bounds, right_element->getDistinctCountBounds());
+                    }
                     left_element->finalize(column_estimators, metadata);
                     right_element->finalize(column_estimators, metadata);
                     /// P(c1 and c2) = P(c1) * P(c2)
@@ -218,6 +249,8 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 /// negation applies to a plain selectivity.
                 if (!last_element->finalized && (last_element->hasAbsorbed() || last_element->isConstantFactor()))
                     last_element->finalize(column_estimators, metadata);
+                /// Bounds of the distinct values where the element is TRUE say nothing about where it is FALSE.
+                last_element->distinct_count_bounds.clear();
                 if (last_element->finalized)
                     last_element->selectivity = last_element->selectivity.applyNot();
                 else
@@ -242,6 +275,12 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         }
     }
     auto * final_element = rpn_stack.top();
+    /// Without the metadata, the atoms are not known to be on columns, and the constants are not converted to the type of
+    /// the column: on a `Float64` column, `x > 4 AND x < 6` gives the point 5, because integer ranges are shrunk to the
+    /// included values. Taken before `finalize`, after which the element no longer represents its ranges.
+    DistinctCountBounds distinct_count_bounds;
+    if (metadata)
+        distinct_count_bounds = final_element->getDistinctCountBounds();
     final_element->finalize(column_estimators, metadata);
     RelationProfile result;
     Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
@@ -263,11 +302,34 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
             continue;
 
-        const UInt64 estimated_cardinality = estimator.estimateCardinality();
-        UInt64 cardinality = std::min(result.rows, estimated_cardinality);
+        /// The minimum of the distinct values of all rows and of a bound that holds for the rows where the filter is TRUE
+        /// is still an upper bound for these rows, so it needs nothing beyond `RowSubset`. A bound of 0, from an empty
+        /// intersection such as `x = 1 AND x = 2`, makes the filter FALSE on every row, so the rows are 0 as well; it is
+        /// raised to 1 to keep a distinct value wherever an inexact selectivity leaves rows.
+        UInt64 upper_bound = estimator.estimateCardinality();
+        bool bounded_by_filter = false;
+        if (auto it = distinct_count_bounds.find(column_name);
+            it != distinct_count_bounds.end() && canBoundDistinctCountByEquality(estimator.stats->getDataType()))
+        {
+            const UInt64 filter_bound = std::max<UInt64>(it->second, 1);
+            bounded_by_filter = filter_bound <= upper_bound;
+            upper_bound = std::min(upper_bound, filter_bound);
+        }
+
+        const UInt64 cardinality = std::min(result.rows, upper_bound);
         auto column_stats = makeColumnStats(cardinality, estimator.stats, described_rows);
+        /// A distinct count set by the filter is a fact about every row of the read: neither the guess of
+        /// `default_cardinality_ratio` of the rows without a distinct-count statistic, nor limited to the rows that the
+        /// statistics count. So it is labeled as measured, without `PartialStatisticsCoverage`, for the consumers that ask
+        /// for the provenance of the distinct count (see `ColumnStats::distinctCount`). The value range keeps its label.
+        if (bounded_by_filter)
+        {
+            column_stats.ndv_provenance.origin = ColumnStatsOrigin::MeasuredStatistics;
+            column_stats.ndv_provenance.remove(PartialStatisticsCoverage);
+        }
         column_stats.addTransformation(RowSubset);
-        if (result.rows < estimated_cardinality)
+        /// Only the clamp to the estimated rows can make the distinct count smaller than the true one.
+        if (result.rows < upper_bound)
             column_stats.ndv_provenance.add(EstimatedRowCountClamp);
         result.column_stats.emplace(column_name, std::move(column_stats));
     }
@@ -471,13 +533,23 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     /// branch further down. Use that same default here, so that crossing the limit cannot
                     /// change the estimate for such an atom - and skip the size-based path, which would
                     /// otherwise read `set_size / <no cardinality>` as "matches everything".
-                    if (metadata && !metadata->getColumns().tryGet(lhs_name))
+                    const ColumnDescription * lhs_column = metadata ? metadata->getColumns().tryGet(lhs_name) : nullptr;
+                    if (metadata && !lhs_column)
                     {
                         const Float64 equal_factor = getEqualFactor(set_type, columns[0]->size());
                         out.selectivity.true_sel = negative ? 1.0 - equal_factor : equal_factor;
                     }
                     else
+                    {
                         out.selectivity = estimateSelectivityFromSetSize(metadata, lhs_name, *columns[0], set_type, negative);
+
+                        /// The set holds distinct values, each equal to at most one value of a column of its type, so it
+                        /// bounds the distinct values of the column. With another type, a value of the set can be equal
+                        /// to several values of the column, see `columns_without_distinct_count_bound`.
+                        if (!negative && lhs_column
+                            && removeLowCardinalityAndNullable(set_type)->equals(*removeLowCardinalityAndNullable(lhs_column->type)))
+                            out.distinct_count_bounds.emplace(lhs_name, columns[0]->size());
+                    }
 
                     out.finalized = true;
                     return false;
@@ -669,6 +741,12 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     out.column_ranges.emplace(column_name, *set_ranges);
                 else
                     out.column_not_ranges.emplace(column_name, *set_ranges);
+
+                /// The constants of the other comparisons are converted to the type of the column above, but the values
+                /// of the set keep the type of the set. A literal set has the type of the column, a set from a subquery
+                /// may not.
+                if (!column_type || !removeLowCardinalityAndNullable(set_for_ranges->getElementsTypes().front())->equals(*column_type))
+                    out.columns_without_distinct_count_bound.insert(column_name);
                 return true;
             }
 
@@ -1023,6 +1101,18 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0});
         }
 
+        /// The bounds of both sides hold where a conjunction is TRUE, and this is the only place left for those of a side
+        /// that is only a factor. Where a disjunction is TRUE they would hold only if every side bounded the same column,
+        /// which is not tracked, so they are dropped.
+        if (function == FUNCTION_AND)
+        {
+            mergeDistinctCountBounds(distinct_count_bounds, lhs.distinct_count_bounds);
+            mergeDistinctCountBounds(distinct_count_bounds, rhs.distinct_count_bounds);
+        }
+        for (const RPNElement * side : {&lhs, &rhs})
+            columns_without_distinct_count_bound.insert(
+                side->columns_without_distinct_count_bound.begin(), side->columns_without_distinct_count_bound.end());
+
         merge_column_ranges(column_ranges, lhs.column_ranges, rhs.column_ranges, false);
         merge_column_ranges(column_not_ranges, lhs.column_not_ranges, rhs.column_not_ranges, true);
         null_check_columns.insert(lhs.null_check_columns.begin(), lhs.null_check_columns.end());
@@ -1032,6 +1122,40 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         return true;
     }
     return false;
+}
+
+ConditionSelectivityEstimator::RPNElement::DistinctCountBounds ConditionSelectivityEstimator::RPNElement::getDistinctCountBounds() const
+{
+    DistinctCountBounds bounds = distinct_count_bounds;
+    if (finalized)
+        return bounds;
+
+    /// The ranges of a disjunction are the union of those of its sides, so they restrict a column only if every side
+    /// restricts it. That is known only if they name a single column, with no `!=`, `NOT IN` or null checks besides.
+    const bool ranges_are_conjunctive = function == FUNCTION_AND || function == FUNCTION_IN_RANGE
+        || (function == FUNCTION_OR && column_ranges.size() == 1 && column_not_ranges.empty() && null_check_columns.empty()
+            && not_null_check_columns.empty());
+    if (!ranges_are_conjunctive)
+        return bounds;
+
+    for (const auto & [column_name, ranges] : column_ranges)
+    {
+        if (columns_without_distinct_count_bound.contains(column_name))
+            continue;
+
+        /// If the ranges are all points, every value in them equals one of the points; plain ranges are disjoint, so no
+        /// point is counted twice. A range that is not a point, such as `x > 5`, gives no bound.
+        const bool all_points = std::ranges::all_of(
+            ranges.ranges, [](const Range & range) { return range.left_included && range.right_included && range.left == range.right; });
+        if (!all_points)
+            continue;
+
+        const UInt64 num_points = ranges.ranges.size();
+        auto [it, inserted] = bounds.try_emplace(column_name, num_points);
+        if (!inserted)
+            it->second = std::min(it->second, num_points);
+    }
+    return bounds;
 }
 
 /// finalization of a expression means we would calculate the seletivity and no longer analyze ranges further.
