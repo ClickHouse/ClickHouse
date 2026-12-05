@@ -108,7 +108,7 @@ std::optional<PreformattedMessage> getReasonColumnDefaultsCannotBeShipped(
     {
         return PreformattedMessage::create(
             "make_distributed_plan cannot distribute this query: a column default of table {} does not resolve ({})",
-            read.getStorageID().getFullTableName(), e.message());
+            read.getStorageIDForExplain().getFullTableName(), e.message());
     }
 
     const auto & used = optimization_settings.distributed_plan_local_object;
@@ -117,7 +117,7 @@ std::optional<PreformattedMessage> getReasonColumnDefaultsCannotBeShipped(
     if (const auto entry = used->get())
         return PreformattedMessage::create(
             "make_distributed_plan does not support {} {}: it is an object of the initiator, used by a column default of table {}",
-            DistributedPlanLocalObject::kindName(entry->kind), entry->name, read.getStorageID().getFullTableName());
+            DistributedPlanLocalObject::kindName(entry->kind), entry->name, read.getStorageIDForExplain().getFullTableName());
     return std::nullopt;
 }
 

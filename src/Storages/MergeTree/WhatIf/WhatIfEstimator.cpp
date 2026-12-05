@@ -469,16 +469,19 @@ WhatIfResult estimateHypotheticalObjects(
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
+    /// A read whose source is hidden is reported under the name it is shown under.
+    const auto explain_id = read_step->getStorageIDForExplain();
+
     WhatIfResult result;
-    result.database = data.getStorageID().getDatabaseName();
-    result.table = data.getStorageID().getTableName();
+    result.database = explain_id.getDatabaseName();
+    result.table = explain_id.getTableName();
     result.baseline_parts = analysis.selected_parts;
     result.baseline_marks = analysis.selected_marks;
     result.baseline_rows = analysis.selected_rows;
 
     /// The average row size is the parent table's, so it says nothing about rows selected from a
     /// projection. Leave it at 0 and the formatter omits the line rather than printing a wrong one
-    if (analysis.selected_rows > 0 && !analysis.readFromProjection())
+    if (analysis.selected_rows > 0 && !analysis.readFromProjection() && !read_step->isSourceHiddenInExplain())
     {
         auto total_bytes = data.getTotalActiveSizeInBytes();
         auto total_rows = data.getTotalActiveSizeInRows();

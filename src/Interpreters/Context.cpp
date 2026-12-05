@@ -1740,6 +1740,7 @@ ContextData::ContextData(const ContextData &o) :
     is_view_inner_query(o.is_view_inner_query),
     allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
+    read_source_alias_for_explain(o.read_source_alias_for_explain),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),

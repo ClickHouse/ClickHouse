@@ -305,13 +305,16 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
 }
 
 /// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
-String makeStepDescription(const ResolvedQuery & resolved)
+/// The name of the index is left out for a read whose source is hidden in `EXPLAIN`.
+String makeStepDescription(const ResolvedQuery & resolved, bool hide_index_name)
 {
     const auto & query_tokens = resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
-    description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
+    description << "Trivial count from text index (";
+    if (!hide_index_name)
+        description << resolved.index.index->index.name << ", ";
 
     if (query_tokens.size() == 1)
     {
@@ -426,7 +429,7 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
         matched->reading->setAnalyzedResult(std::move(analysis));
     }
 
-    String description = makeStepDescription(*search_query);
+    String description = makeStepDescription(*search_query, matched->reading->isSourceHiddenInExplain());
 
     if (!matched->reading->getQueryInfo().is_internal && matched->reading->getContext()->hasQueryContext())
         matched->reading->getContext()->getQueryContext()->addUsedDataSkippingIndex(

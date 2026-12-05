@@ -499,6 +499,8 @@ struct UseProjectionsResult
 {
     std::optional<String> applied_projection;
     UnorderedMapWithMemoryTracking<String, String> projection_reject_reasons;
+    /// The read has a hidden source, so the reasons, which name its projections, must not get into an exception message.
+    bool hide_reject_reasons = false;
 };
 
 UseProjectionsResult optimizeUseAggregateProjections(
