@@ -2513,6 +2513,17 @@ Possible values:
 )", 0, \
         {"26.5", false, true, "Enable dynamic filtering optimization for TopK queries by default"}, \
         {"25.12", false, false, "New setting."}) \
+    DECLARE(Bool, use_statistics_for_top_k, true, R"(
+Use the minimum and maximum of the `ORDER BY` column from the column statistics of data parts (see the `auto_statistics_types` MergeTree setting) in `ORDER BY <column> LIMIT n` queries with dynamic filtering (see [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering)).
+
+When enabled, the parts with the best minimum (for `ASC`) or maximum (for `DESC`) are read first, and a part is not read once all its values lie beyond the top `n` values found so far. The order uses the statistics already loaded in memory; the statistics of the other parts are loaded when the read reaches them.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to read the parts with the best bounds of the `ORDER BY` column first in `ORDER BY ... LIMIT` queries, and to skip the parts whose bounds lie beyond the top-K threshold. previous_value=false so `compatibility` with versions before 26.12 restores the pre-existing reading order."}) \
     DECLARE(Bool, enable_group_by_top_k_optimization, true, R"(
 Enable TopK filtering optimization during aggregation in `GROUP BY keys ORDER BY <prefix of keys> LIMIT K` queries, and in `GROUP BY keys LIMIT K` queries without `ORDER BY` (any `K` groups are a valid result there, so a sort over all keys is synthesized).
 

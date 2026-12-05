@@ -1,0 +1,23 @@
+warm-up	[7999,7998,7997,7996,7995]
+desc	[7999,7998,7997,7996,7995]
+desc	[7999,7998,7997,7996,7995]
+asc	[0,1,2,3,4]
+asc	[0,1,2,3,4]
+desc, 4 threads	[7999,7998,7997,7996,7995]
+desc, 4 threads	[7999,7998,7997,7996,7995]
+top_k_stats_asc_off	0	0
+top_k_stats_asc_on	1	1
+top_k_stats_desc_off	0	0
+top_k_stats_desc_on	1	1
+cached	[7999,7998,7997,7996,7995]
+cached	[7999,7998,7997,7996,7995]
+top_k_stats_cache_first	8
+top_k_stats_cache_second	1
+deleted	[7997,7996,7995,7994,7993]
+deleted	[7997,7996,7995,7994,7993]
+patched	[100000,7997,7996,7995,7994]
+patched	[100000,7997,7996,7995,7994]
+wave	[1099,1098,1097,1096,1095]
+wave	[1099,1098,1097,1096,1095]
+top_k_stats_wave_first	4
+top_k_stats_wave_second	1
