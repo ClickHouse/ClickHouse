@@ -7,9 +7,9 @@
 Both builds are release builds (`arm_release` on ARM, `amd_release` on x86) with the options of the official build of CI,
 including PGO and BOLT, and without a compiler cache, so that every object is compiled. The second build differs from the
 first in what must not change the binary:
-- the Linux distribution: Debian instead of Ubuntu, with the toolchain of the builder image (the compiler, CMake, the
-  assemblers, Rust and the profiles, see ci/jobs/scripts/reproducible_build/Dockerfile), so that the C library, the shell,
-  Ninja, Perl, Python and Git are other versions;
+- the Linux distribution: Debian instead of Ubuntu, with the toolchain of the builder image (the compiler, CMake, Rust
+  and the profiles, see ci/jobs/scripts/reproducible_build/Dockerfile), so that the C library, the shell, Ninja, Perl,
+  Python, Git and GCC are other versions;
 - the path of the checkout and the depth of the build directory in it;
 - the date and the time (shifted by `libfaketime`), the time zone, the locale, the host name, the user and the umask;
 - no network.
@@ -62,7 +62,12 @@ VARIED_ENVIRONMENT = {
     "LD_PRELOAD": "/usr/local/lib/libfaketimeMT.so.1",
     "FAKETIME": "+1500d",
     "FAKETIME_DONT_FAKE_MONOTONIC": "1",
+    # Without the shared memory of `libfaketime`, which a relative shift does not need, and without the lookups of the
+    # functions listed in the image (`FAKETIME_IGNORE_SYMBOLS`, see `build_varied`): otherwise `rustc` hangs at startup,
+    # see ci/jobs/scripts/reproducible_build/Dockerfile.
+    "FAKETIME_DISABLE_SHM": "1",
 }
+FAKETIME_IGNORE_SYMBOLS_FILE = "/usr/local/lib/libfaketime-ignore-symbols"
 VARIED_UMASK = "0002"
 
 
@@ -71,13 +76,22 @@ def build_type():
 
 
 def cmake_options(source_dir):
-    """The cmake options of the official release build of CI, without the compiler cache and the ThinLTO cache."""
+    """The cmake options of the official release build of CI, without the compiler cache, the ThinLTO cache and the
+    heavy build check.
+
+    The heavy build check (`ENABLE_CHECK_HEAVY_BUILDS`) runs the compiler launcher under `prlimit`. In the build of CI
+    the launcher is the client of sccache, and the compiler is started by the server of sccache, outside of the limits.
+    Without the compiler cache the limits are on the compiler itself, and `src/Interpreters/Aggregator.cpp` of the release
+    build (ThinLTO with debug info) does not fit in them.
+    """
     command = BUILD_TYPE_TO_CMAKE[build_type()]
     command += flavor_cmake_options(command, official=True, is_private=False)
     options = []
     for option in shlex.split(command)[1:]:
         if option.startswith("-DCOMPILER_CACHE="):
             option = "-DCOMPILER_CACHE=disabled"
+        elif option.startswith("-DENABLE_CHECK_HEAVY_BUILDS="):
+            option = "-DENABLE_CHECK_HEAVY_BUILDS=0"
         options.append(option.replace(f"{repo_path_normalized}/", f"{source_dir}/"))
     options.append("-DENABLE_THINLTO_CACHE=0")
     return options
@@ -145,6 +159,7 @@ def build_varied(checkout_dir):
     environment = {**VARIED_ENVIRONMENT, **profile_environment()}
     script = (
         f"umask {VARIED_UMASK}"
+        f" && export FAKETIME_IGNORE_SYMBOLS=$(cat {FAKETIME_IGNORE_SYMBOLS_FILE})"
         f" && bash {VARIED_SOURCE_DIR}/{SCRIPTS_DIR}/build.sh {VARIED_SOURCE_DIR} {VARIED_BUILD_DIR} {VARIED_OUTPUT_DIR} "
         + " ".join(shlex.quote(option) for option in cmake_options(VARIED_SOURCE_DIR))
         # The build runs as root: give the files back to the user of the runner, who removes them.
