@@ -1,8 +1,15 @@
 #include <gtest/gtest.h>
 
-#include <Storages/StreamingStorageRegistry.h>
 #include <Core/UUID.h>
+#include <Storages/StreamingStorageRegistry.h>
 #include <base/sanitizer_defs.h>
+
+#include <Common/tests/gtest_global_context.h>
+#include <Databases/DatabaseMemory.h>
+#include <Databases/IDatabase.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Storages/IStorage.h>
 
 using namespace DB;
 
@@ -119,4 +126,61 @@ TEST_F(StreamingStorageRegistryTest, BatchRenameCrossDatabaseSwap)
 
     EXPECT_NO_THROW(registry.unregisterTable(a_moved));
     EXPECT_NO_THROW(registry.unregisterTable(b_moved));
+}
+
+namespace
+{
+/// A table whose only observable behavior is counting `shutdown` invocations. It is attached to the
+/// database directly, so the test does not depend on engine registration or server-wide globals.
+class CountingStorage : public IStorage
+{
+public:
+    explicit CountingStorage(StorageID id_) : IStorage(std::move(id_)) {}
+
+    std::string getName() const override { return "Counting"; }
+
+    void shutdown(bool is_drop) override
+    {
+        UNUSED(is_drop);
+        ++shutdown_count;
+    }
+
+    std::atomic<UInt64> shutdown_count{0};
+};
+
+/// Many tables, so any callback operating on the wrong id (dangling or another table's) is
+/// caught by the exactly-once check below.
+constexpr size_t tables_num = 1024;
+}
+
+/// `shutdown` latches the singleton registry (`registerTable` throws afterwards), so this test is
+/// declared last on purpose; every registered table must still be shut down exactly once.
+TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
+{
+    const ContextMutablePtr context = getContext().context;
+    DatabaseCatalog & catalog = DatabaseCatalog::instance();
+
+    const String database_name = "gtest_streaming_registry";
+    auto database = std::make_shared<DatabaseMemory>(database_name, context);
+    catalog.attachDatabase(database_name, database);
+
+    std::vector<std::shared_ptr<CountingStorage>> storages;
+    for (size_t i = 0; i < tables_num; ++i)
+    {
+        const String table_name = "t" + toString(i);
+        auto storage = std::make_shared<CountingStorage>(StorageID(database_name, table_name, UUIDHelpers::generateV4()));
+        database->attachTable(context, table_name, storage, table_name);
+        StreamingStorageRegistry::instance().registerTable(storage->getStorageID());
+        storages.push_back(std::move(storage));
+    }
+
+    StreamingStorageRegistry::instance().shutdown();
+
+    for (size_t i = 0; i < tables_num; ++i)
+    {
+        EXPECT_EQ(storages[i]->shutdown_count.load(std::memory_order_acquire), 1U)
+            << "table " + toString(i) + " was shut down " + toString(storages[i]->shutdown_count.load(std::memory_order_acquire)) + " times";
+    }
+
+    catalog.detachDatabase(context, database_name, /* drop */ true, /* check_empty */ false);
 }
