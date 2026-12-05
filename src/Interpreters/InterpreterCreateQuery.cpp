@@ -54,6 +54,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/formatSettingValue.h>
 
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -4410,6 +4411,20 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+    }
+
+    /// `ParserDictionarySettings` reads the value of a setting as a literal or as a map from strings to strings.
+    /// A JSON AST can carry a value of another kind, such as an array. It would be written to the definition of the
+    /// dictionary in a form that no parser accepts, and the stored definition could not be read again, also at the
+    /// next start of the server. Checked here because ON CLUSTER can send the query to other hosts before `createTable`
+    /// runs, and not in `ASTDictionarySettings::readJSON`, where the query is not masked in the log yet.
+    if (create.is_dictionary && create.dictionary && create.dictionary->dict_settings)
+    {
+        for (const auto & change : create.dictionary->dict_settings->changes)
+            if (!isSettingValueParseable(change.value))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the setting {} of a dictionary must be a literal or a map from strings to strings",
+                    backQuote(change.name));
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
