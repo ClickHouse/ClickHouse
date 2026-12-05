@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
@@ -9,6 +10,7 @@
 #include <Analyzer/Resolve/IdentifierLookup.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 #include <Core/NamesAndTypes.h>
 
@@ -27,9 +29,13 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class FunctionNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
+
+/// Resolves the argument of a lambda with the index and returns it.
+using ExpressionArgumentResolver = std::function<QueryTreeNodePtr(size_t argument_index)>;
 
 struct Settings;
 
@@ -273,6 +279,13 @@ private:
         const ProjectionNames & matched_projection_names,
         const IdentifierResolveScope & scope);
 
+    ProjectionNames resolveColumnTransformer(
+        const QueryTreeNodePtr & transformer,
+        const String & column_name,
+        QueryTreeNodePtr & node,
+        IdentifierResolveScope & scope,
+        ExpressionArgumentResolver resolve_node_before_aggregation = {});
+
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
@@ -282,7 +295,36 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
-    ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
+    struct ArgumentsAsWritten;
+
+    static std::shared_ptr<ArgumentsAsWritten> keepArgumentsAsWritten(const FunctionNode & function_node);
+
+    void setExpressionArgumentResolver(
+        IdentifierResolveScope & lambda_scope,
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation,
+        const std::shared_ptr<ArgumentsAsWritten> & arguments_as_written,
+        IdentifierResolveScope & scope,
+        bool allow_niladic_functions);
+
+    static void replaceArgumentsWithResolvedBeforeAggregation(
+        FunctionNode & function_node, const ExpressionArgumentResolver & resolve_argument_before_aggregation);
+
+    std::optional<ProjectionNames> tryResolveLogicalFunctionWithEarlyShortCircuit(
+        QueryTreeNodePtr & node, const String & function_name, IdentifierResolveScope & scope, bool allow_niladic_functions);
+
+    QueryTreeNodePtr tryResolveExpressionArgumentBeforeAggregation(
+        const IdentifierLookup & identifier_lookup, IdentifierResolveScope & lambda_scope, const IdentifierResolveScope & scope_of_use);
+
+    static void convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
+    void resolveColumnExpression(ColumnNode & column_node, IdentifierResolveScope & scope);
+
+    /// `resolve_argument_before_aggregation` is for the arguments that are already resolved, as they are after the aggregation.
+    ProjectionNames resolveFunction(
+        QueryTreeNodePtr & function_node,
+        IdentifierResolveScope & scope,
+        bool allow_niladic_functions = true,
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation = nullptr);
 
     ProjectionNames resolveExpressionNode(
         QueryTreeNodePtr & node,
@@ -293,19 +335,25 @@ private:
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false);
+    /// `expanded_sizes` gets, for every node of the list, the number of nodes it is resolved into.
+    ProjectionNames resolveExpressionNodeList(
+        QueryTreeNodePtr & node_list,
+        IdentifierResolveScope & scope,
+        bool allow_lambda_expression,
+        bool allow_table_expression,
+        bool allow_niladic_functions = true,
+        bool is_top_level_projection = false,
+        VectorWithMemoryTracking<size_t> * expanded_sizes = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
 
+    void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope);
+
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
-
-    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
-    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
-    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 

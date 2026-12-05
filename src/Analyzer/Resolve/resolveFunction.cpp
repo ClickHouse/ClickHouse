@@ -7,6 +7,7 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
@@ -27,6 +28,7 @@
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -66,6 +68,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 
+#include <base/scope_guard.h>
 
 namespace DB
 {
@@ -1587,6 +1590,180 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     return result;
 }
 
+/** The arguments of a call of a lambda as they are written in the query. The body of the lambda can use an argument
+  * before the aggregation, and then the argument is resolved once more from here,
+  * see `QueryAnalyzer::tryResolveExpressionArgumentBeforeAggregation`.
+  */
+struct QueryAnalyzer::ArgumentsAsWritten
+{
+    explicit ArgumentsAsWritten(QueryTreeNodePtr list_)
+        : list(std::move(list_))
+    {
+    }
+
+    /// A copy of the list of the arguments that is made before they are resolved.
+    QueryTreeNodePtr list;
+
+    /// For every argument as it is written, the number of nodes it is resolved into:
+    /// it can be several arguments of the lambda, for example `f(*)`.
+    VectorWithMemoryTracking<size_t> expanded_sizes;
+};
+
+/** The functions below are not parts of `resolveFunction` to keep its stack frame small: `resolveFunction` calls itself
+  * for every level of nesting of the functions, so every local variable of it takes the stack as many times
+  * as the functions are nested.
+  */
+NO_INLINE std::shared_ptr<QueryAnalyzer::ArgumentsAsWritten> QueryAnalyzer::keepArgumentsAsWritten(const FunctionNode & function_node)
+{
+    return std::make_shared<ArgumentsAsWritten>(function_node.getArgumentsNode()->clone());
+}
+
+/// Gives the scope of a lambda the way to resolve an argument of the lambda once more, as it is before the aggregation:
+/// the one of the caller if the caller resolved the arguments, otherwise from the arguments as they are written.
+NO_INLINE void QueryAnalyzer::setExpressionArgumentResolver(
+    IdentifierResolveScope & lambda_scope,
+    const ExpressionArgumentResolver * resolve_argument_before_aggregation,
+    const std::shared_ptr<ArgumentsAsWritten> & arguments_as_written,
+    IdentifierResolveScope & scope,
+    bool allow_niladic_functions)
+{
+    if (resolve_argument_before_aggregation)
+    {
+        lambda_scope.resolve_expression_argument_before_aggregation = *resolve_argument_before_aggregation;
+        return;
+    }
+
+    if (!arguments_as_written)
+        return;
+
+    lambda_scope.resolve_expression_argument_before_aggregation
+        = [this, &scope, allow_niladic_functions, arguments_as_written](size_t argument_index)
+    {
+        /// The argument of the lambda is one of the nodes that an argument as it is written is resolved into.
+        const auto & written_arguments = arguments_as_written->list->as<ListNode &>().getNodes();
+        const auto & expanded_sizes = arguments_as_written->expanded_sizes;
+
+        size_t written_index = 0;
+        size_t expanded_index = argument_index;
+        while (written_index < expanded_sizes.size() && expanded_index >= expanded_sizes[written_index])
+        {
+            expanded_index -= expanded_sizes[written_index];
+            ++written_index;
+        }
+
+        BeforeAggregationGuard guard(scope);
+
+        /// The argument already has its projection name, so this does not take `_subquery_N` names.
+        auto saved_subquery_counter = subquery_counter;
+        SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+        QueryTreeNodePtr argument_list = std::make_shared<ListNode>(QueryTreeNodes{written_arguments.at(written_index)->clone()});
+        resolveExpressionNodeList(argument_list, scope, true /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
+        return argument_list->as<ListNode &>().getNodes().at(expanded_index);
+    };
+}
+
+NO_INLINE void QueryAnalyzer::replaceArgumentsWithResolvedBeforeAggregation(
+    FunctionNode & function_node, const ExpressionArgumentResolver & resolve_argument_before_aggregation)
+{
+    auto & arguments = function_node.getArguments().getNodes();
+    for (size_t argument_index = 0; argument_index < arguments.size(); ++argument_index)
+        arguments[argument_index] = resolve_argument_before_aggregation(argument_index);
+}
+
+/** Tries to replace `and` / `or` with a constant if its result is known from its constant arguments, see the
+  * `enable_function_early_short_circuit` setting. Returns the projection names if the function is replaced.
+  *
+  * The copy of the scope and the analyzer for the type inference are large, and they are on the stack of this function.
+  */
+NO_INLINE std::optional<ProjectionNames> QueryAnalyzer::tryResolveLogicalFunctionWithEarlyShortCircuit(
+    QueryTreeNodePtr & node, const String & function_name, IdentifierResolveScope & scope, bool allow_niladic_functions)
+{
+    auto short_circuit_result = getEarlyShortCircuitResultForAndOr(node, function_name);
+    const bool is_strict_safe_logical_tree = isStrictSafeLogicalTree(node, scope);
+    if (short_circuit_result
+        && !hasScopeDependentNodesForEarlyShortCircuit(node, scope)
+        && !hasUnsafeFunctionForEarlyShortCircuit(node, scope.context, scope))
+    {
+        /// Resolve a clone in type-only mode. Scalar subqueries are analyzed but not executed,
+        /// which gives the logical expression its real Nullable/Bool result type. It also
+        /// discovers aggregates and arrayJoin before they can be erased by the early fold.
+        auto source_expression = node->clone();
+        auto node_for_type_inference = node->clone();
+
+        /// Speculative resolution must not cache placeholders or leave in-progress stack
+        /// entries in the live analyzer when it falls back. Use a dedicated QueryAnalyzer and
+        /// an isolated cache-disabled scope; parent-scope dependencies fall back immediately.
+        IdentifierResolveScope type_inference_scope = scope;
+        type_inference_scope.parent_scope = nullptr;
+        type_inference_scope.identifier_in_lookup_process.clear();
+        type_inference_scope.clearIdentifierCache();
+        type_inference_scope.disableIdentifierCachePermanently();
+        type_inference_scope.expression_argument_name_to_node.clear();
+        type_inference_scope.aliases = {};
+        type_inference_scope.global_with_aliases = {};
+        type_inference_scope.cte_name_to_query_node.clear();
+        type_inference_scope.table_expression_data_for_alias_resolution = nullptr;
+        type_inference_scope.join_using_columns.clear();
+        type_inference_scope.table_expression_node_to_data.clear();
+        type_inference_scope.registered_table_expression_nodes.clear();
+        type_inference_scope.expression_join_tree_node.reset();
+        type_inference_scope.projection_mask_map
+            = std::make_shared<std::map<IQueryTreeNode::Hash, size_t>>(*scope.projection_mask_map);
+
+        QueryAnalyzer type_inference_analyzer(
+            /*only_analyze_=*/ false,
+            /*positional_arguments_already_resolved_=*/ false,
+            replaced_storage,
+            view_source_in_subqueries);
+        type_inference_analyzer.early_short_circuit_type_inference_in_process = true;
+        type_inference_analyzer.subquery_counter = subquery_counter;
+
+        bool type_inference_succeeded = false;
+        bool post_resolution_is_safe = false;
+        ProjectionNames type_inference_projection_names;
+        try
+        {
+            type_inference_projection_names = type_inference_analyzer.resolveExpressionNode(
+                node_for_type_inference,
+                type_inference_scope,
+                false /*allow_lambda_expression*/,
+                false /*allow_table_expression*/,
+                false /*ignore_alias*/,
+                allow_niladic_functions);
+            type_inference_succeeded = !type_inference_analyzer.early_short_circuit_type_inference_failed;
+
+            /// Post-resolution safety is also speculative: an unfamiliar non-expression
+            /// argument must decline the optimization, never make the original query fail.
+            if (type_inference_succeeded)
+                post_resolution_is_safe = !hasFunctionNode(node_for_type_inference, "arrayJoin")
+                    && !hasUnsafeEarlyShortCircuitScalarUsage(node_for_type_inference)
+                    && !hasFunctionNotSuitableForEarlyShortCircuit(node_for_type_inference);
+        }
+        catch (...)
+        {
+            /// Ok. Some functions require the value of a constant argument to infer or validate
+            /// their result (for example, tupleElement's index). A type-only scalar placeholder
+            /// cannot provide it, so fall back to the regular path which evaluates the scalar.
+            type_inference_succeeded = false;
+        }
+        if (type_inference_succeeded && (is_strict_safe_logical_tree || post_resolution_is_safe))
+        {
+            auto result_type = node_for_type_inference->getResultType();
+            auto result_column = result_type->createColumnConst(1, static_cast<UInt8>(*short_circuit_result));
+            copySecretMasksByPosition(node_for_type_inference, source_expression, *scope.projection_mask_map);
+
+            ConstantValue constant_value{ std::move(result_column), std::move(result_type) };
+            node = std::make_shared<ConstantNode>(
+                std::move(constant_value), std::move(source_expression), true /*is_deterministic*/);
+            subquery_counter = type_inference_analyzer.subquery_counter;
+            return type_inference_projection_names;
+        }
+    }
+
+    return {};
+}
+
 /** Resolve function node in scope.
   * During function node resolve, function node can be replaced with another expression (if it match lambda or sql user defined function),
   * with constant (if it allow constant folding), or with expression list. It is caller responsibility to handle such cases appropriately.
@@ -1612,7 +1789,11 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
   * they must be resolved.
   * 9. If function is suitable for constant folding, try to perform constant folding for function node.
   */
-ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions)
+ProjectionNames QueryAnalyzer::resolveFunction(
+    QueryTreeNodePtr & node,
+    IdentifierResolveScope & scope,
+    bool allow_niladic_functions,
+    const ExpressionArgumentResolver * resolve_argument_before_aggregation)
 {
     FunctionNodePtr function_node_ptr = std::static_pointer_cast<FunctionNode>(node);
     auto function_name = function_node_ptr->getFunctionName();
@@ -1661,18 +1842,33 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
     QueryTreeNodePtr lambda_expression_untyped;
+    ASTPtr user_defined_function;
     if (!function_node_ptr->isWindowCall())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
+        user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
     }
 
-    /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
-    /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
-    if (lambda_expression_untyped
-        && !scope.expressions_in_resolve_process_stack.empty()
-        && scope.expressions_in_resolve_process_stack.getTop() == node)
-        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+    /// The function is replaced with the body of a lambda: of a lambda with this name in the scope, or of a SQL user defined function.
+    const bool is_lambda_call = lambda_expression_untyped || typeid_cast<const ASTCreateSQLFunctionQuery *>(user_defined_function.get());
+
+    /** The parameters and the arguments of an aggregate function and the arguments of the `grouping` function are calculated
+      * before the aggregation, see `IdentifierResolveScope::before_aggregation_depth`.
+      *
+      * A window function is calculated after the aggregation: `isWindowCall` tests only the window child, so it holds
+      * before the function is resolved. A lambda with the name of an aggregate function is not an aggregate function:
+      *
+      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * The parser always lowercases the name of the `grouping` function (see `getFunctionLayer` in `ExpressionListParsers.cpp`),
+      * so the exact comparison is enough.
+      */
+    std::optional<BeforeAggregationGuard> before_aggregation_guard;
+    if (!is_lambda_call
+        && (function_name == "grouping"
+            || (!function_node_ptr->isWindowCall() && AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))))
+        before_aggregation_guard.emplace(scope);
 
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.
@@ -1742,87 +1938,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         && !UserDefinedSQLFunctionFactory::instance().tryGet(function_name)
         && !UserDefinedExecutableFunctionFactory::instance().tryGet(function_name, scope.context, parameters)) /// NOLINT(readability-static-accessed-through-instance)
     {
-        auto short_circuit_result = getEarlyShortCircuitResultForAndOr(node, function_name);
-        const bool is_strict_safe_logical_tree = isStrictSafeLogicalTree(node, scope);
-        if (short_circuit_result
-            && !hasScopeDependentNodesForEarlyShortCircuit(node, scope)
-            && !hasUnsafeFunctionForEarlyShortCircuit(node, scope.context, scope))
-        {
-            /// Resolve a clone in type-only mode. Scalar subqueries are analyzed but not executed,
-            /// which gives the logical expression its real Nullable/Bool result type. It also
-            /// discovers aggregates and arrayJoin before they can be erased by the early fold.
-            auto source_expression = node->clone();
-            auto node_for_type_inference = node->clone();
-
-            /// Speculative resolution must not cache placeholders or leave in-progress stack
-            /// entries in the live analyzer when it falls back. Use a dedicated QueryAnalyzer and
-            /// an isolated cache-disabled scope; parent-scope dependencies fall back immediately.
-            IdentifierResolveScope type_inference_scope = scope;
-            type_inference_scope.parent_scope = nullptr;
-            type_inference_scope.identifier_in_lookup_process.clear();
-            type_inference_scope.clearIdentifierCache();
-            type_inference_scope.disableIdentifierCachePermanently();
-            type_inference_scope.expression_argument_name_to_node.clear();
-            type_inference_scope.aliases = {};
-            type_inference_scope.global_with_aliases = {};
-            type_inference_scope.cte_name_to_query_node.clear();
-            type_inference_scope.table_expression_data_for_alias_resolution = nullptr;
-            type_inference_scope.join_using_columns.clear();
-            type_inference_scope.table_expression_node_to_data.clear();
-            type_inference_scope.registered_table_expression_nodes.clear();
-            type_inference_scope.expression_join_tree_node.reset();
-            type_inference_scope.projection_mask_map
-                = std::make_shared<std::map<IQueryTreeNode::Hash, size_t>>(*scope.projection_mask_map);
-
-            QueryAnalyzer type_inference_analyzer(
-                /*only_analyze_=*/ false,
-                /*positional_arguments_already_resolved_=*/ false,
-                replaced_storage,
-                view_source_in_subqueries);
-            type_inference_analyzer.early_short_circuit_type_inference_in_process = true;
-            type_inference_analyzer.subquery_counter = subquery_counter;
-
-            bool type_inference_succeeded = false;
-            bool post_resolution_is_safe = false;
-            ProjectionNames type_inference_projection_names;
-            try
-            {
-                type_inference_projection_names = type_inference_analyzer.resolveExpressionNode(
-                    node_for_type_inference,
-                    type_inference_scope,
-                    false /*allow_lambda_expression*/,
-                    false /*allow_table_expression*/,
-                    false /*ignore_alias*/,
-                    allow_niladic_functions);
-                type_inference_succeeded = !type_inference_analyzer.early_short_circuit_type_inference_failed;
-
-                /// Post-resolution safety is also speculative: an unfamiliar non-expression
-                /// argument must decline the optimization, never make the original query fail.
-                if (type_inference_succeeded)
-                    post_resolution_is_safe = !hasFunctionNode(node_for_type_inference, "arrayJoin")
-                        && !hasUnsafeEarlyShortCircuitScalarUsage(node_for_type_inference)
-                        && !hasFunctionNotSuitableForEarlyShortCircuit(node_for_type_inference);
-            }
-            catch (...)
-            {
-                /// Ok. Some functions require the value of a constant argument to infer or validate
-                /// their result (for example, tupleElement's index). A type-only scalar placeholder
-                /// cannot provide it, so fall back to the regular path which evaluates the scalar.
-                type_inference_succeeded = false;
-            }
-            if (type_inference_succeeded && (is_strict_safe_logical_tree || post_resolution_is_safe))
-            {
-                auto result_type = node_for_type_inference->getResultType();
-                auto result_column = result_type->createColumnConst(1, static_cast<UInt8>(*short_circuit_result));
-                copySecretMasksByPosition(node_for_type_inference, source_expression, *scope.projection_mask_map);
-
-                ConstantValue constant_value{ std::move(result_column), std::move(result_type) };
-                node = std::make_shared<ConstantNode>(
-                    std::move(constant_value), std::move(source_expression), true /*is_deterministic*/);
-                subquery_counter = type_inference_analyzer.subquery_counter;
-                return type_inference_projection_names;
-            }
-        }
+        if (auto projection_names = tryResolveLogicalFunctionWithEarlyShortCircuit(node, function_name, scope, allow_niladic_functions))
+            return std::move(*projection_names);
     }
 
     bool is_special_function_in = false;
@@ -2691,20 +2808,26 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     /// Resolve function arguments
     bool allow_table_expressions = is_special_function_in || is_special_function_exists;
+
+    /// The body of a lambda can use its arguments before the aggregation, where they have other types,
+    /// see `tryResolveExpressionArgumentBeforeAggregation`. So keep the arguments as they are written in the query.
+    std::shared_ptr<ArgumentsAsWritten> arguments_as_written;
+    if (is_lambda_call && !resolve_argument_before_aggregation && scope.canHaveOtherTypesBeforeAggregation())
+        arguments_as_written = keepArgumentsAsWritten(*function_node_ptr);
+
     auto arguments_projection_names = resolveExpressionNodeList(
         function_node_ptr->getArgumentsNode(),
         scope,
         true /*allow_lambda_expression*/,
         allow_table_expressions /*allow_table_expression*/,
-        allow_niladic_functions);
+        allow_niladic_functions,
+        false /*is_top_level_projection*/,
+        arguments_as_written ? &arguments_as_written->expanded_sizes : nullptr);
 
-    /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
-    /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
-    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
-    {
-        for (auto & argument : function_node_ptr->getArguments().getNodes())
-            restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
-    }
+    /// An aggregate function applied by a column transformer: its argument was resolved by the caller,
+    /// as it is after the aggregation.
+    if (before_aggregation_guard && resolve_argument_before_aggregation)
+        replaceArgumentsWithResolvedBeforeAggregation(*function_node_ptr, *resolve_argument_before_aggregation);
 
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))
@@ -3268,7 +3391,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Calculate function projection name
     ProjectionNames result_projection_names = { calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names) };
 
-    ASTPtr user_defined_function = nullptr;
     /** Try to resolve function as
       * 1. Lambda function in current scope. Example: WITH (x -> x + 1) AS lambda SELECT lambda(1);
       * 2. Lambda function from sql user defined functions.
@@ -3283,8 +3405,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       */
     if (!function_node.isWindowCall())
     {
-        user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
-
         bool is_sql_user_defined_function = false;
         if (!lambda_expression_untyped && user_defined_function)
         {
@@ -3324,6 +3444,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// The body of a SQL function is stored SQL: read table names in it as written.
             if (is_sql_user_defined_function)
                 lambda_scope.allow_compound_table_identifier_qualification = false;
+
+            setExpressionArgumentResolver(
+                lambda_scope, resolve_argument_before_aggregation, arguments_as_written, scope, allow_niladic_functions);
+
             ProjectionNames lambda_projection_names = resolveLambda(lambda_expression_untyped, lambda_expression_clone, function_arguments, lambda_scope);
 
             auto & resolved_lambda = lambda_expression_clone->as<LambdaNode &>();

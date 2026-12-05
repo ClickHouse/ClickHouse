@@ -99,6 +99,31 @@ IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope()
     return scope_to_check;
 }
 
+bool IdentifierResolveScope::isBeforeAggregation() const
+{
+    for (const auto * scope = this; scope != nullptr; scope = scope->parent_scope)
+    {
+        if (scope->before_aggregation_depth != 0)
+            return true;
+
+        if (scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
+            break;
+    }
+
+    return false;
+}
+
+bool IdentifierResolveScope::hasNullableGroupByKeys() const
+{
+    const auto * query_scope = getNearestQueryScope();
+    return query_scope && !query_scope->nullable_group_by_keys.empty();
+}
+
+bool IdentifierResolveScope::canHaveOtherTypesBeforeAggregation() const
+{
+    return hasNullableGroupByKeys() && !isBeforeAggregation();
+}
+
 AnalysisTableExpressionData & IdentifierResolveScope::getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node)
 {
     auto it = table_expression_node_to_data.find(table_expression_node);
@@ -165,29 +190,6 @@ bool subtreeContainsQueryOrUnion(const QueryTreeNodePtr & root)
     return false;
 }
 
-/// Whether the subtree contains any node that is a key in `nodes` (the registered nullable GROUP BY
-/// key shapes), compared by the map's hash (ignoring aliases, exact types).
-bool subtreeContainsAnyNode(const QueryTreeNodePtr & root, const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nodes)
-{
-    std::vector<QueryTreeNodePtr> nodes_to_process;
-    nodes_to_process.push_back(root);
-
-    while (!nodes_to_process.empty())
-    {
-        auto node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (nodes.contains(node))
-            return true;
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.push_back(child);
-    }
-
-    return false;
-}
-
 }
 
 bool IdentifierResolveScope::canCacheIdentifier(
@@ -237,6 +239,7 @@ std::optional<IdentifierResolveResult> IdentifierResolveScope::findCachedIdentif
     if (!canCacheIdentifier(lookup, resolve_context))
         return {};
 
+    const auto & identifier_resolve_cache = getIdentifierResolveCache();
     auto it = identifier_resolve_cache.find(lookup);
     if (it == identifier_resolve_cache.end())
         return {};
@@ -267,6 +270,12 @@ std::optional<IdentifierResolveResult> IdentifierResolveScope::findCachedIdentif
     return result;
 }
 
+IdentifierResolveScope::IdentifierResolveCache & IdentifierResolveScope::getIdentifierResolveCache()
+{
+    const bool has_other_types_after_aggregation = hasNullableGroupByKeys() && isBeforeAggregation();
+    return identifier_resolve_caches[has_other_types_after_aggregation ? 1 : 0];
+}
+
 void IdentifierResolveScope::tryCacheIdentifier(
     const IdentifierLookup & lookup,
     const IdentifierResolveResult & result,
@@ -275,17 +284,7 @@ void IdentifierResolveScope::tryCacheIdentifier(
     if (!canCacheIdentifier(lookup, resolve_context))
         return;
 
-    /// Don't cache a result whose subtree contains a `nullable_group_by_keys` node.
-    /// With `group_by_use_nulls` the type of a key depends on the resolution context:
-    /// base type inside aggregate function arguments, nullable outside. The use-site
-    /// conversion at the end of `resolveExpressionNode` only adjusts the top-level
-    /// node, so a key embedded deeper in a cached tree (e.g. `k` inside `k + 1 AS a`)
-    /// would keep whichever nullability the first resolution baked in and corrupt
-    /// later use sites in the opposite context.
-    if (!nullable_group_by_keys.empty() && subtreeContainsAnyNode(result.resolved_identifier, nullable_group_by_keys))
-        return;
-
-    identifier_resolve_cache[lookup] = IdentifierResolveCacheEntry{
+    getIdentifierResolveCache()[lookup] = IdentifierResolveCacheEntry{
         .result = result,
         .needs_clone_on_retrieval = subtreeContainsQueryOrUnion(result.resolved_identifier)};
 }

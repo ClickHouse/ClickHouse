@@ -43,9 +43,6 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
@@ -67,6 +64,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/validateGroupByKeyType.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Functions/FunctionFactory.h>
@@ -656,7 +654,9 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
 
 IdentifierResolveScope & QueryAnalyzer::createIdentifierResolveScope(const QueryTreeNodePtr & scope_node, IdentifierResolveScope * parent_scope)
 {
-    auto [it, _] = node_to_scope_map.emplace(scope_node, IdentifierResolveScope{scope_node, parent_scope});
+    /// The scope is constructed in the map. A temporary scope would be on the stack, and it is large: if this function
+    /// is inlined into `resolveExpressionNode`, the temporary takes the stack at every level of nesting of the expression.
+    auto [it, _] = node_to_scope_map.try_emplace(scope_node, scope_node, parent_scope);
     return it->second;
 }
 
@@ -1841,6 +1841,17 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
     column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context, true);
 }
 
+/** A column with an expression is calculated in the FROM section of the query: it is an ALIAS column of a table
+  * or a column of ARRAY JOIN or of JOIN USING. So the expression is calculated before the aggregation,
+  * wherever the column is used.
+  */
+void QueryAnalyzer::resolveColumnExpression(ColumnNode & column_node, IdentifierResolveScope & scope)
+{
+    BeforeAggregationGuard before_aggregation_guard(scope);
+    resolveExpressionNode(column_node.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+    correctColumnExpressionType(column_node, scope.context);
+}
+
 /** Resolve identifier in scope.
   *
   * If identifier was resolved resolve identified lookup status will be updated.
@@ -1904,6 +1915,14 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
     IdentifierResolveResult resolve_result;
     resolve_result = identifier_resolver.tryResolveIdentifierFromExpressionArguments(identifier_lookup, scope);
+
+    if (resolve_result.resolved_identifier && identifier_lookup.isExpressionLookup())
+    {
+        /// The argument of a lambda was resolved where the lambda is called, and it can have another type where it is used.
+        const auto & scope_of_use = identifier_resolve_context.isInitialContext() ? scope : *identifier_resolve_context.scope_to_resolve_alias_expression;
+        if (auto node_before_aggregation = tryResolveExpressionArgumentBeforeAggregation(identifier_lookup, scope, scope_of_use))
+            resolve_result.resolved_identifier = std::move(node_before_aggregation);
+    }
 
     if (!resolve_result.resolved_identifier)
     {
@@ -1975,20 +1994,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
         if (resolve_result.resolve_place == IdentifierResolvePlace::JOIN_TREE)
         {
-            std::stack<IQueryTreeNode *> stack;
-            stack.push(resolve_result.resolved_identifier.get());
-            while (!stack.empty())
-            {
-                auto * node = stack.top();
-                stack.pop();
-
-                if (auto * column_node = typeid_cast<ColumnNode *>(node))
-                    if (column_node->hasExpression())
-                    {
-                        resolveExpressionNode(column_node->getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-                        correctColumnExpressionType(*column_node, scope.context);
-                    }
-            }
+            if (auto * column_node = resolve_result.resolved_identifier->as<ColumnNode>(); column_node && column_node->hasExpression())
+                resolveColumnExpression(*column_node, scope);
         }
     }
 
@@ -3275,19 +3282,60 @@ void QueryAnalyzer::validateMatchedColumnsFromJoinCanBeQualified(
     }
 }
 
-/// `ExpressionsStack` is per-scope, so an aggregate enclosing a lambda sits on a parent scope's stack.
-static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & scope)
+/** Resolves the result of an `APPLY` or `REPLACE` column transformer for a matched column.
+  * `node` is the column, or what the previous transformers made of it, and it is replaced with the result.
+  * `resolve_node_before_aggregation` resolves `node` again as it is before the aggregation,
+  * see `tryResolveExpressionArgumentBeforeAggregation`.
+  */
+ProjectionNames QueryAnalyzer::resolveColumnTransformer(
+    const QueryTreeNodePtr & transformer,
+    const String & column_name,
+    QueryTreeNodePtr & node,
+    IdentifierResolveScope & scope,
+    ExpressionArgumentResolver resolve_node_before_aggregation)
 {
-    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
     {
-        if (scope_ptr->expressions_in_resolve_process_stack.hasAggregateOrGroupingFunction())
-            return true;
-
-        if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
-            break;
+        node = replace_transformer->findReplacementExpression(column_name)->clone();
+        return resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
     }
 
-    return false;
+    const auto & apply_transformer = transformer->as<ApplyColumnTransformerNode &>();
+    const auto & expression_node = apply_transformer.getExpressionNode();
+
+    if (apply_transformer.getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA)
+    {
+        auto lambda_expression_to_resolve = expression_node->clone();
+        auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
+        lambda_scope.resolve_expression_argument_before_aggregation = std::move(resolve_node_before_aggregation);
+        auto projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
+
+        node = lambda_expression_to_resolve->as<LambdaNode &>().getExpression();
+        return projection_names;
+    }
+
+    if (apply_transformer.getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
+    {
+        auto function_to_resolve = expression_node->clone();
+        function_to_resolve->as<FunctionNode &>().getArguments().getNodes().push_back(node);
+
+        /// As `resolveExpressionNode` does for the expression it resolves.
+        scope.pushExpressionNode(function_to_resolve);
+        auto projection_names = resolveFunction(
+            function_to_resolve,
+            scope,
+            true /*allow_niladic_functions*/,
+            resolve_node_before_aggregation ? &resolve_node_before_aggregation : nullptr);
+        scope.popExpressionNode();
+
+        node = std::move(function_to_resolve);
+        return projection_names;
+    }
+
+    throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+        "Unsupported apply matcher expression type. Expected lambda or function apply transformer. Actual: {}. In scope {}",
+        transformer->formatASTForErrorMessage(),
+        scope.scope_node->formatASTForErrorMessage());
 }
 
 /** Resolve query tree matcher. Check MatcherNode.h for detailed matcher description. Check ColumnTransformers.h for detailed transformers description.
@@ -3302,133 +3350,83 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     std::unordered_map<std::string, QueryTreeNodePtr> replace_transformer_mappings;
 
-    QueryTreeNodesWithNames matched_expression_nodes_with_names;
-
-    if (matcher_node_typed.isQualified())
-        matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
-    else
-        matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
-
-    auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
-
-    if (join_tree_scope && join_tree_scope->join_use_nulls)
+    /// The matched expression nodes as they are where the matcher is resolved now.
+    auto resolve_matched_expression_nodes = [&]
     {
-        /** If we are resolving matcher came from the result of JOIN and `join_use_nulls` is set,
-          * we need to convert joined column type to Nullable.
-          * We are checking all registered_table_expression_nodes which contains all table expressions that are used to resolve matcher.
-          * If it's on null side, we need to convert column type to Nullable.
-          */
-        for (const auto & table_expression : join_tree_scope->registered_table_expression_nodes)
-        {
-            const JoinNode * nearest_scope_join_node = table_expression->as<JoinNode>();
-            if (!nearest_scope_join_node)
-                continue;
+        QueryTreeNodesWithNames matched_expression_nodes_with_names;
 
-            for (auto & [node, node_name] : matched_expression_nodes_with_names)
+        if (matcher_node_typed.isQualified())
+            matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
+        else
+            matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
+
+        auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
+
+        if (join_tree_scope && join_tree_scope->join_use_nulls)
+        {
+            /** If we are resolving matcher came from the result of JOIN and `join_use_nulls` is set,
+              * we need to convert joined column type to Nullable.
+              * We are checking all registered_table_expression_nodes which contains all table expressions that are used to resolve matcher.
+              * If it's on null side, we need to convert column type to Nullable.
+              */
+            for (const auto & table_expression : join_tree_scope->registered_table_expression_nodes)
             {
-                auto join_identifier_side = getColumnSideFromJoinTree(node, *nearest_scope_join_node);
-                if (!join_identifier_side)
+                const JoinNode * nearest_scope_join_node = table_expression->as<JoinNode>();
+                if (!nearest_scope_join_node)
                     continue;
-                auto projection_name_it = node_to_projection_name.find(node);
-                /// Records the type change in the given scope's `join_columns_with_changed_types`.
-                auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, *join_tree_scope);
-                if (nullable_node)
+
+                for (auto & [node, node_name] : matched_expression_nodes_with_names)
                 {
-                    node = nullable_node;
-                    /// Set the same projection name for new nullable node
-                    if (projection_name_it != node_to_projection_name.end())
+                    auto join_identifier_side = getColumnSideFromJoinTree(node, *nearest_scope_join_node);
+                    if (!join_identifier_side)
+                        continue;
+                    auto projection_name_it = node_to_projection_name.find(node);
+                    /// Records the type change in the given scope's `join_columns_with_changed_types`.
+                    auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, *join_tree_scope);
+                    if (nullable_node)
                     {
-                        node_to_projection_name.emplace(node, projection_name_it->second);
+                        node = nullable_node;
+                        /// Set the same projection name for new nullable node
+                        if (projection_name_it != node_to_projection_name.end())
+                        {
+                            node_to_projection_name.emplace(node, projection_name_it->second);
+                        }
                     }
                 }
             }
         }
-    }
 
-    /// When an APPLY transformer creates an aggregate function (e.g. `* APPLY x -> argMax(x, number)`
-    /// or `* APPLY x -> toString(argMax(x, number))`), the matched columns must NOT be converted to
-    /// Nullable here. Aggregate function arguments use pre-aggregation types (non-Nullable); the Nullable
-    /// wrapping is handled post-aggregation by Rollup/Cube/GroupingSets transforms. Converting here would
-    /// create a type mismatch: the aggregate function would expect Nullable input columns, but the actual
-    /// columns in the Aggregating step are non-Nullable.
-    /// This causes a crash in AggregateFunctionNullVariadic::addBatchSinglePlace.
-    ///
-    /// We traverse the APPLY expression tree because the aggregate function may be nested
-    /// inside other function calls (e.g. `toString(argMax(x, number))`), not just at the top level.
-    /// We use `AggregateFunctionFactory` name lookup (not `FunctionNode::isAggregationCall`) because
-    /// APPLY expressions have not been resolved yet at this point — `FunctionNode::kind` is still `UNKNOWN`.
-    auto has_aggregate_function_in_tree = [](const IQueryTreeNode * root) -> bool
-    {
-        if (!root)
-            return false;
-
-        std::vector<const IQueryTreeNode *> nodes_to_process;
-        nodes_to_process.push_back(root);
-
-        while (!nodes_to_process.empty())
-        {
-            const auto * subtree_node = nodes_to_process.back();
-            nodes_to_process.pop_back();
-
-            if (const auto * func = subtree_node->as<FunctionNode>())
-            {
-                if (AggregateFunctionFactory::instance().isAggregateFunctionName(func->getFunctionName()))
-                    return true;
-            }
-
-            for (const auto & child : subtree_node->getChildren())
-            {
-                if (child)
-                    nodes_to_process.push_back(child.get());
-            }
-        }
-
-        return false;
+        return matched_expression_nodes_with_names;
     };
 
-    bool has_aggregate_apply_transformer = false;
-    for (const auto & transformer : matcher_node_typed.getColumnTransformers().getNodes())
-    {
-        if (auto * apply = transformer->as<ApplyColumnTransformerNode>())
-        {
-            const IQueryTreeNode * expr_to_check = nullptr;
-            if (apply->getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA)
-            {
-                if (const auto * lambda = apply->getExpressionNode()->as<LambdaNode>())
-                    expr_to_check = lambda->getExpression().get();
-            }
-            else if (apply->getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
-            {
-                expr_to_check = apply->getExpressionNode().get();
-            }
-            if (expr_to_check && has_aggregate_function_in_tree(expr_to_check))
-            {
-                has_aggregate_apply_transformer = true;
-                break;
-            }
-        }
-    }
+    auto matched_expression_nodes_with_names = resolve_matched_expression_nodes();
 
-    auto * group_by_keys_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::nullable_group_by_keys);
+    /** With `group_by_use_nulls`, a matched column that is a GROUP BY key is Nullable after the aggregation.
+      * A column transformer can use the column before the aggregation, where it is not Nullable:
+      *
+      * SELECT * APPLY (x -> argMax(x, number)) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * Then the matcher is resolved again, as it is before the aggregation, see `tryResolveExpressionArgumentBeforeAggregation`.
+      * What is matched is not always a column of a table. It can be an expression, which is resolved as it is where it is used:
+      *
+      * WITH (x -> COLUMNS(x) APPLY sum) AS f SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      * WITH tuple(number) AS t SELECT t.* APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    const bool can_have_other_types_before_aggregation = scope.canHaveOtherTypesBeforeAggregation();
+    std::optional<QueryTreeNodesWithNames> matched_nodes_before_aggregation;
 
-    if (group_by_keys_scope && !isInAggregateOrGroupingFunctionScope(scope) && !has_aggregate_apply_transformer)
+    if (can_have_other_types_before_aggregation)
     {
         for (auto & [node, _] : matched_expression_nodes_with_names)
         {
-            auto it = group_by_keys_scope->nullable_group_by_keys.find(node);
-            if (it != group_by_keys_scope->nullable_group_by_keys.end())
+            auto matched_node = node;
+            convertGroupByKeyToNullableAfterAggregation(node, scope);
+
+            /// Keep the projection name of the matched column, such as the qualified `t.x` that tells apart
+            /// the columns of joined table expressions: the map is keyed by the identity of a node.
+            if (node != matched_node)
             {
-                /// Look up the projection name before the clone replaces the node: the map is keyed
-                /// by node identity, so afterwards the original key is unreachable.
-                auto projection_name_it = node_to_projection_name.find(node);
-
-                /// See resolveExpressionNode: for a constant keep the matched node's own source
-                /// expression instead of the stored key, which may be a different colliding constant.
-                node = (node->getNodeType() == QueryTreeNodeType::CONSTANT ? node : it->second)->clone();
-                node->convertToNullable();
-
-                /// Keep the projection name computed for the original node, e.g. the qualified
-                /// `t.x` a matcher assigned to disambiguate columns of joined table expressions.
+                auto projection_name_it = node_to_projection_name.find(matched_node);
                 if (projection_name_it != node_to_projection_name.end())
                     node_to_projection_name.emplace(node, projection_name_it->second);
             }
@@ -3458,12 +3456,58 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
       */
     std::vector<MatchedColumnBeforeTransformers> matched_columns_before_transformers;
 
-    for (auto & [node, column_name] : matched_expression_nodes_with_names)
+    for (size_t matched_node_index = 0; matched_node_index < matched_expression_nodes_with_names.size(); ++matched_node_index)
     {
+        auto & [node, column_name] = matched_expression_nodes_with_names[matched_node_index];
+
         bool apply_transformer_was_used = false;
         bool replace_transformer_was_used = false;
         bool execute_apply_transformer = false;
         bool execute_replace_transformer = false;
+
+        /** The transformers that are applied to the column so far. What they make of the column can be used before
+          * the aggregation by the next one, so it is resolved again from the column as it is before the aggregation:
+          *
+          * SELECT * APPLY (x -> x + 1) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+          */
+        QueryTreeNodes applied_transformers;
+        ExpressionArgumentResolver resolve_node_before_aggregation;
+
+        if (can_have_other_types_before_aggregation)
+        {
+            resolve_node_before_aggregation = [&](size_t /*argument_index*/) -> QueryTreeNodePtr
+            {
+                BeforeAggregationGuard guard(scope);
+
+                /// The column already has its projection name, so this does not take `_subquery_N` names.
+                auto saved_subquery_counter = subquery_counter;
+                SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+                if (!matched_nodes_before_aggregation)
+                    matched_nodes_before_aggregation = resolve_matched_expression_nodes();
+
+                if (matched_nodes_before_aggregation->size() != matched_expression_nodes_with_names.size())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Matcher {} is resolved into {} nodes before the aggregation and into {} nodes after it. In scope {}",
+                        matcher_node->formatASTForErrorMessage(),
+                        matched_nodes_before_aggregation->size(),
+                        matched_expression_nodes_with_names.size(),
+                        scope.scope_node->formatASTForErrorMessage());
+
+                auto node_before_aggregation = (*matched_nodes_before_aggregation)[matched_node_index].first;
+
+                for (const auto & applied_transformer : applied_transformers)
+                {
+                    resolveColumnTransformer(applied_transformer, column_name, node_before_aggregation, scope);
+
+                    /// The transformer that uses the result was reached, so the list has one node, see below.
+                    if (const auto * node_list = node_before_aggregation->as<ListNode>())
+                        node_before_aggregation = node_list->getNodes().at(0);
+                }
+
+                return node_before_aggregation;
+            };
+        }
 
         auto projection_name_it = node_to_projection_name.find(node);
         if (projection_name_it != node_to_projection_name.end())
@@ -3529,11 +3573,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// A lambda body can only learn a matched column's name from this map; the FUNCTION branch below also reads its alias.
                     node_to_projection_name.emplace(node, result_projection_names.back());
 
-                    auto lambda_expression_to_resolve = expression_node->clone();
-                    auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
-                    node_projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
-                    auto & lambda_expression_to_resolve_typed = lambda_expression_to_resolve->as<LambdaNode &>();
-                    node = lambda_expression_to_resolve_typed.getExpression();
+                    node_projection_names = resolveColumnTransformer(transformer, column_name, node, scope, resolve_node_before_aggregation);
 
                     /// A lambda that ignores its argument (`x -> 0`, `x -> b + c`) names the result after its body alone, so
                     /// qualifying the matched column would not change that name.
@@ -3541,31 +3581,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     transformer_name_uses_argument = lambdaBodyMayUseArgument(
                         unresolved_lambda.getExpression(), unresolved_lambda.getArguments().getNames().front());
                 }
-                else if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
-                {
-                    auto function_to_resolve_untyped = expression_node->clone();
-                    auto & function_to_resolve_typed = function_to_resolve_untyped->as<FunctionNode &>();
-                    function_to_resolve_typed.getArguments().getNodes().push_back(node);
-                    /// Push the function onto the resolve stack so that argument resolution
-                    /// sees this scope as being inside the function. This matters for aggregate
-                    /// functions: without it, matched columns appended as arguments would be
-                    /// converted to Nullable in resolveExpressionNode (when group_by_use_nulls=1
-                    /// and the column is a GROUP BY key), causing a type mismatch with the
-                    /// non-Nullable aggregation input. The lambda branch is unaffected because
-                    /// resolveLambda resolves the body via resolveExpressionNode, which itself
-                    /// pushes the aggregate function before resolving its arguments.
-                    scope.pushExpressionNode(function_to_resolve_untyped);
-                    node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
-                    scope.popExpressionNode();
-                    node = function_to_resolve_untyped;
-                }
                 else
                 {
-                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                        "Unsupported apply matcher expression type. Expected lambda or function apply transformer. Actual: {}. In scope {}",
-                        transformer->formatASTForErrorMessage(),
-                        scope.scope_node->formatASTForErrorMessage());
+                    node_projection_names = resolveColumnTransformer(transformer, column_name, node, scope, resolve_node_before_aggregation);
                 }
+
+                applied_transformers.push_back(transformer);
 
                 /// The natural name of the result depends on the matched column only if it contains the argument name and
                 /// that name does. A prefix keeps the display name the transformer received, which is derived from the
@@ -3630,8 +3651,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 replace_transformer_mappings[column_name] = replace_expression;
 
-                node = replace_expression->clone();
-                node_projection_names = resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                node_projection_names = resolveColumnTransformer(transformer, column_name, node, scope);
+                applied_transformers.push_back(transformer);
 
                 /** If replace expression resolved as single node, we want to use replace column name as result projection name, instead
                   * of using replace expression projection name.
@@ -4206,6 +4227,10 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
     const QueryTreeNodes & lambda_arguments,
     IdentifierResolveScope & scope)
 {
+    /// The caller sets it for the scope of the lambda. It is used only while the body is resolved,
+    /// and what it refers to can live no longer than that.
+    SCOPE_EXIT({ scope.resolve_expression_argument_before_aggregation = {}; });
+
     auto & lambda_to_resolve = lambda_node_to_resolve->as<LambdaNode &>();
     const auto & lambda_argument_names = lambda_to_resolve.getArguments().getNames();
     size_t lambda_arguments_nodes_size = lambda_argument_names.size();
@@ -4267,6 +4292,202 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
     auto result_projection_names = resolveExpressionNode(lambda_to_resolve.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
     return result_projection_names;
+}
+
+/** With `group_by_use_nulls`, an expression equal to a GROUP BY key is Nullable after the aggregation and keeps its type
+  * before it, in the arguments of an aggregate function. So the type of an expression depends on where it is used,
+  * and an expression has to be resolved where it is used. An alias works this way: every identifier that refers to it
+  * resolves its own copy of the expression.
+  *
+  * The arguments of a lambda or of a SQL user defined function are resolved where the function is called,
+  * and the body of the function uses the resolved arguments:
+  *
+  * WITH (x -> sum(x)) AS f SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+  *
+  * Here `number` is resolved outside of `sum`, as Nullable(UInt64), while `sum` reads the column as it is before
+  * the aggregation, and it is not Nullable there. So an argument that is used before the aggregation, while it was resolved
+  * as it is after the aggregation, is resolved once more: from the expression as it is written in the query, in the scope
+  * where the function is called, as an expression that is calculated before the aggregation.
+  *
+  * `identifier_lookup` is resolved into an argument of the lambda of `lambda_scope`, and the identifier is in `scope_of_use`.
+  * Returns nullptr if the argument is what the identifier has to be resolved into.
+  */
+QueryTreeNodePtr QueryAnalyzer::tryResolveExpressionArgumentBeforeAggregation(
+    const IdentifierLookup & identifier_lookup, IdentifierResolveScope & lambda_scope, const IdentifierResolveScope & scope_of_use)
+{
+    if (!lambda_scope.resolve_expression_argument_before_aggregation || !scope_of_use.isBeforeAggregation())
+        return {};
+
+    /// The aggregate function is in a subquery, so the argument is a correlated column for it:
+    /// it is calculated after the aggregation of the query that has the lambda.
+    if (scope_of_use.getNearestQueryScope() != lambda_scope.getNearestQueryScope())
+        return {};
+
+    /// The identifier is the argument, or a subcolumn or an element of it, as in `tryResolveIdentifierFromExpressionArguments`.
+    const auto & identifier = identifier_lookup.identifier;
+    const auto & argument_names = lambda_scope.scope_node->as<LambdaNode &>().getArguments().getNames();
+
+    auto argument_name_it = std::ranges::find(argument_names, identifier.getFullName());
+    const bool is_whole_argument = argument_name_it != argument_names.end();
+    if (!is_whole_argument)
+        argument_name_it = std::ranges::find(argument_names, identifier.front());
+
+    if (argument_name_it == argument_names.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Identifier {} is resolved into an argument of lambda {}, but the lambda has no such argument. In scope {}",
+            identifier.getFullName(),
+            lambda_scope.scope_node->formatASTForErrorMessage(),
+            scope_of_use.scope_node->formatASTForErrorMessage());
+
+    /// Only the arguments that the body uses before the aggregation are resolved for it:
+    /// the expression of another argument can be valid only after the aggregation.
+    auto & arguments_before_aggregation = lambda_scope.expression_argument_name_to_node_before_aggregation;
+    auto argument_it = arguments_before_aggregation.find(*argument_name_it);
+    if (argument_it == arguments_before_aggregation.end())
+    {
+        auto argument = lambda_scope.resolve_expression_argument_before_aggregation(static_cast<size_t>(argument_name_it - argument_names.begin()));
+
+        /// The name of an expression does not depend on where it is calculated.
+        auto projection_name_it = node_to_projection_name.find(lambda_scope.expression_argument_name_to_node.at(*argument_name_it));
+        if (projection_name_it != node_to_projection_name.end())
+            node_to_projection_name.emplace(argument, projection_name_it->second);
+
+        argument_it = arguments_before_aggregation.emplace(*argument_name_it, std::move(argument)).first;
+    }
+
+    if (is_whole_argument)
+        return argument_it->second;
+
+    return identifier_resolver.tryResolveIdentifierFromCompoundExpression(identifier, 1 /*identifier_bind_size*/, argument_it->second, {}, lambda_scope);
+}
+
+namespace
+{
+
+/** A lambda of a higher-order function that was resolved before can be resolved again, with other types of its arguments.
+  * For example, with `group_by_use_nulls`, an expression that was resolved as it is before the aggregation is resolved again
+  * as it is after the aggregation, where the GROUP BY keys are Nullable:
+  *
+  * SELECT arrayMap(a -> a + 1, [x]) AS e FROM table GROUP BY ROLLUP(e, x) SETTINGS group_by_use_nulls = 1;
+  *
+  * The body of such a lambda has the columns of its arguments instead of identifiers, with the types that the arguments had.
+  * Returns the argument that the lambda has now, if the column is an argument of a lambda that is being resolved.
+  */
+QueryTreeNodePtr tryGetArgumentOfLambdaInResolveProcess(const ColumnNode & column_node, const IdentifierResolveScope & scope)
+{
+    auto column_source = column_node.getColumnSourceOrNull();
+    if (!column_source || column_source->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS)
+        return {};
+
+    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    {
+        const auto * lambda_node = scope_ptr->scope_node->as<LambdaNode>();
+        if (!lambda_node || static_cast<const IQueryTreeNode *>(&lambda_node->getArguments()) != column_source.get())
+            continue;
+
+        auto argument_it = scope_ptr->expression_argument_name_to_node.find(column_node.getColumnName());
+        if (argument_it == scope_ptr->expression_argument_name_to_node.end())
+            return {};
+
+        return argument_it->second;
+    }
+
+    return {};
+}
+
+bool scopeHasTableExpression(const IdentifierResolveScope & scope, const QueryTreeNodePtr & table_expression)
+{
+    return scope.registered_table_expression_nodes.contains(table_expression)
+        || scope.table_expressions_in_resolve_process.contains(table_expression.get());
+}
+
+/// A correlated column is a column of a table expression of an outer query.
+bool isCorrelatedColumn(const QueryTreeNodePtr & node, const IdentifierResolveScope & scope)
+{
+    const auto * column_node = node->as<ColumnNode>();
+    if (!column_node)
+        return false;
+
+    auto column_source = column_node->getColumnSourceOrNull();
+    if (!column_source)
+        return false;
+
+    auto source_type = column_source->getNodeType();
+    if (source_type == QueryTreeNodeType::LAMBDA || source_type == QueryTreeNodeType::INTERPOLATE)
+        return false;
+
+    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    {
+        if (scopeHasTableExpression(*scope_ptr, column_source))
+            return false;
+
+        if (isQueryOrUnionNode(scope_ptr->scope_node))
+            return true;
+    }
+
+    return false;
+}
+
+}
+
+/** With `group_by_use_nulls`, the keys of GROUP BY with ROLLUP, CUBE or GROUPING SETS are Nullable after the aggregation.
+  * So a resolved expression that is equal to a key and is calculated after the aggregation is replaced with the key
+  * converted to Nullable, and the expressions above it are resolved with the Nullable argument.
+  *
+  * An expression is calculated after the aggregation unless it is inside of an aggregate function,
+  * see `IdentifierResolveScope::isBeforeAggregation`.
+  */
+void QueryAnalyzer::convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    if (isCorrelatedColumn(node, scope))
+    {
+        /** The keys that matter for a correlated column are the ones of the query that the column belongs to.
+          * During decorrelation a CROSS JOIN feeds the column from that query, where it is already Nullable.
+          * If the column kept its type here, the expressions, the functions and the aggregate functions of the subquery
+          * would be built for a type that the column does not have.
+          *
+          * It does not matter whether the column is inside of an aggregate function of the subquery: such a function
+          * is calculated from the rows that the outer query produces after its aggregation.
+          *
+          * The keys compare the column sources by identity (see `IQueryTreeNode::isEqualLocal`), so a key of a query
+          * in between does not match the column. Still, only the keys of the query that has the source of the column
+          * are looked at: only there `group_by_use_nulls` applies to the column.
+          */
+        const auto & column_source = node->as<ColumnNode &>().getColumnSource();
+
+        for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+        {
+            if (!scopeHasTableExpression(*scope_ptr, column_source))
+                continue;
+
+            /** The column is changed in place, so that the same node stays in `QueryNode::correlated_columns_list`
+              * of the outer query (see `checkCorrelatedColumn`) and in `correlated_columns_set` of the planner.
+              * The planner would not recognize a copy as a correlated column.
+              */
+            if (!scope_ptr->nullable_group_by_keys.empty()
+                && (scope_ptr->nullable_group_by_keys.contains(node) || scope_ptr->nullable_collapsed_group_by_key_columns.contains(node)))
+                node->convertToNullable();
+
+            break;
+        }
+
+        return;
+    }
+
+    if (!scope.canHaveOtherTypesBeforeAggregation())
+        return;
+
+    const auto & nullable_group_by_keys = scope.getNearestQueryScope()->nullable_group_by_keys;
+    auto it = nullable_group_by_keys.find(node);
+    if (it == nullable_group_by_keys.end())
+        return;
+
+    /** For a constant, the node itself is converted instead of the key. Two constants that are equal in value and type
+      * but have different source expressions are one key in the map, and the source expression determines the name
+      * of the action node, that is, the column of the aggregation key that is read for the constant.
+      */
+    node = (node->getNodeType() == QueryTreeNodeType::CONSTANT ? node : it->second)->clone();
+    node->convertToNullable();
 }
 
 /** Resolve expression node.
@@ -4360,9 +4581,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
     auto node_type = node->getNodeType();
 
-    /// The node is an argument of a lambda, or a matcher that can expand one. The argument was resolved where the lambda is called.
-    bool is_resolved_from_expression_arguments = false;
-
     switch (node_type)
     {
         case QueryTreeNodeType::IDENTIFIER:
@@ -4375,7 +4593,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             auto resolve_identifier_expression_result = tryResolveIdentifier(identifier_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
 
             auto resolved_identifier_node = resolve_identifier_expression_result.resolved_identifier;
-            is_resolved_from_expression_arguments = resolve_identifier_expression_result.isResolvedFromExpressionArguments();
 
             if (resolved_identifier_node && result_projection_names.empty() &&
                 (resolve_identifier_expression_result.isResolvedFromJoinTree() || resolve_identifier_expression_result.isResolvedFromExpressionArguments()))
@@ -4656,7 +4873,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         case QueryTreeNodeType::MATCHER:
         {
             result_projection_names = resolveMatcher(node, scope);
-            is_resolved_from_expression_arguments = true;
             break;
         }
         case QueryTreeNodeType::LIST:
@@ -4682,12 +4898,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
         case QueryTreeNodeType::COLUMN:
         {
+            if (auto lambda_argument = tryGetArgumentOfLambdaInResolveProcess(node->as<ColumnNode &>(), scope))
+                node = std::move(lambda_argument);
+
             auto & column_node = node->as<ColumnNode &>();
             if (column_node.hasExpression())
-            {
-                resolveExpressionNode(column_node.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-                correctColumnExpressionType(column_node, scope.context);
-            }
+                resolveColumnExpression(column_node, scope);
 
             if (result_projection_names.empty())
                 result_projection_names.push_back(column_node.getColumnName());
@@ -4786,128 +5002,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
     validateTreeSize(node, scope.context->getSettingsRef()[Setting::max_expanded_ast_elements], node_to_tree_size);
 
-    /// Lambda can be inside the aggregate function, so we should check parent scopes.
-    /// Most likely only the root scope can have an aggregate function, but let's check all just in case.
-    bool in_aggregate_or_grouping_function_scope = false;
-    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
-    {
-        in_aggregate_or_grouping_function_scope
-            = in_aggregate_or_grouping_function_scope || scope_ptr->expressions_in_resolve_process_stack.hasAggregateOrGroupingFunction();
-
-        /// Check parent scopes until find current query scope.
-        if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
-            break;
-    }
-
-    /// For correlated column references, the relevant `nullable_group_by_keys`
-    /// live in the ancestor scope where the column is actually defined.
-    /// During decorrelation a CROSS JOIN feeds those columns from the outer
-    /// scope, where they have already been wrapped to `Nullable` due to
-    /// `group_by_use_nulls` + ROLLUP/CUBE. If we stopped the lookup at the
-    /// inner QUERY scope (the standard behavior for non-correlated references),
-    /// the inner expression DAG, function bindings, and aggregate function
-    /// bindings would all be built with the pre-Nullable type and later fail
-    /// with a type mismatch at runtime.
-    ///
-    /// The `in_aggregate_or_grouping_function_scope` guard is also bypassed for correlated
-    /// columns: a `local` aggregate computes over pre-aggregation rows, but an
-    /// aggregate inside an inner correlated subquery operates on rows produced
-    /// by the outer post-aggregation step, where the correlated column has
-    /// already become `Nullable`.
-    bool is_correlated_column_node = false;
-    QueryTreeNodePtr correlated_column_source;
-    if (auto * column_node = node->as<ColumnNode>())
-    {
-        auto column_source = column_node->getColumnSourceOrNull();
-        if (column_source)
-        {
-            auto source_type = column_source->getNodeType();
-            if (source_type != QueryTreeNodeType::LAMBDA && source_type != QueryTreeNodeType::INTERPOLATE)
-            {
-                for (const auto * sp = &scope; sp; sp = sp->parent_scope)
-                {
-                    if (sp->registered_table_expression_nodes.contains(column_source)
-                        || sp->table_expressions_in_resolve_process.contains(column_source.get()))
-                        break;
-                    if (isQueryOrUnionNode(sp->scope_node))
-                    {
-                        is_correlated_column_node = true;
-                        correlated_column_source = column_source;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if (!in_aggregate_or_grouping_function_scope || is_correlated_column_node)
-    {
-        for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
-        {
-            /// `nullable_group_by_keys` compares the column sources by identity
-            /// (see `IQueryTreeNode::isEqualLocal`), so a same-shaped key in an
-            /// intermediate ancestor scope does not match a correlated column whose
-            /// real source lives further out. For correlated columns we
-            /// still consult `nullable_group_by_keys` only at the scope
-            /// that owns the column source: that is the only scope whose
-            /// `group_by_use_nulls` actually applied to this column.
-            const bool at_source_scope = is_correlated_column_node && correlated_column_source
-                && (scope_ptr->registered_table_expression_nodes.contains(correlated_column_source)
-                    || scope_ptr->table_expressions_in_resolve_process.contains(correlated_column_source.get()));
-
-            if ((!is_correlated_column_node || at_source_scope) && !scope_ptr->nullable_group_by_keys.empty())
-            {
-                auto it = scope_ptr->nullable_group_by_keys.find(node);
-                if (it != scope_ptr->nullable_group_by_keys.end())
-                {
-                    if (is_correlated_column_node)
-                    {
-                        /// Modify the correlated column in place so the same pointer
-                        /// stored in the outer `QueryNode::correlated_columns_list`
-                        /// (added by `checkCorrelatedColumn`) and the planner's
-                        /// `correlated_columns_set` (which hashes by column type)
-                        /// remains consistent with the inner expression's reference.
-                        /// Cloning here would yield a distinct ColumnNode that the
-                        /// planner would no longer recognize as correlated.
-                        /// A correlated column is always a `ColumnNode`, never a
-                        /// constant, so the constant special-casing below does not apply.
-                        node->convertToNullable();
-                    }
-                    else
-                    {
-                        /// Clone the GROUP BY key and convert it to Nullable. For a constant we clone the
-                        /// matched node itself rather than the stored key `it->second`: two constants equal
-                        /// in value and type but with different source expressions share a single map entry,
-                        /// and the source expression determines the action node name (hence which aggregation
-                        /// key column the projection reads), so the matched node's own one must be preserved.
-                        node = (node->getNodeType() == QueryTreeNodeType::CONSTANT ? node : it->second)->clone();
-                        node->convertToNullable();
-                    }
-                    break;
-                }
-
-                if (is_correlated_column_node && scope_ptr->nullable_collapsed_group_by_key_columns.contains(node))
-                {
-                    node->convertToNullable();
-                    break;
-                }
-            }
-
-            /// For local references stop at the first surrounding QUERY scope.
-            if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY && !is_correlated_column_node)
-                break;
-
-            /// For correlated references stop once we reach the source-owning scope.
-            if (at_source_scope)
-                break;
-        }
-    }
-    else if (is_resolved_from_expression_arguments)
-    {
-        /// An argument of a lambda is used inside an aggregate function, but it was resolved where the lambda is called,
-        /// where the keys are Nullable. The rest of the expression has to be resolved with the keys as they are here.
-        restoreNullableGroupByKeysInAggregateFunctionArgument(node, scope);
-    }
+    convertGroupByKeyToNullableAfterAggregation(node, scope);
 
     resolved_expressions.emplace(node, result_projection_names);
 
@@ -4930,7 +5025,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     bool allow_lambda_expression,
     bool allow_table_expression,
     bool allow_niladic_functions,
-    bool is_top_level_projection
+    bool is_top_level_projection,
+    VectorWithMemoryTracking<size_t> * expanded_sizes
 )
 {
     auto & node_list_typed = node_list->as<ListNode &>();
@@ -4956,6 +5052,9 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
         {
             result_nodes.push_back(std::move(node_to_resolve));
         }
+
+        if (expanded_sizes)
+            expanded_sizes->push_back(expected_projection_names_size);
 
         if (expression_node_projection_names.size() != expected_projection_names_size)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -5176,465 +5275,24 @@ bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
     return node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION;
 }
 
-/** Convert maximal subtrees that are GROUP BY keys to Nullable and recompute the types of all
-  * nodes above them. This mirrors what resolveExpressionNode does during bottom-up resolution
-  * of an expression containing GROUP BY keys as subexpressions: a subexpression equal to a key
-  * is replaced with a clone of the key converted to Nullable, and the functions above it are
-  * resolved with the new argument types.
-  * Returns true if any key was converted inside the given subtree.
-  */
-bool convertNestedGroupByKeysToNullable(
-    QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
-    const ContextPtr & context)
+/// The number of nodes in the tree.
+size_t getTreeSize(const QueryTreeNodePtr & root)
 {
-    /// The identifier resolve cache can make several references one node: change it in place only through its own copy.
-    if (node.use_count() > 1)
-        node = node->clone();
+    size_t size = 0;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{root.get()};
 
-    if (nodeSupportsConvertToNullable(node) && nullable_group_by_keys.contains(node))
+    while (!nodes_to_visit.empty())
     {
-        node->convertToNullable();
-        return true;
-    }
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        ++size;
 
-    auto node_type = node->getNodeType();
-    if (node_type != QueryTreeNodeType::FUNCTION && node_type != QueryTreeNodeType::LAMBDA && node_type != QueryTreeNodeType::LIST)
-        return false;
-
-    bool converted = false;
-    for (auto & child : node->getChildren())
-    {
-        if (child && convertNestedGroupByKeysToNullable(child, nullable_group_by_keys, context))
-            converted = true;
-    }
-
-    if (!converted)
-        return false;
-
-    if (auto * function_node = node->as<FunctionNode>())
-    {
-        rerunFunctionResolve(function_node, context);
-    }
-    else if (auto * lambda_node = node->as<LambdaNode>())
-    {
-        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
-        if (!lambda_type)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Lambda node {} result type is not a function type",
-                lambda_node->formatASTForErrorMessage());
-
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
-    }
-
-    return true;
-}
-
-/** Whether two equal expressions read the same columns, that is, every column in them that belongs to a table expression
-  * outside of the expressions has the same source in both.
-  *
-  * Expressions are also equal when they read equal columns of different table expressions, such as the two sides of
-  * a self-join, or a table of an outer query that a subquery reads again. A column whose source is inside of the expressions
-  * (an argument of a lambda, a column of a subquery) has corresponding sources in both.
-  */
-bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
-{
-    using NodePair = std::pair<const IQueryTreeNode *, const IQueryTreeNode *>;
-
-    /// A node can be used in several places of an expression, and the other expression can have different nodes there.
-    /// So the pairs of the nodes are remembered, not the nodes.
-    SetWithMemoryTracking<NodePair> visited_pairs;
-    VectorWithMemoryTracking<NodePair> column_sources;
-    VectorWithMemoryTracking<NodePair> nodes_to_process;
-    nodes_to_process.emplace_back(lhs.get(), rhs.get());
-
-    while (!nodes_to_process.empty())
-    {
-        auto node_pair = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (!visited_pairs.insert(node_pair).second)
-            continue;
-
-        auto [lhs_node, rhs_node] = node_pair;
-
-        const auto * lhs_column_node = lhs_node->as<ColumnNode>();
-        const auto * rhs_column_node = rhs_node->as<ColumnNode>();
-        if (static_cast<bool>(lhs_column_node) != static_cast<bool>(rhs_column_node))
-            return false;
-
-        if (lhs_column_node)
-            column_sources.emplace_back(lhs_column_node->getColumnSourceOrNull().get(), rhs_column_node->getColumnSourceOrNull().get());
-
-        const auto & lhs_children = lhs_node->getChildren();
-        const auto & rhs_children = rhs_node->getChildren();
-        if (lhs_children.size() != rhs_children.size())
-            return false;
-
-        for (size_t i = 0; i < lhs_children.size(); ++i)
-        {
-            if (static_cast<bool>(lhs_children[i]) != static_cast<bool>(rhs_children[i]))
-                return false;
-
-            if (lhs_children[i])
-                nodes_to_process.emplace_back(lhs_children[i].get(), rhs_children[i].get());
-        }
-    }
-
-    for (const auto & sources : column_sources)
-    {
-        /// The same table expression, or the sources are inside of the expressions, at the same place.
-        if (sources.first != sources.second && !visited_pairs.contains(sources))
-            return false;
-    }
-
-    return true;
-}
-
-/** If the node is a GROUP BY key that was converted to Nullable, entirely or in its parts, returns the original key.
-  * Otherwise returns nullptr.
-  */
-const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
-    const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
-{
-    /// A constant key is not restored: a constant has a value of its own type, whichever it is.
-    auto node_type = node->getNodeType();
-    if (node_type != QueryTreeNodeType::COLUMN && node_type != QueryTreeNodeType::FUNCTION)
-        return nullptr;
-
-    /// The lookup compares structure only, so make sure that the node is the key of this query, and not, for example,
-    /// a Nullable column of the other side of a self-join that looks like a converted key.
-    auto it = nullable_group_by_keys.find(node);
-    if (it == nullable_group_by_keys.end() || !expressionsReadSameColumns(node, it->second))
-        return nullptr;
-
-    /// The key as it is written in GROUP BY.
-    if (node->isEqual(*it->second, {.compare_aliases = false}))
-        return nullptr;
-
-    return &it->second;
-}
-
-/// Whether there is a GROUP BY key converted to Nullable inside the given expression.
-bool hasNullableGroupByKeys(
-    const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
-{
-    /// A node can be used in several places of the expression.
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
-    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process;
-    nodes_to_process.push_back(&node);
-
-    while (!nodes_to_process.empty())
-    {
-        const auto & current_node = *nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (!visited_nodes.insert(current_node.get()).second)
-            continue;
-
-        /// The child of a column is the expression of an `ALIAS` column, which is calculated when the table is read.
-        auto node_type = current_node->getNodeType();
-        if (node_type != QueryTreeNodeType::COLUMN && node_type != QueryTreeNodeType::FUNCTION
-            && node_type != QueryTreeNodeType::LAMBDA && node_type != QueryTreeNodeType::LIST)
-            continue;
-
-        /// The lookup calculates the hash of the whole subtree, so it is done only where it can succeed: a key that was
-        /// converted has a Nullable type, and a key with converted keys inside has such a key below.
-        /// A function that is not resolved yet, like the ones in the body of a lambda, is not a converted key.
-        bool can_be_converted_key = false;
-        if (node_type == QueryTreeNodeType::COLUMN)
-            can_be_converted_key = true;
-        else if (const auto * function_node = current_node->as<FunctionNode>())
-            can_be_converted_key = function_node->isResolved();
-
-        if (can_be_converted_key
-            && isNullableOrLowCardinalityNullable(current_node->getResultType())
-            && tryGetOriginalOfNullableGroupByKey(current_node, nullable_group_by_keys))
-            return true;
-
-        for (const auto & child : current_node->getChildren())
-        {
+        for (const auto & child : node->getChildren())
             if (child)
-                nodes_to_process.push_back(&child);
-        }
+                nodes_to_visit.push_back(child.get());
     }
 
-    return false;
-}
-
-/// The state of `restoreNullableGroupByKeys` for one expression.
-struct RestoreNullableGroupByKeysState
-{
-    /// A node can be used in several places of the expression, and it is changed in place. So everything that uses it
-    /// has to know that it is changed, although it is processed only once.
-    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_changed;
-
-    /// The arguments of the lambdas that got other types, see `updateLambdaArgumentTypes`.
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> retyped_lambda_arguments;
-};
-
-/** The types of the arguments of a lambda are derived from the other arguments of the function that the lambda
-  * is passed to, for example, from the type of the array in `arrayMap(x -> x + 1, array)`.
-  * Recalculate them after the types of the other arguments changed.
-  */
-void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & context, RestoreNullableGroupByKeysState & state)
-{
-    if (!function_node.isOrdinaryCall())
-        return;
-
-    auto & arguments = function_node.getArguments().getNodes();
-
-    /// Not every argument of a function without lambdas has a type, for example, the subquery of the `in` function.
-    bool has_lambda_arguments = false;
-    for (const auto & argument : arguments)
-    {
-        if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
-        {
-            has_lambda_arguments = true;
-            break;
-        }
-    }
-
-    if (!has_lambda_arguments)
-        return;
-
-    /// The same initial types as when the function is resolved.
-    DataTypes argument_types;
-    argument_types.reserve(arguments.size());
-
-    for (const auto & argument : arguments)
-    {
-        if (const auto * lambda_node = argument->as<LambdaNode>())
-            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
-        else
-            argument_types.push_back(argument->getResultType());
-    }
-
-    FunctionFactory::instance().get(function_node.getFunctionName(), context)->getLambdaArgumentTypes(argument_types);
-
-    for (size_t i = 0; i < arguments.size(); ++i)
-    {
-        auto * lambda_node = arguments[i]->as<LambdaNode>();
-        if (!lambda_node)
-            continue;
-
-        const auto * new_lambda_type = typeid_cast<const DataTypeFunction *>(argument_types[i].get());
-        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
-        if (!new_lambda_type || !old_lambda_type || new_lambda_type->getArgumentTypes().size() != old_lambda_type->getArgumentTypes().size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Cannot recalculate the types of the arguments of lambda {} of function {}",
-                lambda_node->formatASTForErrorMessage(),
-                function_node.getFunctionName());
-
-        const auto & new_types = new_lambda_type->getArgumentTypes();
-        const auto & old_types = old_lambda_type->getArgumentTypes();
-
-        bool same_types = true;
-        for (size_t j = 0; j < new_types.size(); ++j)
-        {
-            if (!new_types[j])
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Function {} does not provide the type of argument {} of lambda {}",
-                    function_node.getFunctionName(),
-                    j + 1,
-                    lambda_node->formatASTForErrorMessage());
-
-            if (!new_types[j]->equals(*old_types[j]))
-                same_types = false;
-        }
-
-        if (same_types)
-            continue;
-
-        lambda_node->getArguments().resolve(new_types);
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
-        state.retyped_lambda_arguments.insert(&lambda_node->getArguments());
-    }
-}
-
-bool restoreNullableGroupByKeysImpl(
-    QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
-    const ContextPtr & context,
-    RestoreNullableGroupByKeysState & state);
-
-/** The inverse of the conversion of GROUP BY keys to Nullable: replace every key that was converted to Nullable
-  * inside the given expression with the original key, and recalculate the types of everything that depends on it.
-  * Returns true if the expression is changed. The expression must not be used in any other place of the query tree.
-  */
-bool restoreNullableGroupByKeys(
-    QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
-    const ContextPtr & context,
-    RestoreNullableGroupByKeysState & state)
-{
-    checkStackSize();
-
-    /// A converted key is replaced where it is used, it is not changed in place.
-    if (const auto * original_key = tryGetOriginalOfNullableGroupByKey(node, nullable_group_by_keys))
-    {
-        node = (*original_key)->clone();
-        return true;
-    }
-
-    auto it = state.node_is_changed.find(node.get());
-    if (it != state.node_is_changed.end())
-        return it->second;
-
-    const auto * node_before = node.get();
-    bool is_changed = restoreNullableGroupByKeysImpl(node, nullable_group_by_keys, context, state);
-    chassert(node.get() == node_before);
-
-    state.node_is_changed.emplace(node_before, is_changed);
-    return is_changed;
-}
-
-bool restoreNullableGroupByKeysImpl(
-    QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
-    const ContextPtr & context,
-    RestoreNullableGroupByKeysState & state)
-{
-    switch (node->getNodeType())
-    {
-        case QueryTreeNodeType::COLUMN:
-        {
-            auto & column_node = node->as<ColumnNode &>();
-
-            /// An argument of a lambda.
-            auto column_source = column_node.getColumnSourceOrNull();
-            if (column_source && state.retyped_lambda_arguments.contains(column_source.get()))
-            {
-                const auto & lambda_arguments = column_source->as<LambdaArgumentsNode &>();
-                const auto & names = lambda_arguments.getNames();
-                auto name_it = std::find(names.begin(), names.end(), column_node.getColumnName());
-                if (name_it == names.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "Column {} is not an argument of the lambda it belongs to",
-                        column_node.getColumnName());
-
-                column_node.setColumnType(lambda_arguments.getTypes()[name_it - names.begin()]);
-                return true;
-            }
-
-            /// The expression of an `ALIAS` column, which is calculated when the table is read.
-            if (!column_node.hasExpression()
-                || !restoreNullableGroupByKeys(column_node.getExpression(), nullable_group_by_keys, context, state))
-                return false;
-
-            correctColumnExpressionType(column_node, context);
-            return true;
-        }
-        case QueryTreeNodeType::LIST:
-        {
-            bool is_changed = false;
-            for (auto & child : node->getChildren())
-            {
-                if (child && restoreNullableGroupByKeys(child, nullable_group_by_keys, context, state))
-                    is_changed = true;
-            }
-
-            return is_changed;
-        }
-        case QueryTreeNodeType::LAMBDA:
-        {
-            auto & lambda_node = node->as<LambdaNode &>();
-            bool is_changed = state.retyped_lambda_arguments.contains(&lambda_node.getArguments());
-
-            if (restoreNullableGroupByKeys(lambda_node.getExpression(), nullable_group_by_keys, context, state))
-                is_changed = true;
-
-            if (!is_changed)
-                return false;
-
-            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node.getResultType().get());
-            if (!lambda_type)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Lambda node {} result type is not a function type",
-                    lambda_node.formatASTForErrorMessage());
-
-            lambda_node.resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
-            return true;
-        }
-        case QueryTreeNodeType::FUNCTION:
-        {
-            auto & function_node = node->as<FunctionNode &>();
-            auto & arguments = function_node.getArguments().getNodes();
-            bool is_changed = false;
-
-            /// The lambdas go after the other arguments, because the types of their arguments depend on these.
-            for (auto & argument : arguments)
-            {
-                if (argument->getNodeType() != QueryTreeNodeType::LAMBDA
-                    && restoreNullableGroupByKeys(argument, nullable_group_by_keys, context, state))
-                    is_changed = true;
-            }
-
-            if (is_changed)
-                updateLambdaArgumentTypes(function_node, context, state);
-
-            for (auto & argument : arguments)
-            {
-                if (argument->getNodeType() == QueryTreeNodeType::LAMBDA
-                    && restoreNullableGroupByKeys(argument, nullable_group_by_keys, context, state))
-                    is_changed = true;
-            }
-
-            if (!is_changed)
-                return false;
-
-            rerunFunctionResolve(&function_node, context);
-            return true;
-        }
-        default:
-            return false;
-    }
-}
-
-/** Register GROUP BY keys in scope.nullable_group_by_keys in every shape in which an expression
-  * equal to a key can arrive at the lookup in resolveExpressionNode, so that the lookup can use
-  * exact comparison (including types):
-  * - the original form, for keys resolved from scratch;
-  * - the form with every maximal proper sub-key already converted to Nullable and the types of
-  *   the nodes above recomputed, for keys that contain other keys as subexpressions;
-  * - the form converted to Nullable itself, for already converted expressions resolved again
-  *   (for example, reused through an alias).
-  * All shapes are mapped to the original key node.
-  */
-void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
-{
-    for (const auto & key : group_by_keys)
-        scope.nullable_group_by_keys.emplace(key, key);
-
-    for (const auto & key : group_by_keys)
-    {
-        if (key->as<FunctionNode>())
-        {
-            auto key_with_converted_sub_keys = key->clone();
-            bool converted = false;
-
-            for (auto & child : key_with_converted_sub_keys->getChildren())
-            {
-                if (child && convertNestedGroupByKeysToNullable(child, scope.nullable_group_by_keys, scope.context))
-                    converted = true;
-            }
-
-            if (converted)
-            {
-                rerunFunctionResolve(key_with_converted_sub_keys->as<FunctionNode>(), scope.context);
-                scope.nullable_group_by_keys.emplace(std::move(key_with_converted_sub_keys), key);
-            }
-        }
-
-        if (nodeSupportsConvertToNullable(key))
-        {
-            auto converted_key = key->clone();
-            converted_key->convertToNullable();
-            scope.nullable_group_by_keys.emplace(std::move(converted_key), key);
-        }
-    }
+    return size;
 }
 
 /// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
@@ -5665,39 +5323,57 @@ void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, Id
 
 }
 
-/** With `group_by_use_nulls`, an expression equal to a GROUP BY key is converted to Nullable everywhere except
-  * in the arguments of an aggregate function and of the `grouping` function: these are calculated before
-  * the aggregation, from the keys as they are in the source.
+/** Register GROUP BY keys in `scope.nullable_group_by_keys` in every form in which an expression equal to a key
+  * can arrive at the lookup in `convertGroupByKeyToNullableAfterAggregation`, so that the lookup can use exact comparison
+  * (including types):
+  * - the original form, for keys resolved from scratch;
+  * - the form converted to Nullable itself, for already converted expressions resolved again
+  *   (for example, reused through an alias);
+  * - the form that the key is resolved into after the aggregation, where the keys inside of it are Nullable,
+  *   for keys that contain other keys as subexpressions.
+  * All forms are mapped to the original key node.
   *
-  * An expression written inside such a function is resolved knowing that, see `ExpressionsStack`.
-  * But a part of an argument can also be resolved in another place of the query, where the keys are Nullable,
-  * and get into the argument afterwards. An argument of a lambda or of a SQL user defined function is resolved
-  * where the function is called, and is substituted into the body of the function after that:
-  *
-  * WITH (x -> sum(x)) AS f SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
-  *
-  * Here `x` is bound to `number` of type Nullable(UInt64), so `sum` would be resolved for a Nullable argument
-  * and would read a column that is not Nullable. The columns of a matcher are another example.
-  *
-  * So an expression that gets into such an argument has the keys inside it brought back to their original types.
+  * The constants of the last form are the ones that the key has before the aggregation. A constant that is calculated
+  * from another key can be something else after it: `x + isNull(x)` is `x + 0` before the aggregation, where the key `x`
+  * is not Nullable. An expression equal to a key with such a constant is not found by this form,
+  * and it is calculated from the keys as they are after the aggregation.
   */
-void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+void QueryAnalyzer::registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
 {
-    auto * query_scope = scope.getNearestQueryScope();
-    if (!query_scope || query_scope->nullable_group_by_keys.empty())
-        return;
+    /// The keys that are functions, with their sizes.
+    using KeyWithSize = std::pair<size_t, QueryTreeNodePtr>;
+    VectorWithMemoryTracking<KeyWithSize> function_keys;
 
-    if (!hasNullableGroupByKeys(node, query_scope->nullable_group_by_keys))
-        return;
+    for (const auto & key : group_by_keys)
+    {
+        scope.nullable_group_by_keys.emplace(key, key);
 
-    /// The expression is used in other places of the query, where the keys have to stay Nullable.
-    node = node->clone();
+        if (nodeSupportsConvertToNullable(key))
+        {
+            auto converted_key = key->clone();
+            converted_key->convertToNullable();
+            scope.nullable_group_by_keys.emplace(std::move(converted_key), key);
+        }
 
-    RestoreNullableGroupByKeysState state;
-    restoreNullableGroupByKeys(node, query_scope->nullable_group_by_keys, scope.context, state);
+        if (key->as<FunctionNode>())
+            function_keys.emplace_back(getTreeSize(key), key);
+    }
 
-    /// The aliases inside the copy are removed along with the ones of the nodes it is made from.
-    query_scope->aliases.node_to_remove_aliases.push_back(node);
+    /// A key that has other keys inside of it is resolved after them: their forms have to be registered by then.
+    /// A key inside is equal to a part of the tree, so it is smaller.
+    std::ranges::stable_sort(function_keys, {}, &KeyWithSize::first);
+
+    /// The copies of the keys must not consume `_subquery_N` projection names.
+    auto saved_subquery_counter = subquery_counter;
+    SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+    for (const auto & [_, key] : function_keys)
+    {
+        /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
+        auto key_after_aggregation = key->clone();
+        resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+        scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key);
+    }
 }
 
 /** Resolve GROUP BY clause.
@@ -8568,7 +8244,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     resolveQueryJoinTreeNode(query_node_typed.getJoinTreeNode(), scope, visitor);
 
     /// Enable cache after join tree is resolved and all table expressions are registered.
-    /// group_by_use_nulls is handled by not caching nodes in nullable_group_by_keys.
+    /// With `group_by_use_nulls`, the expressions before and after the aggregation are cached separately.
     scope.enableIdentifierCache();
 
     /// Resolve query node sections.
@@ -8579,13 +8255,22 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// are resolved, so the ALL-ness has to be remembered here to still be known at either validation site.
     const bool query_is_group_by_all = query_node_typed.isGroupByAll();
 
-    if (!scope.group_by_use_nulls)
+    auto resolve_projection = [&]
     {
         projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
         if (query_node_typed.getProjection().getNodes().empty())
             throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED,
                 "Empty list of columns in projection. In scope {}",
                 scope.scope_node->formatASTForErrorMessage());
+    };
+
+    /** The projection is resolved first. But with `group_by_use_nulls` the types of its expressions depend on the GROUP BY keys
+      * (see `convertGroupByKeyToNullableAfterAggregation`), so it is resolved right after GROUP BY. The sections after GROUP BY
+      * find the projection resolved in both cases: `ORDER BY ALL` and `LIMIT BY ALL` are the expressions of the projection.
+      */
+    if (!scope.group_by_use_nulls)
+    {
+        resolve_projection();
     }
     else if (query_node_typed.isGroupByAll())
     {
@@ -8657,6 +8342,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             scope,
             /* validate_key_types */ !query_is_group_by_all
                 || scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types]);
+
+    if (scope.group_by_use_nulls)
+        resolve_projection();
 
     if (query_node_typed.hasHaving())
         resolveExpressionNode(query_node_typed.getHaving(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -8764,15 +8452,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     {
         resolveExpressionNode(query_node_typed.getOffset(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
         convertLimitOffsetExpression(query_node_typed.getOffset(), "OFFSET", scope);
-    }
-
-    if (scope.group_by_use_nulls)
-    {
-        projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
-        if (query_node_typed.getProjection().getNodes().empty())
-            throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED,
-                "Empty list of columns in projection. In scope {}",
-                scope.scope_node->formatASTForErrorMessage());
     }
 
     /** Resolve nodes with duplicate aliases.
