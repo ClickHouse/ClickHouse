@@ -1,0 +1,11 @@
+A column that only the newest base file has is not omitted
+id	Int64
+id	Int64
+name	String
+1,""
+2,"two"
+id	Int64
+id	Int64
+name	String
+1,""
+2,"two"
