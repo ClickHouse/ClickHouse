@@ -14,6 +14,7 @@
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/HashingReadBuffer.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/S3Common.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/NetException.h>
@@ -198,6 +199,10 @@ bool isQueryCancellation(std::exception_ptr exception_ptr)
     try
     {
         rethrow_exception(exception_ptr);
+    }
+    catch (const QueryReadCancellationException &)
+    {
+        return true;
     }
     catch (const Exception & e)
     {

@@ -93,6 +93,12 @@ namespace DB
     REGULAR(patch_part_index_write_empty) \
     ONCE(s3_read_buffer_throw_expired_token) \
     ONCE(s3_send_request_throw_expired_token) \
+    ONCE(s3_prefetch_throw_expired_token) \
+    PAUSEABLE(s3_prefetch_before_get_object) \
+    PAUSEABLE(s3_prefetch_before_retry) \
+    PAUSEABLE(s3_prefetch_after_successful_get) \
+    PAUSEABLE(s3_marks_before_async_load) \
+    PAUSEABLE(prefetch_refiner_after_refine) \
     REGULAR(s3_read_inject_etag_mismatch) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \
