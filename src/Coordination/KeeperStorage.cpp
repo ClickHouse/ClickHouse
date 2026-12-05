@@ -194,6 +194,13 @@ public:
             sessions.insert(sessions.end(), watch_it->second.begin(), watch_it->second.end());
     }
 
+    void collectIf(const KeeperStorage::Watches & watch_map, std::string_view watch_path, std::predicate<int64_t> auto && receives)
+    {
+        auto watch_it = watch_map.find(watch_path);
+        if (watch_it != watch_map.end())
+            std::ranges::copy_if(watch_it->second, std::back_inserter(sessions), receives);
+    }
+
     void collectAndRemove(KeeperStorage::Watches & watch_map, std::string_view watch_path, KeeperStorage::WatchType watch_type)
     {
         auto watch_it = watch_map.find(watch_path);
@@ -290,9 +297,19 @@ std::pair<KeeperResponsesForSessions, Int64> KeeperStorage::processWatchesImpl(
     events.collect(persistent_watches, path);
     if (!persistent_recursive_watches.empty())
     {
+        /// The event reveals the path of the node, so a session needs `Read` on every node from the watched one down to it.
         for (std::string_view current_path = path;; current_path = Coordination::parentNodePath(current_path))
         {
-            events.collect(persistent_recursive_watches, current_path);
+            events.collectIf(persistent_recursive_watches, current_path, [&](int64_t session_id)
+            {
+                for (std::string_view node_path = path;; node_path = Coordination::parentNodePath(node_path))
+                {
+                    if (!canReadWatchedNode(node_path, session_id))
+                        return false;
+                    if (node_path == current_path)
+                        return true;
+                }
+            });
             if (current_path == "/")
                 break;
         }
@@ -342,6 +359,22 @@ std::pair<KeeperResponsesForSessions, Int64> KeeperStorage::processACLChangeWatc
         events.notify(parent_path, Coordination::Event::CHILD);
     }
     return events.finish();
+}
+
+bool KeeperStorage::canReadWatchedNode(std::string_view path, int64_t session_id)
+{
+    auto [removed_begin, removed_end] = removed_nodes_acls.equal_range(path);
+    for (auto it = removed_begin; it != removed_end; ++it)
+    {
+        if (!checkACL(it->second, Coordination::ACL::Read, session_id, /*committed=*/ true))
+            return false;
+    }
+
+    KeeperNodeStats stats;
+    SharedLockGuard storage_lock(storage_mutex);
+    if (nodes_storage->getCommittedNodeSimple(path, &stats, /*out_data=*/nullptr))
+        return checkACL(stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true);
+    return removed_begin != removed_end;
 }
 
 KeeperStorage::~KeeperStorage() = default;
@@ -805,6 +838,8 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
                 }
                 else if constexpr (std::same_as<DeltaType, RemoveNodeDelta>)
                 {
+                    if (!persistent_recursive_watches.empty())
+                        removed_nodes_acls.emplace(path, acl_map.convertNumber(operation.stat.acl_id));
                     acl_map.removeUsage(operation.stat.acl_id);
                     if (operation.stat.isEphemeral())
                     {
@@ -840,6 +875,8 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
                                 acl_map.removeUsage(operation.old_acl_id);
                             break;
                         case NodeAction::Remove:
+                            if (!persistent_recursive_watches.empty())
+                                removed_nodes_acls.emplace(path, acl_map.convertNumber(operation.old_acl_id));
                             acl_map.removeUsage(operation.old_acl_id);
                             if (operation.ephemeral_owner != 0)
                             {
@@ -898,10 +935,11 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
 
 bool KeeperStorage::checkACL(ACLId acl_id, int32_t permission, int64_t session_id, bool committed) const
 {
-    if (acl_id == 0)
-        return true;
-    const auto node_acls = acl_map.convertNumber(acl_id);
+    return acl_id == 0 || checkACL(acl_map.convertNumber(acl_id), permission, session_id, committed);
+}
 
+bool KeeperStorage::checkACL(const Coordination::ACLs & node_acls, int32_t permission, int64_t session_id, bool committed) const
+{
     /// An empty ACL list means unrestricted. Keeper itself stores that as id 0, but a snapshot converted
     /// from ZooKeeper can map a nonzero id to an empty list.
     if (node_acls.empty())

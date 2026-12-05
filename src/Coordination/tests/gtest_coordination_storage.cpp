@@ -1227,6 +1227,136 @@ TEST_P(CoordinationTest, TestOverlappingWatchesNotifySessionOnce)
     EXPECT_EQ(storage.getTotalWatchesCount(), 11);
 }
 
+/// A recursive watch fires only for the sessions that can read every node from the watched one down to the changed one.
+TEST_P(CoordinationTest, TestRecursiveWatchChecksReadACL)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+    int64_t zxid = 0;
+
+    const int64_t owner = 1;
+    const int64_t reader = 2;
+    const int64_t anonymous = 3;
+
+    using WatchEvents = std::map<int64_t, std::vector<std::pair<Event, String>>>;
+    const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        int64_t new_zxid = ++zxid;
+        storage.preprocessRequest(request, session_id, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
+        WatchEvents events;
+        for (const auto & response_for_session : storage.processRequest(request, session_id, new_zxid))
+        {
+            const auto & response = *response_for_session.response;
+            if (const auto * watch_response = dynamic_cast<const ZooKeeperWatchResponse *>(&response))
+                events[response_for_session.session_id].emplace_back(static_cast<Event>(watch_response->type), watch_response->path);
+            else
+                EXPECT_EQ(response.error, Error::ZOK) << request->toString();
+        }
+        for (auto & [_, session_events] : events)
+            std::ranges::sort(session_events);
+        return events;
+    };
+
+    const ACLs open{{.permissions = ACL::All, .scheme = "world", .id = "anyone"}};
+    const ACLs secret{{.permissions = ACL::All, .scheme = "auth", .id = ""}};
+    const auto create = [&](const String & path, const ACLs & acls, bool is_ephemeral = false)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->acls = acls;
+        request->is_ephemeral = is_ephemeral;
+        return run(request, owner);
+    };
+
+    const auto add_recursive_watch = [&](const String & path, int64_t session_id)
+    {
+        auto request = std::make_shared<ZooKeeperAddWatchRequest>();
+        request->path = path;
+        request->mode = AddWatchRequest::AddWatchMode::PERSISTENT_RECURSIVE;
+        EXPECT_TRUE(run(request, session_id).empty());
+    };
+
+    const auto only_reader = [&](std::vector<std::pair<Event, String>> events) { return WatchEvents{{reader, std::move(events)}}; };
+
+    for (auto session_id : {owner, reader})
+    {
+        auto request = std::make_shared<ZooKeeperAuthRequest>();
+        request->scheme = "digest";
+        request->data = "user:password";
+        EXPECT_TRUE(run(request, session_id).empty());
+    }
+
+    add_recursive_watch("/", anonymous);
+    add_recursive_watch("/", reader);
+
+    const std::vector<std::pair<Event, String>> created_open{{Event::CREATED, "/open"}};
+    EXPECT_EQ(create("/open", open), (WatchEvents{{reader, created_open}, {anonymous, created_open}}));
+
+    EXPECT_EQ(create("/secret", secret), only_reader({{Event::CREATED, "/secret"}}));
+    {
+        auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = "/secret";
+        EXPECT_EQ(run(request, owner), only_reader({{Event::CHANGED, "/secret"}}));
+    }
+
+    /// The node can be read, but its name is known only to those who can list the parent.
+    EXPECT_EQ(create("/secret/open", open), only_reader({{Event::CREATED, "/secret/open"}}));
+    EXPECT_EQ(create("/secret/open/child", open), only_reader({{Event::CREATED, "/secret/open/child"}}));
+
+    add_recursive_watch("/secret/open", anonymous);
+    const std::vector<std::pair<Event, String>> created_other{{Event::CREATED, "/secret/open/other"}};
+    EXPECT_EQ(create("/secret/open/other", open), (WatchEvents{{reader, created_other}, {anonymous, created_other}}));
+    {
+        auto request = std::make_shared<ZooKeeperRemoveWatchRequest>();
+        request->path = "/secret/open";
+        request->type = RemoveWatchRequest::WatchType::ANY;
+        EXPECT_TRUE(run(request, anonymous).empty());
+    }
+
+    /// Removed nodes are checked with the ACLs they had, and so are their ancestors removed by the same request.
+    {
+        const Requests ops{
+            zkutil::makeRemoveRequest("/secret/open/other", -1),
+            zkutil::makeRemoveRequest("/secret/open/child", -1),
+            zkutil::makeRemoveRequest("/secret/open", -1)};
+        EXPECT_EQ(
+            run(std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{}), owner),
+            only_reader(
+                {{Event::DELETED, "/secret/open"}, {Event::DELETED, "/secret/open/child"}, {Event::DELETED, "/secret/open/other"}}));
+    }
+    {
+        const Requests ops{
+            zkutil::makeRemoveRequest("/open", -1),
+            zkutil::makeCreateRequest("/open", "", zkutil::CreateMode::Persistent),
+            zkutil::makeCreateRequest("/open/child", "", zkutil::CreateMode::Persistent),
+            zkutil::makeRemoveRequest("/open/child", -1),
+            zkutil::makeRemoveRequest("/open", -1)};
+        EXPECT_EQ(
+            run(std::make_shared<ZooKeeperMultiRequest>(ops, secret), owner),
+            only_reader(
+                {{Event::CREATED, "/open"},
+                 {Event::CREATED, "/open/child"},
+                 {Event::DELETED, "/open"},
+                 {Event::DELETED, "/open"},
+                 {Event::DELETED, "/open/child"}}));
+    }
+    create("/open", open);
+    create("/open/secret", secret);
+    create("/open/secret/child", open);
+    {
+        auto request = std::make_shared<ZooKeeperRemoveRecursiveRequest>();
+        request->path = "/open/secret";
+        request->remove_nodes_limit = 10;
+        EXPECT_EQ(run(request, owner), only_reader({{Event::DELETED, "/open/secret"}, {Event::DELETED, "/open/secret/child"}}));
+    }
+
+    create("/secret/ephemeral", secret, /*is_ephemeral=*/true);
+    EXPECT_EQ(run(std::make_shared<ZooKeeperCloseRequest>(), owner), only_reader({{Event::DELETED, "/secret/ephemeral"}}));
+}
+
 TEST_P(CoordinationTest, TestRemoveRecursiveAcls)
 {
     using namespace DB;
