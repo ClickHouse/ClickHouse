@@ -4,6 +4,10 @@ two small streams	23000	9236065903297342397
 two small streams	23000	9236065903297342397
 many records	2500000	631555257105460152
 many records	2500000	631555257105460152
+unique keys	200000	17371400341328084350
+unique keys	200000	17371400341328084350
+unique keys, aggregates	200000	17181520076702769858
+unique keys, aggregates	200000	17181520076702769858
 heavy states	23000	18155839219091628803
 heavy states	23000	18155839219091628803
 wide fixed states	23000	2297414674261942198
@@ -16,13 +20,17 @@ heavy states	1	0
 many records	1	0
 small	1	0
 two small streams	1	0
+unique keys	1	0
+unique keys, aggregates	1	0
 wide fixed states	1	0
 wide keys	1	0
 wide keys, spilled	1	1
 heavy states	8
-many records	8
+many records	6
 small	1
 two small streams	2
+unique keys	2
+unique keys, aggregates	3
 wide fixed states	1
 wide keys	8
 wide keys, spilled	8

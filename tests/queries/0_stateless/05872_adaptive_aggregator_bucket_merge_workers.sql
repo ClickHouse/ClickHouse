@@ -1,5 +1,6 @@
--- The adaptive bucket merge takes as many sources as its work keeps busy: one per 262144 records that it drains or
--- adopts, or per 4 MiB of memory that it reads, never fewer than its producers and never more than `max_threads`.
+-- The adaptive bucket merge takes as many sources as its work keeps busy: the square root of the records that it drains
+-- or adopts times one plus the number of aggregates, in units of 65536, or one per 4 MiB of memory that it reads, never
+-- fewer than its producers and never more than `max_threads`.
 -- States that own memory (`uniqExact`) take every thread; a wide fixed-size state (a `Nullable` `Decimal` sum) follows
 -- the work rule. Each cell compares its result with the ordinary aggregation, and the number of merge sources comes from
 -- the logs.
@@ -36,6 +37,22 @@ SELECT 'many records', count(), sum(cityHash64(*))
 FROM (SELECT number AS k FROM numbers(2500000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'many records';
 
+-- 200000 keys: the table freezes with 16384 of them and stages the other 183616. The keys alone ask for 2 sources,
+-- and with two aggregates for 3.
+SELECT 'unique keys', count(), sum(cityHash64(*))
+FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'unique keys', count(), sum(cityHash64(*))
+FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'unique keys';
+
+SELECT 'unique keys, aggregates', count(), sum(cityHash64(*))
+FROM (SELECT number AS k, count(), sum(number) FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'unique keys, aggregates', count(), sum(cityHash64(*))
+FROM (SELECT number AS k, count(), sum(number) FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'unique keys, aggregates';
+
 SELECT 'heavy states', count(), sum(cityHash64(*))
 FROM (SELECT toUInt64(number % 23000) AS k, uniqExact(number) FROM numbers(30000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 0;
@@ -71,8 +88,8 @@ SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froze, ProfileEvents['AdaptiveAggregationSpills'] > 0 AS spilled
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('small', 'two small streams', 'many records', 'heavy states', 'wide fixed states', 'wide keys',
-        'wide keys, spilled')
+    AND log_comment IN ('small', 'two small streams', 'many records', 'unique keys', 'unique keys, aggregates', 'heavy states',
+        'wide fixed states', 'wide keys', 'wide keys, spilled')
 ORDER BY log_comment;
 
 SELECT log_comment, count() AS merge_sources
@@ -82,8 +99,8 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-        AND log_comment IN ('small', 'two small streams', 'many records', 'heavy states', 'wide fixed states', 'wide keys',
-            'wide keys, spilled')
+        AND log_comment IN ('small', 'two small streams', 'many records', 'unique keys', 'unique keys, aggregates',
+            'heavy states', 'wide fixed states', 'wide keys', 'wide keys, spilled')
 ) AS queries USING (query_id)
 WHERE processors.event_date >= yesterday() AND processors.name = 'AdaptiveBucketMergingSource'
 GROUP BY log_comment

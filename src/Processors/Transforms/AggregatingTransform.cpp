@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
 namespace CurrentMetrics
 {
@@ -116,8 +117,10 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
-    /// The adaptive bucket merge takes a worker per this many records, staged or held in the tables, rounded up.
-    constexpr size_t adaptive_merge_records_per_worker = 262'144;
+    /// The adaptive bucket merge inserts the key of each record, staged or held in the tables, and updates every
+    /// aggregate state with it. Every worker adds a fixed cost, so the merge takes the square root of that work, in
+    /// these units, as its workers.
+    constexpr double adaptive_merge_work_unit = 65'536;
     /// A merge takes a worker per this much memory that it reads.
     constexpr size_t merge_memory_per_worker = 4 << 20;
 
@@ -126,11 +129,12 @@ namespace
     size_t adaptiveBucketMergeWorkers(
         const Aggregator & aggregator, const AdaptiveAggregationSession & session, size_t table_memory, size_t max_workers)
     {
-        const size_t records = session.staged_records + session.table_cells;
+        const double work = static_cast<double>(session.staged_records + session.table_cells)
+            * static_cast<double>(1 + aggregator.getParams().aggregates_size);
         const size_t by_work = aggregator.hasStatesWithDestructors()
             ? max_workers
             : std::max(
-                  (records + adaptive_merge_records_per_worker - 1) / adaptive_merge_records_per_worker,
+                  static_cast<size_t>(std::llround(std::sqrt(work / adaptive_merge_work_unit))),
                   (session.staged_bytes + table_memory) / merge_memory_per_worker);
         return std::min({max_workers, ADAPTIVE_AGGREGATION_NUM_BUCKETS, std::max({session.producers, by_work, size_t{1}})});
     }
