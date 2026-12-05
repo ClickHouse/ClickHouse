@@ -36,6 +36,12 @@ DROP TABLE IF EXISTS shard_0.l_local_tz_src_05979;
 DROP TABLE IF EXISTS shard_1.l_local_tz_src_05979;
 DROP TABLE IF EXISTS shard_0.r_local_tz_src_05979;
 DROP TABLE IF EXISTS shard_1.r_local_tz_src_05979;
+DROP TABLE IF EXISTS l_dist_tz_dyn_05979;
+DROP TABLE IF EXISTS r_dist_tz_dyn_05979;
+DROP TABLE IF EXISTS shard_0.l_local_tz_dyn_05979;
+DROP TABLE IF EXISTS shard_1.l_local_tz_dyn_05979;
+DROP TABLE IF EXISTS shard_0.r_local_tz_dyn_05979;
+DROP TABLE IF EXISTS shard_1.r_local_tz_dyn_05979;
 DROP ROW POLICY IF EXISTS rp_r_05979 ON r_dist_05979;
 DROP ROW POLICY IF EXISTS rp_l_05979 ON l_dist_05979;
 DROP USER IF EXISTS u_05979;
@@ -148,6 +154,41 @@ FROM l_dist_tz_src_05979 AS l GLOBAL INNER ALL JOIN r_dist_tz_src_05979 AS r ON 
 ORDER BY l.k
 SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'America/Los_Angeles', max_rows_to_transfer = 1;
 
+-- Physical Dynamic column holding implicit-timezone DateTime values converted to declared Date
+-- under a different session_timezone: runtime variant types must also refresh to initiator's timezone.
+CREATE TABLE shard_0.l_local_tz_dyn_05979 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_tz_dyn_05979 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_0.r_local_tz_dyn_05979 (k UInt64, d Dynamic) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.r_local_tz_dyn_05979 (k UInt64, d Dynamic) ENGINE = MergeTree ORDER BY k;
+
+CREATE TABLE l_dist_tz_dyn_05979 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_tz_dyn_05979', k);
+CREATE TABLE r_dist_tz_dyn_05979 (k UInt64, d Dynamic)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_tz_dyn_05979', k);
+
+INSERT INTO l_dist_tz_dyn_05979 VALUES (1), (2);
+INSERT INTO r_dist_tz_dyn_05979 SELECT number, toDateTime('2026-12-01 00:00:00') FROM numbers(1, 2);
+ALTER TABLE r_dist_tz_dyn_05979 MODIFY COLUMN d Date;
+
+SELECT 'dynamic_implicit_timezone_to_date';
+SELECT l.k, r.d
+FROM l_dist_tz_dyn_05979 AS l GLOBAL INNER ALL JOIN r_dist_tz_dyn_05979 AS r ON l.k = r.k
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 0, session_timezone = 'America/Los_Angeles';
+
+SELECT l.k, r.d
+FROM l_dist_tz_dyn_05979 AS l GLOBAL INNER ALL JOIN r_dist_tz_dyn_05979 AS r ON l.k = r.k
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'America/Los_Angeles', max_rows_to_transfer = 1;
+
+-- Verify explicit 3rd-argument timezone override on `__castColumn` (simulates initiator vs shard
+-- having different server default timezones when `session_timezone` is empty).
+SELECT 'cast_column_explicit_initiator_timezone';
+SELECT
+    __castColumn(toDateTime('2026-12-01 00:00:00'), 'Date', 'America/Los_Angeles'),
+    __castColumn(toDateTime64('2026-12-01 00:00:00.123', 3), 'String', 'Asia/Tokyo'),
+    __castColumn(CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic(max_types=0)), 'Date', 'America/Los_Angeles');
+
 -- Authorization and row-policy guardrails on Distributed wrappers.
 SELECT 'access_and_row_policy_guards';
 CREATE USER u_05979 IDENTIFIED WITH no_password;
@@ -209,6 +250,8 @@ DROP TABLE l_dist_tz_05979;
 DROP TABLE r_dist_tz_05979;
 DROP TABLE l_dist_tz_src_05979;
 DROP TABLE r_dist_tz_src_05979;
+DROP TABLE l_dist_tz_dyn_05979;
+DROP TABLE r_dist_tz_dyn_05979;
 DROP TABLE shard_0.l_local_05979;
 DROP TABLE shard_1.l_local_05979;
 DROP TABLE shard_0.r_local_05979;
@@ -225,3 +268,7 @@ DROP TABLE shard_0.l_local_tz_src_05979;
 DROP TABLE shard_1.l_local_tz_src_05979;
 DROP TABLE shard_0.r_local_tz_src_05979;
 DROP TABLE shard_1.r_local_tz_src_05979;
+DROP TABLE shard_0.l_local_tz_dyn_05979;
+DROP TABLE shard_1.l_local_tz_dyn_05979;
+DROP TABLE shard_0.r_local_tz_dyn_05979;
+DROP TABLE shard_1.r_local_tz_dyn_05979;

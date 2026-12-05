@@ -40,6 +40,8 @@
 #include <Columns/ColumnSet.h>
 
 #include <Common/CurrentMetrics.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/escapeForFileName.h>
@@ -1209,6 +1211,11 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
         });
     };
 
+    /// Capture the initiator's effective timezone (respecting `session_timezone`, or the initiator's
+    /// server timezone when empty) so `__castColumn` on remote shards reconstructs implicit-timezone
+    /// source `DateTime` / `DateTime64` types identically to `NativeReader::getTypeByName` on the initiator.
+    const String initiator_timezone = DateLUT::instance().getTimeZone();
+
     for (const auto & col : referenced_columns)
     {
         const auto * col_desc = right_declared_columns.tryGet(col.name);
@@ -1217,7 +1224,9 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
             return query_tree;
         auto col_node = std::make_shared<ColumnNode>(col, local_table);
         auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());
-        auto cast_node = createResolvedFunction(context, "__castColumn", {std::move(col_node), std::move(type_name_node)});
+        auto tz_node = std::make_shared<ConstantNode>(initiator_timezone, std::make_shared<DataTypeString>());
+        auto cast_node = createResolvedFunction(
+            context, "__castColumn", {std::move(col_node), std::move(type_name_node), std::move(tz_node)});
         cast_node->setAlias(col.name);
         projection_nodes.push_back(std::move(cast_node));
         projection_columns.push_back(col);
