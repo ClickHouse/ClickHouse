@@ -6727,7 +6727,7 @@ Like other mutations, this one applies to the data parts that the table has when
 
 `ALTER TABLE ... MATERIALIZE COLUMN` writes the recorded values of a column with a `DEFAULT` expression, and calculates the values of a column with a `MATERIALIZED` expression anew, the same way as for the values that the data parts store.
 
-ClickHouse versions older than 26.12 can read neither the mutation nor the data parts with a recorded default expression: an older replica cannot execute the mutation, and a downgrade is not possible for a table that has such a mutation or data part. Disable the setting during a rolling upgrade until all replicas are upgraded, and as long as a downgrade is possible.
+ClickHouse versions older than 26.12 can read neither the mutation nor the data parts with a recorded default expression. A replica of an older version cannot parse the mutation and stops processing the replication queue of the table until it is upgraded, and a downgrade is not possible for a table that has such a mutation or data part. Disable the setting during a rolling upgrade until all replicas are upgraded, and as long as a downgrade is possible.
 
 Possible values:
 
