@@ -23,7 +23,6 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/misc.h>
 #include <Poco/String.h>
-#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -216,15 +215,12 @@ private:
             if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
             {
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
-                const bool is_keyed = is_recursive && with_element->key_columns;
                 with_aliases[with_element->name].push_back(
                 {
                     .hides_table = select.recursive_with,
                     .is_recursive = is_recursive,
-                    .is_keyed = is_keyed,
+                    .is_keyed = is_recursive && with_element->key_columns,
                 });
-                if (is_keyed)
-                    with_aliases[with_element->name + "_settled"].push_back({.hides_table = true});
             }
         }
     }
@@ -281,25 +277,26 @@ private:
         const WithDeclaration declaration = declarations.back();
         ASTs * branches = declaration.is_recursive ? getRecursiveBodyBranches(subquery) : nullptr;
 
-        /// `<name>_settled` is visible only in the recursive members, like `name` itself.
-        std::optional<WithDeclaration> settled_declaration;
-        if (declaration.is_keyed)
-        {
-            auto & settled_declarations = with_aliases[name + "_settled"];
-            settled_declaration = settled_declarations.back();
-            settled_declarations.pop_back();
-        }
-
         declarations.pop_back();
         visit_child(branches ? branches->front() : node);
         with_aliases[name].push_back(declaration);
-        if (settled_declaration)
-            with_aliases[name + "_settled"].push_back(*settled_declaration);
 
         if (branches)
         {
+            /// Unlike `name`, which the whole select query can read, `<name>_settled` exists only inside
+            /// the recursive members: everywhere else in the select query, including its other common
+            /// table expressions, the same name is an ordinary table and has to be qualified.
+            const bool has_settled_table = declaration.is_keyed;
+            const String settled_name = name + "_settled";
+
+            if (has_settled_table)
+                with_aliases[settled_name].push_back({.hides_table = true});
+
             for (size_t i = 1; i < branches->size(); ++i)
                 visit_child((*branches)[i]);
+
+            if (has_settled_table)
+                with_aliases[settled_name].pop_back();
         }
     }
 
