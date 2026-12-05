@@ -194,17 +194,22 @@ static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr express
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
 }
 
-static bool isReadByKeysOrIndices(const StorageInMemoryMetadata & metadata, const String & column_name)
+static bool isReadByKeysIndicesOrProjections(const StorageInMemoryMetadata & metadata, const String & column_name)
 {
     auto reads = [&](const Names & required_columns) { return std::ranges::find(required_columns, column_name) != required_columns.end(); };
     return reads(metadata.getColumnsRequiredForPartitionKey()) || reads(metadata.getColumnsRequiredForSortingKey())
         || reads(metadata.getColumnsRequiredForPrimaryKey())
-        || std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index) { return reads(index.expression->getRequiredColumns()); });
+        || std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index) { return reads(index.expression->getRequiredColumns()); })
+        /// A projection reads the subcolumn in its query, or computes it from a stored column for its key.
+        || std::ranges::any_of(
+               metadata.getProjections(),
+               [&](const ProjectionDescription & projection)
+               { return reads(projection.required_columns) || reads(projection.metadata->getColumnsRequiredForSortingKey()); });
 }
 
 /// A subcolumn read from the storage. In a `MergeTree` table its name drops the redundant `JSON` type hints (see
-/// `DataTypeObject::removeRedundantTypeHints`) to match the keys and skip indexes over the subcolumn, unless one of them
-/// reads it by the name as written. Other storages pass the name to the tables they read from, which decide.
+/// `DataTypeObject::removeRedundantTypeHints`) to match the keys, skip indexes and projections over the subcolumn, unless
+/// one of them reads it by the name as written. Other storages pass the name to the tables they read from, which decide.
 static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info, const String & identifier_full_name)
 {
     const auto & column_node = subcolumn_info.column_node;
@@ -215,7 +220,7 @@ static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionDat
     {
         const auto * table_node = column_source->as<TableNode>();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : column_source->as<TableFunctionNode &>().getStorageSnapshot();
-        if (storage_snapshot->storage.isMergeTree() && !isReadByKeysOrIndices(*storage_snapshot->metadata, identifier_full_name))
+        if (storage_snapshot->storage.isMergeTree() && !isReadByKeysIndicesOrProjections(*storage_snapshot->metadata, identifier_full_name))
             column_name = column_node->getColumnName() + "." + subcolumn_name;
     }
     return std::make_shared<ColumnNode>(NameAndTypePair{column_name, subcolumn_info.subcolumn_type}, std::move(column_source));

@@ -6,6 +6,8 @@ SET explain_query_plan_default = 'legacy';
 SET use_query_condition_cache = 0;
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;
+SET optimize_use_projections = 1;
+SET optimize_use_projection_filtering = 1;
 
 DROP TABLE IF EXISTS events;
 DROP TABLE IF EXISTS t_keys;
@@ -13,6 +15,8 @@ DROP TABLE IF EXISTS t_overlap;
 DROP TABLE IF EXISTS t_hinted_text;
 DROP TABLE IF EXISTS t_hinted_keys;
 DROP TABLE IF EXISTS t_hinted_partition;
+DROP TABLE IF EXISTS t_projection;
+DROP TABLE IF EXISTS t_hinted_projection;
 
 CREATE TABLE events
 (
@@ -123,6 +127,24 @@ SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partitio
 SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partition WHERE j.a % 2 = 1) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Parts:%';
 SELECT j.a.:`UInt32` AS a FROM t_hinted_partition WHERE j.a.:`UInt32` % 2 = 1 ORDER BY a;
 
+-- A projection over the subcolumn is used by a query with the hint, and so is a projection defined with the hint.
+CREATE TABLE t_projection (id UInt32, j JSON(a UInt32), PROJECTION p (SELECT j ORDER BY j.a))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+CREATE TABLE t_hinted_projection (id UInt32, j JSON(a UInt32), PROJECTION p (SELECT j ORDER BY j.a.:`UInt32`))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_projection SELECT number, concat('{"a":', toString(number), '}') FROM numbers(100);
+INSERT INTO t_hinted_projection SELECT number, concat('{"a":', toString(number), '}') FROM numbers(100);
+
+SELECT 'Projections';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j FROM t_projection WHERE j.a.:`UInt32` = 3) WHERE explain LIKE '%ReadFromMergeTree%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j FROM t_hinted_projection WHERE j.a.:`UInt32` = 3) WHERE explain LIKE '%ReadFromMergeTree%';
+SELECT j FROM t_projection WHERE j.a.:`UInt32` = 3;
+SELECT j FROM t_hinted_projection WHERE j.a.:`UInt32` = 3;
+
 -- `Distributed` and `Merge` pass the name to the tables they read, which match it to their keys.
 SELECT 'Tables read through other storages';
 SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_hinted_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
@@ -135,3 +157,5 @@ DROP TABLE t_overlap;
 DROP TABLE t_hinted_text;
 DROP TABLE t_hinted_keys;
 DROP TABLE t_hinted_partition;
+DROP TABLE t_projection;
+DROP TABLE t_hinted_projection;
