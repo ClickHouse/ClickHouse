@@ -498,10 +498,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             /// then all repopulate from the metadata committed as of holding the lock.
             if (auto metadata_cache = context->getQueryMetadataCache())
                 metadata_cache->clear();
-            /// A data lake table refreshes its external metadata only when asked to. Do it before the
-            /// snapshot below is captured, or the alter would be validated and applied against the
-            /// state of the table this object last saw rather than the one in storage now.
-            table->updateExternalDynamicMetadataIfExists(context);
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             alter_commands->validate(table, context);
 
@@ -527,9 +523,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 /// `MutationsInterpreter` validates against, instead of the stand-in's columns-only metadata.
                 table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
-                /// As in the `AlterCommands` branch: a data lake table must be validated against the same
-                /// state that executes the mutation, and `mutate` does not refresh it again.
-                table->updateExternalDynamicMetadataIfExists(context);
                 auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a
                 /// nondeterministic mutation is reported as such even when the predicate also
@@ -556,10 +549,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
         else if (auto * execute_commands = std::get_if<ExecuteCommands>(&segment))
         {
             auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-            /// `remove_orphan_files` and `expire_snapshots` must operate on the state of a data lake table
-            /// that is in storage now: reachability computed from a stale snapshot would take files
-            /// committed since then for orphans.
-            table->updateExternalDynamicMetadataIfExists(context);
             context->onQueryExecutionStarted();
             for (const auto * execute_command : *execute_commands)
             {
@@ -823,6 +812,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     ASTPtr command_list_ptr = alter.command_list->ptr();
     visitor.visit(command_list_ptr);
 
+    /// A data lake table refreshes its external metadata only when asked to. Do it before the commands
+    /// are parsed: parsing already reads the columns (to skip `IF [NOT] EXISTS` commands and to rewrite
+    /// `DateTime` literals in mutation predicates), and every segment below must be validated and run
+    /// against the state of the table in storage now, not the one this object last saw. This also makes
+    /// `remove_orphan_files` and `expire_snapshots` compute reachability from the current snapshot.
+    table->updateExternalDynamicMetadataIfExists(getContext());
     auto segments = parseAlterCommandSegments(alter, table, getContext());
     validateSegmentsCombination(segments);
     validateMutationsAllowed(segments, database, getContext());
