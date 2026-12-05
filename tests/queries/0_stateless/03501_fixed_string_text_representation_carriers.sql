@@ -166,3 +166,29 @@ SELECT ifNull(toLowCardinality(arrayJoin(['6162', NULL])), CAST('6162' AS FixedS
 SELECT coalesce(toLowCardinality(arrayJoin(['6162', NULL])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
 SELECT nullIf(toLowCardinality(arrayJoin(['6162', '6364'])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
 SELECT CASE 1 WHEN 1 THEN toLowCardinality(arrayJoin(['6162', '6364'])) ELSE CAST('6162' AS FixedString(2, 'Hex')) END ORDER BY 1;
+
+SELECT '-- A numeric row of another type of the Variant matches the text of the number';
+SELECT toString(k), variantType(k), k = '6162', k IN (SELECT '6162') FROM (SELECT CAST(arrayJoin([toFloat64(6162), 6364]) AS Variant(FixedString(2, 'Hex'), UInt64, Float64)) AS k) ORDER BY 1;
+SELECT toString(k), variantType(k), k = '6162', k IN (SELECT '6162') FROM (SELECT arrayJoin([CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64, Float64)), CAST(toFloat64(6162) AS Variant(FixedString(2, 'Hex'), UInt64, Float64)), CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64, Float64))]) AS k) ORDER BY 2;
+
+SELECT '-- INSERT VALUES reads a FixedString with a representation that a Dynamic or a Variant holds from its type, without templates of expressions too';
+DROP TABLE IF EXISTS t_fs_values_dynamic;
+CREATE TABLE t_fs_values_dynamic (id FixedString(2, 'Base58')) ENGINE = Memory;
+INSERT INTO t_fs_values_dynamic SETTINGS input_format_values_deduce_templates_of_expressions = 0 VALUES (CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic));
+INSERT INTO t_fs_values_dynamic SETTINGS input_format_values_deduce_templates_of_expressions = 0 VALUES (CAST(CAST('4k8' AS FixedString(2, 'Base58')) AS Variant(FixedString(2, 'Base58'), UInt64)));
+INSERT INTO t_fs_values_dynamic SETTINGS input_format_values_deduce_templates_of_expressions = 1 VALUES (CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic));
+SELECT id, hex(id) FROM t_fs_values_dynamic ORDER BY id;
+DROP TABLE t_fs_values_dynamic;
+
+SELECT '-- Parquet and ORC keep the bytes of a FixedString with a representation that they store as a binary string';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2, \'Base58\')') SELECT CAST('AKb' AS FixedString(2, 'Base58')) SETTINGS output_format_parquet_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2, \'Base58\')');
+SELECT hex(x) FROM file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2)');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr_hex.parquet', Parquet, 'x FixedString(2, \'Hex\')') SELECT CAST('6162' AS FixedString(2, 'Hex')) SETTINGS output_format_parquet_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr_hex.parquet', Parquet, 'x FixedString(2, \'Hex\')');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr_array.parquet', Parquet, 'x Array(Nullable(FixedString(2, \'Base58\')))') SELECT [CAST('AKb' AS FixedString(2, 'Base58')), NULL] SETTINGS output_format_parquet_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x FROM file(currentDatabase() || '_03501_repr_array.parquet', Parquet, 'x Array(Nullable(FixedString(2, \'Base58\')))');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2, \'Base58\')') SELECT CAST('AKb' AS FixedString(2, 'Base58')) SETTINGS output_format_parquet_fixed_string_as_fixed_byte_array = 1, engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2, \'Base58\')');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.orc', ORC, 'x FixedString(2, \'Base58\')') SELECT CAST('AKb' AS FixedString(2, 'Base58')) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.orc', ORC, 'x FixedString(2, \'Base58\')');

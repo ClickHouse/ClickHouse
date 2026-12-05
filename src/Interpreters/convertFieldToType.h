@@ -96,6 +96,11 @@ Field convertFieldToType(
 /// so the type of a value that already holds bytes must be passed as `from_type_hint`.
 bool hasFixedStringWithTextRepresentation(const IDataType & type);
 
+/// The type with every `FixedString(N, 'representation')` of it, also nested in `Nullable`, `LowCardinality`, `Array`, `Tuple` and `Map`, replaced by the
+/// `FixedString(N)`. The columns of the two types are the same: a binary format that reads the bytes of a value as a `String` casts them to this type,
+/// and uses the result as a column of the original type, so that the bytes are not parsed as a text representation.
+DataTypePtr removeFixedStringTextRepresentation(const DataTypePtr & type);
+
 /// Whether `type` holds a `Dynamic` or a `Variant`, also in the elements of an `Array`, a `Tuple`, a `Map`, a `Nullable` or a `LowCardinality`.
 bool hasDynamicOrVariant(const IDataType & type);
 
@@ -140,9 +145,6 @@ bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypeP
 /// Throws if two `FixedString` types are not comparable.
 DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs_type, const DataTypePtr & member_type);
 
-/// The alternative of a `Variant` that holds a `FixedString(N, 'representation')`, if it is exactly one, and `nullptr` for any other type.
-/// The text of such a value is then read as this alternative, and not as the first alternative that accepts the text.
-DataTypePtr getRepresentedAlternativeOfVariant(const DataTypePtr & type);
 
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);

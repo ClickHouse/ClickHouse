@@ -132,19 +132,33 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         const DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
-            if (const DataTypePtr represented = getRepresentedAlternativeOfVariant(target))
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get()))
             {
-                /// A text that is valid for several alternatives of a `Variant` is read as the first of them by the cast to the `Variant`, but the
-                /// probe can hold the other one: the text of a number is also the text of an identifier. So the set holds both values: the text parsed
-                /// as the `Variant`, and the text parsed as the alternative that holds the represented `FixedString`, if it is a valid text of it.
-                auto to_represented_node = std::make_shared<ConstantNode>(
-                    makeNullable(represented)->getName(), std::make_shared<DataTypeString>());
-                QueryTreeNodePtr as_represented = createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(to_represented_node)});
-                auto variant_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
-                as_represented = createResolvedFunction(query_context, "accurateCast", {std::move(as_represented), variant_name_node->clone()});
-                QueryTreeNodePtr as_variant = createResolvedFunction(query_context, "accurateCast", {std::move(node), variant_name_node});
-                QueryTreeNodePtr both = createResolvedFunction(query_context, "array", {std::move(as_represented), std::move(as_variant)});
-                node = createResolvedFunction(query_context, "arrayJoin", {std::move(both)});
+                /// A text that is valid for several alternatives of a `Variant` is read as one of them by the cast to the `Variant`, but the probe
+                /// can hold another one: the text of a number is also the text of an identifier, and of any other number. So the set holds the text
+                /// read as each alternative that it is valid for, and as the `Variant`, which throws if it is valid for none. A text that is not valid for
+                /// an alternative gives the value of the `Variant`: a NULL would match the NULL of the probe if `transform_null_in` is set.
+                const auto make_variant_node = [&](QueryTreeNodePtr value)
+                {
+                    auto name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+                    return createResolvedFunction(query_context, "accurateCast", {std::move(value), std::move(name_node)});
+                };
+                QueryTreeNodePtr as_variant = make_variant_node(node->clone());
+
+                QueryTreeNodes values;
+                for (const auto & alternative : variant->getVariants())
+                {
+                    if (!alternative->canBeInsideNullable())
+                        continue;
+                    auto alternative_name_node
+                        = std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>());
+                    QueryTreeNodePtr as_alternative = make_variant_node(
+                        createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(alternative_name_node)}));
+                    QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
+                    values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), as_variant->clone(), std::move(as_alternative)}));
+                }
+                values.push_back(std::move(as_variant));
+                node = createResolvedFunction(query_context, "arrayJoin", {createResolvedFunction(query_context, "array", std::move(values))});
             }
             else
             {

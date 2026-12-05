@@ -620,6 +620,30 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type)
     return false;
 }
 
+DataTypePtr removeFixedStringTextRepresentation(const DataTypePtr & type)
+{
+    if (!hasFixedStringWithTextRepresentation(*type))
+        return type;
+    if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get()))
+        return std::make_shared<DataTypeFixedString>(fixed_string->getN());
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return std::make_shared<DataTypeNullable>(removeFixedStringTextRepresentation(nullable->getNestedType()));
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return std::make_shared<DataTypeLowCardinality>(removeFixedStringTextRepresentation(low_cardinality->getDictionaryType()));
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return std::make_shared<DataTypeArray>(removeFixedStringTextRepresentation(array->getNestedType()));
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements;
+        for (const auto & element : tuple->getElements())
+            elements.push_back(removeFixedStringTextRepresentation(element));
+        return tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple->getElementNames()) : std::make_shared<DataTypeTuple>(elements);
+    }
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return std::make_shared<DataTypeMap>(removeFixedStringTextRepresentation(map->getKeyType()), removeFixedStringTextRepresentation(map->getValueType()));
+    return type;
+}
+
 namespace
 {
 
@@ -833,24 +857,6 @@ bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypeP
     return false;
 }
 
-DataTypePtr getRepresentedAlternativeOfVariant(const DataTypePtr & type)
-{
-    const auto * variant = typeid_cast<const DataTypeVariant *>(type.get());
-    if (!variant)
-        return nullptr;
-
-    DataTypePtr result;
-    for (const auto & alternative : variant->getVariants())
-    {
-        if (!hasFixedStringWithTextRepresentation(*alternative))
-            continue;
-        if (result)
-            return nullptr;
-        result = alternative;
-    }
-    return result;
-}
-
 /// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so a set or a lookup
 /// table must keep the bytes of the `FixedString`, and the left side is cast to it on lookup. Otherwise
 /// a member is converted to its canonical text, which does not match the other spellings of the same bytes
@@ -867,8 +873,8 @@ DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const D
     {
         /// A `Variant` probe can hold a represented `FixedString` in some of its rows: the `String` is parsed as the `Variant`, which gives it
         /// the alternative that it is a valid text of, so that the set holds the bytes and not the text.
-        /// Only if it is one alternative: the text of another represented alternative would be parsed as the first of them that accepts it.
-        if (getRepresentedAlternativeOfVariant(member_nested))
+        if (const auto * variant = typeid_cast<const DataTypeVariant *>(member_nested.get());
+            variant && std::ranges::any_of(variant->getVariants(), [](const DataTypePtr & alternative) { return hasFixedStringWithTextRepresentation(*alternative); }))
             return member;
 
         const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());

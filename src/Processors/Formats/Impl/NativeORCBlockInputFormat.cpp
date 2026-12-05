@@ -35,6 +35,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -4002,7 +4003,12 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         }
 
         const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
-        castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, so the result is used as a column of the requested type.
+        if (hasFixedStringWithTextRepresentation(*header_column.type))
+            castColumnToRequestedType(column, removeFixedStringTextRepresentation(header_column.type), cast_settings, column_i, block_missing_values);
+        else
+            castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }
 
