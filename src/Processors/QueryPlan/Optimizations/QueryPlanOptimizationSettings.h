@@ -333,8 +333,8 @@ struct QueryPlanOptimizationSettings
     /// Testing only (`automatic_parallel_replicas_cap_threads_by_bytes`): the bytes a reading thread is taken to
     /// need, 0 if the read is taken to occupy every thread.
     size_t min_bytes_per_task_for_reading;
-    /// The threshold in force, 0 if there is none. The automatic one is this much for each of `max_threads`.
-    static constexpr size_t automatic_parallel_replicas_min_bytes_per_replica_thread = 16 * 1024 * 1024;
+    /// The threshold in force, 0 if there is none. The automatic one is
+    /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
     float automatic_parallel_replicas_statistics_drift_ratio;
