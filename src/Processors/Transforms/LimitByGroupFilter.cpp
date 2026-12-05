@@ -9,15 +9,19 @@
 #include <Processors/IProcessor.h>
 #include <base/PackedStringRef.h>
 #include <base/arithmeticOverflow.h>
+#include <base/getL2CacheSize.h>
 #include <Common/Arena.h>
 #include <Common/BitHelpers.h>
 #include <Common/ColumnsHashing.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/HashTable/KeysAndPackedString.h>
+#include <Common/HashTable/Prefetching.h>
 
 #include <algorithm>
 #include <limits>
+#include <type_traits>
+#include <variant>
 
 namespace DB
 {
@@ -597,7 +601,7 @@ size_t LimitByGroupFilter::estimateFilteringMemory(const Chunk & chunk) const
 /// `isCancelled` is polled every this many rows of the row loop below.
 constexpr UInt64 cancellation_check_batch_rows = 1024;
 
-template <bool checked_insertion, typename Method>
+template <bool checked_insertion, bool prefetch, typename Method>
 bool LimitByGroupFilter::consumeImpl(
     Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
     const InsertionCheck * can_insert, UInt64 & processed_rows)
@@ -633,6 +637,10 @@ bool LimitByGroupFilter::consumeImpl(
 
         FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
 
+        /// Constructing `PrefetchingHelper` starts its latency measurement, so the loop without prefetch must not construct one.
+        [[maybe_unused]] std::conditional_t<prefetch, PrefetchingHelper, std::monostate> prefetching;
+        [[maybe_unused]] size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
+
         /// Checking for cancellation on every row costs an atomic load per row and, with clang-23, the registers
         /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
         /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
@@ -645,6 +653,12 @@ bool LimitByGroupFilter::consumeImpl(
             const UInt64 batch_end_row = std::min(batch_start_row + cancellation_check_batch_rows, row_count);
             for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
             {
+                if constexpr (prefetch)
+                {
+                    if (row_idx == PrefetchingHelper::iterationsToMeasure())
+                        prefetch_look_ahead = prefetching.calcPrefetchLookAhead();
+                }
+
                 if (row_idx == 5)
                     FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
 
@@ -691,6 +705,13 @@ bool LimitByGroupFilter::consumeImpl(
                     current_run_group_idx = row_group_idx;
                 else if (row_group_idx != current_run_group_idx) /// Local run ended
                 {
+                    /// A row inside a run finds the cell its run already loaded, so only a key change prefetches the rows ahead.
+                    if constexpr (prefetch)
+                    {
+                        if (row_idx + prefetch_look_ahead < row_count)
+                            hash_method.data.prefetch(state.getKeyHolder(row_idx + prefetch_look_ahead, pool));
+                    }
+
                     processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
                     current_run_group_idx = row_group_idx;
                     current_run_start_row = row_idx;
@@ -703,6 +724,30 @@ bool LimitByGroupFilter::consumeImpl(
         processed_rows = row_count;
         return true;
     }
+}
+
+template <bool checked_insertion, typename Method>
+bool LimitByGroupFilter::consume(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+    const InsertionCheck * can_insert, UInt64 & processed_rows)
+{
+    if constexpr (!checked_insertion && !SetAggregationMethod<Method>)
+    {
+        using State = typename Method::State;
+        using KeyHolder = decltype(std::declval<State &>().getKeyHolder(0, std::declval<Arena &>()));
+        /// The key of a prefetched row is calculated twice, so it must be cheap to calculate.
+        /// A `LowCardinality` key keeps the plain loop: a single column reaches the table once per dictionary position,
+        /// and a fixed-size key that contains one is rebuilt through the dictionary.
+        if constexpr (State::has_cheap_key_calculation && !Method::low_cardinality_optimization
+                      && !requires { requires Method::has_low_cardinality; }
+                      && requires(const typename Method::Data & table, KeyHolder key_holder) { table.prefetch(std::move(key_holder)); })
+        {
+            /// A table that fits in L2 gains nothing from the prefetch.
+            if (hash_method.data.getBufferSizeInBytes() > getL2CacheSize())
+                return consumeImpl<checked_insertion, true>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
+        }
+    }
+    return consumeImpl<checked_insertion, false>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
 }
 
 Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows)
@@ -750,8 +795,8 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
 #define M(NAME) \
             case AggregatedDataVariants::Type::NAME: \
                 completed = can_insert \
-                    ? consumeImpl<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
-                    : consumeImpl<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
+                    ? consume<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
+                    : consume<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
                 break;
             APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
