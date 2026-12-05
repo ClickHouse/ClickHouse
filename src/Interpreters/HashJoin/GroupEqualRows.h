@@ -23,7 +23,8 @@ void appendColumnsToCompare(const ColumnPtr & column, Columns & columns);
 /// Groups the rows of `selector` that have the same bytes in all `columns`, for `StoredBlock::next_group_member`. Returns the
 /// mask of the rows to insert into the hash table: the first row of each group. The rows that `join_mask` or `null_map` keep
 /// out of the hash table are not grouped and stay out. Returns nullptr, and leaves `next_group_member` empty, when the block
-/// has no equal rows. The filter columns among `columns` must come from `appendColumnsToCompare`.
+/// has no equal rows, or when a random sample of a large block has none. The filter columns among `columns` must come from
+/// `appendColumnsToCompare`.
 ColumnPtr groupEqualRows(
     const ColumnRawPtrs & columns,
     const ScatteredBlock::Selector & selector,
