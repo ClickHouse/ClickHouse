@@ -108,3 +108,21 @@ INSERT INTO t_overflow_values_nested VALUES ([toDate32('2200-01-01')]); -- { err
 INSERT INTO t_overflow_values_nested VALUES ([toDate32('2000-01-01')]);
 SELECT * FROM t_overflow_values_nested;
 DROP TABLE t_overflow_values_nested;
+
+SELECT '-- a typed element converted to a narrower temporal type follows the setting like CAST';
+SET date_time_overflow_behavior = 'throw';
+SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate32('2200-01-01')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate('2149-01-01')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT a FROM values('a Array(Date)', [toDateTime64('2200-01-01', 0, 'UTC')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT a FROM values('a DateTime(''UTC'')', toDate32('2200-01-01')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT t FROM values('t Tuple(DateTime(''UTC''), Date)', (toDate32('2000-01-01'), toDateTime64('2000-01-01', 0, 'UTC')));
+SET date_time_overflow_behavior = 'saturate';
+SELECT a, a = CAST([toDate32('2200-01-01'), toDate32('1900-01-01')] AS Array(DateTime('UTC')))
+FROM values('a Array(DateTime(''UTC''))', [toDate32('2200-01-01'), toDate32('1900-01-01')]);
+SELECT a, a = CAST([toDateTime64('2200-01-01', 0, 'UTC')] AS Array(Date)) FROM values('a Array(Date)', [toDateTime64('2200-01-01', 0, 'UTC')]);
+SELECT m FROM values('m Map(String, DateTime(''UTC''))', map('k', toDate32('2200-01-01')));
+SELECT a FROM values('a DateTime(''UTC'')', toDate32('2200-01-01'));
+CREATE TABLE t_overflow_values_nested_dt (arr Array(DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO t_overflow_values_nested_dt VALUES ([toDate32('2200-01-01')]);
+SELECT * FROM t_overflow_values_nested_dt;
+DROP TABLE t_overflow_values_nested_dt;

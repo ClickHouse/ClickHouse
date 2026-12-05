@@ -802,6 +802,31 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         return static_cast<UInt64>(seconds);
     };
 
+    /// A materialization caller (`convert_inexact_floats`, not `strict`) under `date_time_overflow_behavior = 'throw'`
+    /// or `'saturate'` consumes the converted value as the one to store, also as an element of an `Array`, a `Tuple`
+    /// or a `Map`, where nothing checks it against the `UInt32` storage of `DateTime` afterwards.
+    const bool materialize_with_overflow_behavior = !strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore;
+
+    /// Mirror `ToDateTimeImpl` - `CAST` of a `Date` (`execute(UInt16)`) or a `Date32` (`execute(Int32)`) to `DateTime` -
+    /// for such a caller: `throw` raises for a day outside the `DateTime` range and `saturate` clamps it to that range.
+    const auto day_num_to_datetime = [&](Int64 day_num, bool from_date32) -> Field
+    {
+        if (day_num < 0 || day_num > MAX_DATETIME_DAY_NUM)
+        {
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", day_num);
+            if (day_num < 0)
+                return UInt64(0);
+            day_num = MAX_DATETIME_DAY_NUM;
+        }
+        const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
+        if (!from_date32)
+            return static_cast<UInt64>(static_cast<UInt32>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(day_num)))));
+        /// The start of 1970-01-01 is negative ahead of UTC, and `ToDateTimeImpl` clamps it to the epoch.
+        return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
+    };
+
     /// `ToDate32Impl` is not parameterized by the overflow behavior - `Date32` covers the whole
     /// representable day-number range - so the column path applies no range handling either.
     const auto seconds_to_date32 = [&](Int64 seconds) -> Field
@@ -821,7 +846,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     if (which_type.isDateTime() && which_from_type.isDate())
     {
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(src.safeGet<UInt64>())));
+        const Int64 day_num = static_cast<UInt16>(src.safeGet<UInt64>());
+        if (materialize_with_overflow_behavior)
+            return day_num_to_datetime(day_num, /*from_date32=*/false);
+        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(day_num)));
     }
     if (which_type.isDateTime() && which_from_type.isDate32())
     {
@@ -829,8 +857,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// (day `-719528`) would become day `1368` and the resulting bound would spuriously match rows in
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
-        /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above. A materialization
+        /// caller under `throw` or `saturate` stores the value, so it gets what `CAST` gives instead.
+        const Int32 day_num = static_cast<Int32>(src.safeGet<Int32>());
+        if (materialize_with_overflow_behavior)
+            return day_num_to_datetime(day_num, /*from_date32=*/true);
+        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(day_num));
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
@@ -916,6 +948,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
         if (strict && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
             return {};
+        /// A materialization caller gets what `ToDateImpl` gives for a `DateTime64` in `CAST`: `throw` raises and
+        /// `saturate` clamps a day that `Date` cannot hold. The default `ignore` wraps it, as before.
+        if (materialize_with_overflow_behavior && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
+        {
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", decimal64_to_seconds());
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
+                return static_cast<UInt16>(day_num < 0 ? 0 : DATE_LUT_MAX_DAY_NUM);
+        }
         return static_cast<UInt16>(day_num);
     }
     if (which_type.isDate32() && which_from_type.isDateTime64())

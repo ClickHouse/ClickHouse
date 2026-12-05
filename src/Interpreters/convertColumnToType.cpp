@@ -395,9 +395,9 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// that range, and inserting it into a `DateTime` column would truncate it modulo 2^32, so such a value is not
 /// representable. This guards the `Field` fallback whatever wraps the source (`Nullable`, `LowCardinality`, the
 /// active alternative of `Dynamic`/`Variant`) or the target; the plain types take the same check in
-/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`,
-/// `convertFieldToType` does not convert `Date` -> `DateTime` at all (pre-existing; the composite step of
-/// closing B3).
+/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`, the
+/// elements are converted without a source hint, except for a materialization caller, which gets the source
+/// element type as the hint and therefore the `CAST` result (wrapped under the default `ignore`, as `CAST` does).
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())
@@ -495,8 +495,11 @@ ColumnPtr convertColumnToTypeOrNull(
             return std::move(*date);
 
     /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
-    if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
-        return std::move(*date);
+    /// The same materialization caller converts a `Date` / `Date32` outside the `DateTime` range like `CAST` does,
+    /// which is not "not representable" either, so it also takes the `Field` path.
+    if (!materialize_with_overflow_behavior)
+        if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
+            return std::move(*date);
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
