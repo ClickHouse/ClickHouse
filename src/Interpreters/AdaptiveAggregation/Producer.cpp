@@ -29,6 +29,7 @@ namespace ProfileEvents
 {
     extern const Event AggregationOptimizedEqualRangesOfKeys;
     extern const Event AdaptiveAggregationProbeBypasses;
+    extern const Event AdaptiveAggregationCombinedRows;
 }
 
 namespace DB
@@ -361,6 +362,50 @@ namespace
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
 
+
+    /// Stages the rows from `begin` to `end` of a block whose probe is bypassed while the tails are closed (see
+    /// `Aggregator::executeFrozenBypassed`), with the records that the frozen kernel stages for them through an
+    /// `AdaptiveRunCombiner`: every row misses, a repeat of the previous row's key combines into its record,
+    /// adding its row to the count of a count record (`counts`), and any other row starts a record. Returns the
+    /// rows that started records. Not inlined, so that the batch's cursors stay in registers (see
+    /// `AdaptiveMissBatch::FixedKeyAppender`). The rows go in chunks, each reserving room for its own rows only,
+    /// so that a batch whose repeats combine keeps no more capacity than it uses plus one chunk.
+    template <bool counts, typename RecordKey, typename LocalMethod, typename State>
+    size_t NO_INLINE stageBypassedRuns(
+        LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
+    {
+        constexpr size_t chunk_rows = 4096;
+        RecordKey previous_key{};
+        bool has_previous = false;
+        size_t started_rows = 0;
+        for (size_t chunk_begin = begin; chunk_begin < end;)
+        {
+            const size_t chunk_end = chunk_begin + std::min(end - chunk_begin, chunk_rows);
+            AdaptiveMissBatch::FixedKeyAppender<RecordKey, counts> appender(misses, chunk_end - chunk_begin);
+            for (size_t i = chunk_begin; i < chunk_end; ++i)
+            {
+                auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
+                const RecordKey key = keyHolderGetKey(key_holder);
+                keyHolderDiscardKey(key_holder);
+                /// A repeat at the start of a chunk combines into the last record of the previous one, which the
+                /// appender's cursors also end with.
+                if (has_previous && key == previous_key)
+                {
+                    if constexpr (counts)
+                        ++appender.lastMultiplicity();
+                    continue;
+                }
+                appender.add(static_cast<UInt32>(i), local_method.data.hash(key), key);
+                previous_key = key;
+                has_previous = true;
+                ++started_rows;
+            }
+            appender.commit();
+            chunk_begin = chunk_end;
+        }
+        return started_rows;
+    }
+
 }
 
 void Aggregator::executeFrozen(
@@ -397,6 +442,95 @@ void Aggregator::executeFrozen(
 #undef M
     else
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
+}
+
+bool Aggregator::executeFrozenBypassed(
+    const Columns & columns,
+    size_t row_begin,
+    size_t row_end,
+    AggregatedDataVariants & result,
+    ColumnRawPtrs & key_columns,
+    AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveAggregationProducer & adaptive,
+    bool all_keys_are_const) const
+{
+    if (all_keys_are_const || !(is_simple_count || params.aggregates_size == 0)
+        || !std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).bypass_local_probe)
+        return false;
+
+#define M(NAME) \
+    else if (result.type == AggregatedDataVariants::Type::NAME) \
+        return executeFrozenBypassedImpl( \
+            *result.NAME, \
+            std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, \
+            columns, \
+            row_begin, \
+            row_end, \
+            key_columns, \
+            aggregate_instructions, \
+            adaptive);
+
+    if (false) {} // NOLINT
+    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+#undef M
+    return false;
+}
+
+template <typename LocalMethod, typename SharedMethod>
+bool NO_INLINE Aggregator::executeFrozenBypassedImpl(
+    LocalMethod & local_method,
+    std::type_identity<SharedMethod>,
+    const Columns & columns,
+    size_t row_begin,
+    size_t row_end,
+    ColumnRawPtrs & key_columns,
+    AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveAggregationProducer & adaptive) const
+{
+    using RecordKey = AdaptiveRecordKey<SharedMethod>;
+    using State = typename LocalMethod::StateNoCache;
+    if constexpr (
+        adaptive_key_stages_bytes<RecordKey> || keeps_null_key_slot<LocalMethod> || adaptive_misses_may_keep_key_bytes<RecordKey, State>)
+    {
+        return false;
+    }
+    else
+    {
+        static_assert(SharedMethod::Data::NUM_BUCKETS == ADAPTIVE_AGGREGATION_NUM_BUCKETS);
+        /// Key-only records with multiplicities do not take more records without them, and open tails look the
+        /// misses up: `executeFrozen` stages those blocks. `startBlock` changes nothing when called again, so
+        /// `executeFrozen` then starts the block as it would have.
+        auto & tails = adaptivePartitionTailsOf<RecordKey>(adaptive);
+        if ((!is_simple_count && adaptive.misses.hasMultiplicities()) || tails.gate.startBlock())
+            return false;
+
+        auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+        const size_t rows = row_end - row_begin;
+        /// The rows of the block are the base of the thaw's staged share, as in `executeFrozen`.
+        frozen.rows += rows;
+
+        Arena scratch_pool;
+        State local_find_state(key_columns, key_sizes, aggregation_state_cache);
+        if constexpr (requires { local_find_state.skipRowsBefore(row_begin); })
+            local_find_state.skipRowsBefore(row_begin);
+
+        size_t started_rows;
+        if constexpr (MapAggregationMethod<LocalMethod>)
+            started_rows = is_simple_count
+                ? stageBypassedRuns</*counts=*/true, RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end)
+                : stageBypassedRuns</*counts=*/false, RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+        else
+            started_rows = stageBypassedRuns</*counts=*/false, RecordKey>(
+                local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, rows - started_rows);
+        tails.gate.addClosedMisses(rows);
+        if (frozen.recordLocalProbeResults(0, rows))
+            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+        accountStagedBatch(
+            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
+        return true;
+    }
 }
 
 std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKCountBins & bins) const
