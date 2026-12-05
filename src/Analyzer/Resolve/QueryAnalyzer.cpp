@@ -4667,9 +4667,13 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     auto expand_matchers_in_list = [&](QueryTreeNodes & nodes, bool drops_unqualified, const std::vector<size_t> & order, const std::vector<bool> & may_be_unreachable)
     {
         std::vector<QueryTreeNodes> expanded_nodes_by_position(nodes.size());
+        /// A bitmap instead of a search in `order` for each node: the number of arguments can be large.
+        std::vector<bool> is_in_order(nodes.size(), false);
+        for (size_t i : order)
+            is_in_order[i] = true;
         for (size_t i = 0; i < nodes.size(); ++i)
         {
-            if (std::ranges::find(order, i) == order.end())
+            if (!is_in_order[i])
                 expanded_nodes_by_position[i].push_back(nodes[i]);
         }
 
@@ -9927,6 +9931,26 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 if (clause)
                     nodes_to_process.push_back({clause.get(), false, true});
             }
+            /** The matchers of `GROUP BY` are resolved together with it, and the keys are resolved in order, so a matcher of
+              * a key rewrites the following keys, as `c` in `GROUP BY GROUPING SETS ((COLUMNS('c') REPLACE (1 AS c)), (c))`.
+              */
+            if (query_node_typed.hasGroupBy())
+                nodes_to_process.push_back({query_node_typed.getGroupByNode().get(), false, true});
+            /** An identifier resolved before `GROUP BY` that refers to an alias resolves the aliased expression at that point,
+              * with its matchers, as `cond` in `WITH identity(* REPLACE (1 AS c)) AS cond ... WHERE cond GROUP BY c`.
+              */
+            std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
+            auto process_alias = [&](const IdentifierNode & identifier_node)
+            {
+                const auto & identifier = identifier_node.getIdentifier();
+                if (identifier.empty())
+                    return;
+
+                auto alias_it = scope.aliases.alias_name_to_expression_node.find(identifier.front());
+                if (alias_it != scope.aliases.alias_name_to_expression_node.end() && alias_it->second
+                    && processed_alias_expressions.insert(alias_it->second.get()).second)
+                    nodes_to_process.push_back({alias_it->second.get(), false, true});
+            };
             /** The matchers of a named window are expanded together with the projection expressions that refer to it,
               * as `w` in `count() OVER w ... WINDOW w AS (PARTITION BY * REPLACE (1 AS c))`, including the windows it inherits
               * from, as `w` in `WINDOW w AS (...), w2 AS (w ORDER BY ...)`. The windows that are not referred to are not expanded
@@ -9954,6 +9978,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
                 if (const auto * window_node = node->as<WindowNode>())
                     process_named_window(window_node->getParentWindowName());
+
+                if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && is_inside_matcher && !is_inside_lambda)
+                    process_alias(*identifier_node);
 
                 if (const auto * function_node = node->as<FunctionNode>())
                 {
