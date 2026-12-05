@@ -593,8 +593,25 @@ ASTPtr substituteTypeParameters(const ASTPtr & ast, const std::unordered_map<Str
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
+        /// In a type definition, an identifier is the name of the aggregate function of `AggregateFunction` or
+        /// `SimpleAggregateFunction`, and their consumers accept only an identifier or a function there. The actual
+        /// argument is parsed as a data type (`sum` as `ASTDataType`, `quantiles(0.5)` as `ASTDataType` with arguments),
+        /// so convert it to the representation expected in this position.
         if (auto it = substitutions.find(identifier->name()); it != substitutions.end())
+        {
+            if (const auto * argument_data_type = it->second->as<ASTDataType>())
+            {
+                auto argument_arguments = argument_data_type->getArguments();
+                if (!argument_arguments || argument_arguments->children.empty())
+                    return make_intrusive<ASTIdentifier>(argument_data_type->name);
+
+                auto function = makeASTFunction(argument_data_type->name);
+                for (const auto & argument_argument : argument_arguments->children)
+                    function->arguments->children.push_back(argument_argument->clone());
+                return function;
+            }
             return it->second->clone();
+        }
     }
     else if (const auto * data_type = ast->as<ASTDataType>())
     {
