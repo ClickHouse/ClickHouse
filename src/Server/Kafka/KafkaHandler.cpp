@@ -857,7 +857,7 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
                 break;
 
             auto timeout = std::min(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now), std::chrono::milliseconds(1000));
-            int res = ::poll(fds.data(), fds.size(), static_cast<int>(std::max<Int64>(timeout.count(), 1)));
+            int res = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::max<Int64>(timeout.count(), 1)));
             if (res < 0)
             {
                 if (errno == EINTR)
