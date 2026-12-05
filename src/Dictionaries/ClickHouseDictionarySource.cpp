@@ -15,6 +15,7 @@
 #include <Interpreters/Session.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Access/AccessControl.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Common/DNSResolver.h>
 #include <Common/isLocalAddress.h>
@@ -333,7 +334,18 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
-        context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        auto settings_changes = readSettingsFromDictionaryConfig(config, config_prefix);
+        if (configuration->is_local)
+        {
+            /// Keep ignoring unknown names: the clamp throws on them.
+            const auto & access_control = context->getAccessControl();
+            std::erase_if(settings_changes, [&](const SettingChange & change)
+            {
+                return change.name != "profile" && !access_control.isSettingNameAllowed(change.name);
+            });
+            context->clampToSettingsConstraintsRejectingInvalidChanges(settings_changes, SettingSource::QUERY);
+        }
+        context->applySettingsChanges(settings_changes);
         /// The source query is stored in the dictionary definition: its table names are read as written.
         context->setAllowCompoundTableIdentifierQualification(false);
 
