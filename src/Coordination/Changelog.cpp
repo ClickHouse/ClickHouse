@@ -86,6 +86,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_FSYNC;
+    extern const int ZSTD_UNEXPECTED_EOF;
 }
 
 namespace FailPoints
@@ -831,7 +832,7 @@ public:
         const auto & filepath = changelog_description->path;
         try
         {
-            while (!read_buf->eof())
+            while (!eof())
             {
                 result.last_position = read_buf->count();
 
@@ -888,6 +889,23 @@ public:
     }
 
 private:
+    bool eof()
+    {
+        try
+        {
+            return read_buf->eof();
+        }
+        catch (const Exception & ex)
+        {
+            if (ex.code() != ErrorCodes::ZSTD_UNEXPECTED_EOF)
+                throw;
+
+            /// `ZstdDeflatingAppendableWriteBuffer` flushes records without closing the frame.
+            /// Accept EOF between complete records so the changelog can be reopened for append.
+            return true;
+        }
+    }
+
     ChangelogFileDescriptionPtr changelog_description;
     CompressionMethod compression_method;
     std::unique_ptr<ReadBuffer> read_buf;

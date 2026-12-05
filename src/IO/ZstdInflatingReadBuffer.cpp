@@ -8,6 +8,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ZSTD_DECODER_FAILED;
+    extern const int ZSTD_UNEXPECTED_EOF;
 }
 
 ZstdInflatingReadBuffer::ZstdInflatingReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment, int zstd_window_log_max)
@@ -70,6 +71,8 @@ bool ZstdInflatingReadBuffer::nextImpl()
                 getExceptionEntryWithFileName(*in));
         }
 
+        at_frame_boundary = ret == 0 || (input.size == 0 && at_frame_boundary);
+
         /// Check that something has changed after decompress (input or output position)
         chassert(output.pos > 0 || in->position() < in->buffer().begin() + input.pos || in->available() == 0);
 
@@ -80,7 +83,15 @@ bool ZstdInflatingReadBuffer::nextImpl()
         /// If end of file is reached, fill eof variable and return true if there is some data in buffer, otherwise return false
         if (in->eof())
         {
-            eof_flag = true;
+            /// Return all decoded bytes before reporting an unfinished frame on the next refill.
+            if (!at_frame_boundary && output.pos == 0)
+            {
+                throw Exception(
+                    ErrorCodes::ZSTD_UNEXPECTED_EOF,
+                    "ZSTD stream decoding failed: unexpected end of file{}",
+                    getExceptionEntryWithFileName(*in));
+            }
+            eof_flag = at_frame_boundary;
             return !working_buffer.empty();
         }
         /// It is possible, that input buffer is not at eof yet, but nothing was decompressed in current iteration.

@@ -6,6 +6,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LZ4_DECODER_FAILED;
+    extern const int LZ4_UNEXPECTED_EOF;
 }
 
 Lz4InflatingReadBuffer::Lz4InflatingReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment)
@@ -54,6 +55,7 @@ bool Lz4InflatingReadBuffer::nextImpl()
                 LZ4F_getErrorName(ret),
                 getExceptionEntryWithFileName(*in));
 
+        at_frame_boundary = ret == 0 || (in_eof && at_frame_boundary);
         in->position() += bytes_read;
 
         if (bytes_written > 0)
@@ -65,6 +67,11 @@ bool Lz4InflatingReadBuffer::nextImpl()
         if (bytes_read == 0)
         {
             chassert(in_eof);
+            if (!at_frame_boundary)
+                throw Exception(
+                    ErrorCodes::LZ4_UNEXPECTED_EOF,
+                    "LZ4 decompression failed: unexpected end of file{}",
+                    getExceptionEntryWithFileName(*in));
             return false;
         }
     }

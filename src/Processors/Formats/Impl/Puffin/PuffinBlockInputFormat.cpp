@@ -43,6 +43,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LZ4_DECODER_FAILED;
+    extern const int LZ4_UNEXPECTED_EOF;
 }
 
 namespace
@@ -155,7 +156,7 @@ String decompressPuffinFooterPayload(const char * data, size_t size, size_t max_
             break;
 
         if (dst_write == 0 && src_read == 0)
-            throw Exception(ErrorCodes::LZ4_DECODER_FAILED, "Puffin footer LZ4 frame is incomplete");
+            throw Exception(ErrorCodes::LZ4_UNEXPECTED_EOF, "Puffin footer LZ4 frame is incomplete");
 
         if (dst_offset == result.size())
             throw Exception(

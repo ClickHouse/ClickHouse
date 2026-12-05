@@ -80,6 +80,7 @@ namespace ErrorCodes
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
+    extern const int ZSTD_UNEXPECTED_EOF;
 }
 
 namespace
@@ -407,6 +408,8 @@ public:
                 /// The decoders' own codes also cover reading stored files, so only this request retags them.
                 if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+                if (e.code() == ErrorCodes::ZSTD_UNEXPECTED_EOF)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incomplete Zstandard request body: {}", e.message());
                 throw;
             }
         }
