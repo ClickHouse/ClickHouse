@@ -16,6 +16,7 @@ node = cluster.add_instance(
 # An older version, one that accepts `NULL` after the type in `ALTER` and writes missing-column markers; upgraded last.
 old = cluster.add_instance(
     "old",
+    main_configs=["configs/backups.xml"],
     with_zookeeper=True,
     image="clickhouse/clickhouse-server",
     tag="26.9",
@@ -198,8 +199,25 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         "LAYOUT(COMPLEX_KEY_RANGE_HASHED()) RANGE(MIN s MAX e)"
     )
     assert old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01'))") == "\\N\n"
+    # A `TimeSeries` table keeps the types of its inner tables in its own definition, which is also in its backup.
+    time_series = {"allow_experimental_time_series_table": 1}
+    old.query(
+        "CREATE TABLE ts ENGINE = TimeSeries SAMPLES INNER COLUMNS (x Nullable(SimpleAggregateFunction(sum, UInt64))) "
+        "TAGS INNER COLUMNS (x Nullable(SimpleAggregateFunction(sum, UInt64)))",
+        settings=time_series,
+    )
+    old.query("INSERT INTO ts (metric_name, tags, samples) VALUES ('m', {'a': 'b'}, [(1, 2.)])", settings=time_series)
+    old.query("BACKUP TABLE ts TO File('/var/lib/clickhouse/backups/ts')")
     old.restart_with_latest_version()
     assert (
         old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01')) AS x, toTypeName(x)")
         == "\\N\tSimpleAggregateFunction(sum, Nullable(UInt64))\n"
+    )
+    assert old.query("SELECT metric_name, samples[1].2 FROM ts") == "m\t2\n"
+    old.query("CREATE TABLE ts_copy AS ts", settings=time_series)
+    old.query("RESTORE TABLE ts AS ts_restored FROM File('/var/lib/clickhouse/backups/ts')", settings=time_series)
+    assert old.query("SELECT metric_name, samples[1].2 FROM ts_restored") == "m\t2\n"
+    assert (
+        old.query("SELECT DISTINCT type FROM system.columns WHERE database = 'default' AND table LIKE '.inner_id.%' AND name = 'x'")
+        == "SimpleAggregateFunction(sum, Nullable(UInt64))\n"
     )

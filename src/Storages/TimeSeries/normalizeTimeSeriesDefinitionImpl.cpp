@@ -2467,6 +2467,23 @@ namespace
         }
     }
 
+    /// Reads the types of the inner columns of a stored definition as `getStoredDataType` does.
+    void rewriteStoredInnerColumnTypes(ASTCreateQuery & create_query)
+    {
+        for (auto kind : getTargetKinds())
+        {
+            auto * inner_columns = create_query.getTargetInnerColumns(kind);
+            if (!inner_columns || !inner_columns->columns)
+                continue;
+            for (const auto & column : inner_columns->columns->children)
+            {
+                auto & column_declaration = column->as<ASTColumnDeclaration &>();
+                if (column_declaration.getType())
+                    column_declaration.setType(getStoredDataTypeAST(column_declaration.getType()));
+            }
+        }
+    }
+
     /// Normalizes the definition of the table from the clause `AS <other_table>`:
     /// the stored metadata of the old table can be written by an older version.
     boost::intrusive_ptr<const ASTCreateQuery> normalizeASCreateQuery(const ASTCreateQuery & as_create_query)
@@ -2681,6 +2698,9 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// Whether the create query may come from an older version, so it can be converted to the current form.
     /// A fresh definition is excluded: it must be written in the current form already.
     bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
+
+    if (can_convert)
+        rewriteStoredInnerColumnTypes(create_query);
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))
