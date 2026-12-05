@@ -98,6 +98,14 @@ query_id_like_column=like_column_$CLICKHOUSE_DATABASE
 query_id_like_invalid=like_invalid_$CLICKHOUSE_DATABASE
 query_id_starts_with_lower=starts_with_lower_$CLICKHOUSE_DATABASE
 query_id_enum_key=enum_key_$CLICKHOUSE_DATABASE
+query_id_starts_with_throwing=starts_with_throwing_$CLICKHOUSE_DATABASE
+query_id_force_enable=force_enable_$CLICKHOUSE_DATABASE
+query_id_no_read_ahead=no_read_ahead_$CLICKHOUSE_DATABASE
+query_id_order_sensitive=order_sensitive_$CLICKHOUSE_DATABASE
+query_id_cheap_after=cheap_after_$CLICKHOUSE_DATABASE
+query_id_plain_column=plain_column_$CLICKHOUSE_DATABASE
+query_id_shared_lookup=shared_lookup_$CLICKHOUSE_DATABASE
+query_id_defer=defer_$CLICKHOUSE_DATABASE
 
 opts=(
   --optimize_functions_to_subcolumns 1
@@ -122,6 +130,24 @@ read_steps() {
   # shellcheck disable=SC2086
   ${CLICKHOUSE_CLIENT_TEST_LOGS} "${opts[@]}" --query_id "$1" -q "$2" 2>&1 \
     | sed -n 's/.*PREWHERE condition was split into \([0-9]*\) steps.*/\1/p' | sort -u | paste -sd,
+}
+
+# The step counts of a query log as read_steps prints them, followed by three flags of each step of the first PREWHERE
+# actions dump. NEED_FILTER: 1 if the step filters the block before the next step runs, 0 if it leaves that to the
+# reader. DEFER_FILTER: 1 if the step keeps the block whole and drops it only when no row passed.
+# REMOVE_COLUMN: 0 if the step keeps its filter column, for example for the next step to take it.
+steps_and_filters() {
+  local steps
+  steps=$(echo "$1" | sed -n 's/.*PREWHERE condition was split into \([0-9]*\) steps.*/\1/p' | sort -u | paste -sd,)
+  echo "$steps:$(echo "$1" | grep -o 'NEED_FILTER: [01]' | head -n "${steps%%,*}" | sed 's/NEED_FILTER: //' | paste -sd,):$(
+    echo "$1" | grep -o 'DEFER_FILTER: [01]' | head -n "${steps%%,*}" | sed 's/DEFER_FILTER: //' | paste -sd,):$(
+    echo "$1" | grep -o 'REMOVE_COLUMN: [01]' | head -n "${steps%%,*}" | sed 's/REMOVE_COLUMN: //' | paste -sd,)"
+}
+
+# Runs the query and prints steps_and_filters of its log.
+read_steps_need_filter() {
+  # shellcheck disable=SC2086
+  steps_and_filters "$(${CLICKHOUSE_CLIENT_TEST_LOGS} "${opts[@]}" --query_id "$1" -q "$2" 2>&1)"
 }
 
 steps_group=$(read_steps "$query_id_group" "
@@ -189,15 +215,98 @@ steps_top_k_prewhere=$(read_steps "$query_id_top_k_prewhere" "
   SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_single_string_sort_column = 1
 ")
 
-# startsWith and LIKE with a constant pattern on a String cannot throw, so they share the step of the condition
-# before them, while a condition containing a function that is not known to be unable to throw keeps its own step.
-steps_starts_with=$(read_steps "$query_id_starts_with" "
+# startsWith and LIKE with a constant pattern on a String cannot throw, so they get their own step, but the step
+# before them does not filter: it keeps the block whole and drops it only when no row passed. A condition containing a
+# function that is not known to be unable to throw keeps its own step, and the filter in front of it.
+steps_starts_with=$(read_steps_need_filter "$query_id_starts_with" "
   SELECT count() FROM t_steps_group PREWHERE tags['k0'] != '' AND startsWith(tags['k1'], '1') FORMAT Null
 ")
 
-steps_like=$(read_steps "$query_id_like" "
+steps_like=$(read_steps_need_filter "$query_id_like" "
   SELECT count() FROM t_steps_group PREWHERE tags['k0'] != '' AND tags['k1'] LIKE '1%' FORMAT Null
 ")
+
+# The step in front of a throwing condition filters, which also applies the filter the step before it deferred.
+steps_starts_with_throwing=$(read_steps_need_filter "$query_id_starts_with_throwing" "
+  SELECT count() FROM t_steps_throwing
+  PREWHERE tags['safe'] != '' AND startsWith(tags['val'], '') AND toUInt64(tags['val']) > 50
+  FORMAT Null
+")
+
+# With force_enable every function is lazy, so being lazy gives a condition no step of its own.
+steps_force_enable=$(read_steps "$query_id_force_enable" "
+  SELECT count() FROM t_steps_group PREWHERE tags['k0'] != '' AND tags['k1'] != '' FORMAT Null
+  SETTINGS short_circuit_function_evaluation = 'force_enable'
+")
+
+# The part lacks the column, so the reader fills it before any filter and cannot leave filters to later steps.
+${CLICKHOUSE_CLIENT} -q "
+  DROP TABLE IF EXISTS t_steps_missing;
+
+  CREATE TABLE t_steps_missing (id UInt64)
+  ENGINE = MergeTree ORDER BY id
+  SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0,
+           ratio_of_defaults_for_sparse_serialization = 1.0,
+           map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
+
+  INSERT INTO t_steps_missing SELECT number FROM numbers(1000);
+
+  ALTER TABLE t_steps_missing ADD COLUMN tags Map(String, String);
+"
+
+steps_no_read_ahead=$(read_steps "$query_id_no_read_ahead" "
+  SELECT count() FROM t_steps_missing PREWHERE tags['k0'] = '' AND startsWith(tags['k1'], '') FORMAT Null
+")
+
+# rand64 makes the result of that step depend on which rows it sees, so the step before it filters.
+steps_order_sensitive=$(read_steps_need_filter "$query_id_order_sensitive" "
+  SELECT count() FROM t_steps_group
+  PREWHERE tags['k0'] != '' AND (startsWith(tags['k1'], '1') = bitAnd(rand64(), 1))
+  FORMAT Null
+")
+
+# A cheap condition over the same column follows, which one step may evaluate first, so the conditions share a step.
+steps_cheap_after=$(read_steps_need_filter "$query_id_cheap_after" "
+  SELECT count() FROM t_steps_group
+  PREWHERE startsWith(tags['k0'], '1') AND startsWith(tags['k1'], '1') AND tags['k2'] != ''
+  FORMAT Null
+")
+
+# On a plain column one step already evaluates LIKE only on the rows the first condition keeps.
+steps_plain_column=$(read_steps_need_filter "$query_id_plain_column" "
+  SELECT count() FROM t_steps_top_k PREWHERE s < '5' AND s LIKE '%1%2%' FORMAT Null
+")
+
+# The LIKE condition reuses the lookup of the startsWith condition, so it joins the step of that condition.
+steps_shared_lookup=$(read_steps_need_filter "$query_id_shared_lookup" "
+  SELECT count() FROM t_steps_group
+  PREWHERE tags['k0'] != '' AND startsWith(tags['k1'], '1') AND tags['k1'] LIKE '%2%'
+  FORMAT Null
+")
+
+# Every other row passes the first condition, so no block is rejected entirely. The step in front of the startsWith
+# condition keeps the block whole and only the second step filters it, so the reader filters the rows of each block
+# once, and not again after the first step.
+${CLICKHOUSE_CLIENT} -q "
+  DROP TABLE IF EXISTS t_steps_defer;
+
+  CREATE TABLE t_steps_defer (id UInt64, tags Map(String, String))
+  ENGINE = MergeTree ORDER BY id
+  SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0,
+           ratio_of_defaults_for_sparse_serialization = 1.0,
+           map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
+
+  INSERT INTO t_steps_defer SELECT number, map('k0', toString(number % 2), 'k1', toString(number % 3)) FROM numbers(100000);
+
+  OPTIMIZE TABLE t_steps_defer FINAL;
+"
+
+# shellcheck disable=SC2086
+log_defer=$(${CLICKHOUSE_CLIENT_TEST_LOGS} "${opts[@]}" --query_id "$query_id_defer" -q "
+  SELECT count() FROM t_steps_defer PREWHERE tags['k0'] = '0' AND startsWith(tags['k1'], '1') FORMAT Null
+" 2>&1)
+steps_defer=$(steps_and_filters "$log_defer")
+rows_defer=$(echo "$log_defer" | grep -o 'applyFilter() num_rows before: [0-9]*' | awk '{s += $NF} END {print s + 0}')
 
 # A pattern that is not constant is compiled for every row.
 steps_like_column=$(read_steps "$query_id_like_column" "
@@ -277,11 +386,25 @@ ${CLICKHOUSE_CLIENT} -q "
   SELECT 'top-k where steps', '$steps_top_k_where' = '2';
   SELECT 'top-k prewhere steps', '$steps_top_k_prewhere' = '2';
 
-  -- Conditions that cannot throw share one step: the Map is read once.
-  SELECT 'startsWith grouped steps', '$steps_starts_with' = '1' AND ProfileEvents['RowsReadByPrewhereReaders'] = 100000
+  -- A condition that cannot throw gets its own step, but the step before it defers its filter.
+  -- The second step reads no column, so the Map is still read once.
+  SELECT 'startsWith split steps', '$steps_starts_with' = '2:0,1:1,0:0,1' AND ProfileEvents['RowsReadByPrewhereReaders'] = 100000
     FROM system.query_log
    WHERE current_database = currentDatabase() AND query_id = '$query_id_starts_with' AND type = 'QueryFinish';
-  SELECT 'like grouped steps', '$steps_like' = '1';
+  SELECT 'like split steps', '$steps_like' = '2:0,1:1,0:0,1';
+  -- The reader filters the 100000 rows once: in the second step.
+  SELECT 'startsWith step keeps the block', '$steps_defer' = '2:0,1:1,0:0,1' AND '$rows_defer' = '100000';
+  -- The query finishes: toUInt64 sees only the rows both steps before it kept.
+  SELECT 'startsWith before throwing steps', '$steps_starts_with_throwing' = '3:0,1,1:1,0,0:0,1,1'
+         AND ProfileEvents['RowsReadByPrewhereReaders'] = 100000
+    FROM system.query_log
+   WHERE current_database = currentDatabase() AND query_id = '$query_id_starts_with_throwing' AND type = 'QueryFinish';
+  SELECT 'force_enable grouped steps', '$steps_force_enable' = '1';
+  SELECT 'no read ahead grouped steps', '$steps_no_read_ahead' = '1';
+  SELECT 'split step with an order sensitive condition steps', '$steps_order_sensitive' = '2:1,1:0,0:1,1';
+  SELECT 'cheap condition after it grouped steps', '$steps_cheap_after' = '1:1:0:1';
+  SELECT 'plain column grouped steps', '$steps_plain_column' = '1:1:0:1';
+  SELECT 'shared lookup steps', '$steps_shared_lookup' = '2:0,1:1,0:0,1';
   SELECT 'like column pattern split steps', '$steps_like_column' = '2';
   SELECT 'like invalid pattern split steps', '$steps_like_invalid' = '2';
   SELECT 'startsWith lower split steps', '$steps_starts_with_lower' = '2';
@@ -296,4 +419,6 @@ ${CLICKHOUSE_CLIENT} -q "
   DROP TABLE t_steps_top_k;
   DROP TABLE t_steps_enum;
   DROP TABLE t_steps_sibling;
+  DROP TABLE t_steps_missing;
+  DROP TABLE t_steps_defer;
 "

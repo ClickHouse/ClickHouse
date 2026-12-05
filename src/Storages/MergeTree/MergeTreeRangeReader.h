@@ -68,6 +68,9 @@ struct PrewhereExprStep
     /// policies and mutations (which run before `PREWHERE` and are excluded via the entering snapshot),
     /// a dynamic filter may run anywhere in the query-predicate chain, including before the first user step.
     bool is_synthesized_dynamic_filter = false;
+
+    /// Keep the block whole with the combined filter, unless no row passed or an earlier step already filtered the rows.
+    bool defer_filter_to_next_step = false;
 };
 
 using PrewhereExprStepPtr = std::shared_ptr<PrewhereExprStep>;
@@ -382,7 +385,7 @@ public:
         /// Add current step filter to the result and then for each granule calculate the number of filtered rows at the end.
         /// Remove them and update filter.
         /// Apply the filter to the columns and update num_rows if required
-        void optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter);
+        void optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter, bool defer_filter = false);
 
         /// Remove all rows from granules.
         void clear();
