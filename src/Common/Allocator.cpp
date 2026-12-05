@@ -363,13 +363,13 @@ void HugePageAllocator::free(void * buf, size_t size, size_t alignment, size_t r
         checkSize(size);
         chassert(released <= size);
         munmapWithHugePages(buf, size, released);
-        /// `releasePart` has already subtracted `released` bytes from the memory tracker, but it did not emit
-        /// allocation samples: a sample of a free must match the sample of the allocation by both pointer and size
-        /// (see `flameGraph(trace, size, ptr)` over `system.trace_log`). So free the whole area here, to obtain
-        /// the allocation trace for the original size, and give the already released bytes back to the tracker.
-        auto trace = CurrentMemoryTracker::free(size);
-        if (released)
-            std::ignore = CurrentMemoryTracker::allocNoThrow(released);
+        /// `releasePart` has already subtracted `released` bytes from the memory tracker, so only the rest is subtracted here.
+        /// Subtracting the whole area and adding `released` back would be wrong: `MemoryTracker` clamps the amount
+        /// of a query at zero when it frees more than it holds, and adding the bytes back then charges freed memory to the query.
+        /// `releasePart` did not emit allocation samples: a sample of a free must match the sample of the allocation
+        /// by both pointer and size (see `flameGraph(trace, size, ptr)` over `system.trace_log`), so it is emitted here
+        /// for the whole area.
+        auto trace = CurrentMemoryTracker::free(size - released);
         trace.onFree(buf, size);
     }
     catch (...)
