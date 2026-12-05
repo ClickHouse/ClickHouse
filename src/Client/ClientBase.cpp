@@ -21,7 +21,7 @@
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIPrompts.h>
 #include <Client/AI/AIQueryValidation.h>
-#include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #endif
 
 #include <Core/Block.h>
@@ -150,6 +150,8 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
     extern const SettingsDialect dialect;
+    extern const SettingsSeconds receive_timeout;
+    extern const SettingsSeconds send_timeout;
     extern const SettingsString format;
     extern const SettingsString output_format;
     extern const SettingsString input_format;
@@ -1379,17 +1381,25 @@ try
 
 #if USE_CLIENT_AI
         /// The result of a query that the AI agent runs without asking the user is chosen by the
-        /// model, which the data it reads can prompt-inject, and every format writes the bytes of
-        /// a value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
-        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So
-        /// the output of such a query goes through a buffer that makes every control character
-        /// visible (`INTO OUTFILE` is not allowed for it, so the output is the terminal or the
-        /// pager). The escape sequences of the formats themselves - colors and the redrawing of
-        /// the glued chunks of `Pretty` - would be made visible as well, so they are turned off
-        /// for the query; only on the client, where the output is formatted, so the server does
-        /// not see a changed setting, which a `readonly = 1` session would reject.
-        const bool sanitize_output = ai_running_unconfirmed_query && !select_into_file;
-        if (sanitize_output)
+        /// model, which the data it reads can prompt-inject, and the formats write the bytes of a
+        /// value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
+        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So no
+        /// control character of the data of such a query may reach the terminal (`INTO OUTFILE` is
+        /// not allowed for it, so the output is the terminal or the pager), while the result has
+        /// to look like the result of the same query typed by the user.
+        ///
+        /// The `Pretty` formats and `Vertical`, which are what the user sees unless a format is
+        /// asked for, make the control characters of the values and of the names visible by
+        /// themselves when told so, and keep their own escape sequences: the colors and the
+        /// redrawing of the glued chunks. The output of every other format goes through a buffer
+        /// that makes every control character visible. It would do so to the escape sequences of
+        /// a format as well, so they are turned off for these formats. Both are done only on the
+        /// client, where the output is formatted, so the server does not see a changed setting,
+        /// which a `readonly = 1` session would reject.
+        const bool output_is_not_trusted = ai_running_unconfirmed_query && !select_into_file;
+        const bool format_sanitizes_data
+            = output_is_not_trusted && FormatFactory::instance().checkIfOutputFormatSanitizesDataForTerminal(current_format);
+        if (output_is_not_trusted && !format_sanitizes_data)
         {
             sanitizing_out_buf = std::make_unique<WriteBufferSanitizingTerminalOutput>(*out_buf);
             out_buf = sanitizing_out_buf.get();
@@ -1409,7 +1419,11 @@ try
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
 #if USE_CLIENT_AI
-        if (sanitize_output)
+        if (format_sanitizes_data)
+        {
+            format_settings.sanitize_data_for_terminal = true;
+        }
+        else if (output_is_not_trusted)
         {
             format_settings.pretty.color = 0;
             format_settings.pretty.glue_chunks = 0;
@@ -2240,6 +2254,8 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
     const size_t poll_interval = has_receive_deadline
         ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
         : default_poll_interval;
+    /// Keep the fractional part of the timeout in the error message, e.g. `receive_timeout = 1.5`.
+    const double receive_timeout_seconds = static_cast<double>(receive_timeout.totalMicroseconds()) / 1e6;
 
     bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
@@ -2279,7 +2295,7 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                         (
                             "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
                             static_cast<size_t>(elapsed),
-                            receive_timeout.totalSeconds()
+                            receive_timeout_seconds
                         );
 
                         client_exception = std::make_unique<Exception>(error_message, ErrorCodes::TIMEOUT_EXCEEDED);
@@ -2313,7 +2329,18 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
             /// Poll for changes after a cancellation check, otherwise it never reached
             /// because of progress updates from server.
 
-            if (connection->poll(poll_interval))
+            /// Do not sleep past the receive deadline, otherwise the timeout is noticed only after the next poll,
+            /// up to `poll_interval` later, and a query finishing within that time is not reported as timed out.
+            size_t current_poll_interval = poll_interval;
+            if (!cancelled && break_on_timeout && has_receive_deadline)
+            {
+                const UInt64 elapsed_microseconds = receive_watch.elapsedMicroseconds();
+                const UInt64 timeout_microseconds = receive_timeout.totalMicroseconds();
+                const UInt64 remaining_microseconds = timeout_microseconds > elapsed_microseconds ? timeout_microseconds - elapsed_microseconds : 0;
+                current_poll_interval = std::max(min_poll_interval, std::min<size_t>(poll_interval, remaining_microseconds));
+            }
+
+            if (connection->poll(current_poll_interval))
                 break;
         }
 
@@ -3492,7 +3519,10 @@ void ClientBase::processParsedSingleQuery(
     {
         /// Temporarily apply query settings to context.
         Settings old_settings = client_context->getSettingsRef();
+        /// The timeouts are overridden by the query settings below, restore them together with the settings.
+        const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
         SCOPE_EXIT_SAFE({
+            connection_parameters.timeouts = old_timeouts;
             try
             {
                 /// We need to park ParallelFormating threads,
@@ -3550,6 +3580,26 @@ void ClientBase::processParsedSingleQuery(
 
         connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         applySettingsFromServerIfNeeded(); // after connect() and applySettingsFromQuery()
+
+        /// The client's own timeouts for this connection come from the configuration and the command line.
+        /// Let `SET` and the query `SETTINGS` clause extend them as well, otherwise e.g. after
+        /// `SET receive_timeout = 3600` the client still gives up on a long query after the default timeout,
+        /// while the setting shows up as changed. `Connection::sendQuery` applies them to the socket.
+        /// A smaller value is not applied to the client: it is often set to limit the connections
+        /// the server opens for the query (e.g. in `remote`), and the query itself may take longer.
+        /// Zero means no limit.
+        const auto & query_settings = client_context->getSettingsRef();
+        auto extend_timeout = [](Poco::Timespan & current, Poco::Timespan requested)
+        {
+            if (current.totalMicroseconds() == 0)
+                return;
+            if (requested.totalMicroseconds() == 0 || requested > current)
+                current = requested;
+        };
+        if (query_settings.isChanged("receive_timeout"))
+            extend_timeout(connection_parameters.timeouts.receive_timeout, query_settings[Setting::receive_timeout]);
+        if (query_settings.isChanged("send_timeout"))
+            extend_timeout(connection_parameters.timeouts.send_timeout, query_settings[Setting::send_timeout]);
 
         /// With `use_client_time_zone`, DateTime string literals must be interpreted in the client time
         /// zone. The client parses synchronous INSERT literals itself, but literals interpreted server-side

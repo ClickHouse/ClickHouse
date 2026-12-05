@@ -55,7 +55,6 @@ DRAFT_PR_JOBS = [
     JobNames.FAST_TEST,
     JobNames.DOCKER_BUILDS_ARM,
     JobNames.DOCKER_BUILDS_AMD,
-    "Fast test (arm_darwin, tart)",
 ]
 
 # The `arm_binary` jobs that run in pull requests instead of the LLVM coverage jobs
@@ -1036,7 +1035,7 @@ def should_skip_job(job_name):
     ):
         return True, "Skipped for release PR"
 
-    if _info_cache.pr_number == 136905 and job_name != "Fast test (arm_darwin, tart)":
+    if _info_cache.pr_number == 136905 and job_name != "Fast test (arm_darwin)":
         return True, "Skipped, the Tart probe PR runs only its own job (temporary)"
 
     # A draft is work in progress: the fast test gives the author quick feedback, and the

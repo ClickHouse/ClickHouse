@@ -144,10 +144,8 @@ class Tart:
         return ["-i", str(self.key), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
 
     def ssh(self, script, check=True):
-        # Off the command line, since it carries the job's secrets; run from a file, so that no guest process reads it on stdin.
-        remote = 'f=$(mktemp) && cat > "$f" && bash "$f" < /dev/null; rc=$?; rm -f "$f"; exit $rc'
         return subprocess.run(
-            ["ssh", *self._ssh_args(), f"{GUEST_USER}@{self.ip}", remote], input=script, text=True, check=check
+            ["ssh", "-n", *self._ssh_args(), f"{GUEST_USER}@{self.ip}", f"bash -c {shlex.quote(script)}"], check=check
         ).returncode
 
     def rsync(self, src, dst, to_guest=True, excludes=(), includes=()):
