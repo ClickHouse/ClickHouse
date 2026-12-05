@@ -1,7 +1,11 @@
 #pragma once
 #include <Processors/Formats/IOutputFormat.h>
-#include <Common/ConcurrentBoundedQueue.h>
 #include <QueryPipeline/ProfileInfo.h>
+#include <Common/DequeWithMemoryTracking.h>
+
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -15,7 +19,8 @@ class LazyOutputFormat : public IOutputFormat
 {
 
 public:
-    explicit LazyOutputFormat(SharedHeader header);
+    /// With `buffer_small_chunks`, more than two chunks can wait for the consumer, see `ChunkQueue`.
+    explicit LazyOutputFormat(SharedHeader header, bool buffer_small_chunks = false);
 
     String getName() const override { return "LazyOutputFormat"; }
 
@@ -66,7 +71,7 @@ public:
 protected:
     void consume(Chunk chunk) override
     {
-        (void)(queue.emplace(std::move(chunk)));
+        (void)(queue.push(std::move(chunk)));
     }
 
     void consumeTotals(Chunk chunk) override { totals = std::move(chunk); }
@@ -74,7 +79,38 @@ protected:
 
 private:
 
-    ConcurrentBoundedQueue<Chunk> queue;
+    /// The chunks that wait for the consumer. Two chunks can always wait, and more, up to `max_chunks`, as long as
+    /// the waiting chunks take at most `max_bytes` together.
+    class ChunkQueue
+    {
+    public:
+        ChunkQueue(size_t max_chunks_, size_t max_bytes_) : max_chunks(max_chunks_), max_bytes(max_bytes_) {}
+
+        /// Waits for room for the chunk. Returns false if the queue is finished.
+        bool push(Chunk chunk);
+        /// Waits for a chunk, at most `timeout_milliseconds` if it is set. Returns false if there is none.
+        bool pop(Chunk & chunk, std::optional<UInt64> timeout_milliseconds);
+        void finish();
+        void clearAndFinish() noexcept;
+        bool isFinishedAndEmpty() const;
+
+    private:
+        static constexpr size_t min_chunks = 2;
+        const size_t max_chunks;
+        const size_t max_bytes;
+
+        mutable std::mutex mutex;
+        std::condition_variable push_condition;
+        std::condition_variable pop_condition;
+        DequeWithMemoryTracking<std::pair<Chunk, size_t>> chunks;
+        size_t bytes = 0;
+        bool finished = false;
+    };
+
+    static constexpr size_t buffered_chunks = 1024;
+    static constexpr size_t buffered_bytes = 8 << 20;
+
+    ChunkQueue queue;
     std::atomic<bool> keep_queued_chunks_on_cancel{false};
     Chunk totals;
     Chunk extremes;

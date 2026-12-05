@@ -15,7 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #
 # The failpoint delays the first pull of a query whose id starts with the prefix by two seconds, which is longer
 # than `max_execution_time`; the query itself finishes at once, so the whole result is sitting in the format when
-# the connection thread finally pulls it.
+# the connection thread finally pulls it. Small blocks can wait beyond the first two, so all of them are returned.
 
 FP=pulling_async_pipeline_executor_delay_first_pull
 QID_PREFIX=pulling_async_pipeline_executor_delay_first_pull_
@@ -32,3 +32,8 @@ echo "-- throw: the time limit is reported"
 ${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_throw" \
     --max_execution_time 1 --timeout_overflow_mode throw --max_block_size 2 \
     --query "SELECT number FROM numbers(5)" 2>&1 | grep -o -m1 "TIMEOUT_EXCEEDED"
+
+echo "-- break: all the small blocks that were already produced are returned"
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_break_small_blocks" \
+    --max_execution_time 1 --timeout_overflow_mode break --max_block_size 100 \
+    --query "SELECT number FROM numbers(10000)" | wc -l
