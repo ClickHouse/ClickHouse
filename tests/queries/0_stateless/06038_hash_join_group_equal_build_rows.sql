@@ -117,3 +117,36 @@ SETTINGS join_algorithm = 'hash', max_block_size = 2, query_plan_join_swap_table
 
 DROP TABLE probe_skip_06038;
 DROP TABLE build_skip_06038;
+
+-- Two NULLs of a `Nullable` column can hold different nested values, and `assumeNotNull` or `byteSize` read them. So the
+-- rows below are not equal, although their serialized values are.
+SELECT 'nullable values: build rows, semi';
+SELECT groupArray(id) FROM
+(
+    SELECT b.id AS id
+    FROM (SELECT toUInt8(1) AS k, toUInt8(number) AS v FROM numbers(1)) AS p
+    RIGHT SEMI JOIN (SELECT number AS id, toUInt8(1) AS k, nullIf(repeat('x', number), repeat('x', number)) AS s FROM numbers(1, 3)) AS b
+    ON p.k = b.k AND byteSize(p.v, b.s) > 11
+    ORDER BY b.id
+    SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0
+);
+
+SELECT 'nullable values: build rows, anti';
+SELECT groupArray(id) FROM
+(
+    SELECT b.id AS id
+    FROM (SELECT toUInt8(1) AS k, toUInt8(number) AS v FROM numbers(1)) AS p
+    RIGHT ANTI JOIN (SELECT number AS id, toUInt8(1) AS k, nullIf(repeat('x', number), repeat('x', number)) AS s FROM numbers(1, 3)) AS b
+    ON p.k = b.k AND length(assumeNotNull(b.s)) > p.v + 1
+    ORDER BY b.id
+    SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0
+);
+
+-- 100 right rows per left row, so the left rows are checked for equal earlier rows. The first left row matches no right row,
+-- the second one matches all of them.
+SELECT 'nullable values: left rows, semi';
+SELECT count()
+FROM (SELECT toUInt8(1) AS k, nullIf(repeat('x', number), repeat('x', number)) AS s FROM numbers(1, 2)) AS p
+RIGHT SEMI JOIN (SELECT number AS id, toUInt8(1) AS k, number AS v FROM numbers(100)) AS b
+ON p.k = b.k AND length(assumeNotNull(p.s)) > b.v % 1 + 1
+SETTINGS join_algorithm = 'hash', max_threads = 1, max_block_size = 65536, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;

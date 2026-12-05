@@ -1,6 +1,8 @@
 #include <Interpreters/HashJoin/GroupEqualRows.h>
 
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashMap.h>
 
@@ -8,6 +10,24 @@
 
 namespace DB
 {
+
+bool canCompareRowsByBytes(const DataTypePtr & type)
+{
+    const DataTypePtr value_type = removeLowCardinalityAndNullable(type);
+    return value_type->isValueRepresentedByNumber() || isStringOrFixedString(value_type);
+}
+
+void appendColumnsToCompare(const ColumnPtr & column, Columns & columns)
+{
+    ColumnPtr full_column = removeSpecialRepresentations(column->convertToFullColumnIfConst())->convertToFullColumnIfLowCardinality();
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(full_column.get()))
+    {
+        columns.push_back(nullable_column->getNullMapColumnPtr());
+        columns.push_back(nullable_column->getNestedColumnPtr());
+        return;
+    }
+    columns.push_back(std::move(full_column));
+}
 
 ColumnPtr groupEqualRows(
     const ColumnRawPtrs & columns,

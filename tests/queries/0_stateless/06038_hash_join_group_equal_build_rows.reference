@@ -342,3 +342,9 @@ skip equal left rows: anti, calls of a few rows
 255	95040
 skip equal left rows: semi, blocks of 2 rows
 25	8300
+nullable values: build rows, semi
+[2,3]
+nullable values: build rows, anti
+[1]
+nullable values: left rows, semi
+100

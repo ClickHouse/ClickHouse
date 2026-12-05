@@ -535,7 +535,10 @@ HashJoin::HashJoin(
         join_equal_rows_once = kind == JoinKind::Right
             && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)
             && table_join->oneDisjunct()
-            && !table_join->getMixedJoinExpression()->getActionsDAG().hasNonDeterministicOrStatefulFunctions();
+            && !table_join->getMixedJoinExpression()->getActionsDAG().hasNonDeterministicOrStatefulFunctions()
+            && std::ranges::all_of(
+                table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes(),
+                [](const NameAndTypePair & input) { return canCompareRowsByBytes(input.type); });
     }
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
@@ -2162,15 +2165,12 @@ void HashJoin::groupEqualBuildRows(
     JoinCommon::JoinMask & join_mask,
     size_t & stored_block_bytes)
 {
-    ColumnRawPtrs group_columns = key_columns;
     Columns filter_columns;
-    filter_columns.reserve(additional_filter_required_rhs_pos.size());
     for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
-    {
-        const auto & column = block.getByName(data->sample_block.getByPosition(sample_pos).name).column;
-        filter_columns.push_back(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
-        group_columns.push_back(filter_columns.back().get());
-    }
+        appendColumnsToCompare(block.getByName(data->sample_block.getByPosition(sample_pos).name).column, filter_columns);
+    ColumnRawPtrs group_columns = key_columns;
+    for (const auto & column : filter_columns)
+        group_columns.push_back(column.get());
 
     ColumnPtr insert_mask
         = groupEqualRows(group_columns, stored_block.selector, block.rows(), null_map, join_mask, stored_block.next_group_member);
@@ -2194,7 +2194,7 @@ std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_
         if (rhs_pos_it != additional_filter_required_rhs_pos.end() && rhs_pos_it->first == pos)
             ++rhs_pos_it;
         else
-            columns.push_back(removeSpecialRepresentations(left_block.getByName(required_column.name).column->convertToFullColumnIfConst()));
+            appendColumnsToCompare(left_block.getByName(required_column.name).column, columns);
         ++pos;
     }
     return std::make_unique<FirstEqualRows>(std::move(columns));
