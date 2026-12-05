@@ -1353,6 +1353,9 @@ void LocalServer::setupUsers()
         /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
         access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
     }
+
+    /// The users config was loaded before the storage above was added, so its entities were not checked against it.
+    access_control.checkNoDottedNameCollisionsOfUsersConfig();
 }
 
 void LocalServer::connect()
