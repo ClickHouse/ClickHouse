@@ -903,6 +903,30 @@ TEST(Statistics, StructureEqualsConsidersDataType)
     EXPECT_FALSE(make_stat(uint8_type)->structureEquals(*make_stat(bool_type)));
 }
 
+/// The statistics of a part are shared through the statistics cache. Merging them into statistics that lack one of their
+/// types must adopt a copy of that statistic: with the object itself, the following merges would modify the cached
+/// statistics of the part, which other queries read.
+TEST(Statistics, MergeDoesNotShareStatisticsOfArgument)
+{
+    tryRegisterAggregateFunctions();
+
+    const auto part = buildInt32Stats({StatisticsType::Basic, StatisticsType::UniqV2}, 100);
+    const auto other_part = buildInt32Stats({StatisticsType::Basic, StatisticsType::UniqV2}, 1000);
+
+    const auto accumulated = buildInt32Stats({StatisticsType::Basic}, 10);
+    accumulated->merge(part);
+    ASSERT_TRUE(accumulated->getStats().contains(StatisticsType::UniqV2));
+    EXPECT_NE(accumulated->getStats().at(StatisticsType::UniqV2), part->getStats().at(StatisticsType::UniqV2));
+    accumulated->merge(other_part);
+    EXPECT_EQ(accumulated->getNumRows(), 1110u);
+
+    /// The distinct counts are read after all merges, as `uniq_v2` keeps a distinct count once it computed it.
+    const auto unmerged_part = buildInt32Stats({StatisticsType::Basic, StatisticsType::UniqV2}, 100);
+    EXPECT_EQ(part->getNumRows(), 100u);
+    EXPECT_EQ(part->estimateCardinality(), unmerged_part->estimateCardinality());
+    EXPECT_GT(accumulated->estimateCardinality(), unmerged_part->estimateCardinality());
+}
+
 TEST(Statistics, BasicDefaultCountNonNullable)
 {
     tryRegisterAggregateFunctions();
