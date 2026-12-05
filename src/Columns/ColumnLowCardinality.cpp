@@ -740,15 +740,15 @@ int ColumnLowCardinality::compareAtImpl(size_t n, size_t m, const IColumn & rhs,
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnLowCardinality, got {}", rhs.getName());
 
         const auto & nested = *getDictionary().getNestedColumn();
-        size_t index = getIndexes().getUInt(n);
+        size_t index = getIndexAt(n);
         if (collator)
             return nested.compareAtWithCollation(index, m, rhs, nan_direction_hint, *collator);
         return nested.compareAt(index, m, rhs, nan_direction_hint);
     }
 
     const auto & low_cardinality_column = *low_cardinality_rhs;
-    size_t n_index = getIndexes().getUInt(n);
-    size_t m_index = low_cardinality_column.getIndexes().getUInt(m);
+    size_t n_index = getIndexAt(n);
+    size_t m_index = low_cardinality_column.getIndexAt(m);
     if (collator)
         return getDictionary().getNestedColumn()->compareAtWithCollation(n_index, m_index, *low_cardinality_column.getDictionary().getNestedColumn(), nan_direction_hint, *collator);
     return getDictionary().compareAt(n_index, m_index, low_cardinality_column.getDictionary(), nan_direction_hint);
