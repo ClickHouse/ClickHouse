@@ -214,7 +214,7 @@ static bool hasStatefulDefaultOfMissingColumn(
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
     NameSet & visited_columns,
-    bool or_non_deterministic)
+    bool or_sensitive_to_evaluation_count)
 {
     checkStackSize();
 
@@ -278,21 +278,24 @@ static bool hasStatefulDefaultOfMissingColumn(
     {
         return true;
     }
-    if (expression_info.is_stateful_function || (or_non_deterministic && !expression_info.is_deterministic_function))
+    if (expression_info.is_stateful_function
+        || (or_sensitive_to_evaluation_count
+            && (!expression_info.is_deterministic_function || expression_info.has_observable_side_effects)))
         return true;
 
     IdentifierNameSet identifiers;
     column_default->expression->collectIdentifierNames(identifiers);
     for (const auto & identifier : identifiers)
         if (hasStatefulDefaultOfMissingColumn(
-                identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns, or_non_deterministic))
+                identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns,
+                or_sensitive_to_evaluation_count))
             return true;
 
     return false;
 }
 
 bool hasStatefulDefaultOfMissingColumns(
-    const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns, bool or_non_deterministic)
+    const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns, bool or_sensitive_to_evaluation_count)
 {
     const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
     ContextMutablePtr defaults_context;
@@ -301,7 +304,7 @@ bool hasStatefulDefaultOfMissingColumns(
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns, or_non_deterministic);
+            visited_columns, or_sensitive_to_evaluation_count);
     });
 }
 

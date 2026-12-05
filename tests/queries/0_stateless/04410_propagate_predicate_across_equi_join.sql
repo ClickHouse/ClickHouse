@@ -981,6 +981,18 @@ WITH
      SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof non-deterministic default rhs where', with_pass = without_pass;
 
+-- Or with a function whose evaluations are observable: only the side without it gets a copy
+ALTER TABLE prop_asof_sr ADD COLUMN se UInt64 DEFAULT sleepEachRow(0);
+SELECT 'asof side effect default rhs where',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q
+              ON t.k = q.k AND t.ts >= q.se WHERE q.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE q.k = 7 SETTINGS join_algorithm = 'hash'));
+
 -- A pending mutation applied on the fly computes `MATERIALIZED` columns again, here numbering the rows
 DROP TABLE IF EXISTS prop_asof_mr;
 CREATE TABLE prop_asof_mr (k UInt64, x UInt64, ts UInt64 MATERIALIZED x + rowNumberInAllBlocks())
