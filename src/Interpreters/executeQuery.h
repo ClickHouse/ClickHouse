@@ -2,12 +2,14 @@
 
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/QueryProcessingStage.h>
+#include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/QueryFlags.h>
 #include <Interpreters/QueryLogElement.h>
 #include <QueryPipeline/BlockIO.h>
 
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,11 +40,17 @@ struct QueryResultDetails
     /// `framing_output_format`). The HTTP handler uses it to fail closed: once such a response
     /// has started closing, nothing may be appended to it (see `HTTPHandler::trySendExceptionToClient`).
     bool framed = false;
+    /// The table columns the result columns come from, one per result column. Filled only for `SELECT` queries
+    /// executed with `QueryFlags::collect_result_column_origins`, and empty if they are unknown.
+    ResultColumnOrigins result_column_origins = {};
 };
 
 using SetResultDetailsFunc = std::function<void(const QueryResultDetails &)>;
 using HandleExceptionInOutputFormatFunc = std::function<void(IOutputFormat & output_format, const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)>;
 using QueryFinishCallback = std::function<void()>;
+/// Called after the quota checks, before the query reads its data and before the interpreter of an `INSERT`
+/// resolves its table. The HTTP handler uses it to send a deferred HTTP 100 Continue response, so that a request
+/// rejected by a quota does not transfer its body, and to create the destination table of a path upload.
 using HTTPContinueCallback = std::function<void()>;
 
 
@@ -106,10 +114,13 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     std::string_view query, /// Query text without INSERT data. The latter must be written to BlockIO::out.
     ContextMutablePtr context,       /// DB, tables, data types, storage engines, functions, aggregate functions...
     QueryFlags flags = {},
-    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete    /// To which stage the query must be executed.
+    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,    /// To which stage the query must be executed.
+    QueryResultDetails * result_details = nullptr    /// If not null, filled with the details of the result.
 );
 
-void executeQueryInBackground(std::string_view query, const ASTPtr & ast, ContextMutablePtr context);
+/// Schedules the query on the background query pool. The returned future becomes ready once the query
+/// passes all the checks and starts its execution, or holds the exception thrown before that.
+std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context);
 
 /// Executes BlockIO returned from executeQuery(...)
 /// if built pipeline does not require any input and does not produce any output.
@@ -166,7 +177,8 @@ void logQueryException(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     bool internal,
     bool log_as_internal,
-    bool log_error);
+    bool log_error,
+    bool charge_quota_profile_events = true);
 
 void logExceptionBeforeStart(
     const String & query_for_logging,
@@ -176,7 +188,8 @@ void logExceptionBeforeStart(
     const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,
     UInt64 elapsed_milliseconds,
     bool internal,
-    bool log_as_internal);
+    bool log_as_internal,
+    bool charge_quota = true);
 
 /// Returns the global AST fuzzer instance with a lock held.
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer();

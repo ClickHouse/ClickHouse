@@ -187,6 +187,10 @@ SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<vo
     if (!blocks.empty())
         files.emplace_back(flush(blocks));
 
+    /// A writer that never received a block has nothing to merge.
+    if (files.empty())
+        return {};
+
     auto header = std::make_shared<const Block>(sample_block);
     auto merge = [header, description = sort_description, block_size = rows_in_block]
         (const SharedHeaders & headers) -> ProcessorPtr

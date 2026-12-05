@@ -10,6 +10,7 @@
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/FormatParserSharedResources.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFileBase.h>
@@ -39,6 +40,20 @@ extern const int LOGICAL_ERROR;
 namespace DB::Iceberg
 {
 
+namespace
+{
+
+/// The text after the last `/` of `path`, if it names a file. Every spelling of a file ends with its name.
+std::optional<std::string_view> fileNameOf(std::string_view path)
+{
+    auto name = path.substr(path.rfind('/') + 1);
+    if (name.empty() || name == "." || name == "..")
+        return std::nullopt;
+    return name;
+}
+
+}
+
 Poco::JSON::Array::Ptr IcebergPositionDeleteTransform::getSchemaFields()
 {
     Poco::JSON::Array::Ptr pos_delete_schema = new Poco::JSON::Array;
@@ -50,23 +65,48 @@ Poco::JSON::Array::Ptr IcebergPositionDeleteTransform::getSchemaFields()
 
     Poco::JSON::Object::Ptr field_filename = new Poco::JSON::Object;
     field_filename->set(Iceberg::f_id, IcebergPositionDeleteTransform::data_file_path_column_field_id);
-    field_pos->set(Iceberg::f_name, IcebergPositionDeleteTransform::data_file_path_column_name);
-    field_pos->set(Iceberg::f_required, true);
-    field_pos->set(Iceberg::f_type, "string");
+    field_filename->set(Iceberg::f_name, IcebergPositionDeleteTransform::data_file_path_column_name);
+    field_filename->set(Iceberg::f_required, true);
+    field_filename->set(Iceberg::f_type, "string");
 
     pos_delete_schema->add(field_filename);
     pos_delete_schema->add(field_pos);
     return pos_delete_schema;
 }
 
-void IcebergPositionDeleteTransform::initializeDeleteSources()
+IcebergPositionDeletesReader::IcebergPositionDeletesReader(
+    IcebergDataObjectInfoPtr iceberg_object_info_,
+    ObjectStoragePtr object_storage_,
+    const IcebergPathResolver & path_resolver_,
+    const std::optional<FormatSettings> & format_settings,
+    FormatParserSharedResourcesPtr parser_shared_resources,
+    ContextPtr context_)
+    : iceberg_object_info(std::move(iceberg_object_info_))
+    , object_storage(std::move(object_storage_))
+    , path_resolver(path_resolver_)
+    , context(std::move(context_))
 {
+    data_file_identity = path_resolver.tryStorageIdentity(iceberg_object_info->info.data_object_file_path_key);
+
     /// Create filter on the data object to get interested rows
     auto iceberg_data_path = iceberg_object_info->info.data_object_file_path_key.serialize();
-    ASTPtr where_ast = makeASTFunction(
-        "equals",
-        make_intrusive<ASTIdentifier>(IcebergPositionDeleteTransform::data_file_path_column_name),
-        make_intrusive<ASTLiteral>(Field(iceberg_data_path)));
+    if (auto name = fileNameOf(iceberg_data_path))
+        data_file_name = String(*name);
+    /// A row group is skipped only if all its `file_path` values continue the data file path's `canonicalPrefix` with a
+    /// byte above `/` and its range excludes the raw path; another scheme, authority or number of leading slashes does not.
+    ASTPtr where_ast;
+    if (auto prefix = IcebergPathResolver::canonicalPrefix(iceberg_data_path))
+    {
+        String pruned_begin = String(*prefix) + '0';
+        String pruned_end(*prefix);
+        pruned_end.back() = '0';
+        auto file_path_column = [] { return make_intrusive<ASTIdentifier>(IcebergPositionDeleteTransform::data_file_path_column_name); };
+        where_ast = makeASTFunction(
+            "or",
+            makeASTFunction("equals", file_path_column(), make_intrusive<ASTLiteral>(Field(iceberg_data_path))),
+            makeASTFunction("less", file_path_column(), make_intrusive<ASTLiteral>(Field(pruned_begin))),
+            makeASTFunction("greaterOrEquals", file_path_column(), make_intrusive<ASTLiteral>(Field(pruned_end))));
+    }
 
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
@@ -78,15 +118,17 @@ void IcebergPositionDeleteTransform::initializeDeleteSources()
 
 
         auto object_path = position_deletes_object.file_path;
-        auto object_metadata = object_storage->getObjectMetadata(object_path, /*with_tags=*/ false);
+        auto object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
         auto object_info = RelativePathWithMetadata{object_path, object_metadata};
 
 
         String format = position_deletes_object.file_format;
-        if (boost::to_lower_copy(format) != "parquet")
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Position deletes are supported only for parquet format");
+        const String format_lower = boost::to_lower_copy(format);
+        if (format_lower != "parquet" && format_lower != "orc" && format_lower != "avro")
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Position delete files are only supported in Parquet, ORC and Avro formats, but got {}", format);
 
-        /// Parquet reads the footer at the tail first, so hint the object-storage read buffer to
+        /// Parquet and ORC read the footer at the tail first, so hint the object-storage read buffer to
         /// skip the generic from-start prefetch that it would drop, unless seeks are disabled.
         auto read_settings = context->getReadSettings();
         read_settings.remote_fs_settings.random_access = FormatFactory::instance().checkIfFormatIsRandomAccessInput(format, context);
@@ -104,7 +146,7 @@ void IcebergPositionDeleteTransform::initializeDeleteSources()
             initial_header = Block(initial_header_data);
         }
 
-        for (const char * column_name : {data_file_path_column_name, positions_column_name})
+        for (const char * column_name : {IcebergPositionDeleteTransform::data_file_path_column_name, IcebergPositionDeleteTransform::positions_column_name})
             if (!initial_header.has(column_name))
                 throw Exception(
                     ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -116,16 +158,18 @@ void IcebergPositionDeleteTransform::initializeDeleteSources()
 
         delete_read_buffers.push_back(createReadBuffer(object_info, object_storage, context, log, read_settings));
 
-        auto syntax_result = TreeRewriter(context).analyze(where_ast, initial_header.getNamesAndTypesList());
-        ExpressionAnalyzer analyzer(where_ast, syntax_result, context);
-        std::optional<ActionsDAG> actions = analyzer.getActionsDAG(true);
-        std::shared_ptr<const ActionsDAG> actions_dag_ptr = [&actions]()
+        /// A delete file attached as `PositionDeleteScope::ThisFile` holds rows of this data file only.
+        std::shared_ptr<const ActionsDAG> actions_dag_ptr;
+        if (where_ast && !position_deletes_object.reference_data_file_path.has_value())
         {
-            if (actions.has_value())
-                return std::make_shared<const ActionsDAG>(std::move(actions.value()));
-            return std::shared_ptr<const ActionsDAG>();
-        }();
+            auto syntax_result = TreeRewriter(context).analyze(where_ast, initial_header.getNamesAndTypesList());
+            ExpressionAnalyzer analyzer(where_ast, syntax_result, context);
+            if (std::optional<ActionsDAG> actions = analyzer.getActionsDAG(true))
+                actions_dag_ptr = std::make_shared<const ActionsDAG>(std::move(*actions));
+        }
 
+        auto delete_format_filter_info = std::make_shared<FormatFilterInfo>(actions_dag_ptr, context, nullptr, nullptr, nullptr);
+        delete_format_filter_info->need_row_numbers = true;
         auto delete_format = FormatFactory::instance().getInput(
             format,
             *delete_read_buffers.back(),
@@ -134,28 +178,44 @@ void IcebergPositionDeleteTransform::initializeDeleteSources()
             context->getSettingsRef()[DB::Setting::max_block_size],
             format_settings,
             parser_shared_resources,
-            std::make_shared<FormatFilterInfo>(actions_dag_ptr, context, nullptr, nullptr, nullptr),
-            true /* is_remote_fs */,
+            delete_format_filter_info,
+            object_storage->isRemote(),
             compression_method);
 
-        position_delete_files.push_back(std::move(delete_format));
+        const auto & delete_header = delete_format->getOutputs().back().getHeader();
+        position_delete_files.push_back(PositionDeleteFile{
+            .format = std::move(delete_format),
+            .filename_index = delete_header.getPositionByName(IcebergPositionDeleteTransform::data_file_path_column_name),
+            .position_index = delete_header.getPositionByName(IcebergPositionDeleteTransform::positions_column_name)});
     }
 }
 
-size_t IcebergPositionDeleteTransform::getColumnIndex(const std::shared_ptr<IInputFormat> & delete_source, const String & column_name)
+Chunk IcebergPositionDeletesReader::readPositionDeleteChunk(size_t file_index)
 {
-    const auto & delete_header = delete_source->getOutputs().back().getHeader();
-    for (size_t i = 0; i < delete_header.getNames().size(); ++i)
+    auto & position_delete_file = position_delete_files[file_index];
+    while (true)
     {
-        if (delete_header.getNames()[i] == column_name)
-        {
-            return i;
-        }
+        auto chunk = position_delete_file.format->read();
+        if (!chunk.hasRows() || filterChunkToCurrentDataFile(chunk, position_delete_file.filename_index) != 0)
+            return chunk;
     }
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not find column {} in chunk", column_name);
 }
 
-size_t IcebergPositionDeleteTransform::filterChunkToCurrentDataFile(Chunk & chunk, size_t filename_column_index) const
+std::unique_ptr<roaring::Roaring64Map> IcebergPositionDeletesReader::readDeletionVector() const
+{
+    const auto & deletion_vector_object = iceberg_object_info->info.deletion_vector;
+    if (!deletion_vector_object)
+        return nullptr;
+    return readIcebergDeletionVector(
+        deletion_vector_object->file_path,
+        deletion_vector_object->content_offset,
+        deletion_vector_object->content_size_in_bytes,
+        object_storage,
+        context,
+        log);
+}
+
+size_t IcebergPositionDeletesReader::filterChunkToCurrentDataFile(Chunk & chunk, size_t filename_column_index) const
 {
     const size_t num_rows = chunk.getNumRows();
     if (num_rows == 0)
@@ -171,7 +231,8 @@ size_t IcebergPositionDeleteTransform::filterChunkToCurrentDataFile(Chunk & chun
     {
         const auto file_to_delete = filename_column.getDataAt(i);
         if (file_to_delete == iceberg_uri || file_to_delete == "/" + iceberg_uri
-            || file_to_delete == storage_path || file_to_delete == "/" + storage_path)
+            || file_to_delete == storage_path || file_to_delete == "/" + storage_path
+            || namesDataFileInAnotherSpelling(file_to_delete))
         {
             filter[i] = 1;
             ++num_matched;
@@ -194,6 +255,21 @@ size_t IcebergPositionDeleteTransform::filterChunkToCurrentDataFile(Chunk & chun
     return num_matched;
 }
 
+bool IcebergPositionDeletesReader::namesDataFileInAnotherSpelling(std::string_view file_to_delete) const
+{
+    if (!data_file_identity)
+        return false;
+    if (auto name = fileNameOf(file_to_delete); data_file_name && name && *name != *data_file_name)
+        return false;
+    if (file_to_delete != last_checked_file)
+    {
+        last_checked_file = file_to_delete;
+        last_checked_file_matches
+            = path_resolver.tryStorageIdentity(IcebergPathFromMetadata::deserialize(last_checked_file)) == data_file_identity;
+    }
+    return last_checked_file_matches;
+}
+
 void IcebergBitmapPositionDeleteTransform::transform(Chunk & chunk)
 {
     DeletionVectorTransform::transform(chunk, bitmap);
@@ -201,87 +277,68 @@ void IcebergBitmapPositionDeleteTransform::transform(Chunk & chunk)
 
 void IcebergBitmapPositionDeleteTransform::initialize()
 {
-    if (const auto & deletion_vector_object = iceberg_object_info->info.deletion_vector)
-    {
-        auto deletion_vector = readIcebergDeletionVector(
-            deletion_vector_object->file_path,
-            deletion_vector_object->content_offset,
-            deletion_vector_object->content_size_in_bytes,
-            object_storage,
-            context,
-            log);
-        for (const auto position : *deletion_vector)
-            bitmap.add(position);
-    }
-
-    for (auto & position_delete_file : position_delete_files)
-    {
-        const auto position_index = getColumnIndex(position_delete_file, IcebergPositionDeleteTransform::positions_column_name);
-        const auto filename_index = getColumnIndex(position_delete_file, IcebergPositionDeleteTransform::data_file_path_column_name);
-
-        while (auto delete_chunk = position_delete_file->read())
-        {
-            if (filterChunkToCurrentDataFile(delete_chunk, filename_index) == 0)
-                continue;
-
-            const auto & position_column = *delete_chunk.getColumns()[position_index];
-            for (size_t i = 0; i < delete_chunk.getNumRows(); ++i)
-                bitmap.add(position_column.get64(i));
-        }
-    }
+    reader.forEachDeletedPosition([this](UInt64 position) { bitmap.add(position); });
 }
 
+roaring::Roaring64Map readDeletedPositions(
+    IcebergDataObjectInfoPtr iceberg_object_info,
+    ObjectStoragePtr object_storage,
+    const IcebergPathResolver & path_resolver,
+    const std::optional<FormatSettings> & format_settings,
+    ContextPtr context)
+{
+    IcebergPositionDeletesReader reader(
+        std::move(iceberg_object_info),
+        std::move(object_storage),
+        path_resolver,
+        format_settings,
+        FormatParserSharedResources::singleThreaded(context->getSettingsRef()),
+        context);
+    roaring::Roaring64Map positions;
+    reader.forEachDeletedPosition([&](UInt64 position) { positions.add(position); });
+    return positions;
+}
 
 void IcebergStreamingPositionDeleteTransform::initialize()
 {
     if (iceberg_object_info->info.deletion_vector.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Deletion vectors must be applied by IcebergBitmapPositionDeleteTransform");
 
-    for (size_t i = 0; i < position_delete_files.size(); ++i)
+    for (size_t i = 0; i < reader.numPositionDeleteFiles(); ++i)
     {
-        auto & position_delete_file = position_delete_files[i];
-        size_t position_index = getColumnIndex(position_delete_file, IcebergPositionDeleteTransform::positions_column_name);
-        size_t filename_index = getColumnIndex(position_delete_file, IcebergPositionDeleteTransform::data_file_path_column_name);
-
-        position_delete_file_column_indices.push_back(PositionDeleteFileIndexes{
-            .filename_index = filename_index,
-            .position_index = position_index
-        });
         iterator_at_latest_chunks.push_back(0);
+        last_positions.push_back(0);
         latest_chunks.emplace_back();
-        fetchNewChunkFromSource(i);
+        if (!fetchNewChunkFromSource(i))
+        {
+            has_unordered_positions = true;
+            return;
+        }
     }
 }
 
-void IcebergStreamingPositionDeleteTransform::fetchNewChunkFromSource(size_t position_delete_file_index)
+bool IcebergStreamingPositionDeleteTransform::fetchNewChunkFromSource(size_t position_delete_file_index)
 {
     iterator_at_latest_chunks[position_delete_file_index] = 0;
 
     /// The position delete file is sorted by (file_path, pos), so positions for one data file
-    /// arrive in ascending order. But a chunk read from the Parquet reader may still
-    /// contain rows for other data files because filter_actions_dag is only used for
-    /// row-group/page pruning, not row-level filtering. Drop those rows here so the
-    /// streaming merge invariant (positions ascending per source) is preserved.
-    /// Keep reading until we find a chunk with at least one matching row, or end of source.
-    while (true)
+    /// arrive in ascending order, once the rows of other data files are dropped.
+    auto chunk = reader.readPositionDeleteChunk(position_delete_file_index);
+    if (chunk.hasRows())
     {
-        auto chunk = position_delete_files[position_delete_file_index]->read();
-        if (!chunk.hasRows())
+        const auto & positions = *chunk.getColumns()[reader.positionColumnIndex(position_delete_file_index)];
+        auto & last_position = last_positions[position_delete_file_index];
+        for (size_t row = 0; row < positions.size(); ++row)
         {
-            latest_chunks[position_delete_file_index] = std::move(chunk);
-            return;
+            const size_t position = positions.get64(row);
+            if (position < last_position)
+                return false;
+            last_position = position;
         }
-
-        const auto filename_index = position_delete_file_column_indices[position_delete_file_index].filename_index;
-        if (filterChunkToCurrentDataFile(chunk, filename_index) == 0)
-            continue;
-
-        const auto position_index = position_delete_file_column_indices[position_delete_file_index].position_index;
-        size_t first_position_value_in_delete_file = chunk.getColumns()[position_index]->get64(0);
-        latest_positions.emplace(first_position_value_in_delete_file, position_delete_file_index);
-        latest_chunks[position_delete_file_index] = std::move(chunk);
-        return;
+        latest_positions.emplace(positions.get64(0), position_delete_file_index);
     }
+    latest_chunks[position_delete_file_index] = std::move(chunk);
+    return true;
 }
 
 void IcebergStreamingPositionDeleteTransform::transform(Chunk & chunk)
@@ -299,8 +356,9 @@ void IcebergStreamingPositionDeleteTransform::transform(Chunk & chunk)
     ///  * this transform should be immediately after the IInputFormat
     ///    (typically ParquetV3BlockInputFormat) in the pipeline,
     ///  * IInputFormat outputs chunks in order of row number even if it uses multiple threads
-    ///    internally; for parquet IcebergMetadata::modifyFormatSettings sets
-    ///    `format_settings.parquet.preserve_order = true` to ensure this, other formats return
+    ///    internally; for parquet StorageObjectStorageSource::createReader sets
+    ///    `format_settings.parquet.preserve_order = true` for the files this transform is applied to
+    ///    (see IcebergDataObjectInfo::usesStreamingPositionDeletes), other formats return
     ///    chunks in order by default.
     if (previous_chunk_end_offset && previous_chunk_end_offset.value() > chunk_info->row_num_offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunks offsets should increase.");
@@ -323,12 +381,18 @@ void IcebergStreamingPositionDeleteTransform::transform(Chunk & chunk)
                     if (iterator_at_latest_chunks[position_delete_file_index] + 1 >= latest_chunks[position_delete_file_index].getNumRows()
                         && latest_chunks[position_delete_file_index].getNumRows() > 0)
                     {
-                        fetchNewChunkFromSource(position_delete_file_index);
+                        if (!fetchNewChunkFromSource(position_delete_file_index))
+                            throw Exception(
+                                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                                "A position delete file lists the positions of data file '{}' out of order: it is not sorted "
+                                "by file path and position, or names the data file in several spellings. Set "
+                                "use_roaring_bitmap_iceberg_positional_deletes = 1 to apply it",
+                                iceberg_object_info->info.data_object_file_path_key);
                     }
                     else
                     {
                         ++iterator_at_latest_chunks[position_delete_file_index];
-                        const auto position_index = position_delete_file_column_indices[position_delete_file_index].position_index;
+                        const auto position_index = reader.positionColumnIndex(position_delete_file_index);
                         const size_t next_position = latest_chunks[position_delete_file_index].getColumns()[position_index]->get64(iterator_at_latest_chunks[position_delete_file_index]);
                         latest_positions.emplace(next_position, position_delete_file_index);
                     }

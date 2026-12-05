@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Processors/Sources/ExternalMergeSource.h>
 #include <Common/Logger.h>
@@ -27,9 +28,10 @@ public:
 
     /// A nonzero `limit_` allows returning only that many rows from the beginning of the sorted result.
     /// `merge_mode_` is the mode of the merges that form each spilled run and the output. With
-    /// `MergeUniqueChunks` the sort description has no collators, every input chunk must be unique on it, and
-    /// the output keeps one row per key; a merge step that consumes only duplicates yields a chunk without
-    /// rows. `limit_` must be 0 in this mode, because the merge of spilled runs takes no limit.
+    /// `LimitGroupRows`, which keeps one row per key here, the sort description has no collators, every input
+    /// chunk must be unique on it, and the output keeps one row per key; a merge step that consumes only
+    /// duplicates yields a chunk without rows. `limit_` must be 0 in this mode, because the merge of spilled
+    /// runs takes no limit.
     /// `external_merge_event_` counts the final merges of spilled runs for the operator that the sort serves.
     MergeSortingTransform(
         SharedHeader header,
@@ -51,15 +53,22 @@ public:
 
     String getName() const override { return "MergeSortingTransform"; }
 
+    std::span<ISpillable * const> getSpillables() override { return {&spillable_ptr, 1}; }
+    ProcessorMemoryStats getMemoryStats() const;
+    size_t spill(size_t at_least_bytes);
+    const TemporaryDataOnDiskScope * getSpillScope() const { return tmp_data.get(); }
+
 protected:
     void consume(Chunk chunk) override;
     void serialize() override;
     Status prepareSerialize() override;
     void generate() override;
 
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
+    SpillableAdapter<MergeSortingTransform> spillable{*this};
+    ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
@@ -70,6 +79,7 @@ private:
 
     size_t sum_rows_in_blocks = 0;
     size_t sum_bytes_in_blocks = 0;
+    size_t bytes_kept_by_remerge = 0;
 
     LoggerPtr log = getLogger("MergeSortingTransform");
 
@@ -78,6 +88,11 @@ private:
 
     /// Merges accumulated chunks and retains at most `limit` rows to release discarded rows' memory.
     void remerge();
+
+    bool isSpillDue() const;
+
+    /// Prepare the same sorted run for pipeline-driven or synchronous spilling.
+    std::shared_ptr<BufferingToFileSink> prepareSpill();
 
     const size_t max_external_merge_fan_in;
     size_t external_merge_block_size = 0;

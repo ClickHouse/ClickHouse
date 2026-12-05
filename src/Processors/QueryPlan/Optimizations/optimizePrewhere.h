@@ -1,12 +1,16 @@
 #pragma once
 
 #include <Interpreters/ActionsDAG.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
 
 namespace DB
 {
 
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
+class ReadFromMergeTree;
+struct RangesInDataParts;
 
 namespace QueryPlanOptimizations
 {
@@ -27,8 +31,14 @@ ActionsDAG splitAndFillPrewhereInfo(
     bool remove_prewhere_column,
     ActionsDAG filter_expression,
     const String & filter_column_name,
-    const std::unordered_set<const ActionsDAG::Node *> & prewhere_nodes,
-    const std::list<const ActionsDAG::Node *> & prewhere_nodes_list);
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes,
+    const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list);
+
+/// Whether the DAG has a stateful function, so it gives other values if a filter below it is moved to PREWHERE.
+bool hasRowDependentFunctions(const ActionsDAG & dag);
+
+/// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
 
 }
 

@@ -39,9 +39,9 @@ ColumnsDescription ProcessorProfileLogElement::getColumnsDescription()
         {"event_time", std::make_shared<DataTypeDateTime>(), "The date and time when the event happened."},
         {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "The date and time with microseconds precision when the event happened."},
 
-        {"id", std::make_shared<DataTypeUInt64>(), "ID of processor."},
+        {"id", std::make_shared<DataTypeUInt64>(), "ID of processor, unique within the query. It is the number in `processor_uniq_id`."},
         {"parent_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Parent processors IDs."},
-        {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the query plan step which created this processor. The value is zero if the processor was not added from any step."},
+        {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the query plan step which created this processor, unique within the query. It is one plus the number in `step_uniq_id`. The value is zero if the processor was not added from any step."},
         {"plan_step_name", std::make_shared<DataTypeString>(), "Name of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
         {"plan_step_description", std::make_shared<DataTypeString>(), "Description of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
         {"plan_group", std::make_shared<DataTypeUInt64>(), "Group of the processor if it was created by query plan step. A group is a logical partitioning of processors added from the same query plan step. Group is used only for beautifying the result of EXPLAIN PIPELINE result."},
@@ -116,10 +116,24 @@ VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo(c
     return infos;
 }
 
+void logProcessorsPipeline(const ContextPtr & context, const Processors & processors)
+{
+    if (!context->getSettingsRef()[Setting::log_processors_profiles])
+        return;
+
+    auto dump_pipeline = [&]
+    {
+        WriteBufferFromOwnString out;
+        printPipeline(processors, out, true);
+        return out.str();
+    };
+    auto logger = ::getLogger("ProcessorProfileLog");
+    LOG_TEST(logger, "Processors profile log:\n{}", dump_pipeline());
+}
+
 void logProcessorProfile(
     ContextPtr context,
     const VectorWithMemoryTracking<ProcessorsProfileLogInfo> & profile_infos,
-    String pipeline_dump,
     Int32 exception_code,
     const String & exception)
 {
@@ -164,20 +178,13 @@ void logProcessorProfile(
                 processors_profile_log->add([&](ProcessorProfileLogElement & element) { element = processor_elem; });
             }
         }
-        auto logger = ::getLogger("ProcessorProfileLog");
-        LOG_TEST(logger, "Processors profile log:\n{}", pipeline_dump);
     }
 }
 
 void logProcessorProfile(ContextPtr context, const Processors & processors, Int32 exception_code, const String & exception)
 {
-    String pipeline_dump;
-    {
-        WriteBufferFromString out(pipeline_dump);
-        printPipeline(processors, out, true);
-    }
-
     auto profile_infos = getProcessorsProfileLogInfo(processors);
-    logProcessorProfile(context, profile_infos, pipeline_dump, exception_code, exception);
+    logProcessorProfile(context, profile_infos, exception_code, exception);
+    logProcessorsPipeline(context, processors);
 }
 }
