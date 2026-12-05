@@ -84,7 +84,7 @@ The header `ElfTypes.h` contains a glossary that deciphers the terse Unix/ELF ab
 
 ## Supported platforms
 
-x86-64 and AArch64 (little-endian, 64-bit, `ET_DYN` objects).
+Linux on x86-64 and AArch64 (little-endian, 64-bit, `ET_DYN` objects). On other platforms the loader is not built.
 
 ## Limitations
 
