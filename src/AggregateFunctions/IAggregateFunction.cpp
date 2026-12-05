@@ -172,6 +172,11 @@ char * IAggregateFunction::serializeToMemory(ConstAggregateDataPtr __restrict, c
         ErrorCodes::NOT_IMPLEMENTED, "Method serializeToMemory is not implemented for {}, it reported no serialized size bound", getName());
 }
 
+bool IAggregateFunction::intersect(AggregateDataPtr __restrict /*place*/, ConstAggregateDataPtr /*rhs*/, Arena * /*arena*/) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Aggregate function {} does not support the intersection of states", getName());
+}
+
 void IAggregateFunction::setSumAndCount(AggregateDataPtr __restrict /*place*/, const Field & /*sum*/, UInt64 /*count*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method setSumAndCount is not implemented for {}", getName());
@@ -314,24 +319,17 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addManyDefaults(place, &values, num_defaults, arena);
 }
 
-void IAggregateFunction::createPlacesInLookupTable8(
-    const UInt8 * key,
-    size_t rows,
-    AggregateDataPtr * map,
-    const std::function<void(AggregateDataPtr &)> & init)
+void IAggregateFunction::addBatchLookupTable8(
+    size_t /* row_begin */,
+    size_t /* row_end */,
+    AggregateDataPtr * /* places */,
+    size_t /* place_offset */,
+    std::function<void(AggregateDataPtr &)> /* init */,
+    const UInt8 * /* key */,
+    const IColumn ** /* columns */,
+    Arena * /* arena */) const
 {
-    for (size_t i = 0; i < rows; ++i)
-    {
-        AggregateDataPtr & place = map[key[i]];
-        if (!place)
-        {
-            init(place);
-
-            /// The callers look for the states again after this function, so it must not leave a missing one.
-            if (!place)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The states of aggregate functions have not been created for a key");
-        }
-    }
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate function {} has no method `addBatchLookupTable8`", getName());
 }
 
 void IAggregateFunction::predictValues(
