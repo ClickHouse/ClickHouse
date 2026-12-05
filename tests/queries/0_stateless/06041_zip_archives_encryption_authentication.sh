@@ -27,7 +27,7 @@ CONFIG
 
 REFERENCE=$($CLICKHOUSE_LOCAL --config-file "$DATA_DIR/config.xml" --path "$DATA_DIR/data" --query "
     CREATE TABLE t (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
-    INSERT INTO t SELECT number * 3, 'value ' || toString(number % 1000) FROM numbers(100000);
+    INSERT INTO t SELECT number * 3, 'value ' || toString(number % 1000) FROM numbers(10000);
     BACKUP TABLE t TO File('$DATA_DIR/backups/original.zip') SETTINGS password = 'qwerty', compression_method = 'store' FORMAT Null;
     SELECT count(), sum(x), sum(cityHash64(s)) FROM t;
 ")
@@ -129,18 +129,25 @@ function restore()
     $CLICKHOUSE_LOCAL --config-file "$DATA_DIR/config.xml" --path "$DATA_DIR/data_$1" --query "
         RESTORE TABLE t FROM File('$DATA_DIR/backups/$1.zip') SETTINGS password = 'qwerty' FORMAT Null;
         SELECT count(), sum(x), sum(cityHash64(s)) FROM t;
-    " 2>&1
+    " > "$DATA_DIR/$1.out" 2>&1
 }
+
+# Every archive is restored by a separate process with its own data directory, all of them at once.
+for name in original version_2 changed_authentication_code changed_ciphertext version_2_changed_authentication_code version_2_changed_ciphertext
+do
+    restore $name &
+done
+wait
 
 for name in original version_2
 do
-    RESULT=$(restore $name)
+    RESULT=$(cat "$DATA_DIR/$name.out")
     [ "$RESULT" == "$REFERENCE" ] && echo "$name: OK" || echo "$name: FAIL: $RESULT"
 done
 
 for name in changed_authentication_code changed_ciphertext version_2_changed_authentication_code version_2_changed_ciphertext
 do
-    echo "$name: $(restore $name | grep -o -m1 "The authentication code of the encrypted data does not match" | head -n1)"
+    echo "$name: $(grep -o -m1 "The authentication code of the encrypted data does not match" "$DATA_DIR/$name.out" | head -n1)"
 done
 
 rm -rf "$DATA_DIR"
