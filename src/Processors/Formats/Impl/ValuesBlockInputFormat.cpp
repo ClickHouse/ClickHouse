@@ -698,13 +698,15 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
-    if (format_settings.null_as_default)
+    if (format_settings.null_as_default && type.hasDynamicStructure())
     {
         const Field expression_value_before = expression_value;
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-        if (type.hasDynamicStructure() && expression_value != expression_value_before)
+        if (expression_value != expression_value_before)
             value_raw.second = applyVisitor(FieldToDataType(), expression_value);
     }
+    else if (format_settings.null_as_default)
+        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
