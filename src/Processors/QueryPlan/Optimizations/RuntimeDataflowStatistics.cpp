@@ -89,18 +89,18 @@ void RuntimeDataflowStatisticsBlock::removeReadRangesRegistry(ReadRangesRegistry
     std::erase(read_ranges_registries, registry);
 }
 
-bool RuntimeDataflowStatisticsBlock::readRangesOverLimit() const
+bool RuntimeDataflowStatisticsBlock::readRangesOverLimit(size_t growth) const
 {
-    const size_t kept = read_ranges.load(std::memory_order_relaxed);
-    return max_counted_ranges && kept > max_counted_ranges
-        && (!sweeping_read_ranges.load(std::memory_order_relaxed) || kept - max_counted_ranges > max_counted_ranges);
+    const size_t grown = read_ranges.load(std::memory_order_relaxed) + growth;
+    return max_counted_ranges && grown > max_counted_ranges
+        && (!sweeping_read_ranges.load(std::memory_order_relaxed) || grown - max_counted_ranges > max_counted_ranges);
 }
 
-void RuntimeDataflowStatisticsBlock::countAndFreeReadRanges()
+void RuntimeDataflowStatisticsBlock::countAndFreeReadRanges(size_t growth)
 {
     std::lock_guard lock(read_ranges_registries_mutex);
     /// Another thread past the limit has freed the ranges meanwhile.
-    if (!readRangesOverLimit())
+    if (!readRangesOverLimit(growth))
         return;
 
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);

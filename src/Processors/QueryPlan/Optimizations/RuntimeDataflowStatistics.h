@@ -183,10 +183,11 @@ struct RuntimeDataflowStatisticsBlock
     /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`.
     void addReadRangesRegistry(ReadRangesRegistry * registry);
     void removeReadRangesRegistry(ReadRangesRegistry * registry);
-    [[nodiscard]] bool readRangesOverLimit() const;
+    /// Whether the ranges would be past the limit after growing by `growth`.
+    [[nodiscard]] bool readRangesOverLimit(size_t growth) const;
     /// Past the limit, counts the bytes of the ranges of every registry and frees them: also those of a registry whose
     /// reads are done, which would not register again.
-    void countAndFreeReadRanges();
+    void countAndFreeReadRanges(size_t growth);
 
     /// The compressed bytes the readers loaded, see `ReadRangesRegistry`.
     std::atomic_size_t input_bytes_read{0};

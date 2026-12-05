@@ -50,7 +50,7 @@ SELECT key % 11 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 25
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'autopr_ranges_capacity_3_unlimited_collect';
 
 -- One step of a reader reads the whole part and adds all its ranges at once. They are charged as the ranges grow, so
--- the ranges kept exceed the limit by at most one growth, not by the ranges of the step.
+-- the ranges kept stay within the limit, whatever the ranges of the step.
 SELECT key % 12 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, max_threads = 1, max_block_size = 102400,
     preferred_block_size_bytes = 0, log_comment = 'autopr_ranges_capacity_4_one_step';

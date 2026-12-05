@@ -409,7 +409,7 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
             auto & shard = shards[(file->file + segment) % shards.size()];
             /// The ranges grow only within the limit, or within twice the limit while a sweep frees them. Past it, they
             /// are counted and freed before going on.
-            bool over_limit = false;
+            size_t over_limit_growth = 0;
             {
                 std::lock_guard lock(shard.mutex);
                 auto & ranges = shard.ranges;
@@ -440,10 +440,15 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
                     }
                     if (!extended)
                     {
-                        if (ranges.size() == ranges.capacity() && block->readRangesOverLimit())
+                        if (ranges.size() == ranges.capacity())
                         {
-                            over_limit = true;
-                            break;
+                            /// A full vector doubles its capacity, at least to one range.
+                            const size_t growth = std::max<size_t>(ranges.capacity(), 1);
+                            if (block->readRangesOverLimit(growth))
+                            {
+                                over_limit_growth = growth;
+                                break;
+                            }
                         }
                         const size_t capacity_before = ranges.capacity();
                         file->last_range = ranges.size();
@@ -465,8 +470,8 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
                 if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
                     merge(ranges, shard.merged);
             }
-            if (over_limit)
-                block->countAndFreeReadRanges();
+            if (over_limit_growth)
+                block->countAndFreeReadRanges(over_limit_growth);
         }
         file_ranges.clear();
     }
