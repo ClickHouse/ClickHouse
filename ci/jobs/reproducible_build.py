@@ -66,6 +66,13 @@ VARIED_ENVIRONMENT = {
     # functions listed in the image (`FAKETIME_IGNORE_SYMBOLS`, see `build_varied`): otherwise `rustc` hangs at startup,
     # see ci/jobs/scripts/reproducible_build/Dockerfile.
     "FAKETIME_DISABLE_SHM": "1",
+    # Only the clock is shifted, not the times of files. `libfaketime` shifts the times of files in some functions
+    # (`stat`, `statx`) and not in others (`stat64`, `fstatat`), so Cargo would see other times of files than Ninja,
+    # Python and Perl. And it does not shift back the times that a program sets on a file, so a time that is read from
+    # one file and set on another would be shifted twice: the outputs of the build scripts of the Rust libraries and
+    # the headers that CMake copies would look 1500 days newer than the files built from them, and every next run of
+    # Cargo or Ninja would build these files again.
+    "NO_FAKE_STAT": "1",
 }
 FAKETIME_IGNORE_SYMBOLS_FILE = "/usr/local/lib/libfaketime-ignore-symbols"
 VARIED_UMASK = "0002"

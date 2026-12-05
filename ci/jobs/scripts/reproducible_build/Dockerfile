@@ -79,13 +79,22 @@ ENV PATH="/rust/cargo/bin:${PATH}"
 # process waits for itself forever. The library allocates in two places. One is the setup of its shared memory, which
 # the build switches off (`FAKETIME_DISABLE_SHM`). The other is the lookup of the functions that this C library does not
 # have (`dlsym` allocates the message of the error): they are listed here, and the build passes the list in
-# `FAKETIME_IGNORE_SYMBOLS`. Then the tools are checked to run with the library, and the time to be shifted.
+# `FAKETIME_IGNORE_SYMBOLS`. Then the tools are checked to run with the library, the time to be shifted, and the times of
+# files to be left as they are (`NO_FAKE_STAT`): the time that a program sets on a file is the time that every program
+# reads. Cargo depends on that to see that the Rust libraries are up to date.
 RUN set -e \
     && LD_PRELOAD=/usr/local/lib/libfaketimeMT.so.1 FAKETIME_DEBUG_DLSYM=1 /usr/bin/date 2>&1 > /dev/null \
        | sed -n 's/^\[FAKETIME_DEBUG_DLSYM\] Cannot find symbol: //p' | paste -sd, > /usr/local/lib/libfaketime-ignore-symbols \
     && export FAKETIME_IGNORE_SYMBOLS="$(cat /usr/local/lib/libfaketime-ignore-symbols)" FAKETIME_DISABLE_SHM=1 \
-           FAKETIME=+1d LD_PRELOAD=/usr/local/lib/libfaketimeMT.so.1 \
+           NO_FAKE_STAT=1 FAKETIME=+1d LD_PRELOAD=/usr/local/lib/libfaketimeMT.so.1 \
     && for tool in /usr/bin/clang-[0-9]* /usr/bin/ld.lld-[0-9]* cmake ninja rustc cargo python3 perl git; do \
            timeout 60 "$tool" --version > /dev/null || { echo "$tool does not run with libfaketime"; exit 1; }; \
        done \
-    && if [ "$(date +%s)" -le "$(($(LD_PRELOAD= date +%s) + 80000))" ]; then echo "libfaketime does not shift the time"; exit 1; fi
+    && if [ "$(date +%s)" -le "$(($(LD_PRELOAD= date +%s) + 80000))" ]; then echo "libfaketime does not shift the time"; exit 1; fi \
+    && touch -d @1000000000 /tmp/set && cp -p /tmp/set /tmp/copy \
+    && python3 -c 'import shutil; shutil.copy2("/tmp/set", "/tmp/copy2")' \
+    && times="$(stat -c %Y /tmp/set /tmp/copy /tmp/copy2 | tr '\n' ' ')$(perl -e 'print((stat("/tmp/copy2"))[9])')" \
+    && if [ "$times" != "1000000000 1000000000 1000000000 1000000000" ]; then \
+           echo "libfaketime changes the times of files: $times"; exit 1; \
+       fi \
+    && rm /tmp/set /tmp/copy /tmp/copy2
