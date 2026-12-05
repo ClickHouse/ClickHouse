@@ -409,7 +409,7 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         storage_snapshot,
         std::move(selectivity_estimator),
         queried_columns,
-        storage.supportedPrewhereColumns(),
+        storage.supportedPrewhereColumnsForSnapshot(storage_snapshot, context),
         storage.supportedPrewhereColumnsIncludeSubcolumns(),
         getLogger("QueryPlanOptimizePrewhere")};
 
@@ -569,7 +569,7 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
         return false;
 
     const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
-    if (const auto supported_columns = storage.supportedPrewhereColumns())
+    if (const auto supported_columns = storage.supportedPrewhereColumnsForSnapshot(storage_snapshot, source->getContext()))
         for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
             if (!prewhereSupportedColumnsContain(*supported_columns,
                     storage.supportedPrewhereColumnsIncludeSubcolumns(), storage_snapshot->metadata->getColumns(), input->result_name))
