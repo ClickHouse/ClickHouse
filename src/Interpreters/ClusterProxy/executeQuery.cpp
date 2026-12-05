@@ -1871,9 +1871,11 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             Scalars{},
             Tables{},
             QueryProcessingStage::Complete,
-            RemoteQueryExecutor::Extension{.parallel_reading_coordinator = *coordinator, .replica_info = replica_info});
+            /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
+            /// read: it is excluded, and the other replicas insert its share.
+            RemoteQueryExecutor::Extension{
+                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_without_table = true});
         remote_query_executor->setLogger(logger);
-        // TODO: check if source table is present on remote, similar to reading with PR
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
             remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));

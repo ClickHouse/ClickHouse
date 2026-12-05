@@ -41,6 +41,7 @@
 #include <Processors/Transforms/DroppingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/ExternalDistinctTransform.h>
+#include <Processors/Transforms/ExternalLimitByTransform.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/InequalityJoinTransform.h>
 #include <Processors/Transforms/IntersectOrExceptTransform.h>
@@ -395,7 +396,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
             }
 
             /// Case 6.
-            if (typeid_cast<LimitByTransform *>(processor) || typeid_cast<LimitBySortedStreamTransform *>(processor))
+            if (typeid_cast<LimitByTransform *>(processor) || typeid_cast<LimitBySortedStreamTransform *>(processor)
+                || typeid_cast<ExternalLimitByTransform *>(processor))
             {
                 exact_counters[{limit_being_counted, static_cast<size_t>(limit_input_port)}].emplace(processor);
                 continue;

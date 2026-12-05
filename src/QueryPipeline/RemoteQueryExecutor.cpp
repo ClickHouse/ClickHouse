@@ -54,6 +54,7 @@ namespace ProfileEvents
     extern const Event SelectedRows;
     extern const Event SelectedBytes;
     extern const Event ReadTaskRequestsReceived;
+    extern const Event DistributedConnectionMissingTable;
     extern const Event MergeTreeReadTaskRequestsReceived;
     extern const Event ParallelReplicasAvailableCount;
     extern const Event DistributedShardsSkipped;
@@ -1068,6 +1069,9 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
         case Protocol::Server::Exception:
             got_exception_from_replica = true;
 
+            if (skipParallelReplicaWithoutTable(*packet.exception))
+                return ReadResult(Block{});
+
             if (shouldIgnoreShardException(packet.exception->code()))
             {
                 if (log)
@@ -1387,6 +1391,9 @@ void RemoteQueryExecutor::finishUnlocked()
             case Protocol::Server::Exception:
                 got_exception_from_replica = true;
 
+                if (skipParallelReplicaWithoutTable(*packet.exception))
+                    break;
+
                 if (shouldIgnoreShardException(packet.exception->code()))
                 {
                     if (log)
@@ -1629,6 +1636,30 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(int exception_code) const
             /// was returned, an exception means partial results and must not be silently accepted.
             return !got_data_from_replica;
     }
+}
+
+bool RemoteQueryExecutor::skipParallelReplicaWithoutTable(const Exception & exception)
+{
+    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_without_table)
+        return false;
+
+    if (exception.code() != ErrorCodes::UNKNOWN_TABLE && exception.code() != ErrorCodes::UNKNOWN_DATABASE)
+        return false;
+
+    /// A replica builds the plan of the query (or deserializes the shipped one) before it reads anything, so a table it
+    /// does not have fails the query there, before it is given ranges to read. It is excluded then like a replica that
+    /// cannot be connected to, and the others read its share.
+    chassert(extension->replica_info);
+    if (!extension->parallel_reading_coordinator->markReplicaAsUnavailableIfUnused(extension->replica_info->number_of_current_replica))
+        return false;
+
+    LOG_INFO(log, "Excluded parallel replica {} from the query: {}", connections->dumpAddresses(), exception.message());
+    ProfileEvents::increment(ProfileEvents::DistributedConnectionMissingTable);
+
+    /// The server terminated the query with this exception and will not send `EndOfStream`.
+    finished = true;
+    finishFragmentSpanForUnavailableReplica();
+    return true;
 }
 
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)

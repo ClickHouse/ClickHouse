@@ -2,6 +2,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 namespace DB
@@ -54,6 +55,11 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     /// effective settings of the query are known.
     if (from->getClientInfo().query_kind != ClientInfo::QueryKind::INITIAL_QUERY)
         query_result_previews.enabled = false;
+}
+
+bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
+{
+    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservation();
 }
 
 }

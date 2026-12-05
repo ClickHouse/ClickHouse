@@ -52,6 +52,10 @@ struct BuildQueryPipelineSettings
     QueryResultPreviewsSettings query_result_previews;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
+
+    /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload
+    /// memory reservation, and it has temporary storage.
+    [[nodiscard]] bool isSchedulerSpillingEnabled() const;
 };
 
 }

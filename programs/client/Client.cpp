@@ -1082,7 +1082,7 @@ void Client::connect()
     else if (config().has("prompt_by_server_display_name"))
     {
         if (config().has("prompt_by_server_display_name.default"))
-            prompt = config().getRawString("prompt_by_server_display_name.default");
+            prompt = config().getString("prompt_by_server_display_name.default");
 
         Strings keys;
         config().keys("prompt_by_server_display_name", keys);
@@ -1090,7 +1090,7 @@ void Client::connect()
         {
             if (key != "default" && server_display_name.contains(key))
             {
-                prompt = config().getRawString("prompt_by_server_display_name." + key);
+                prompt = config().getString("prompt_by_server_display_name." + key);
                 break;
             }
         }
