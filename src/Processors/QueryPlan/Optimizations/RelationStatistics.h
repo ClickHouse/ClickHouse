@@ -111,8 +111,8 @@ ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats 
 
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
 /// Anti joins and full joins leave both inputs unchanged. An updated side that takes a minimum estimated from
-/// metadata takes its origin as well (`ColumnStatsOrigin::EstimatedFromMetadata`), so a measured key that gets an
-/// estimate from metadata is marked as such.
+/// metadata or guessed takes its origin as well (`ColumnStatsOrigin::EstimatedFromMetadata` or
+/// `ColumnStatsOrigin::SyntheticFallback`), so a measured key that gets such a number is not taken as known.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,
