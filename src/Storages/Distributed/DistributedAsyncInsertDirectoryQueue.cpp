@@ -122,12 +122,12 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     StorageDistributed & storage_,
     const DiskPtr & disk_,
     const std::string & relative_path_,
-    ConnectionPoolWithFailoverPtr pool_,
+    const std::string & directory_name_,
     ActionBlocker & monitor_blocker_,
     const BackgroundSchedulePoolPtr & bg_pool)
     : storage(storage_)
-    , pool(std::move(pool_))
     , disk(disk_)
+    , directory_name(directory_name_)
     , relative_path(relative_path_)
     , path(fs::path(disk->getPath()) / relative_path / "")
     , broken_relative_path(fs::path(relative_path) / "broken")
@@ -149,6 +149,8 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     , metric_broken_bytes(CurrentMetrics::BrokenDistributedBytesToInsert, 0)
     , metric_broken_files(CurrentMetrics::BrokenDistributedFilesToInsert, 0)
 {
+    getPool();
+
     fs::create_directory(broken_path);
 
     initializeFilesFromDisk();
@@ -344,6 +346,19 @@ ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(c
         settings[Setting::distributed_replica_error_cap]);
 }
 
+ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::getPool()
+{
+    /// Read before the cluster is: a reload in between leaves the version behind, so the next send rebuilds again.
+    const size_t clusters_version = storage.getContext()->getClustersVersion();
+    std::lock_guard lock(pool_mutex);
+    if (!pool || pool_clusters_version < clusters_version)
+    {
+        pool = createPool(storage.parseAddresses(directory_name), storage);
+        pool_clusters_version = clusters_version;
+    }
+    return pool;
+}
+
 bool DistributedAsyncInsertDirectoryQueue::hasPendingFiles() const
 {
     return fs::exists(current_batch_file_path) || !current_file.empty() || !pending_files.empty();
@@ -463,8 +478,9 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         insert_settings.applyChanges(settings_changes);
 
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
-        auto results = pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
-        auto result = pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
+        auto connection_pool = getPool();
+        auto results = connection_pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
+        auto result = connection_pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
         auto connection = std::move(result.entry);
 
         LOG_DEBUG(log, "Sending `{}` to {} ({} rows, {} bytes)",
