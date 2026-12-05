@@ -1,0 +1,26 @@
+legacy_off_part	1
+legacy_off_dispatch	1
+legacy_off_mask	1	1	1	99
+legacy_off_mask	18446744073709551615	0	1	10
+legacy_off_mask	18446744073709551615	1	0	11
+legacy_off_mask	18446744073709551615	2	1	12
+legacy_off_mask	18446744073709551615	3	0	13
+legacy_off_mask	18446744073709551615	4	0	14
+legacy_off_mask	18446744073709551615	5	0	15
+legacy_off_mask	18446744073709551615	6	0	16
+legacy_off_visible	1	1	99
+legacy_off_visible	18446744073709551615	0	10
+legacy_off_visible	18446744073709551615	2	12
+legacy_default_part	1
+legacy_default_dispatch	1
+legacy_default_mask	1	1	1	99
+legacy_default_mask	18446744073709551615	0	1	10
+legacy_default_mask	18446744073709551615	1	0	11
+legacy_default_mask	18446744073709551615	2	1	12
+legacy_default_mask	18446744073709551615	3	0	13
+legacy_default_mask	18446744073709551615	4	0	14
+legacy_default_mask	18446744073709551615	5	0	15
+legacy_default_mask	18446744073709551615	6	0	16
+legacy_default_visible	1	1	99
+legacy_default_visible	18446744073709551615	0	10
+legacy_default_visible	18446744073709551615	2	12
