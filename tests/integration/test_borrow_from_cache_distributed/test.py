@@ -1,7 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.database_disk import write_metadata
+from helpers.database_disk import get_database_disk_name, write_metadata
 
 cluster = ClickHouseCluster(__file__)
 
@@ -37,6 +37,12 @@ def write_stored_definition(database, table, engine):
         # placeholder of the UUID-based definitions of `Atomic`.
         f"ATTACH TABLE {table} (key UInt64) ENGINE = {engine}\n",
     )
+    # A remote database disk (`plain_rewritable`) keeps an in-memory snapshot of its directory
+    # tree, so a file written by another process (`clickhouse disks`) is invisible to the server
+    # until the snapshot is rebuilt.
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM DROP DISK METADATA CACHE {db_disk_name}")
 
 
 def test_distributed_on_borrow_from_cache_disk_is_rejected(started_cluster):
