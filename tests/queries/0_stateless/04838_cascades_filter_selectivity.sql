@@ -43,7 +43,7 @@ SELECT 'join equality and <>:', countIf(explain LIKE '%Filter%(rows: ~2999999.0,
     EXPLAIN estimates = 1 SELECT count() FROM t_filter_sel AS a
     WHERE EXISTS (SELECT 1 FROM t_filter_dim AS b WHERE b.k = a.k AND b.k <> a.v)
     SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
-        allow_correlated_subqueries = 1
+        allow_correlated_subqueries = 1, correlated_subqueries_exists_as_join = 0
 ) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
 
 -- The `Distinct` above `INTERSECT DISTINCT` is bounded by the smallest input (3000000, the
