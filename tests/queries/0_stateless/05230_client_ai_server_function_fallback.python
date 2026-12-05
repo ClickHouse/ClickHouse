@@ -159,6 +159,9 @@ def run_session(argv, line, expected):
         # would be inferred into one and the fallback would never be reached.
         os.environ.pop("OPENAI_API_KEY", None)
         os.environ.pop("ANTHROPIC_API_KEY", None)
+        os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
+        # Neither a provider that was saved with `? login` on the machine the test runs on.
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(os.environ["CLICKHOUSE_TMP"], "05230_config_home")
         os.execv(argv[0], argv)
         return False
 

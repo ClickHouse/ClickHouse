@@ -213,6 +213,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 join,
                 join_algorithm_header,
                 max_block_size,
+                /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
                 &processors);
         }
@@ -289,40 +290,48 @@ UnorderedSetWithMemoryTracking<const IJoin *> collectExecutedJoins(StepProcessor
     return joins;
 }
 
-StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
+/// The report of a join executed by shards, from the reports of the joins of its shards.
+///
+/// A quantity is the sum over the shards which report it: what only some shards report, such as the
+/// buckets of the shards which spilled to disk, is none for the others. A quantity which a shard could
+/// not measure is not known for the join either: a sum without it would understate it. A name is kept
+/// if the shards agree on it.
+StepAnalysisReport buildShardedJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
 {
-    JoinAnalysisCounters counters;
-    MatchedRowsAccumulator matched_left;
-    MatchedRowsAccumulator matched_right;
-    UInt64 unique_keys = 0;
-    UInt64 memory = 0;
+    StepAnalysisReport report;
 
     for (const auto * shard_join : shard_joins)
     {
-        const auto * hash_join = typeid_cast<const HashJoin *>(shard_join);
-        if (!hash_join)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected join type {} in a pipeline sharded by primary key ranges", shard_join->getName());
+        for (auto & shard_group : shard_join->getAnalysisReport())
+        {
+            auto * group = findGroup(report, shard_group.key);
+            if (!group)
+            {
+                report.push_back(std::move(shard_group));
+                continue;
+            }
 
-        const auto * stats = hash_join->getMatchStats();
-        const UInt64 right_rows = hash_join->getRightTableRowCount();
-        counters.left_rows += stats->getInputLeft();
-        counters.right_rows += right_rows;
-        matched_left.add(stats->getMatchedLeft());
-        matched_right.add(stats->getMatchedRight(right_rows));
+            for (auto & shard_metric : shard_group.metrics)
+            {
+                auto metric = std::ranges::find(group->metrics, shard_metric.key, &StepMetric::key);
+                if (metric == group->metrics.end())
+                {
+                    group->metrics.push_back(std::move(shard_metric));
+                    continue;
+                }
 
-        unique_keys += hash_join->getTotalRowCount();
-        memory += hash_join->getPeakBuildBytes();
+                const auto * sum = std::get_if<UInt64>(&metric->value);
+                const auto * quantity = std::get_if<UInt64>(&shard_metric.value);
+                const auto * name = std::get_if<std::string>(&metric->value);
+                const auto * shard_name = std::get_if<std::string>(&shard_metric.value);
+
+                if (sum && quantity)
+                    metric->value = *sum + *quantity;
+                else if (!(name && shard_name && *name == *shard_name))
+                    metric->value = std::monostate{};
+            }
+        }
     }
-
-    counters.matched_left = matched_left.get();
-    counters.matched_right = matched_right.get();
-
-    StepAnalysisReport report = buildMatchedRowsReport(counters);
-
-    MetricList hash_table_metrics;
-    hash_table_metrics.emplace_back(MetricKey::UniqueKeys, unique_keys);
-    hash_table_metrics.emplace_back(MetricKey::Memory, memory);
-    report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;
 }
@@ -398,7 +407,7 @@ StepAnalyzer JoinStep::makeAnalyzer() const
         auto executed_joins = collectExecutedJoins(step_processors);
         const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join_ptr.get());
         if (executed_by_shard_clones)
-            return buildShardedHashJoinReport(executed_joins);
+            return buildShardedJoinReport(executed_joins);
 
         chassert(executed_joins.size() == 1);
 

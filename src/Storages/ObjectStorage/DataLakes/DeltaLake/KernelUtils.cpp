@@ -142,7 +142,7 @@ bool isKernelErrorAllocation(uintptr_t error)
 
 }
 
-::EngineError * KernelUtils::allocateError(::KernelError etype, ::KernelStringSlice message)
+::EngineError * KernelUtils::allocateError(::FFIKernelError etype, ::KernelStringSlice message)
 {
     auto * error = new ::EngineError;
     error->etype = etype;
@@ -172,7 +172,7 @@ bool isKernelErrorAllocation(uintptr_t error)
             "Deallocating KernelError (in {})",
             from);
 
-        ::KernelError etype = error->etype;
+        ::FFIKernelError etype = error->etype;
         delete error;
 
         std::string error_message = forgetKernelErrorAllocation(error_ptr);
@@ -184,7 +184,7 @@ bool isKernelErrorAllocation(uintptr_t error)
     }
     else
     {
-        ::KernelError etype = error->etype;
+        ::FFIKernelError etype = error->etype;
         delete error;
 
         LOG_ERROR(
