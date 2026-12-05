@@ -789,6 +789,9 @@ void addAggregationStep(QueryPlan & query_plan,
         /*aggregate_descriptions_remove_arguments=*/false,
         trivial_group_by_limit);
 
+    /// Any `LIMIT + OFFSET` keys are the result, so once a stream has them, the other streams can stop.
+    aggregator_params.stop_all_streams_at_max_rows_to_group_by = trivial_group_by_limit && aggregator_params.aggregates_size == 0;
+
     SortDescription sort_description_for_merging;
     SortDescription group_by_sort_description;
 
