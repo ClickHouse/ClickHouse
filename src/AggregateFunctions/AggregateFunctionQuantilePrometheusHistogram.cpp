@@ -354,6 +354,16 @@ private:
     }
 };
 
+/// Creates the function as `AggregateFunctionQuantileCreator` creates the other ones, see createAggregateFunctionQuantile.
+template <typename Value, typename CumulativeHistogramValue>
+struct FuncTimeSeriesQuantilePrometheusHistogramCreator
+{
+    static AggregateFunctionPtr create(const DataTypes & argument_types, const Array & params)
+    {
+        return std::make_shared<FuncTimeSeriesQuantilePrometheusHistogram<Value, CumulativeHistogramValue>>(argument_types, params);
+    }
+};
+
 template <template <typename, typename> class Function, size_t num_arguments = 2>
 AggregateFunctionPtr createAggregateFunctionQuantile(
     const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
@@ -401,7 +411,7 @@ AggregateFunctionPtr createAggregateFunctionTimeSeriesQuantilePrometheusHistogra
             name);
 
     assertNoParameters(name, params);
-    return createAggregateFunctionQuantile<FuncTimeSeriesQuantilePrometheusHistogram, 3>(name, argument_types, params, settings);
+    return createAggregateFunctionQuantile<FuncTimeSeriesQuantilePrometheusHistogramCreator, 3>(name, argument_types, params, settings);
 }
 
 }
