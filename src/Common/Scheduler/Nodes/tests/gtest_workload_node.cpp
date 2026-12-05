@@ -8,9 +8,11 @@
 #include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
 
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/Priority.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 using namespace DB;
 
@@ -276,7 +278,7 @@ TEST(SchedulerTimeSharedWorkloadNode, List)
 {
     ResourceTest t;
 
-    std::list<TimeSharedWorkloadNodePtr> list;
+    ListWithMemoryTracking<TimeSharedWorkloadNodePtr> list;
     list.push_back(t.createUnifiedNode("all"));
 
     for (int length = 1; length < 5; length++)
@@ -812,7 +814,7 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreCancelsStaleActivation)
 }
 
 /// Checks that the `fair` node of `parent` counts exactly its active `children`
-static void expectFairActiveChildren(const TimeSharedWorkloadNodePtr & parent, const std::vector<TimeSharedWorkloadNodePtr> & children)
+static void expectFairActiveChildren(const TimeSharedWorkloadNodePtr & parent, const VectorWithMemoryTracking<TimeSharedWorkloadNodePtr> & children)
 {
     size_t active = 0;
     for (const auto & child : children)

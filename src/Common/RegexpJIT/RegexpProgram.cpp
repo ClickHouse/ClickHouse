@@ -114,10 +114,10 @@ private:
     }
 
     /// Parse a sequence of atoms until end of input, or until a `)` when inside a group.
-    std::vector<Op> parseSequence(int depth, bool in_group)
+    VectorWithMemoryTracking<Op> parseSequence(int depth, bool in_group)
     {
-        std::vector<Op> ops;
-        std::vector<uint8_t> literal_run;
+        VectorWithMemoryTracking<Op> ops;
+        VectorWithMemoryTracking<uint8_t> literal_run;
 
         auto flush_literal = [&]()
         {
@@ -261,7 +261,7 @@ private:
     /// with one it becomes a (positive, single-member) `CharQuant`.
     /// Precondition: the character byte has already been consumed (pos points just past it).
     template <typename FlushLiteral>
-    void handleSingleChar(uint8_t byte, std::vector<uint8_t> & literal_run, std::vector<Op> & ops, FlushLiteral && flush_literal)
+    void handleSingleChar(uint8_t byte, VectorWithMemoryTracking<uint8_t> & literal_run, VectorWithMemoryTracking<Op> & ops, FlushLiteral && flush_literal)
     {
         char q = peek();
         if (q == '*' || q == '+' || q == '?' || q == '{')
@@ -391,7 +391,7 @@ private:
         return true;
     }
 
-    bool parseGroup(int depth, std::vector<Op> & ops)
+    bool parseGroup(int depth, VectorWithMemoryTracking<Op> & ops)
     {
         /// pos points at '('.
         bool capturing = true;
@@ -415,7 +415,7 @@ private:
             capture_index = next_capture_index++;
 
         pos = body_start;
-        std::vector<Op> body = parseSequence(depth + 1, /* in_group */ true);
+        VectorWithMemoryTracking<Op> body = parseSequence(depth + 1, /* in_group */ true);
         if (failed)
             return false;
         if (peek() != ')')
@@ -437,7 +437,7 @@ private:
             return false; /// Repetition of a group is not supported yet.
         }
 
-        std::vector<Op> group_ops;
+        VectorWithMemoryTracking<Op> group_ops;
         if (capturing)
         {
             Op start_op;
@@ -636,10 +636,10 @@ private:
 /// Side effects: counts variable quantifiers that are NOT deterministic (`nondet_quant`, each of
 /// which needs an O(n) give-back) and `Optional` groups (`fork_count`, a bounded 2-way choice).
 /// Returns the first-byte set of `ops`, given that what follows them can begin with `follow`.
-static CharSet analyzeFirst(std::vector<Op> & ops, const CharSet & follow, int & nondet_quant, int & fork_count)
+static CharSet analyzeFirst(VectorWithMemoryTracking<Op> & ops, const CharSet & follow, int & nondet_quant, int & fork_count)
 {
     const size_t n = ops.size();
-    std::vector<CharSet> rest_first(n + 1);
+    VectorWithMemoryTracking<CharSet> rest_first(n + 1);
     rest_first[n] = follow;
 
     for (size_t i = n; i > 0;)
@@ -692,7 +692,7 @@ static CharSet analyzeFirst(std::vector<Op> & ops, const CharSet & follow, int &
 /// `C5 BF`). Our matcher folds ASCII only and scans byte-wise, so it can match (or, for a maximal run,
 /// fail to stop at) those code points differently from RE2. Detect that and fall back to the general
 /// engine.
-static bool caseInsensitiveTouchesNonAsciiFold(const std::vector<Op> & ops)
+static bool caseInsensitiveTouchesNonAsciiFold(const VectorWithMemoryTracking<Op> & ops)
 {
     for (const Op & op : ops)
     {
@@ -734,7 +734,7 @@ static bool caseInsensitiveTouchesNonAsciiFold(const std::vector<Op> & ops)
 /// A proxy for the size of the code the emitter will generate: `emitLiteral` emits one comparison per
 /// literal byte, and every other op emits a bounded number of basic blocks (`{n,m}` is not unrolled).
 /// Used to keep LLVM compilation cost bounded - see `MAX_PROGRAM_SIZE` in `tryCompileToProgram`.
-static size_t programSize(const std::vector<Op> & ops)
+static size_t programSize(const VectorWithMemoryTracking<Op> & ops)
 {
     size_t size = 0;
     for (const Op & op : ops)

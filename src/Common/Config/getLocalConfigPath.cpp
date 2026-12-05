@@ -1,8 +1,7 @@
 #include <Common/Config/getLocalConfigPath.h>
 
 #include <Common/Config/getConfigPath.h>
-
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -10,7 +9,7 @@ namespace DB
 
 std::optional<std::string> getLocalConfigPath(const std::string & home_path)
 {
-    std::vector<std::string> names;
+    VectorWithMemoryTracking<std::string> names;
     names.emplace_back("./clickhouse-local");
     if (!home_path.empty())
         names.emplace_back(home_path + "/.clickhouse-local/config");

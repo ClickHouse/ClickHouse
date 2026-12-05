@@ -3,11 +3,11 @@
 #include <Common/Scheduler/ITimeSharedNode.h>
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
 #include <memory>
-#include <unordered_map>
-#include <vector>
 
 
 namespace DB
@@ -167,11 +167,11 @@ public:
 
 private:
     /// Heap of active children
-    std::vector<Item> items;
+    VectorWithMemoryTracking<Item> items;
 
     /// All children with ownership
     /// Keyed by node, not by name: a workload may have the same name as an internal node next to it (e.g. `p1_fair`)
-    std::unordered_map<ISchedulerNode *, TimeSharedNodePtr> children;
+    UnorderedMapWithMemoryTracking<ISchedulerNode *, TimeSharedNodePtr> children;
 };
 
 }

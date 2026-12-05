@@ -5,6 +5,7 @@
 #if USE_MYSQL
 
 #include <Common/parseRemoteDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/MultiEnum.h>
 #include <Core/SettingsEnums.h>
 #include <Processors/Sources/MySQLSource.h>
@@ -65,7 +66,7 @@ public:
 
     struct Configuration
     {
-        using Addresses = std::vector<std::pair<String, UInt16>>;
+        using Addresses = VectorWithMemoryTracking<std::pair<String, UInt16>>;
 
         String host;
         UInt16 port = 0;

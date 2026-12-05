@@ -3,7 +3,6 @@
 #include <bit>
 #include <functional>
 #include <random>
-#include <vector>
 
 //#define DBMS_HASH_MAP_COUNT_COLLISIONS
 //#define DBMS_HASH_MAP_DEBUG_RESIZES
@@ -13,6 +12,7 @@
 #include <base/types.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <pcg-random/pcg_random.hpp>
 #include <Common/randomSeed.h>
@@ -338,7 +338,7 @@ struct TestRndInput : public benchmark::Fixture
             ::test<HashMap, Hash>(data.data(), data.size());
     }
 
-    std::vector<Key> data;
+    DB::VectorWithMemoryTracking<Key> data;
 };
 
 #define OK_GOOGLE(Fixture, Map, Hash, N) \

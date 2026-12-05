@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Scheduler/ISchedulerNode.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <base/types.h>
 
@@ -8,7 +10,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <functional>
 #include <mutex>
 #include <condition_variable>
@@ -121,10 +122,10 @@ private:
 
     // `events` and `activations` logically represent one ordered queue. To preserve the common order we use `EventId`
     // Activations are stored in a separate queue for performance reasons (mostly to avoid any allocations)
-    std::deque<Event> events;
+    DequeWithMemoryTracking<Event> events;
     ISchedulerNode::ActivationList activations;
 
-    std::vector<Postponed> postponed;
+    VectorWithMemoryTracking<Postponed> postponed;
     EventId last_event_id = 0;
 
     std::atomic<TimePoint> manual_time{TimePoint()}; // for tests only

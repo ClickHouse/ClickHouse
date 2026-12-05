@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Scheduler/ISpaceSharedNode.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -42,7 +43,7 @@ private:
     ISpaceSharedNode * increase_child = nullptr; /// Child that requested the current `increase`
     ISpaceSharedNode * decrease_child = nullptr; /// Child that requested the current `decrease`
     /// Keyed by node, not by name: a workload may have the same name as an internal node next to it (e.g. `p1_fair`)
-    std::unordered_map<ISchedulerNode *, SpaceSharedNodePtr> children;
+    UnorderedMapWithMemoryTracking<ISchedulerNode *, SpaceSharedNodePtr> children;
 };
 
 }

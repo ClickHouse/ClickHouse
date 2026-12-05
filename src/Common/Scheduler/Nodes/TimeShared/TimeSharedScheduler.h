@@ -8,8 +8,8 @@
 #include <Common/setThreadName.h>
 #include <Common/Scheduler/ITimeSharedNode.h>
 #include <Common/Scheduler/ISchedulerConstraint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <unordered_map>
 #include <memory>
 #include <atomic>
 
@@ -72,14 +72,13 @@ public:
     {
         if (scheduler.joinable())
         {
+            // `stop` is called from the destructor, and callbacks run in this thread, so they must not throw either
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             stop_flag.store(true, std::memory_order_relaxed);
             events.enqueue([]{}); // just to wake up thread
             scheduler.join();
             if (graceful)
             {
-                // Callbacks run in this thread, which must not throw either
-                LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
-
                 // Do the same cycle as schedulerThread() but never block or wait postponed events
                 bool has_work = true;
                 while (has_work)
@@ -254,7 +253,7 @@ private:
     EventQueue events;
     /// Resources by pointer. Must be destroyed before the "events",
     /// because the descructor of ISchedulerNode might access the mutex in that queue.
-    std::unordered_map<ITimeSharedNode *, Resource> children;
+    UnorderedMapWithMemoryTracking<ITimeSharedNode *, Resource> children;
     ThreadFromGlobalPool scheduler;
 };
 

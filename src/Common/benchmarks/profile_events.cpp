@@ -30,6 +30,7 @@
 #include <Common/PerCPU.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <benchmark/benchmark.h>
 
 #include <algorithm>
@@ -39,7 +40,6 @@
 #include <barrier>
 #include <chrono>
 #include <thread>
-#include <vector>
 
 #if defined(OS_LINUX)
 #include <pthread.h>
@@ -76,9 +76,9 @@ struct alignas(DB::CH_CACHE_LINE_SIZE) PaddedAtomicUInt64
 /// all rooted at `global_counters`.
 struct Chain
 {
-    std::vector<std::unique_ptr<ProfileEvents::Counters>> users;
-    std::vector<std::unique_ptr<ProfileEvents::Counters>> groups;
-    std::vector<std::unique_ptr<ProfileEvents::Counters>> threads;
+    DB::VectorWithMemoryTracking<std::unique_ptr<ProfileEvents::Counters>> users;
+    DB::VectorWithMemoryTracking<std::unique_ptr<ProfileEvents::Counters>> groups;
+    DB::VectorWithMemoryTracking<std::unique_ptr<ProfileEvents::Counters>> threads;
 };
 
 Chain buildChain(size_t num_threads)
@@ -143,6 +143,11 @@ void run(benchmark::State & state, int64_t reader_period_us)
     /// `metric_log`-style reader: sums every per-CPU row of every event.
     PaddedAtomicBool stop_reader;
     PaddedAtomicUInt64 global_scans;
+
+    /// Allocated before starting any thread: a throw with a joinable thread would call `std::terminate`.
+    DB::VectorWithMemoryTracking<std::thread> workers;
+    workers.reserve(NUM_THREADS);
+
     std::thread reader;
     if (with_reader)
     {
@@ -168,8 +173,6 @@ void run(benchmark::State & state, int64_t reader_period_us)
     std::barrier<> sync_start(NUM_THREADS + 1);
     std::barrier<> sync_end(NUM_THREADS + 1);
 
-    std::vector<std::thread> workers;
-    workers.reserve(NUM_THREADS);
     for (size_t t = 0; t < NUM_THREADS; ++t)
     {
         workers.emplace_back([&, t]()
@@ -308,7 +311,7 @@ void BM_ProfileEventsReadLatency(benchmark::State & state)
     PaddedAtomicBool stop_reader;
     PaddedAtomicUInt64 global_scans;
 
-    std::vector<std::thread> bg_workers;
+    DB::VectorWithMemoryTracking<std::thread> bg_workers;
     bg_workers.reserve(num_bg);
     for (size_t t = 0; t < num_bg; ++t)
     {

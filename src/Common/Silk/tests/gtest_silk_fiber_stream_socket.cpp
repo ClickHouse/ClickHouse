@@ -15,6 +15,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/tests/gtest_ephemeral_certificate.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
 
@@ -52,7 +53,6 @@
 #include <cstdint>
 #include <latch>
 #include <string>
-#include <vector>
 
 #include <poll.h>
 
@@ -745,7 +745,7 @@ TEST_F(SilkFiberPlainSocketTest, SendTimeoutAfterPartialWriteSubmitsNoFurtherWri
 
     auto peer = listener.acceptConnection();
     peer.setReceiveTimeout(Poco::Timespan(60, 0));
-    std::vector<char> buffer(1 << 20);
+    DB::VectorWithMemoryTracking<char> buffer(1 << 20);
     DB::FailPointInjection::waitForPause(fail_point);
 
     /// The paused client sends nothing new, so its send queue empties once the peer has read everything it holds.

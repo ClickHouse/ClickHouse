@@ -11,12 +11,12 @@
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/TraverseStrategies.h>
 #include <Common/Geometry/Turns.h>
+#include <Common/SetWithMemoryTracking.h>
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <set>
 
 /** The check of validity of areal geometries, with the verdicts and the messages of Boost.Geometry (`is_valid`).
   *
@@ -983,7 +983,7 @@ private:
 
     size_t ring_count;
     size_t point_count = 0;
-    std::set<Vertex> vertices;
+    SetWithMemoryTracking<Vertex> vertices;
     Vector<std::pair<UInt32, UInt32>> edges;
 };
 

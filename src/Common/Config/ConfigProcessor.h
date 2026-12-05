@@ -3,11 +3,11 @@
 #include "config.h"
 
 #include <string>
-#include <unordered_set>
-#include <vector>
 #include <memory>
 
 #include <Common/Logger.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/DOMParser.h>
@@ -45,7 +45,7 @@ using XMLDocumentPtr = Poco::AutoPtr<Poco::XML::Document>;
 class ConfigProcessor
 {
 public:
-    using Substitutions = std::vector<std::pair<std::string, std::string>>;
+    using Substitutions = VectorWithMemoryTracking<std::pair<std::string, std::string>>;
 
     /// Set log_to_console to true if the logging subsystem is not initialized yet.
     explicit ConfigProcessor(
@@ -82,8 +82,8 @@ public:
         bool throw_on_bad_incl,
         Poco::XML::DOMParser & dom_parser,
         const LoggerPtr & log,
-        std::unordered_set<std::string> * contributing_zk_paths = {},
-        std::vector<std::string> * contributing_files = {},
+        UnorderedSetWithMemoryTracking<std::string> * contributing_zk_paths = {},
+        VectorWithMemoryTracking<std::string> * contributing_files = {},
         zkutil::ZooKeeperNodeCache * zk_node_cache = {},
         const Coordination::EventPtr & zk_changed_event = {});
 
@@ -133,7 +133,7 @@ public:
     /// Set path of main config.xml. It will be cut from all configs placed to preprocessed_configs/
     static void setConfigPath(const std::string & config_path);
 
-    using Files = std::vector<std::string>;
+    using Files = VectorWithMemoryTracking<std::string>;
 
     static Files getConfigMergeFiles(const std::string & config_path);
 
@@ -200,7 +200,7 @@ private:
             Poco::XML::Node * node,
             zkutil::ZooKeeperNodeCache * zk_node_cache,
             const Coordination::EventPtr & zk_changed_event,
-            std::unordered_set<std::string> * contributing_zk_paths);
+            UnorderedSetWithMemoryTracking<std::string> * contributing_zk_paths);
 };
 
 }

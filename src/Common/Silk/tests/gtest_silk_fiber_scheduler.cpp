@@ -9,6 +9,7 @@
 #include <Common/Exception.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
 
 #include <base/defines.h>
@@ -20,7 +21,6 @@
 #include <optional>
 #include <stdexcept>
 #include <tuple>
-#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -97,7 +97,7 @@ TEST_F(SilkFiberSchedulerTest, CurrentThreadIsPreservedAcrossSuspensions)
         return 0;
     };
 
-    std::vector<silk::FiberFuture> futures(num_fibers);
+    DB::VectorWithMemoryTracking<silk::FiberFuture> futures(num_fibers);
     for (size_t i = 0; i < num_fibers; ++i)
     {
         ASSERT_EQ(Silk::spawn(task, futures[i]), 0);

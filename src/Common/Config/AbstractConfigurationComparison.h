@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace Poco::Util
 {
@@ -37,7 +37,7 @@ namespace DB
     /// (even if their values differ, they're considered to be the same.)
     bool isSameConfiguration(const Poco::Util::AbstractConfiguration & left, const String & left_key,
                              const Poco::Util::AbstractConfiguration & right, const String & right_key,
-                             const std::unordered_set<std::string_view> & ignore_keys = {});
+                             const UnorderedSetWithMemoryTracking<std::string_view> & ignore_keys = {});
 
     inline bool operator==(const Poco::Util::AbstractConfiguration & left, const Poco::Util::AbstractConfiguration & right)
     {

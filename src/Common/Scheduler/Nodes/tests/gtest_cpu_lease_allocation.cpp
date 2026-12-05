@@ -7,6 +7,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -242,7 +243,7 @@ TEST(SchedulerCPUSlotsAllocation, GrantFailsAllocationIfNextQueueIsPurged)
     auto allocation = std::make_shared<CPUSlotsAllocation>(/*master_slots=*/ 1, /*worker_slots=*/ 1, master_link, worker_link);
 
     // The granted master slot may be acquired before the allocation fails
-    std::vector<AcquiredSlotPtr> slots;
+    VectorWithMemoryTracking<AcquiredSlotPtr> slots;
     auto acquire = std::async(std::launch::async, [&]
     {
         try

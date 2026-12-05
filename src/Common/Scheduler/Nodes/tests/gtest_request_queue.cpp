@@ -5,13 +5,13 @@
 #include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/EventQueue.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <deque>
 #include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 using namespace DB;
 
@@ -37,8 +37,8 @@ struct Fixture
 {
     EventQueue event_queue;
     EventQueue::SchedulerThread scheduler_thread{&event_queue}; // the test thread acts as the scheduler thread
-    std::deque<TestRequest> pool;
-    std::vector<ResourceSchedulingContextPtr> contexts;
+    DequeWithMemoryTracking<TestRequest> pool;
+    VectorWithMemoryTracking<ResourceSchedulingContextPtr> contexts;
     std::optional<RequestQueue> queue;
 
     explicit Fixture(SchedulerAlgorithm algo, CostUnit unit = CostUnit::IOByte, Int64 max_queued = std::numeric_limits<Int64>::max())
@@ -71,9 +71,9 @@ struct Fixture
     }
 
     /// Dequeue all and return the sequence of request ids.
-    std::vector<int> dequeueIds()
+    VectorWithMemoryTracking<int> dequeueIds()
     {
-        std::vector<int> ids;
+        VectorWithMemoryTracking<int> ids;
         for (;;)
         {
             auto [req, _] = queue->dequeueRequest();
@@ -112,7 +112,7 @@ TEST(RequestQueue, FifoOrder)
     f.enqueue(2, nullptr); // no query context → keeps the shared fallback state (fifo ignores it)
     f.enqueue(3, q2);
     f.enqueue(4, q1);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3, 4}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3, 4}));
 }
 
 /// fair, equal weights: two queries are interleaved fairly (SFQ round-robin).
@@ -126,7 +126,7 @@ TEST(RequestQueue, FairEqualWeightInterleave)
     f.enqueue(12, a);
     f.enqueue(22, b);
     // A1, B1, A2, B2 — each query advances its vruntime by cost/weight.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{11, 21, 12, 22}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{11, 21, 12, 22}));
 }
 
 /// fair, single query: requests stay FIFO.
@@ -137,7 +137,7 @@ TEST(RequestQueue, FairSingleQueryFifo)
     f.enqueue(1, a);
     f.enqueue(2, a);
     f.enqueue(3, a);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3}));
 }
 
 /// SFQ busy-period rollover: after a query runs alone and the queue drains, a query arriving in the
@@ -150,14 +150,14 @@ TEST(RequestQueue, FairRollsVirtualTimeAtBusyPeriodEnd)
     auto * b = f.makeQuery(1.0);
     // A runs one expensive request alone (its vruntime advances to 100); the queue then drains.
     f.enqueue(100, a, 100);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{100}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{100}));
     // Fresh query B interleaves with A rather than monopolising. Without the rollover B would run
     // both of its requests before A ({1, 3, 2, 4}); with it they interleave.
     f.enqueue(1, b, 1);
     f.enqueue(2, a, 1);
     f.enqueue(3, b, 1);
     f.enqueue(4, a, 1);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3, 4}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3, 4}));
 }
 
 /// The fair-only vruntime correction drain: folds the pending real-vs-estimate delta into the charge,
@@ -187,11 +187,11 @@ TEST(RequestQueue, FairAppliesCostCorrection)
     Fixture f(SchedulerAlgorithm::Fair);
     auto * a = f.makeQuery(1.0);
     f.enqueue(1, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1}));
     double vr1 = f.vruntimeOf(a);                         // advanced by the estimate (10)
     f.addCorrection(a, /*real=*/100, /*estimate=*/10);    // request 1 really cost 100
     f.enqueue(2, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{2}));
     double vr2 = f.vruntimeOf(a);
     EXPECT_GE(vr2, vr1);                                  // never backward
     EXPECT_DOUBLE_EQ(vr2 - vr1, 100.0);                  // charged the corrected cost (10 + 90), not 10
@@ -204,11 +204,11 @@ TEST(RequestQueue, LasAppliesCostCorrection)
     Fixture f(SchedulerAlgorithm::Las);
     auto * a = f.makeQuery();
     f.enqueue(1, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1}));
     Int64 att1 = f.attainedOf(a);                         // 10 (the estimate)
     f.addCorrection(a, /*real=*/100, /*estimate=*/10);
     f.enqueue(2, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{2}));
     Int64 att2 = f.attainedOf(a);
     EXPECT_GE(att2, att1);                                // never backward
     EXPECT_EQ(att2 - att1, 100);                          // attained advanced by the corrected cost
@@ -223,13 +223,13 @@ TEST(RequestQueue, FairThresholdSeesPendingCorrectionImmediately)
     // weight 1.0, halve it once attained IO >= 50 bytes.
     auto * a = f.makeQuery(/*weight=*/1.0, /*factor=*/0.5, /*age_s=*/0, /*cpu_s=*/0, /*io_b=*/50);
     f.enqueue(1, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1}));
     double vr1 = f.vruntimeOf(a);                         // 10: full weight, not yet over threshold
     // Request 1 really moved 100 bytes: attained service (10 + 90) now exceeds 50, so request 2's
     // effective weight must already be lowered (0.5) — finish() folded the delta into attained.
     f.addCorrection(a, /*real=*/100, /*estimate=*/10);
     f.enqueue(2, a, 10);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{2}));
     double vr2 = f.vruntimeOf(a);
     // charge = 10 + 90 = 100; at the lowered weight 0.5 the advance is 100 / 0.5 = 200 (it would be
     // 100 if the threshold had not yet seen the correction).
@@ -251,7 +251,7 @@ TEST(RequestQueue, FairCancelRollsBackProjectedVruntime)
     f.enqueue(3, b, 1);               // B2
     // With rollback A2 is not saddled with A1's debt → {9, 2, 3}; without it A2 starts at 100 and is
     // served last → {9, 3, 2}.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{9, 2, 3}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{9, 2, 3}));
 }
 
 /// fair: shrinking `max_waiting_queries` evicts the worst waiting request via popWorst(); like a
@@ -271,7 +271,7 @@ TEST(RequestQueue, FairQueueLimitEvictionRollsBackProjectedVruntime)
     f.enqueue(4, b, 1);               // B2
     // With rollback A2 is not saddled with the evicted A1's debt → {9, 3, 4}; without it A2 starts at
     // 100 and is served last → {9, 4, 3}.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{9, 3, 4}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{9, 3, 4}));
 }
 
 /// fair, unequal weights: the heavier query gets a larger share.
@@ -285,7 +285,7 @@ TEST(RequestQueue, FairWeighted)
     f.enqueue(3, heavy);
     f.enqueue(9, light);
     // heavy advances vruntime by 0.5/request, light by 1.0 → heavy is served more often.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 9, 2, 3}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 9, 2, 3}));
 }
 
 /// fair, weight lowering by age: an old query is deprioritised versus a fresh one.
@@ -302,7 +302,7 @@ TEST(RequestQueue, FairWeightLoweringByAge)
     f.enqueue(202, new_q);
     // First requests both start at vtime 0; then the old query's vruntime jumps far ahead
     // (cost/0.01), so its second request is served last.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{101, 201, 202, 102}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{101, 201, 202, 102}));
 }
 
 /// fair, weight lowering by attained IO bytes: once a query has attained enough IO its weight is
@@ -317,7 +317,7 @@ TEST(RequestQueue, FairWeightLoweringByIoBytes)
     // Serve one 1-byte request from `heavy` so its attained IO (1) reaches the threshold; from here
     // its effective weight is halved (0.5), so its virtual runtime advances twice as fast.
     f.enqueue(0, heavy, 1);
-    ASSERT_EQ(f.dequeueIds(), (std::vector<int>{0}));
+    ASSERT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{0}));
     f.enqueue(1, heavy, 1); // H1
     f.enqueue(2, heavy, 1); // H2
     f.enqueue(3, fresh, 1); // F1
@@ -326,7 +326,7 @@ TEST(RequestQueue, FairWeightLoweringByIoBytes)
     // The halved weight delays heavy's second post-threshold request (id 2) behind the fresh query's
     // F2 (id 4); at full weight it would be served 3rd, ahead of F2. (`fresh` joins at the rolled
     // system virtual time, so it does not get a head-start for heavy's earlier solo request.)
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 3, 4, 2, 5}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 3, 4, 2, 5}));
 }
 
 /// fair, three equal-weight queries are interleaved round-robin.
@@ -338,7 +338,7 @@ TEST(RequestQueue, FairEqualWeightThreeQueries)
     auto * c = f.makeQuery(1.0);
     f.enqueue(11, a); f.enqueue(21, b); f.enqueue(31, c);
     f.enqueue(12, a); f.enqueue(22, b); f.enqueue(32, c);
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{11, 21, 31, 12, 22, 32}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{11, 21, 31, 12, 22, 32}));
 }
 
 /// las: the query that has attained the least service is served first.
@@ -359,7 +359,7 @@ TEST(RequestQueue, LasFavoursLeastAttained)
     f.enqueue(2, a, big); // A: attained ~4 MiB → level >= 1
     f.enqueue(3, b, big); // B: attained 0 → level 0
     // B (least attained) is served before A's next request.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{3, 2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{3, 2}));
 }
 
 /// las re-keys a stale request on pop: when a query has several requests queued at once, serving
@@ -380,7 +380,7 @@ TEST(RequestQueue, LasRekeysStaleRequestsOnPop)
     // A1 served → A.attained = 1 MiB → level 1. A2/A3 are now stale (stored level 0); they are
     // re-keyed to level 1 on pop, so B1 (still level 0) is served before them. Without the recheck
     // the order would be the stale {1, 2, 3, 9}.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 9, 2, 3}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 9, 2, 3}));
 }
 
 /// priority: strict order by `workload_priority` (lower value = higher precedence; `0` is the neutral default).
@@ -395,7 +395,7 @@ TEST(RequestQueue, PriorityStrictOrder)
     f.enqueue(10, p1);
     f.enqueue(21, p2);
     // Lower value first: the priority-0 query, then priority 1, then the priority-2 pair (FIFO within).
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{0, 10, 20, 21}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{0, 10, 20, 21}));
 }
 
 /// priority ordering is exact for large values: an integer `Priority` key keeps two priorities that
@@ -411,7 +411,7 @@ TEST(RequestQueue, PriorityLargeValuesOrderExactly)
     f.enqueue(1, higher_prec);
     // p_lo < p_hi, so id 1 is served first despite arriving second. A double key would tie the two
     // and fall back to FIFO ({2, 1}).
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2}));
 }
 
 /// Negative `workload_priority` raises a query above the default `0`; a positive value lowers it
@@ -426,7 +426,7 @@ TEST(RequestQueue, PriorityNegativeOutranksDefault)
     f.enqueue(3, low);
     f.enqueue(1, high);
     // -5 < 0 < 5, so the negative-priority query is served first and the positive one last.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3}));
 }
 
 /// The swap hook migrates all pending requests to the new algorithm; none are lost, and the
@@ -446,7 +446,7 @@ TEST(RequestQueue, SwapSchedulerKeepsRequests)
     EXPECT_EQ(len, 5u);
     EXPECT_EQ(cost, 5);
     // All five requests are still there and dequeue (single query → FIFO under fair too).
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3, 4, 5}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3, 4, 5}));
 }
 
 /// The swap hook runs on the scheduler thread in response to SQL, so it must not fail halfway.
@@ -466,7 +466,7 @@ TEST(RequestQueue, SwapThroughAllSchedulersKeepsRequests)
     EXPECT_EQ(len, 4u);
     EXPECT_EQ(cost, 4);
     // Single query → every algorithm serves it in arrival order.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3, 4}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 2, 3, 4}));
 }
 
 /// Toggling a fair leaf's algorithm away and back must not double-count the pending backlog's
@@ -486,7 +486,7 @@ TEST(RequestQueue, FairSwapRoundTripNoVruntimeDoubleCount)
     // With the vruntime reset A's backlog is re-projected once (A1 at vstart 0), so A1 leads the
     // fresh B1 and A2 follows. Without it, A's doubled vruntime would push both A1 and A2 behind
     // B1 (i.e. {3, 1, 2}).
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 3, 2}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 3, 2}));
 }
 
 /// A finish() correction lands in `attained_cost`, which is persistent per-query service independent
@@ -500,7 +500,7 @@ TEST(RequestQueue, FairToLasSwapPreservesCorrection)
     f.addCorrection(a, /*real=*/100, /*estimate=*/10);   // finish() folds +90 into attained (=90)
     f.enqueue(1, a, 10);                                 // fair charges vruntime; attained untouched at push
     f.queue->setScheduler(SchedulerAlgorithm::Las);      // migrate the pending request to las
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1}));    // popped under las (+10 estimate → attained 100)
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1}));    // popped under las (+10 estimate → attained 100)
     EXPECT_EQ(f.attainedOf(a), 100);                     // real service preserved across the swap, not 10
 }
 
@@ -519,7 +519,7 @@ TEST(RequestQueue, LasRekeySeesPendingCorrection)
     f.addCorrection(a, /*real=*/64 * 1024 * 1024, /*estimate=*/10);
     // A's front request re-keys to its true (high) level and defers, so C (truly least-attained) is
     // served first; keyed on the stale enqueue level A would pop first on the level-0 seq tie.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{2, 1}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{2, 1}));
 }
 
 /// Cancellation from the middle works for both algorithms; counters update.
@@ -534,7 +534,7 @@ TEST(RequestQueue, CancelFromMiddle)
         auto * r3 = f.enqueue(3, a);
         EXPECT_TRUE(f.queue->cancelRequest(r2));
         EXPECT_EQ(f.queue->canceled_requests.load(), 1u);
-        EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 3}));
+        EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1, 3}));
         EXPECT_FALSE(f.queue->cancelRequest(r1)); // already dequeued
         (void)r3;
     }
@@ -691,7 +691,7 @@ TEST(RequestQueue, FairUsesSchedulingCostNotBudgetAdjustedCost)
     f.enqueue(22, b);
     // With scheduling.cost (=1) A and B interleave fairly: 11,21,12,22.
     // Had fair used `cost` (=1000), A's vruntime would jump and A2 would be served last: 11,21,22,12.
-    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{11, 21, 12, 22}));
+    EXPECT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{11, 21, 12, 22}));
 }
 
 /// attained_cost is charged unconditionally, for every algorithm (the per-request accounting flags
@@ -704,7 +704,7 @@ TEST(RequestQueue, AttainedChargedForEveryAlgorithm)
         Fixture f(algo);
         auto * q = f.makeQuery();
         f.enqueue(1, q, 42);
-        ASSERT_EQ(f.dequeueIds(), (std::vector<int>{1}));
+        ASSERT_EQ(f.dequeueIds(), (VectorWithMemoryTracking<int>{1}));
         EXPECT_EQ(f.attainedOf(q), 42) << "algo=" << static_cast<int>(algo);
     }
 }

@@ -2685,7 +2685,7 @@ try
     }
 
     /// TLS certificates, keys and CA certificates are reloaded by CertificateReloader when these files change.
-    std::vector<std::string> extra_paths = {include_from_path};
+    VectorWithMemoryTracking<std::string> extra_paths = {include_from_path};
     auto watch_path = [&](const std::string & file_path)
     {
         if (!file_path.empty())

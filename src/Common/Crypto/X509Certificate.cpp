@@ -78,7 +78,9 @@ static X509Certificate::List readCertificatesFromBIO(const BIO_ptr & bio, const 
         if (cert)
         {
             ERR_pop_to_mark();
-            certs.emplace_back(cert);
+            /// Take ownership of `cert` first, so that it is freed if growing `certs` throws.
+            X509Certificate certificate(cert);
+            certs.push_back(std::move(certificate));
             continue;
         }
 

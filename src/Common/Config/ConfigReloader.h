@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <ctime>
 #include <string>
@@ -27,7 +29,7 @@ public:
 
     ConfigReloader(
         std::string_view path_,
-        const std::vector<std::string>& extra_paths_,
+        const VectorWithMemoryTracking<std::string>& extra_paths_,
         const std::string & preprocessed_dir,
         std::unique_ptr<zkutil::ZooKeeperNodeCache> && zk_node_cache_,
         const Coordination::EventPtr & zk_changed_event,
@@ -54,7 +56,7 @@ private:
 
     struct FilesChangesTracker
     {
-        std::set<FileWithTimestamp> files;
+        SetWithMemoryTracking<FileWithTimestamp> files;
 
         void addIfExists(const std::string & path_to_add);
         bool isDifferOrNewerThan(const FilesChangesTracker & rhs);
@@ -65,7 +67,7 @@ private:
     LoggerPtr log = getLogger("ConfigReloader");
 
     std::string config_path;
-    std::vector<std::string> extra_paths;
+    VectorWithMemoryTracking<std::string> extra_paths;
 
     /// The substitutions file from the <include_from> element of the loaded config.
     /// Updated on every successful load; accessed only under reload_mutex.

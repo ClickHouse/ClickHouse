@@ -165,7 +165,7 @@ void UsersConfigAccessStorage::load(
     auto zk_node_cache = std::make_unique<zkutil::ZooKeeperNodeCache>(get_zookeeper_function);
     config_reloader = std::make_unique<ConfigReloader>(
         users_config_path,
-        std::vector{{include_from_path}},
+        VectorWithMemoryTracking<std::string>{include_from_path},
         preprocessed_dir,
         std::move(zk_node_cache),
         std::make_shared<Poco::Event>(),

@@ -269,7 +269,7 @@ private:
     /// A frame of the continuation: "match `ops[index..]`, then continue with `next`".
     struct Cont
     {
-        const std::vector<Op> * ops = nullptr;
+        const VectorWithMemoryTracking<Op> * ops = nullptr;
         size_t index = 0;
         const Cont * next = nullptr;
     };
@@ -286,7 +286,7 @@ private:
     llvm::Value * capture_starts_arg = nullptr;
     llvm::Value * capture_ends_arg = nullptr;
     llvm::Value * match_start = nullptr;
-    std::vector<Op> top_ops;
+    VectorWithMemoryTracking<Op> top_ops;
 
     /// For an unanchored search whose program begins with an unbounded greedy quantifier over a byte
     /// set: the leading op (so a failed attempt can resume past its consumed run) and that run's end
@@ -322,7 +322,7 @@ private:
         }
     }
 
-    void collectCaptureIndices(const std::vector<Op> & ops, std::vector<int> & out)
+    void collectCaptureIndices(const VectorWithMemoryTracking<Op> & ops, std::vector<int> & out)
     {
         for (const auto & op : ops)
         {

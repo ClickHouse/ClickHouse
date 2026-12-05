@@ -11,6 +11,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ISlotControl.h>
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -301,7 +302,7 @@ private:
         boost::dynamic_bitset<> leased; /// Thread lease object status bitmask (0=released; 1=preempted|parked|running)
         boost::dynamic_bitset<> preempted; /// Preempted threads bitmask (0=running|parked|released; 1=preempted)
         boost::dynamic_bitset<> parked; /// Parked threads bitmask (0=running|preempted|released; 1=parked)
-        std::vector<std::condition_variable> wake; /// To wake specific preempted thread
+        VectorWithMemoryTracking<std::condition_variable> wake; /// To wake specific preempted thread
 
         /// A thread is "running" (holds a slot and is on CPU) iff leased and neither preempted nor parked.
         [[nodiscard]] bool isRunning(size_t thread_num) const { return leased[thread_num] && !preempted[thread_num] && !parked[thread_num]; }
@@ -391,7 +392,7 @@ private:
         const ResourceLink worker_link; /// Resource link to use for worker threads resource requests
 
         // Current state
-        using Requests = std::vector<Request>;
+        using Requests = VectorWithMemoryTracking<Request>;
         Requests requests; /// Circular buffer of requests per every slot
         Requests::iterator head; /// Next request to be enqueued
         Requests::iterator tail; /// Next request to be finished

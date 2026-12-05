@@ -1,7 +1,6 @@
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/getMultipleKeysFromConfig.h>
 
-#include <unordered_set>
 #include <Poco/Util/AbstractConfiguration.h>
 
 
@@ -21,7 +20,7 @@ namespace
 
     bool isSameConfigurationImpl(const Poco::Util::AbstractConfiguration & left, const String & left_key,
                                  const Poco::Util::AbstractConfiguration & right, const String & right_key,
-                                 const std::unordered_set<std::string_view> * ignore_keys)
+                                 const UnorderedSetWithMemoryTracking<std::string_view> * ignore_keys)
     {
         if (&left == &right && left_key == right_key)
             return true;
@@ -59,7 +58,7 @@ namespace
         }
 
         /// Go through all the subkeys and compare corresponding parts of the configurations.
-        std::unordered_set<std::string_view> left_subkeys_set{left_subkeys.begin(), left_subkeys.end()};
+        UnorderedSetWithMemoryTracking<std::string_view> left_subkeys_set{left_subkeys.begin(), left_subkeys.end()};
         for (const auto & subkey : right_subkeys)
         {
             if (!left_subkeys_set.contains(subkey))
@@ -85,7 +84,7 @@ bool isSameConfiguration(const Poco::Util::AbstractConfiguration & left, const P
 
 bool isSameConfiguration(const Poco::Util::AbstractConfiguration & left, const String & left_key,
                          const Poco::Util::AbstractConfiguration & right, const String & right_key,
-                         const std::unordered_set<std::string_view> & ignore_keys)
+                         const UnorderedSetWithMemoryTracking<std::string_view> & ignore_keys)
 {
     const auto * ignore_keys_ptr = !ignore_keys.empty() ? &ignore_keys : nullptr;
     return isSameConfigurationImpl(left, left_key, right, right_key, ignore_keys_ptr);

@@ -3,6 +3,7 @@
 #include <city.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include "config.h"
@@ -14,8 +15,8 @@
 
 int mainEntryExampleHashesTest(int, char **)
 {
-    using Strings = std::vector<std::string>;
-    using Hashes = std::vector<char>;
+    using Strings = DB::VectorWithMemoryTracking<std::string>;
+    using Hashes = DB::VectorWithMemoryTracking<char>;
     Strings strings;
     size_t rows = 0;
     size_t bytes = 0;
@@ -66,7 +67,7 @@ int mainEntryExampleHashesTest(int, char **)
 /*    {
         Stopwatch watch;
 
-        std::vector<char> seed(16);
+        DB::VectorWithMemoryTracking<char> seed(16);
 
         for (size_t i = 0; i < rows; ++i)
         {

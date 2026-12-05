@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -58,9 +59,9 @@ private:
 
     SQLDefinedHandlersMetadataStorage(std::shared_ptr<IStorage> storage_, ContextPtr context_);
 
-    [[nodiscard]] std::vector<std::string> listHandlers() const;
-    std::vector<std::string> listHandlers(Int32 & version) const;
-    [[nodiscard]] SQLDefinedHandlers readHandlers(const std::vector<std::string> & handler_names) const;
+    [[nodiscard]] VectorWithMemoryTracking<std::string> listHandlers() const;
+    VectorWithMemoryTracking<std::string> listHandlers(Int32 & version) const;
+    [[nodiscard]] SQLDefinedHandlers readHandlers(const VectorWithMemoryTracking<std::string> & handler_names) const;
     [[nodiscard]] SQLDefinedHandlerPtr readHandler(const std::string & handler_name) const;
 };
 

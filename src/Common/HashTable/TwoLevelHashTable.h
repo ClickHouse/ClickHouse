@@ -1,9 +1,9 @@
 #pragma once
 
 #include <type_traits>
-#include <vector>
 #include <base/defines.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 /** Two-level hash table.
@@ -109,7 +109,7 @@ public:
     }
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
-    std::vector<size_t> bucket_cells_prefix;
+    DB::VectorWithMemoryTracking<size_t> bucket_cells_prefix;
 
 
     TwoLevelHashTable() = default;

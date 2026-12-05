@@ -3,6 +3,7 @@
 #include <Common/ColumnsHashingImpl.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <array>
@@ -19,7 +20,7 @@
 
 namespace DB
 {
-using Sizes = std::vector<size_t>;
+using Sizes = std::vector<size_t>; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- must match the other `Sizes` aliases in `src/Interpreters`
 }
 
 namespace DB::ColumnsHashing
@@ -566,13 +567,13 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
     /// Puts the key columns in the order of the key's bytes: the fixed-width values as `packFixedBatch` packs them,
     /// and the `String` column, which has no value size, last.
-    static std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+    static std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- swapped with `raw_key_columns` of `Interpreters/AggregationUtils.h`
     {
-        std::vector<size_t> order = packedFixedKeysOrder(key_sizes);
+        std::vector<size_t> order = packedFixedKeysOrder(key_sizes); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `packedFixedKeysOrder` of `Interpreters/AggregationCommon.h`
         order.push_back(std::ranges::find(key_sizes, 0) - key_sizes.begin());
         chassert(order.size() == key_columns.size());
 
-        std::vector<IColumn *> new_columns;
+        std::vector<IColumn *> new_columns; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- swapped into `key_columns`
         new_columns.reserve(key_columns.size());
         Sizes new_sizes;
         new_sizes.reserve(key_sizes.size());
@@ -984,20 +985,20 @@ struct HashMethodKeysFixed
     /// Returns the column order used to pack prepared keys: descending value size.
     /// Returns `std::nullopt` when packing uses the original column order.
     /// `unpackFixedKeyIntoColumns` uses the same order to recover key values.
-    static std::optional<std::vector<size_t>> packedKeysOrder(const Sizes & key_sizes)
+    static std::optional<std::vector<size_t>> packedKeysOrder(const Sizes & key_sizes) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returns `packedFixedKeysOrder` of `Interpreters/AggregationCommon.h`
     {
         if (!usePreparedKeys(key_sizes))
             return {};
         return packedFixedKeysOrder(key_sizes);
     }
 
-    static std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+    static std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- swapped with `raw_key_columns` of `Interpreters/AggregationUtils.h`
     {
         const auto order = packedKeysOrder(key_sizes);
         if (!order)
             return {};
 
-        std::vector<IColumn *> new_columns;
+        std::vector<IColumn *> new_columns; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- swapped into `key_columns`
         new_columns.reserve(key_columns.size());
         Sizes new_sizes;
         new_sizes.reserve(key_sizes.size());
@@ -1133,7 +1134,7 @@ private:
         return false;
     }
 
-    std::vector<std::pair<const char *, size_t>> slices;
+    VectorWithMemoryTracking<std::pair<const char *, size_t>> slices;
     bool usable = false;
 };
 

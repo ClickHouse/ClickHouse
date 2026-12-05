@@ -1,6 +1,5 @@
 #include <iostream>
 #include <iomanip>
-#include <vector>
 
 #include <unordered_map>
 
@@ -14,6 +13,7 @@
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Examples/clickhouse_examples.h>
 
 template <typename Key, typename Map>
@@ -41,7 +41,7 @@ static void NO_INLINE testForType(size_t method, size_t rows_size)
 {
     std::cerr << std::fixed << std::setprecision(3);
 
-    std::vector<Key> data(rows_size);
+    DB::VectorWithMemoryTracking<Key> data(rows_size);
 
     {
         DB::ReadBufferFromFileDescriptor in1(STDIN_FILENO);

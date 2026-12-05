@@ -1,6 +1,7 @@
 #pragma once
 
-#include <map>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <mysqlxx/Pool.h>
 
@@ -73,10 +74,10 @@ namespace mysqlxx
     {
     private:
         using PoolPtr = std::shared_ptr<Pool>;
-        using Replicas = std::vector<PoolPtr>;
+        using Replicas = DB::VectorWithMemoryTracking<PoolPtr>;
 
         /// [priority][index] -> replica. Highest priority is 0.
-        using ReplicasByPriority = std::map<int, Replicas>;
+        using ReplicasByPriority = DB::MapWithMemoryTracking<int, Replicas>;
         ReplicasByPriority replicas_by_priority;
 
         /// Number of connection tries.
@@ -94,7 +95,7 @@ namespace mysqlxx
 
     public:
         using Entry = Pool::Entry;
-        using RemoteDescription = std::vector<std::pair<std::string, uint16_t>>;
+        using RemoteDescription = DB::VectorWithMemoryTracking<std::pair<std::string, uint16_t>>;
 
         /**
          * * Mysql dictionary sourse related params:

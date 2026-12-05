@@ -9,6 +9,7 @@
 
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
@@ -17,7 +18,6 @@
 
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 
 
 namespace DB
@@ -287,8 +287,10 @@ WorkloadResourceManager::WorkloadResourceManager(std::shared_ptr<IWorkloadEntity
     , log{getLogger("WorkloadResourceManager")}
 {
     subscription = storage->getAllEntitiesAndSubscribe(
-        [this] (const std::vector<IWorkloadEntityStorage::Event> & events)
+        [this] (const VectorWithMemoryTracking<IWorkloadEntityStorage::Event> & events)
         {
+            // An exception would leave the hierarchy out of sync with the storage, which delivers every transaction once
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             for (const auto & [entity_type, entity_name, entity] : events)
             {
                 switch (entity_type)
@@ -391,8 +393,11 @@ WorkloadResourceManager::Classifier::Classifier(const ClassifierSettings & setti
 
 WorkloadResourceManager::Classifier::~Classifier()
 {
+    // A destructor must not throw
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     // Detach classifier from all resources in parallel (executed in every scheduler thread)
-    std::vector<std::future<void>> futures;
+    VectorWithMemoryTracking<std::future<void>> futures;
     {
         std::unique_lock lock{mutex};
         futures.reserve(attachments.size());
@@ -538,12 +543,22 @@ ClassifierPtr WorkloadResourceManager::acquire(const String & workload_name, con
     auto classifier = std::make_shared<Classifier>(settings);
 
     // Attach classifier to all resources in parallel (executed in every scheduler thread)
-    std::vector<std::future<void>> futures;
+    VectorWithMemoryTracking<std::future<void>> futures;
     {
         std::unique_lock lock{mutex};
         futures.reserve(resources.size());
-        for (auto & [resource_name, resource] : resources)
-            futures.emplace_back(resource->attachClassifier(*classifier, workload_name));
+        try
+        {
+            for (auto & [resource_name, resource] : resources)
+                futures.emplace_back(resource->attachClassifier(*classifier, workload_name));
+        }
+        catch (...)
+        {
+            // Scheduled tasks reference `classifier` and `workload_name`, so they must finish before these are destroyed
+            for (auto & future : futures)
+                future.wait();
+            throw;
+        }
     }
 
     // Wait for all tasks to finish (to avoid races in case of exceptions)
@@ -582,7 +597,7 @@ void WorkloadResourceManager::Resource::forEachResourceNode(IResourceManager::Vi
 void WorkloadResourceManager::forEachNode(IResourceManager::VisitorFunc visitor)
 {
     // Copy resource to avoid holding mutex for a long time
-    std::unordered_map<String, ResourcePtr> resources_copy;
+    UnorderedMapWithMemoryTracking<String, ResourcePtr> resources_copy;
     {
         std::unique_lock lock{mutex};
         resources_copy = resources;
@@ -593,7 +608,7 @@ void WorkloadResourceManager::forEachNode(IResourceManager::VisitorFunc visitor)
         resource->forEachResourceNode(visitor);
 }
 
-void WorkloadResourceManager::topologicallySortedWorkloadsImpl(Workload * workload, std::unordered_set<Workload *> & visited, std::vector<Workload *> & sorted_workloads)
+void WorkloadResourceManager::topologicallySortedWorkloadsImpl(Workload * workload, UnorderedSetWithMemoryTracking<Workload *> & visited, VectorWithMemoryTracking<Workload *> & sorted_workloads)
 {
     if (visited.contains(workload))
         return;
@@ -612,10 +627,10 @@ void WorkloadResourceManager::topologicallySortedWorkloadsImpl(Workload * worklo
     sorted_workloads.push_back(workload);
 }
 
-std::vector<WorkloadResourceManager::Workload *> WorkloadResourceManager::topologicallySortedWorkloads()
+VectorWithMemoryTracking<WorkloadResourceManager::Workload *> WorkloadResourceManager::topologicallySortedWorkloads()
 {
-    std::vector<Workload *> sorted_workloads;
-    std::unordered_set<Workload *> visited;
+    VectorWithMemoryTracking<Workload *> sorted_workloads;
+    UnorderedSetWithMemoryTracking<Workload *> visited;
     for (auto & [workload_name, workload] : workloads)
         topologicallySortedWorkloadsImpl(workload.get(), visited, sorted_workloads);
     return sorted_workloads;

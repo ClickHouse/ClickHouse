@@ -159,7 +159,7 @@ DiskObjectStorage::DiskObjectStorage(
         .zookeeper_name = metadata_storage->getZooKeeperName(),
     };
     resource_changes_subscription = Context::getGlobalContextInstance()->getWorkloadEntityStoragePtr()->getAllEntitiesAndSubscribe(
-        [this] (const std::vector<IWorkloadEntityStorage::Event> & events)
+        [this] (const VectorWithMemoryTracking<IWorkloadEntityStorage::Event> & events)
         {
             std::unique_lock lock{resource_mutex};
 

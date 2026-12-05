@@ -17,10 +17,12 @@
 #include <Common/EventRateMeter.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/WakeupFd.h>
 #include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
@@ -992,7 +994,7 @@ public:
     }
 
 private:
-    std::vector<ThreadMetrics> metrics;
+    VectorWithMemoryTracking<ThreadMetrics> metrics;
 };
 
 class ThreadMetricsTester
@@ -1186,7 +1188,7 @@ public:
     }
 
 private:
-    std::vector<Assertion> assertions;
+    VectorWithMemoryTracking<Assertion> assertions;
     double assume_cpus = 0.0;
     double max_speed = 0.0;
     UInt64 max_burst_ns = 0;
@@ -1219,7 +1221,7 @@ struct TestQuery {
     {
         bool is_active = false;
     };
-    std::vector<ThreadStatus> threads;
+    VectorWithMemoryTracking<ThreadStatus> threads;
 
     ThreadFromGlobalPool * master_thread = nullptr;
     std::unique_ptr<ThreadPool> pool;
@@ -1546,7 +1548,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSchedulingRoundRobin)
     // (b) resource request canceling works as expected
     for (int iteration = 0; iteration < 4; ++iteration)
     {
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 2; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1663,7 +1665,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSchedulingFairness)
     t.query("CREATE WORKLOAD leader IN all");
 
     auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1707,7 +1709,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSchedulingWeights)
     t.query("CREATE WORKLOAD leader IN all");
 
     auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1751,7 +1753,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSchedulingPriorities)
     t.query("CREATE WORKLOAD leader IN all");
 
     auto leader = std::make_shared<TestQuery>(t);
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1809,7 +1811,7 @@ TEST(SchedulerWorkloadResourceManager, CPUSchedulingIndependentPools)
         t.async([&, pool]
         {
             auto leader = std::make_shared<TestQuery>(t);
-            std::vector<TestQueryPtr> queries;
+            VectorWithMemoryTracking<TestQueryPtr> queries;
             for (int query = 0; query < 2; query++)
                 queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1923,7 +1925,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingPreemption)
     for (int iteration = 0; iteration < 4; ++iteration)
     {
         DBG_PRINT("--- Start #{} ---", iteration);
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 2; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1951,7 +1953,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingFairness)
     t.query("CREATE WORKLOAD B IN all");
 
     DBG_PRINT("--- Start ---");
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -1978,7 +1980,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingFairnessIsQuantumI
     t.query("CREATE WORKLOAD B IN all");
 
     DBG_PRINT("--- Start ---");
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2005,7 +2007,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingFairnessIsQueryNum
     t.query("CREATE WORKLOAD B IN all");
 
     DBG_PRINT("--- 1xA vs 5xB ---");
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 6; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
     queries[0]->start(TestQuery::AllocateLease, "A", 8);
@@ -2058,7 +2060,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingWeights)
     t.query("CREATE WORKLOAD B IN all SETTINGS weight = 3");
 
     DBG_PRINT("--- Start ---");
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2087,7 +2089,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingMaxMinFairness)
     t.query("CREATE WORKLOAD D IN all SETTINGS weight = 2");
 
     DBG_PRINT("--- Start ---");
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 4; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2130,7 +2132,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingDownscaling)
     for (int iteration = 0; iteration < 4; ++iteration)
     {
         DBG_PRINT("--- Start #{} ---", iteration);
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 2; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2161,7 +2163,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingUpscaling)
     t.query("CREATE WORKLOAD A IN all");
     t.query("CREATE WORKLOAD B IN all");
 
-    std::vector<TestQueryPtr> queries;
+    VectorWithMemoryTracking<TestQueryPtr> queries;
     for (int query = 0; query < 2; query++)
         queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2207,7 +2209,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingThrottlingHalfCore
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         DBG_PRINT("--- Start #{} ---", iteration);
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 2; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2241,7 +2243,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingThrottlingTwoCore)
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         DBG_PRINT("--- Start #{} ---", iteration);
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 2; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2276,7 +2278,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingThrottlingAndFairn
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         DBG_PRINT("--- Start #{} ---", iteration);
-        std::vector<TestQueryPtr> queries;
+        VectorWithMemoryTracking<TestQueryPtr> queries;
         for (int query = 0; query < 3; query++)
             queries.push_back(std::make_shared<TestQuery>(t));
 
@@ -2553,7 +2555,7 @@ struct TestAllocationArray
     std::array<std::optional<TestAllocation>, count> allocations;
     std::array<ResourceLink, count> links;
     std::array<String, count> ids;
-    std::vector<ClassifierPtr> classifiers;
+    VectorWithMemoryTracking<ClassifierPtr> classifiers;
 
     std::mutex mutex;
     String approve_order;
@@ -2589,7 +2591,7 @@ struct TestAllocationArray
             approve_order += std::to_string(mem);
     }
 
-    TestAllocationArray & setWorkload(const String & workload, std::vector<size_t> indexes)
+    TestAllocationArray & setWorkload(const String & workload, VectorWithMemoryTracking<size_t> indexes)
     {
         ClassifierPtr c = t.manager->acquire(workload);
         ResourceLink link = c->get(resource);
@@ -2918,9 +2920,9 @@ static bool hasSchedulerNode(ResourceTest & t, const String & resource, const St
 TEST(SchedulerWorkloadResourceManager, ShadowingByRole)
 {
     ResourceTest t;
-    std::vector<std::vector<IWorkloadEntityStorage::Event>> transactions;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<IWorkloadEntityStorage::Event>> transactions;
     scope_guard subscription = t.storage.getAllEntitiesAndSubscribe(
-        [&] (const std::vector<IWorkloadEntityStorage::Event> & tx) { transactions.push_back(tx); });
+        [&] (const VectorWithMemoryTracking<IWorkloadEntityStorage::Event> & tx) { transactions.push_back(tx); });
 
     t.query("CREATE RESOURCE sql_cpu (MASTER THREAD, WORKER THREAD)");
 
@@ -3033,10 +3035,10 @@ TEST(SchedulerWorkloadResourceManager, WorkloadAndResourceWithSameName)
     t.query("CREATE RESOURCE default (READ DISK d4)");
 
     // As `system.workloads` and `system.resources` see them
-    std::map<WorkloadEntityKey, String> sources;
+    MapWithMemoryTracking<WorkloadEntityKey, String> sources;
     for (const auto & [key, entity] : t.storage.getAllEntities())
         sources[key] = t.storage.getEntitySource(key.type, key.name);
-    std::map<WorkloadEntityKey, String> expected{
+    MapWithMemoryTracking<WorkloadEntityKey, String> expected{
         {{WORKLOAD, "x"}, "sql"}, {{RESOURCE, "x"}, "sql"},
         {{WORKLOAD, "io"}, "configuration"}, {{RESOURCE, "io"}, "sql"},
         {{WORKLOAD, "all"}, "sql"}, {{RESOURCE, "all"}, "configuration"},
@@ -4230,7 +4232,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationDropQueueWhilePending)
     // `victim` stays pending forever — `MemoryReservation` constructor blocks in `cv.wait`.
     constexpr int waiter_count = 4;
     std::atomic<int> threw{0};
-    std::vector<std::thread> waiters;
+    VectorWithMemoryTracking<std::thread> waiters;
     waiters.reserve(waiter_count);
     for (int i = 0; i < waiter_count; ++i)
     {
@@ -5505,7 +5507,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingLazySetMaxGrows)
 
         // Wait for three more slots to land (one per additional grant). We
         // accumulate them so they don't trigger consume() during teardown.
-        std::vector<AcquiredSlotPtr> workers;
+        VectorWithMemoryTracking<AcquiredSlotPtr> workers;
         bool got_all = waitFor([&] {
             while (auto slot = lease->tryAcquire())
                 workers.push_back(std::move(slot));
@@ -5541,7 +5543,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingLazySetMaxClampedB
         lease->setMax(100);
 
         // We should be able to acquire one more slot (total 2 = max_threads), no more.
-        std::vector<AcquiredSlotPtr> workers;
+        VectorWithMemoryTracking<AcquiredSlotPtr> workers;
         bool got_one_more = waitFor([&] {
             while (auto slot = lease->tryAcquire())
                 workers.push_back(std::move(slot));
@@ -5585,7 +5587,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingLazySetMaxShrinkDo
 
         // Grow to 3 and collect both extra slots.
         lease->setMax(3);
-        std::vector<AcquiredSlotPtr> workers;
+        VectorWithMemoryTracking<AcquiredSlotPtr> workers;
         bool got_two_more = waitFor([&] {
             while (auto slot = lease->tryAcquire())
                 workers.push_back(std::move(slot));
@@ -5635,7 +5637,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingEagerDefaultIsUnch
             /*max_threads=*/3, master_link, worker_link, makeLeaseSettings("all"));
 
         // We should be able to drain all max_threads slots without ever calling setMax.
-        std::vector<AcquiredSlotPtr> slots;
+        VectorWithMemoryTracking<AcquiredSlotPtr> slots;
         if (auto first = lease->acquire())
             slots.push_back(std::move(first));
         bool got_all = waitFor([&] {
@@ -5680,7 +5682,7 @@ struct UnsubscribeTestSubscriber
         : probe(std::move(probe_)), role(role_)
     {
         subscription = storage.getAllEntitiesAndSubscribe(
-            [this, shared_probe = probe] (const std::vector<IWorkloadEntityStorage::Event> &)
+            [this, shared_probe = probe] (const VectorWithMemoryTracking<IWorkloadEntityStorage::Event> &)
             {
                 // Reading a member is what makes the `this` capture load-bearing.
                 if (state.empty())

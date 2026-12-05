@@ -57,7 +57,7 @@ String getParentKey(const String & key)
 ///   the name itself and its repetitions (`key`, `key[1]`, ...), but not `key_typo`;
 /// - a prefix looked up with `getNamePrefixKey` (see `getHTTPHeaders`) matches every name starting with it
 ///   (`header`, `header_x`, ...).
-bool matchesNameReadInSection(const String & key, const std::unordered_set<String> & used)
+bool matchesNameReadInSection(const String & key, const UnorderedSetWithMemoryTracking<String> & used)
 {
     const String parent = getParentKey(key);
     const std::string_view name = std::string_view(key).substr(getNamePosition(key));

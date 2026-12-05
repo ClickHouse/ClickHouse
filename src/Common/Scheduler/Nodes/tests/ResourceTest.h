@@ -11,14 +11,16 @@
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <barrier>
 #include <exception>
 #include <functional>
 #include <memory>
-#include <unordered_map>
 #include <mutex>
 #include <sstream>
 #include <utility>
@@ -98,7 +100,7 @@ class ResourceTestClass : public ResourceTestBase
     EventQueue event_queue;
     EventQueue::SchedulerThread scheduler_thread{&event_queue};
     SchedulerNodePtr root_node;
-    std::unordered_map<String, ResourceCost> consumed_cost;
+    UnorderedMapWithMemoryTracking<String, ResourceCost> consumed_cost;
     ResourceCost failed_cost = 0;
 
 public:
@@ -173,12 +175,12 @@ public:
     }
 
 
-    void enqueue(const TimeSharedWorkloadNodePtr & node, const std::vector<ResourceCost> & costs)
+    void enqueue(const TimeSharedWorkloadNodePtr & node, const VectorWithMemoryTracking<ResourceCost> & costs)
     {
         enqueueImpl(node->getLink().queue, costs, node->basename);
     }
 
-    void enqueue(const String & path, const std::vector<ResourceCost> & costs)
+    void enqueue(const String & path, const VectorWithMemoryTracking<ResourceCost> & costs)
     {
         ASSERT_TRUE(root_node.get() != nullptr); // root should be initialized first
         ISchedulerNode * node = root_node.get();
@@ -202,7 +204,7 @@ public:
             enqueueImpl(dynamic_cast<ISchedulerQueue *>(node), costs);
     }
 
-    void enqueueImpl(ISchedulerQueue * queue, const std::vector<ResourceCost> & costs, const String & name = {})
+    void enqueueImpl(ISchedulerQueue * queue, const VectorWithMemoryTracking<ResourceCost> & costs, const String & name = {})
     {
         ASSERT_TRUE(queue != nullptr); // not a queue
         if (!queue)
@@ -289,7 +291,7 @@ struct ResourceTestManager : public ResourceTestBase
     ResourceManagerPtr manager;
 
     std::mutex threads_mutex;
-    std::list<ThreadFromGlobalPool> threads; // We use list to avoid moving ThreadFromGlobalPool objects
+    ListWithMemoryTracking<ThreadFromGlobalPool> threads; // We use list to avoid moving ThreadFromGlobalPool objects
     std::barrier<> busy_period;
 
     struct Guard : public ResourceGuard
@@ -355,7 +357,7 @@ struct ResourceTestManager : public ResourceTestBase
     };
 
     std::mutex link_data_mutex;
-    std::unordered_map<ResourceLink, TItem, ResourceQueueHash> link_data;
+    UnorderedMapWithMemoryTracking<ResourceLink, TItem, ResourceQueueHash> link_data;
 
     explicit ResourceTestManager(size_t thread_count = 1)
         : manager(new TManager)
@@ -377,7 +379,7 @@ struct ResourceTestManager : public ResourceTestBase
     {
         while (true)
         {
-            std::list<ThreadFromGlobalPool> threads_to_join;
+            ListWithMemoryTracking<ThreadFromGlobalPool> threads_to_join;
             {
                 std::scoped_lock lock{threads_mutex};
                 threads_to_join.swap(threads);

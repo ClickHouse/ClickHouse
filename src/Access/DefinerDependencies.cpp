@@ -78,7 +78,7 @@ void DefinerDependencies::releaseDefinerIfUnusedLocked(const String & definer)
         access_control.tryRemove(*uuid);
 }
 
-void DefinerDependencies::setHandlerDefiners(const std::unordered_map<String, String> & handler_to_definer)
+void DefinerDependencies::setHandlerDefiners(const UnorderedMapWithMemoryTracking<String, String> & handler_to_definer)
 {
     std::lock_guard lock(mutex);
 

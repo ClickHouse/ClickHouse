@@ -1,6 +1,5 @@
-#include <map>
-
 #include <mysqlxx/PoolFactory.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Poco/Util/Application.h>
 #include <Poco/Util/LayeredConfiguration.h>
@@ -12,7 +11,7 @@ struct PoolFactory::Impl
 {
     /// Cache of shared pools keyed by everything the pool constructors read from the configuration:
     /// the endpoint, the credentials, the per-connection settings and the pool settings.
-    std::map<std::string, std::shared_ptr<PoolWithFailover>> pools;
+    DB::MapWithMemoryTracking<std::string, std::shared_ptr<PoolWithFailover>> pools;
 
     std::mutex mutex;
 };

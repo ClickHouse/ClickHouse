@@ -11,6 +11,9 @@
 #include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/setThreadName.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Parsers/IAST_fwd.h>
 
@@ -20,7 +23,6 @@
 #include <memory>
 #include <mutex>
 #include <future>
-#include <unordered_set>
 
 namespace DB
 {
@@ -165,7 +167,7 @@ private:
     /// Ownership control for scheduler nodes, which could be referenced by raw pointers
     struct Version
     {
-        std::vector<SchedulerNodePtr> nodes;
+        VectorWithMemoryTracking<SchedulerNodePtr> nodes;
         VersionPtr newer_version;
     };
 
@@ -298,7 +300,7 @@ private:
         /// single child, empty basename) is stored under the empty-string key: every workload without
         /// an explicit parent is its child, so multiple SQL "root" workloads form one hierarchy under
         /// it, scheduled with fairness/priorities by the normal policy machinery.
-        std::unordered_map<String, WorkloadNodePtr> node_for_workload;
+        UnorderedMapWithMemoryTracking<String, WorkloadNodePtr> node_for_workload;
         VersionPtr current_version;
     };
 
@@ -350,7 +352,7 @@ private:
             ResourceLink link;
             WorkloadSettings settings;
         };
-        std::unordered_map<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
+        UnorderedMapWithMemoryTracking<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
 
         /// Returns nullptr if the resource is not attached or was dropped. Requires `mutex`.
         [[nodiscard]] const Attachment * findAttachment(const String & resource_name) const;
@@ -362,8 +364,8 @@ private:
     void deleteResource(const String & resource_name);
 
     // Topological sorting of workloads
-    void topologicallySortedWorkloadsImpl(Workload * workload, std::unordered_set<Workload *> & visited, std::vector<Workload *> & sorted_workloads);
-    std::vector<Workload *> topologicallySortedWorkloads();
+    void topologicallySortedWorkloadsImpl(Workload * workload, UnorderedSetWithMemoryTracking<Workload *> & visited, VectorWithMemoryTracking<Workload *> & sorted_workloads);
+    VectorWithMemoryTracking<Workload *> topologicallySortedWorkloads();
 
     /// Hold shared ownership of the storage so it cannot be destroyed during lazy initialization,
     /// which may run concurrently with server shutdown. The storage is only accessed in the constructor.
@@ -371,8 +373,8 @@ private:
     scope_guard subscription;
 
     mutable std::mutex mutex;
-    std::unordered_map<String, WorkloadPtr> workloads; // TSA_GUARDED_BY(mutex);
-    std::unordered_map<String, ResourcePtr> resources; // TSA_GUARDED_BY(mutex);
+    UnorderedMapWithMemoryTracking<String, WorkloadPtr> workloads; // TSA_GUARDED_BY(mutex);
+    UnorderedMapWithMemoryTracking<String, ResourcePtr> resources; // TSA_GUARDED_BY(mutex);
 
     LoggerPtr log;
 };

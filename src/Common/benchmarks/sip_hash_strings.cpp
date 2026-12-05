@@ -9,16 +9,16 @@
 /// Run with:
 ///   ./benchmark_sip_hash_strings --benchmark_filter=_0_15
 
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/SipHashStrings.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <benchmark/benchmark.h>
 
-#include <deque>
 #include <random>
 #include <string>
-#include <vector>
 
 namespace
 {
@@ -41,7 +41,7 @@ struct Input
     size_t (*length)(Rng & rng);
 };
 
-std::vector<Input> makeInputs()
+DB::VectorWithMemoryTracking<Input> makeInputs()
 {
     return {
         {"fixed_4", [](Rng &) -> size_t { return 4; }},
@@ -64,7 +64,7 @@ struct Strings
 {
     PaddedPODArray<UInt8> chars;
     PaddedPODArray<UInt64> offsets;
-    std::vector<UInt128> expected;
+    DB::VectorWithMemoryTracking<UInt128> expected;
 
     [[nodiscard]] const char * data() const { return reinterpret_cast<const char *>(chars.data()); }
     [[nodiscard]] size_t size() const { return offsets.size(); }
@@ -95,7 +95,7 @@ void setRows(benchmark::State & state, size_t rows)
 
 void hashStrings(benchmark::State & state, const Strings & strings)
 {
-    std::vector<UInt128> hashes(strings.size());
+    DB::VectorWithMemoryTracking<UInt128> hashes(strings.size());
     sipHash128PaddedStrings(strings.data(), strings.offsets.data(), strings.size(), hashes.data());
     if (hashes != strings.expected)
         state.SkipWithError("sipHash128PaddedStrings differs from sipHash128Padded");
@@ -110,7 +110,7 @@ void hashStrings(benchmark::State & state, const Strings & strings)
 
 void hashPerRow(benchmark::State & state, const Strings & strings)
 {
-    std::vector<UInt128> hashes(strings.size());
+    DB::VectorWithMemoryTracking<UInt128> hashes(strings.size());
     for (auto _ [[maybe_unused]] : state)
     {
         for (size_t row = 0; row < strings.size(); ++row)
@@ -126,7 +126,7 @@ struct FixedStrings
 {
     size_t n;
     PaddedPODArray<UInt8> chars;
-    std::vector<UInt128> expected;
+    DB::VectorWithMemoryTracking<UInt128> expected;
 
     [[nodiscard]] const char * data() const { return reinterpret_cast<const char *>(chars.data()); }
     [[nodiscard]] size_t size() const { return chars.size() / n; }
@@ -146,7 +146,7 @@ FixedStrings makeFixedStrings(size_t n)
 
 void hashFixedStrings(benchmark::State & state, const FixedStrings & strings)
 {
-    std::vector<UInt128> hashes(strings.size());
+    DB::VectorWithMemoryTracking<UInt128> hashes(strings.size());
     sipHash128PaddedFixedStrings(strings.data(), strings.n, strings.size(), hashes.data());
     if (hashes != strings.expected)
         state.SkipWithError("sipHash128PaddedFixedStrings differs from sipHash128Padded");
@@ -161,7 +161,7 @@ void hashFixedStrings(benchmark::State & state, const FixedStrings & strings)
 
 void hashFixedPerRow(benchmark::State & state, const FixedStrings & strings)
 {
-    std::vector<UInt128> hashes(strings.size());
+    DB::VectorWithMemoryTracking<UInt128> hashes(strings.size());
     for (auto _ [[maybe_unused]] : state)
     {
         for (size_t row = 0; row < strings.size(); ++row)
@@ -177,7 +177,7 @@ void hashFixedPerRow(benchmark::State & state, const FixedStrings & strings)
 int main(int argc, char ** argv)
 {
     benchmark::MaybeReenterWithoutASLR(argc, argv);
-    static std::deque<Strings> all_strings;
+    static DB::DequeWithMemoryTracking<Strings> all_strings;
     for (const auto & input : makeInputs())
     {
         const auto & strings = all_strings.emplace_back(makeStrings(input));
@@ -185,7 +185,7 @@ int main(int argc, char ** argv)
         benchmark::RegisterBenchmark("strings/" + name, [&strings](benchmark::State & state) { hashStrings(state, strings); });
         benchmark::RegisterBenchmark("perRow/" + name, [&strings](benchmark::State & state) { hashPerRow(state, strings); });
     }
-    static std::deque<FixedStrings> all_fixed_strings;
+    static DB::DequeWithMemoryTracking<FixedStrings> all_fixed_strings;
     for (const size_t n : {4, 8, 16, 32, 64, 256})
     {
         const auto & strings = all_fixed_strings.emplace_back(makeFixedStrings(n));

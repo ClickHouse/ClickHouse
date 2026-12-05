@@ -2,8 +2,7 @@
 
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
 #include <Parsers/IAST_fwd.h>
-
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,7 +21,7 @@ void mergeAlterIntoCreateHandler(ASTCreateHandlerQuery & create, const ASTCreate
 
 /// The statements a request to the handler executes, looking through `PARALLEL WITH` and `EXECUTE AS <user> <statement>`
 /// (the `EXECUTE AS` itself is listed too). The pointers refer into `query`, so a statement can be rewritten in place.
-std::vector<ASTPtr *> getExecutedStatements(ASTPtr & query);
+VectorWithMemoryTracking<ASTPtr *> getExecutedStatements(ASTPtr & query);
 
 bool isSelectShapedStatement(const IAST & statement);
 
