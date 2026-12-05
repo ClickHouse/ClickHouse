@@ -853,9 +853,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", json_argument_types, is_shadowing_json_subcolumn))
         {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
+            /// It doesn't make sense to use bloom filter for isNotNull if an absent path is not NULL, as isNotNull will be always true.
+            if (!getMissingJSONPathValue(arg).isNull())
                 return false;
 
             fillJSONPathBloomPredicate(*json_info, header, out);
@@ -1067,11 +1066,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         auto key_type = key_node.getDAGNode()->result_type;
 
-        /// Check safety: if key type is non-Nullable and the set contains the default value,
+        /// Check safety: if the value read for an absent path is not NULL and the set contains it,
         /// we cannot skip granules where the path is absent.
-        if (!canContainNull(*key_type))
+        const auto missing_value = getMissingJSONPathValue(key_node);
+        if (!missing_value.isNull())
         {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+            auto default_column_to_check = key_type->createColumnConst(1, missing_value)->convertToFullColumnIfConst();
             ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
             ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
             auto result = prepared_set->execute(default_columns_with_type_to_check, false);
@@ -1611,8 +1611,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         if (function_name != "equals")
             return false;
 
-        auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+        if (!isJSONPathFilterSafe(key_node, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;

@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
+#include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/convertFieldToType.h>
@@ -200,18 +201,52 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
+Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
+{
+    const auto & key_expression_type = key_node.getDAGNode()->result_type;
+
+    auto function = key_node.toFunctionNodeOrNull();
+    if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
+        && function->getArgumentsSize() == 2 && function->getArgumentAt(1).isConstant())
+    {
+        /// A source that reads NULL keeps the default of the result type, a cast of a Nullable NULL throws.
+        const auto & source_type = function->getArgumentAt(0).getDAGNode()->result_type;
+        if (!canContainNull(*source_type))
+        {
+            auto type_argument = function->getArgumentAt(1).getConstantColumn();
+            type_argument.column = type_argument.column->cloneResized(1);
+            ColumnsWithTypeAndName arguments{
+                {source_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst(), source_type, ""},
+                type_argument};
+
+            try
+            {
+                return (*function->getFunctionBase()->execute(arguments, key_expression_type, 1, /*dry_run=*/false))[0];
+            }
+            catch (const Exception &)
+            {
+                /// The query throws on such a row as well, keep the previous behavior.
+            }
+        }
+    }
+
+    return key_expression_type->getDefault();
+}
+
 bool isJSONPathFilterSafe(
-    const DataTypePtr & key_expression_type,
+    const RPNBuilderTreeNode & key_node,
     const Field & value_field,
     const DataTypePtr & value_type)
 {
-    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
-    /// store NULL for missing paths — always safe to skip.
-    if (canContainNull(*key_expression_type))
+    /// A missing path that reads NULL is always safe to skip.
+    const auto missing_value = getMissingJSONPathValue(key_node);
+    if (missing_value.isNull())
         return true;
 
-    /// Non-nullable type: missing path produces the type's default value.
-    /// If comparing to the default, we cannot safely skip the granule.
+    const auto & key_expression_type = key_node.getDAGNode()->result_type;
+
+    /// Otherwise a missing path produces `missing_value`.
+    /// If comparing to it, we cannot safely skip the granule.
     /// An `Enum` constant keeps its labels in its own type and the comparison uses the label rather
     /// than the underlying number, so it has to be converted with that type.
     DataTypePtr unwrapped_value_type;
@@ -246,7 +281,7 @@ bool isJSONPathFilterSafe(
             return false;
     }
     auto converted = convertFieldToType(value_field, *key_expression_type, enum_source);
-    if (converted == key_expression_type->getDefault())
+    if (converted == missing_value)
         return false;
 
     return true;

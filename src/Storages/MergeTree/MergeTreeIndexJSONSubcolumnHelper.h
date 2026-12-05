@@ -81,17 +81,21 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const JSONIndexArgumentTypes & json_argument_types,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
 
+/// The value the key expression reads where the JSON path is missing: the default of its type, which is
+/// NULL for a type that can contain NULL. A `CAST` unwrapped by `tryMatchNodeToJSONIndex` reads the cast
+/// of the subcolumn's default instead, e.g. '[]' for `CAST(json.a.:Array(Int64), 'String')`.
+Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node);
+
 /// Check if a JSON path filter is safe to use for index skipping.
-/// When a JSON path is absent in a granule, the expression evaluates to:
-///   - NULL if the type is Dynamic or Nullable (always safe — comparisons with NULL are false)
-///   - The type's default value if the type is non-Nullable (safe only if the comparison
-///     value differs from the default)
+/// When a JSON path is absent in a granule, the expression evaluates to `getMissingJSONPathValue`, which is:
+///   - NULL (always safe — comparisons with NULL are false)
+///   - otherwise safe only if the comparison value differs from it
 ///
-/// @param key_expression_type  the actual result type of the key expression from the DAG node
+/// @param key_node             the key expression
 /// @param value_field          the constant value being compared against
 /// @param value_type           the declared type of that constant, i.e. what it is converted FROM
 bool isJSONPathFilterSafe(
-    const DataTypePtr & key_expression_type,
+    const RPNBuilderTreeNode & key_node,
     const Field & value_field,
     const DataTypePtr & value_type);
 
