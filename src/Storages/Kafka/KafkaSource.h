@@ -28,7 +28,9 @@ public:
         LoggerPtr log_,
         size_t max_block_size_,
         bool commit_in_suffix = false,
-        std::optional<UInt64> cancel_epoch_ = {});
+        std::optional<UInt64> cancel_epoch_ = {},
+        size_t poll_batch_size_ = 0,
+        bool rethrow_memory_limit_ = true);
     ~KafkaSource() override;
 
     String getName() const override { return storage.getName(); }
@@ -47,6 +49,10 @@ private:
     Names column_names;
     LoggerPtr log;
     UInt64 max_block_size;
+    /// `0` means keep the consumer's configured `kafka_poll_max_batch_size`.
+    size_t poll_batch_size;
+    /// `false` leaves a memory limit error to `kafka_handle_error_mode` like any other error.
+    bool rethrow_memory_limit;
 
     KafkaConsumerPtr consumer;
     bool broken = true;
