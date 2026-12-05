@@ -260,6 +260,7 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char replicated_queue_fail_next_entry[];
+    extern const char rmt_cleanup_pause_before_removing_part_from_filesystem[];
     extern const char replicated_queue_unfail_entries[];
     extern const char finish_set_quorum_failed_parts[];
     extern const char zero_copy_lock_zk_fail_before_op[];
@@ -9657,13 +9658,28 @@ void StorageReplicatedMergeTree::clearOldPartsAndRemoveFromZKImpl(zkutil::ZooKee
     }
     parts.clear();
 
+    /// Removing a large batch from remote storage can take minutes, and `partialShutdown` waits for it, keeping
+    /// the table readonly after a session expiration. Skipped parts are rolled back to Outdated; for those already
+    /// removed from ZooKeeper, the next attempt finds no node and only removes them from the filesystem.
+    /// A full shutdown does not cancel: the table object is destroyed, so nothing would retry, and on the next
+    /// attach the skipped parts would be unexpected parts covered by an active one and moved to `detached/ignored_*`.
+    auto is_only_partial_shutdown = [this] { return partial_shutdown_called && !shutdown_called; };
+    auto is_cancelled = [is_only_partial_shutdown]
+    {
+        /// Checked before the failpoint too, so that a removal job that starts after the shutdown does not pause.
+        if (is_only_partial_shutdown())
+            return true;
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_cleanup_pause_before_removing_part_from_filesystem);
+        return is_only_partial_shutdown();
+    };
+
     /// Delete duplicate parts from filesystem
     if (!parts_to_delete_only_from_filesystem.empty())
     {
         /// It can happen that some error appear during part removal from FS.
         /// In case of such exception we have to change state of failed parts from Deleting to Outdated.
         /// Otherwise nobody will try to remove them again (see grabOldParts).
-        clearPartsFromFilesystemAndRollbackIfError(parts_to_delete_only_from_filesystem, "old duplicate");
+        clearPartsFromFilesystemAndRollbackIfError(parts_to_delete_only_from_filesystem, "old duplicate", is_cancelled);
     }
 
     /// Delete normal parts from ZooKeeper
@@ -9709,7 +9725,7 @@ void StorageReplicatedMergeTree::clearOldPartsAndRemoveFromZKImpl(zkutil::ZooKee
         /// It can happen that some error appear during part removal from FS.
         /// In case of such exception we have to change state of failed parts from Deleting to Outdated.
         /// Otherwise nobody will try to remove them again (see grabOldParts).
-        clearPartsFromFilesystemAndRollbackIfError(parts_to_remove_from_filesystem, "old");
+        clearPartsFromFilesystemAndRollbackIfError(parts_to_remove_from_filesystem, "old", is_cancelled);
     }
 }
 
