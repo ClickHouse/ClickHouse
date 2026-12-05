@@ -378,6 +378,8 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
 
         for (auto & agg_chunk : aggregated_res)
         {
+            /// `SET` expressions must not see the dictionary values of the keys that are not aggregated here.
+            Aggregator::compactSharedDictionaries(agg_chunk.chunk);
             auto agg_block = res_header.cloneWithColumns(agg_chunk.chunk.detachColumns());
 
             for (const auto & it : description.set_parts)
