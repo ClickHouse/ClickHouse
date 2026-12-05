@@ -45,7 +45,7 @@ struct MergeTreeIndexSubstream
         BloomSlicedIndexBitmaps,
     };
 
-    Type type;
+    Type type = Type::Regular;
     /// Suffix that is added to the end of index substream's filename.
     String suffix;
     /// Extension of the index substream's file with data. Encodes the serialization version (".idx", "idx2", etc.)

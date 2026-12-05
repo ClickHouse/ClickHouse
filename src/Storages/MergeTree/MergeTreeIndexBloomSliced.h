@@ -73,7 +73,7 @@ struct BloomSlicedTokenPredicate
     /// with the per-chunk tombstone Bloom filters. Empty when `tokens` is used.
     std::vector<BloomSlicedTokenGroup> token_groups;
 
-    SipHash getHash() const;
+    [[nodiscard]] SipHash getHash() const;
 };
 
 enum class BloomSlicedBitmapCodec : UInt8
@@ -144,18 +144,18 @@ struct MergeTreeIndexGranuleBloomSliced final : public IMergeTreeIndexGranule
     void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const override;
     void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state) override;
 
-    bool empty() const override { return row_count == 0; }
-    size_t memoryUsageBytes() const override;
+    [[nodiscard]] bool empty() const override { return row_count == 0; }
+    [[nodiscard]] size_t memoryUsageBytes() const override;
 
     void setCurrentRange(BloomSlicedIndexRowRange range) { current_range = range; }
-    const std::optional<BloomSlicedIndexRowRange> & getCurrentRange() const { return current_range; }
+    [[nodiscard]] const std::optional<BloomSlicedIndexRowRange> & getCurrentRange() const { return current_range; }
 
-    roaring::Roaring allRowsBitmap() const;
-    roaring::Roaring bitmapForPredicate(const BloomSlicedTokenPredicate & predicate) const;
-    roaring::Roaring bitmapForTokens(const std::vector<String> & tokens) const;
-    roaring::Roaring bitmapForTokenGroups(const std::vector<BloomSlicedTokenGroup> & token_groups) const;
-    UInt64 groupCount() const;
-    UInt64 groupsPerChunk() const;
+    [[nodiscard]] roaring::Roaring allRowsBitmap() const;
+    [[nodiscard]] roaring::Roaring bitmapForPredicate(const BloomSlicedTokenPredicate & predicate) const;
+    [[nodiscard]] roaring::Roaring bitmapForTokens(const std::vector<String> & tokens) const;
+    [[nodiscard]] roaring::Roaring bitmapForTokenGroups(const std::vector<BloomSlicedTokenGroup> & token_groups) const;
+    [[nodiscard]] UInt64 groupCount() const;
+    [[nodiscard]] UInt64 groupsPerChunk() const;
 
     MergeTreeIndexBloomSlicedParams params;
     UInt64 row_count = 0;
@@ -168,7 +168,7 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     MergeTreeIndexAggregatorBloomSliced(
         MergeTreeIndexBloomSlicedParams params_, const ITokenizer * tokenizer_, MergeTreeIndexTextPreprocessorPtr preprocessor_);
 
-    bool empty() const override { return row_count == 0; }
+    [[nodiscard]] bool empty() const override { return row_count == 0; }
     MergeTreeIndexGranulePtr getGranuleAndReset() override;
     void update(const Block & block, size_t * pos, size_t limit) override;
 
@@ -233,29 +233,29 @@ public:
         const ITokenizer * tokenizer_,
         MergeTreeIndexTextPreprocessorPtr preprocessor_);
 
-    bool alwaysUnknownOrTrue() const override;
-    bool mayBeTrueOnGranule(
+    [[nodiscard]] bool alwaysUnknownOrTrue() const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(
         MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
-    roaring::Roaring bitmapForGranule(MergeTreeIndexGranulePtr granule) const;
+    [[nodiscard]] roaring::Roaring bitmapForGranule(MergeTreeIndexGranulePtr granule) const;
     std::vector<size_t> getNeededBitmapPositions(const MergeTreeIndexBloomSlicedParams * actual_params = nullptr) const;
-    std::optional<BloomSlicedTokenPredicate> createTokenPredicate(const ActionsDAG::Node & node, ContextPtr context) const;
+    [[nodiscard]] std::optional<BloomSlicedTokenPredicate> createTokenPredicate(const ActionsDAG::Node & node, ContextPtr context) const;
     String replaceToVirtualColumn(const BloomSlicedTokenPredicate & predicate, const String & index_name);
-    BloomSlicedTokenPredicate getTokenPredicateForVirtualColumn(const String & column_name) const;
-    std::string getDescription() const override;
+    [[nodiscard]] BloomSlicedTokenPredicate getTokenPredicateForVirtualColumn(const String & column_name) const;
+    [[nodiscard]] std::string getDescription() const override;
 
 private:
     bool traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const;
-    std::optional<BloomSlicedTokenPredicate> predicateFromFunctionNode(const RPNBuilderFunctionTreeNode & function_node) const;
+    [[nodiscard]] std::optional<BloomSlicedTokenPredicate> predicateFromFunctionNode(const RPNBuilderFunctionTreeNode & function_node) const;
     /// The `preprocess` flag selects the namespace of the returned tokens: with `true` the needle
     /// is transformed with `processConstant` first (stored namespace, used without a lossy
     /// preprocessor); with `false` the tokens are derived from the raw needle (raw namespace, used
     /// to build tombstone token groups under a lossy preprocessor).
-    std::vector<String> stringToTokens(const Field & field, bool preprocess) const;
-    std::vector<String> stringLikeToTokens(const Field & field, bool preprocess) const;
-    std::vector<String> substringToTokens(const Field & field, bool is_prefix, bool is_suffix, bool preprocess) const;
-    std::vector<String> substringToTokens(const String & value, bool is_prefix, bool is_suffix, bool preprocess) const;
-    std::optional<std::vector<String>> regexpToTokens(const String & regexp, bool preprocess) const;
-    std::vector<BloomSlicedTokenGroup> makeTokenGroups(std::vector<String> raw_tokens) const;
+    [[nodiscard]] std::vector<String> stringToTokens(const Field & field, bool preprocess) const;
+    [[nodiscard]] std::vector<String> stringLikeToTokens(const Field & field, bool preprocess) const;
+    [[nodiscard]] std::vector<String> substringToTokens(const Field & field, bool is_prefix, bool is_suffix, bool preprocess) const;
+    [[nodiscard]] std::vector<String> substringToTokens(const String & value, bool is_prefix, bool is_suffix, bool preprocess) const;
+    [[nodiscard]] std::optional<std::vector<String>> regexpToTokens(const String & regexp, bool preprocess) const;
+    [[nodiscard]] std::vector<BloomSlicedTokenGroup> makeTokenGroups(std::vector<String> raw_tokens) const;
 
     String index_column_name;
     ContextPtr query_context;
@@ -279,17 +279,17 @@ public:
         MergeTreeIndexBloomSlicedParams params_,
         std::unique_ptr<ITokenizer> tokenizer_);
 
-    bool isBloomSlicedIndex() const override { return true; }
+    [[nodiscard]] bool isBloomSlicedIndex() const override { return true; }
 
-    MergeTreeIndexSubstreams getSubstreams() const override;
+    [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override;
     using IMergeTreeIndex::getPhysicalFormat;
-    MergeTreeIndexFormat getPhysicalFormat(
+    [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
         const IDataPartStorage & storage,
         const std::string & relative_path_prefix) const override;
 
-    MergeTreeIndexGranulePtr createIndexGranule() const override;
-    MergeTreeIndexAggregatorPtr createIndexAggregator() const override;
+    [[nodiscard]] MergeTreeIndexGranulePtr createIndexGranule() const override;
+    [[nodiscard]] MergeTreeIndexAggregatorPtr createIndexAggregator() const override;
     MergeTreeIndexConditionPtr createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
     MergeTreeIndexBloomSlicedParams params;
