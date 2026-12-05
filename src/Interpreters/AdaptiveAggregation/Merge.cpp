@@ -1348,12 +1348,14 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucket(
     return chunks;
 }
 
-size_t Aggregator::adaptiveMergeBucketsPerClaim(const AdaptiveAggregationSession & session, bool final, size_t merge_threads) const
+size_t Aggregator::adaptiveMergeBucketsPerClaim(
+    const AdaptiveAggregationSession & session, bool final, size_t merge_threads, bool collects_statistics) const
 {
-    if (!final || session.top_k_threshold || session.top_k_pruning)
+    if (!final || collects_statistics || session.top_k_threshold || session.top_k_pruning)
         return 1;
-    /// Few threads merge more records each, into a table that grows with the claim.
-    const size_t claim_records = merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2;
+    /// Few threads merge more records each, into a table that grows with the claim. A claim converts to one chunk.
+    const size_t claim_records
+        = std::min<size_t>(params.max_block_size, merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
     return std::bit_floor(
         std::clamp<size_t>(ADAPTIVE_AGGREGATION_NUM_BUCKETS * claim_records / work, 1, ADAPTIVE_AGGREGATION_NUM_BUCKETS));

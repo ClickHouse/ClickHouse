@@ -565,9 +565,11 @@ public:
 
     /// How many consecutive buckets a claim of the adaptive bucket merge of `session` takes, `merge_threads` merging: a
     /// power of two that gives the claim up to `adaptive_merge_unit_records` records and source cells, or half of that
-    /// with few threads. One bucket for a partial result, whose chunks the next merge groups by their bucket, and for
-    /// the top-K, which prunes and orders single buckets.
-    size_t adaptiveMergeBucketsPerClaim(const AdaptiveAggregationSession & session, bool final, size_t merge_threads) const;
+    /// with few threads, and at most `max_block_size`. One bucket for a partial result, whose chunks the next merge
+    /// groups by their bucket, for the top-K, which prunes and orders single buckets, and when the runtime dataflow
+    /// statistics are collected, which price the states and keys of each bucket as a replica ships them.
+    size_t adaptiveMergeBucketsPerClaim(
+        const AdaptiveAggregationSession & session, bool final, size_t merge_threads, bool collects_statistics) const;
 
     /// Frees the table that `task` kept from the bucket it merged last (see `mergeAndConvertAdaptiveBucket`), once
     /// the task has no bucket left to merge. The kept tables would otherwise wait for the destruction of the

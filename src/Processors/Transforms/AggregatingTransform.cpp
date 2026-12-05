@@ -2151,7 +2151,10 @@ void AggregatingTransform::initGenerate()
             if (bucket_merge)
             {
                 buckets_per_claim = params->aggregator.adaptiveMergeBucketsPerClaim(
-                    *adaptive_context->session, params->final, std::min(max_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS));
+                    *adaptive_context->session,
+                    params->final,
+                    std::min(max_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS),
+                    /*collects_statistics=*/updater != nullptr);
                 merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim;
             }
             else if (!prepared_data_ptr->empty() && params->aggregator.mergesByCellIndex(*prepared_data_ptr))
