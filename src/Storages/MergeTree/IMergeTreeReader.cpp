@@ -21,6 +21,8 @@
 #include <Common/escapeForFileName.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeObject.h>
@@ -143,8 +145,13 @@ IMergeTreeReader::IMergeTreeReader(
     /// queries, which must not see the substituted empty strings. Read the values in full then.
     /// The readers of wide and compact parts write to the cache, but only for the parts the cache can hold
     /// (see `initColumnsCache` and `IMergeTreeDataPart::mayStoreColumnsInColumnsCache`).
-    const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes
-        && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
+    /// Not when the write budget has already disabled the writes for the rest of the query: the flag
+    /// is never reset, so such a reader never writes.
+    const bool columns_cache_writes_disabled = settings.columns_cache_writes_disabled
+        && settings.columns_cache_writes_disabled->load(std::memory_order_relaxed);
+    const bool may_write_to_columns_cache = settings.enable_columns_cache_writes
+        && !columns_cache_writes_disabled
+        && isColumnsCachePossibleForPart(columns_cache, *data_part_info_for_read);
 
     if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
     {
@@ -693,8 +700,7 @@ void IMergeTreeReader::initColumnsCache(bool can_read)
         requested_column_names.push_back(column.name);
 
     /// `columns_cache` is null when the cache is disabled or sized zero, see `getColumnsCacheIfEnabled`.
-    const bool cache_possible = columns_cache
-        && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
+    const bool cache_possible = isColumnsCachePossibleForPart(columns_cache, *data_part_info_for_read);
 
     columns_cache_reads_possible = cache_possible && settings.enable_columns_cache_reads && can_read;
     columns_cache_writes_possible = cache_possible && settings.enable_columns_cache_writes;
@@ -758,6 +764,35 @@ bool IMergeTreeReader::admitStripeToColumnsCache(size_t stripe)
     return stripe_admission->second;
 }
 
+bool IMergeTreeReader::isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark) const
+{
+    /// A run disjoint from the entry, with a gap between them, replaces it only if it has more rows. A run that
+    /// touches or overlaps the entry is merged with it.
+    return existing
+        && (end_mark < existing->first_mark || existing->end_mark < first_mark)
+        && data_part_info_for_read->getIndexGranularity().getRowsCountInRange(first_mark, end_mark) <= existing->rows;
+}
+
+bool IMergeTreeReader::columnsCacheKeepsRun(
+    size_t pos, const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const
+{
+    /// A run that touches or overlaps the entry is merged with it: the rows of the entry outside the run come on top, at
+    /// the weight per row of the entry.
+    size_t weight = bytes;
+    if (existing && existing->rows && end_mark >= existing->first_mark && existing->end_mark >= first_mark)
+    {
+        const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
+        size_t rows_outside = 0;
+        if (existing->first_mark < first_mark)
+            rows_outside += index_granularity.getRowsCountInRange(existing->first_mark, first_mark);
+        if (end_mark < existing->end_mark)
+            rows_outside += index_granularity.getRowsCountInRange(end_mark, existing->end_mark);
+        weight += static_cast<size_t>(static_cast<double>(ColumnsCacheWeightFunction{}(*existing)) * static_cast<double>(rows_outside)
+            / static_cast<double>(existing->rows));
+    }
+    return columns_cache->keepsEntry(ColumnsCacheKey{column_identities[pos], stripes.stripeOf(first_mark)}, weight);
+}
+
 void IMergeTreeReader::addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column)
 {
     auto entry = makeColumnsCacheEntry();
@@ -819,6 +854,11 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
             entry.row_begin, entry.row_begin + cached_column.size(), row_begin, row_begin + rows);
     const size_t offset = row_begin - entry.row_begin;
 
+    const bool whole_entry_to_empty_column = !res_columns[pos] && !shared_columns[pos] && offset == 0 && rows == cached_column.size();
+    if (rows_kept_by_filter && !whole_entry_to_empty_column
+        && serveKeptRowsFromColumnsCacheEntry(cached_column, pos, row_begin, offset, rows, res_columns, shared_columns))
+        return;
+
     if (!res_columns[pos] && !shared_columns[pos])
     {
         /// The first rows of the result column are the cached rows, so that the column keeps
@@ -858,6 +898,80 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
         /// by the read in progress.
         column->insertRangeFrom(cached_column, offset, rows);
     }
+}
+
+namespace
+{
+
+/// Whether the rows of a column do not depend on each other, so that a run of them can be replaced by
+/// default values without changing the other rows: no sparse, dynamic, variant or dictionary structure.
+bool hasIndependentRows(const IColumn & column)
+{
+    if (column.isFixedAndContiguous() || typeid_cast<const ColumnString *>(&column))
+        return true;
+    if (const auto * array = typeid_cast<const ColumnArray *>(&column))
+        return hasIndependentRows(array->getData());
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return hasIndependentRows(nullable->getNestedColumn());
+    return false;
+}
+
+}
+
+void IMergeTreeReader::initRowsKeptByFilter(const PaddedPODArray<UInt64> * rows)
+{
+    rows_kept_by_filter = rows;
+    kept_rows_unconverted.assign(columns_to_read.size(), false);
+    if (!rows)
+        return;
+    auto requested = getColumns().begin();
+    for (size_t pos = 0; pos < columns_to_read.size() && requested != getColumns().end(); ++pos, ++requested)
+        kept_rows_unconverted[pos] = columns_to_read[pos].type->equals(*requested->type);
+}
+
+void IMergeTreeReader::setRowsKeptByVectorSearchFilter()
+{
+    if (!read_hints.use_vector_search_result_filter || !read_hints.vector_search_results.has_value())
+        return;
+    const auto & rows = read_hints.vector_search_results->rows;
+    vector_search_kept_rows.assign(rows.begin(), rows.end());
+    std::sort(vector_search_kept_rows.begin(), vector_search_kept_rows.end());
+    vector_search_kept_rows.resize(std::unique(vector_search_kept_rows.begin(), vector_search_kept_rows.end()) - vector_search_kept_rows.begin());
+    setRowsKeptByFilter(&vector_search_kept_rows);
+}
+
+bool IMergeTreeReader::serveKeptRowsFromColumnsCacheEntry(
+    const IColumn & cached_column, size_t pos, size_t row_begin, size_t offset, size_t rows,
+    MutableColumns & res_columns, Columns & shared_columns) const
+{
+    if (pos >= kept_rows_unconverted.size() || !kept_rows_unconverted[pos] || !hasIndependentRows(cached_column))
+        return false;
+
+    const IColumn * existing = res_columns[pos] ? res_columns[pos].get() : shared_columns[pos].get();
+    if (existing && (typeid(*existing) != typeid(cached_column) || !hasIndependentRows(*existing)))
+        return false;
+
+    const UInt64 * kept_begin = std::lower_bound(rows_kept_by_filter->begin(), rows_kept_by_filter->end(), row_begin);
+    const UInt64 * kept_end = std::lower_bound(kept_begin, rows_kept_by_filter->end(), row_begin + rows);
+    /// When the filter keeps much of the range, one copy of the range is cheaper than a copy per row.
+    if (static_cast<size_t>(kept_end - kept_begin) * 16 > rows)
+        return false;
+
+    if (!existing)
+        res_columns[pos] = cached_column.cloneEmpty();
+    auto & column = takeColumnForAppending(res_columns, shared_columns, pos);
+
+    size_t next_row = row_begin;
+    for (const UInt64 * it = kept_begin; it != kept_end; ++it)
+    {
+        if (*it > next_row)
+            column->insertManyDefaults(*it - next_row);
+        column->insertFrom(cached_column, offset + (*it - row_begin));
+        next_row = *it + 1;
+    }
+    if (row_begin + rows > next_row)
+        column->insertManyDefaults(row_begin + rows - next_row);
+    return true;
 }
 
 bool IMergeTreeReader::isDistinctPathsSubcolumn(const NameAndTypePair & column)
@@ -1073,6 +1187,12 @@ MergeTreeReaderPtr createMergeTreeReaderWide(
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+
+bool isColumnsCachePossibleForPart(const ColumnsCache * columns_cache, const IMergeTreeDataPartInfoForReader & part)
+{
+    return columns_cache
+        && canUseColumnsCacheForPart(part.getTableUUID());
+}
 
 MergeTreeReaderPtr createMergeTreeReader(
     const MergeTreeDataPartInfoForReaderPtr & read_info,

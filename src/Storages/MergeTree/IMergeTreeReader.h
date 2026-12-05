@@ -57,6 +57,18 @@ public:
 
     [[nodiscard]] virtual size_t getResultColumnCount() const { return getColumns().size(); }
 
+    /// The sorted offsets in the part of the only rows this read keeps: a filter of the read, such
+    /// as the rows of a lazy materialization read, drops the other rows right after they are read
+    /// and before anything evaluates them. Rows served from the columns cache are then copied only
+    /// for these offsets, and the other rows get the default value of the column. Null: all rows
+    /// are kept. Only a reader that can tell that nothing reads the dropped rows accepts it.
+    virtual void setRowsKeptByFilter(const PaddedPODArray<UInt64> * /*rows*/) {}
+
+    /// `setRowsKeptByFilter` for the candidate rows of a vector search with rescoring: with
+    /// `use_vector_search_result_filter` in the read hints, the range reader of this reader drops all
+    /// other rows right after reading them. Only for a reader that is the only reader of its task.
+    void setRowsKeptByVectorSearchFilter();
+
     /// The number of granules in a stripe of the columns cache for this part, 0 if the reader does
     /// not use the cache. See `ColumnsCacheStripes`.
     [[nodiscard]] virtual size_t getColumnsCacheStripeMarks() const { return 0; }
@@ -265,6 +277,17 @@ protected:
     /// block that reads it is sized (see `canReadWholeColumnsCacheStripe`), and the same decision when it is written.
     bool admitStripeToColumnsCache(size_t stripe);
 
+    /// Whether the cache would drop every run of granules that begins at `first_mark` and ends at `end_mark` or
+    /// earlier, written to a stripe it holds the entry `existing` of: see `ColumnsCache::mergeEntries`. Such a run
+    /// is neither copied nor written. `existing` is what the lookup of the range found.
+    [[nodiscard]] bool isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark) const;
+
+    /// Whether the cache keeps the entry that a run of about `bytes` for the granules [first_mark, end_mark) of the column
+    /// at `pos` makes of `existing`, the entry of the stripe that the lookup found: the run, or the union of the two (see
+    /// `ColumnsCache::mergeEntries` and `ColumnsCache::keepsEntry`). A run it would not keep is neither copied nor written.
+    [[nodiscard]] bool columnsCacheKeepsRun(
+        size_t pos, const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const;
+
     /// Queue an entry for the granules [first_mark, end_mark) of the result column at `pos`.
     void addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column);
 
@@ -276,6 +299,22 @@ protected:
     /// copied: the entry's column goes to `shared_columns`.
     void serveRowsFromColumnsCacheEntry(
         const ColumnsCacheEntry & entry, size_t pos, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const;
+
+    /// `serveRowsFromColumnsCacheEntry` for a read with `rows_kept_by_filter`: copies only the kept rows
+    /// of the range and fills the others with defaults. Returns false, and appends nothing, when the
+    /// column or the share of kept rows does not allow it.
+    bool serveKeptRowsFromColumnsCacheEntry(
+        const IColumn & cached_column, size_t pos, size_t row_begin, size_t offset, size_t rows,
+        MutableColumns & res_columns, Columns & shared_columns) const;
+
+    /// See `setRowsKeptByFilter`.
+    const PaddedPODArray<UInt64> * rows_kept_by_filter = nullptr;
+    /// The sorted, unique candidate rows of `setRowsKeptByVectorSearchFilter`.
+    PaddedPODArray<UInt64> vector_search_kept_rows;
+    /// Whether the column at `pos` is used in the type of the part, so that the defaults filling
+    /// its dropped rows are not converted to the requested type, which they may not convert to.
+    std::vector<bool> kept_rows_unconverted;
+    void initRowsKeptByFilter(const PaddedPODArray<UInt64> * rows);
 
     /// Rows are about to be appended to the result column at `pos`. A column shared with the columns
     /// cache is not modified: the rows go to a copy of it.
@@ -389,6 +428,11 @@ private:
 };
 
 using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
+
+/// Whether the columns of the part can be read from and written to the columns cache: only those of a part
+/// of a table with a UUID (in an `Atomic` or `Replicated` database). The entries of a projection part are keyed
+/// by the name of its parent part and the projection, see `getColumnsCachePartName`.
+bool isColumnsCachePossibleForPart(const ColumnsCache * columns_cache, const IMergeTreeDataPartInfoForReader & part);
 
 MergeTreeReaderPtr createMergeTreeReader(
     const MergeTreeDataPartInfoForReaderPtr & read_info,

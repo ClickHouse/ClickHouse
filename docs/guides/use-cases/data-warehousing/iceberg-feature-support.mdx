@@ -176,7 +176,7 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 | Pruning with join runtime filters | — | ✅ | — | Skips data files, row groups and pages that can't match the join (since 26.11). |
 | `ORDER BY ... LIMIT` optimizations | — | ✅ | — | Top-N dynamic filtering, lazy materialization and the query condition cache. |
 | Distributed reading | — | ✅ | — | With `icebergCluster` table functions and parallel replicas, also splitting files by row groups. |
-| Caching | — | ✅ | — | Metadata cache, filesystem cache, userspace page cache, and the columns cache (beta). See [Metadata cache](/reference/engines/table-engines/integrations/iceberg#metadata-cache) and [Data cache](/reference/engines/table-engines/integrations/iceberg#data-cache). |
+| Caching | — | ✅ | — | Metadata cache, filesystem cache, userspace page cache, and the columns cache. See [Metadata cache](/reference/engines/table-engines/integrations/iceberg#metadata-cache) and [Data cache](/reference/engines/table-engines/integrations/iceberg#data-cache). |
 
 ## Encryption and views {#encryption-and-views}
 

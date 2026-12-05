@@ -330,12 +330,19 @@ public:
     ///
     /// Called periodically by `MemoryWorker`, and by `MemoryTracker` when an allocation is about
     /// to exceed the limit, before it resorts to stopping a query. Returns true if the memory
-    /// usage fits the limit after the resize.
+    /// usage fits the limit after the resize. Does nothing for an allocation that an operation
+    /// of the cache makes in the same thread: it may hold a mutex the resize takes.
     bool autoResize(Int64 memory_usage, size_t memory_limit) override;
 
     /// The size in effect, see `autoResize`; the configured size while the server has memory to spare.
     /// Also published as the `ColumnsCacheSizeLimit` metric.
     size_t maxSizeInBytes() const { return effective_max_size_in_bytes.load(std::memory_order_relaxed); }
+
+    /// Whether the cache keeps an entry of `weight` under `key`, new or replacing the entry there: its shard has room for
+    /// it next to the entries that SLRU protects, which do not make room for it (see `SLRUCachePolicy::maxSizeOfEntry`).
+    /// A heavier entry would be evicted right after its insertion - after the probationary entries of its shard. `setMany`
+    /// does not insert one, and the readers do not build one.
+    bool keepsEntry(const Key & key, size_t weight) const;
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
@@ -372,6 +379,18 @@ public:
     /// reader which started after the invalidation writes the same keys, and its entries are the
     /// ones the recheck has to leave alone, see `removeStaleEntries`.
     std::function<void()> on_entries_inserted_for_test;
+
+    /// Test seam: `setMany` calls this after it has checked the residency of an entry it inserted and
+    /// recorded its stripe again, before it checks the next one. Another thread can evict entries there.
+    std::function<void()> on_residency_checked_for_test;
+
+    /// Test seam: `clearAll` calls this after it has cleared a shard and erased its stripes from the
+    /// index, before it clears the next one. A write can record stripes there.
+    std::function<void(size_t)> on_shard_cleared_for_test;
+
+    /// Test seam: `removeTable` and `removePart` call this after they have erased the stripes from the
+    /// index, before they remove the entries from the shards. A write can record stripes there.
+    std::function<void()> on_removal_staged_for_test;
 
 private:
     using Base = CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
@@ -463,6 +482,11 @@ private:
     /// while the server is short of memory. Every shard gets an equal share of it.
     std::atomic<size_t> configured_max_size_in_bytes;
     std::atomic<size_t> effective_max_size_in_bytes;
+
+    /// The share of a shard that the policy never reserves for protected entries, and that much of the current size
+    /// of a shard: an entry up to it is kept without looking at its shard, see `keepsEntry`.
+    const double unreserved_share;
+    std::atomic<size_t> unreserved_shard_size{0};
 
     /// The fraction of the server memory limit to keep free of the cache, see `autoResize`.
     std::atomic<double> free_memory_ratio{0.0};
