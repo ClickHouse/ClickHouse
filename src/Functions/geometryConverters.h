@@ -43,11 +43,13 @@ void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, c
 /// How the rings of areal geometries are brought to the form the algorithms expect: closed, the exterior rings clockwise
 /// and the interior ones counterclockwise. The orientation of a ring is found from the sign of its area,
 /// which depends on the coordinate system.
+/// With `Close` the rings are only closed and keep their orientation: for the algorithms that take rings of any orientation.
 enum class RingCorrection : UInt8
 {
     None,
     Cartesian,
     Spherical,
+    Close,
 };
 
 template <typename CoordinateSystem>
@@ -74,7 +76,17 @@ public:
     /// `rows` is the number of rows of the block: a constant column of an empty block is not converted,
     /// so that an invalid constant does not throw when there is nothing to calculate.
     /// With `check_finite`, throws if a coordinate of any row is NaN or infinite.
-    ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite = true);
+    /// With `skip_empty_rings_`, a ring without points of a polygon does not exist: the first ring that has points
+    /// is the exterior one. The reader of WKB and the writers of WKT and WKB leave such rings out, as PostGIS does, and
+    /// the functions that are compatible with PostGIS take a value in the same way, so that a value and what is written
+    /// from it are the same geometry. The functions that existed before keep such a ring where it is.
+    ColumnGeometries(
+        const ColumnPtr & column,
+        GeometryKind kind_,
+        RingCorrection correction_,
+        size_t rows,
+        bool check_finite = true,
+        bool skip_empty_rings_ = false);
 
     ColumnGeometries(const ColumnGeometries &) = delete;
     ColumnGeometries & operator=(const ColumnGeometries &) = delete;
@@ -85,7 +97,18 @@ public:
         if (is_const)
             row = 0;
         if (row != converted_row)
-            convert(row);
+        {
+            if (kind == GeometryKind::Point)
+            {
+                /// A point is the same part of one point in every row (see the constructor): only the coordinates change.
+                points[0] = Geo::Point(x[row], y[row]);
+                converted_row = row;
+            }
+            else
+            {
+                convert(row);
+            }
+        }
         return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data(), parts.size()), kind};
     }
 
@@ -93,6 +116,7 @@ private:
     GeometryKind kind;
     Geo::Dimension dimension;
     RingCorrection correction;
+    bool skip_empty_rings;
     bool is_const = false;
 
     /// The nesting of arrays above the points: the offsets from the outermost to the innermost.

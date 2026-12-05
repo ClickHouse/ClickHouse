@@ -1,0 +1,131 @@
+<test iceberg="0">
+    <!-- Functions of geometries that are compatible with PostGIS.
+         The queries over points show the cost of a call: the handling of the arguments, and a function on the smallest
+         input with a constant geometry that is prepared once per block.
+         The queries over polygons of 100 points show the cost of the calculation itself.
+
+         The Iceberg configuration is off (`iceberg="0"`): the test measures functions, not the reading of tables,
+         and an Iceberg table cannot store the geometry data types.
+
+         The table of the texts is made with the functions that the pull request 136907 adds, so its create query
+         is marked `do_not_check_in_pr`: in that pull request the reference server does not have them, and the test
+         runs on the new server only. -->
+
+    <substitutions>
+        <substitution>
+            <name>point_predicate</name>
+            <values>
+                <value>intersectsCartesian</value>
+                <value>withinCartesian</value>
+                <value>touchesCartesian</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>predicate</name>
+            <values>
+                <value>intersectsCartesian</value>
+                <value>containsCartesian</value>
+                <value>overlapsCartesian</value>
+                <value>equalsCartesian</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>operation</name>
+            <values>
+                <value>intersectionCartesian</value>
+                <value>unionCartesian</value>
+                <value>differenceCartesian</value>
+                <value>symDifferenceCartesian</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>construction</name>
+            <values>
+                <value>convexHullCartesian</value>
+                <value>centroidCartesian</value>
+                <value>pointOnSurface</value>
+                <value>envelope</value>
+                <value>boundary</value>
+                <value>makeValid</value>
+                <value>triangulatePolygon</value>
+                <value>minimumBoundingCircle</value>
+                <value>orientedEnvelope</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>writer</name>
+            <values>
+                <value>asText</value>
+                <value>asBinary</value>
+                <value>asGeoJSON</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE postgis_points ENGINE = Memory AS
+        SELECT (toFloat64(number % 1000) / 10, toFloat64(intDiv(number, 1000) % 600) / 10)::Point AS p
+        FROM numbers(5000000)
+    </create_query>
+    <create_query>
+        CREATE TABLE postgis_gon100 ENGINE = Memory AS
+        SELECT
+            [arrayPushBack(ring_p, ring_p[1])]::Polygon AS p,
+            [arrayPushBack(ring_q, ring_q[1])]::Polygon AS q
+        FROM
+        (
+            SELECT
+                arrayMap(i -> (cx + 20 * cos(-2 * pi() * i / 100), cy + 20 * sin(-2 * pi() * i / 100)), range(100)) AS ring_p,
+                arrayMap(i -> (cx + 10 + 20 * cos(-2 * pi() * i / 100), cy + 20 * sin(-2 * pi() * i / 100)), range(100)) AS ring_q
+            FROM (SELECT toFloat64(number % 50) AS cx, toFloat64(number % 30) AS cy FROM numbers(20000))
+        )
+    </create_query>
+    <create_query do_not_check_in_pr="136907">
+        CREATE TABLE postgis_texts ENGINE = Memory AS
+        SELECT asText(p) AS wkt, asBinary(p) AS wkb, asGeoJSON(p) AS json FROM postgis_gon100
+    </create_query>
+
+    <!-- A column of points and a constant geometry. -->
+    <query>SELECT sum(pointX(p)) FROM postgis_points</query>
+    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, 'POLYGON((10 10,90 10,90 50,60 50,60 30,40 30,40 50,10 50,10 10))')</query>
+    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, (SELECT p FROM postgis_gon100 LIMIT 1))</query>
+    <query>SELECT count() FROM postgis_points WHERE dWithinCartesian(p, 'LINESTRING(10 10,90 50,10 50)', 3)</query>
+    <query>SELECT sum(distanceCartesian(p, 'LINESTRING(10 10,90 50,10 50)')) FROM postgis_points</query>
+    <query>SELECT sum(distanceSpherical(p, 'POINT(10 20)')) FROM postgis_points</query>
+    <query>SELECT sum(distanceSpheroid(p, 'POINT(10 20)')) FROM postgis_points</query>
+    <query>SELECT count() FROM postgis_points WHERE dWithinSpheroid(p, 'POINT(10 20)', 1000000)</query>
+    <query>SELECT sum(pointX(geometryTransform(p, 4326, 3857))) FROM postgis_points</query>
+    <query>SELECT sum(pointX(geometryTransform(p, 4326, 3035))) FROM postgis_points</query>
+    <query>SELECT sum(pointX(geometryTranslate(p, 1, 2))) FROM postgis_points</query>
+    <query>SELECT sum(length({writer}(p))) FROM postgis_points</query>
+    <query>SELECT sum(length(geoHash(p))) FROM postgis_points</query>
+
+    <!-- Polygons of 100 points. -->
+    <query>SELECT sum({predicate}(p, q)) FROM postgis_gon100</query>
+    <query>SELECT sum(length(relateCartesian(p, q))) FROM postgis_gon100</query>
+    <query>SELECT sum(distanceCartesian(p, q)) FROM postgis_gon100</query>
+    <query>SELECT sum(hausdorffDistanceCartesian(p, q)) FROM (SELECT p, q FROM postgis_gon100 LIMIT 5000)</query>
+    <query>SELECT sum(nPoints({operation}(p, q))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints({construction}(p))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints(bufferCartesian(p, 1))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints(simplify(p, 0.5))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints(simplifyPreserveTopology(p, 0.5))) FROM postgis_gon100</query>
+    <query>SELECT sum(geometryIsValid(p)) FROM postgis_gon100</query>
+    <query>SELECT sum(length(subdivide(p, 16))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints(delaunayTriangles(p))) FROM (SELECT p FROM postgis_gon100 LIMIT 1000)</query>
+    <query>SELECT sum(nPoints(voronoiPolygons(p))) FROM (SELECT p FROM postgis_gon100 LIMIT 1000)</query>
+    <query>SELECT sum(length({writer}(p))) FROM postgis_gon100</query>
+    <query>SELECT sum(nPoints(geometryFromText(wkt))) FROM postgis_texts</query>
+    <query>SELECT sum(nPoints(geometryFromWKB(wkb))) FROM postgis_texts</query>
+    <query>SELECT sum(nPoints(geometryFromGeoJSON(json))) FROM postgis_texts</query>
+
+    <!-- Functions of arrays, which are aggregate or window functions in PostGIS. -->
+    <query>SELECT nPoints(unionCartesian(groupArray(p))) FROM (SELECT p FROM postgis_gon100 LIMIT 5000)</query>
+    <query>SELECT nPoints(geometryExtent(groupArray(p))) FROM (SELECT p FROM postgis_points LIMIT 1000000)</query>
+    <query>SELECT arrayMax(clusterDBSCAN(groupArray(p), 0.15, 3)) FROM (SELECT p FROM postgis_points LIMIT 200000)</query>
+    <query>SELECT arrayMax(clusterKMeans(groupArray(p), 10)) FROM (SELECT p FROM postgis_points LIMIT 200000)</query>
+
+    <drop_query>DROP TABLE IF EXISTS postgis_points</drop_query>
+    <drop_query>DROP TABLE IF EXISTS postgis_gon100</drop_query>
+    <drop_query>DROP TABLE IF EXISTS postgis_texts</drop_query>
+</test>

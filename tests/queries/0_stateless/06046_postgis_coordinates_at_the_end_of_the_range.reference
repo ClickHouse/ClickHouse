@@ -1,0 +1,67 @@
+-- the tiles of the bounds from -1e308 to 1e308, whose width is not a number
+POLYGON((-1e+308 -1e+308,-1e+308 1e+308,1e+308 1e+308,1e+308 -1e+308,-1e+308 -1e+308))
+POLYGON((-1e+308 0,-1e+308 1e+308,0 1e+308,0 0,-1e+308 0))
+POLYGON((0 0,0 1e+308,1e+308 1e+308,1e+308 0,0 0))
+POLYGON((-1e+308 -1e+308,-1e+308 0,0 0,0 -1e+308,-1e+308 -1e+308))
+POLYGON((0 -1e+308,0 0,1e+308 0,1e+308 -1e+308,0 -1e+308))
+POLYGON((-2.5e+307 -1e+308,-2.5e+307 2.5e+307,1e+308 2.5e+307,1e+308 -1e+308,-2.5e+307 -1e+308))	POLYGON((6.25e+307 6.25e+307,6.25e+307 8.75e+307,8.75e+307 8.75e+307,8.75e+307 6.25e+307,6.25e+307 6.25e+307))
+POLYGON((9.999999990686775e+307 9.999999990686775e+307,9.999999990686775e+307 1e+308,1e+308 1e+308,1e+308 9.999999990686775e+307,9.999999990686775e+307 9.999999990686775e+307))
+POLYGON((-1.7e+308 0,-1.7e+308 1.7e+308,-8.5e+307 1.7e+308,-8.5e+307 0,-1.7e+308 0))
+POLYGON((NaN NaN,NaN NaN,NaN NaN,NaN NaN,NaN NaN))	POLYGON((NaN NaN,NaN NaN,NaN NaN,NaN NaN,NaN NaN))
+POLYGON((-1e+308 -1e+308,-1e+308 1e+308,1e+308 1e+308,1e+308 -1e+308,-1e+308 -1e+308))	POLYGON((-1 -1,-1 1,1 1,1 -1,-1 -1))
+-- the smoothing of a line between the ends of the range
+LINESTRING(-1e+308 -1e+308,5e+307 5e+307,5e+307 1e+308,-1e+308 1e+308)
+POLYGON((-2.5e+307 -1e+308,2.5e+307 -1e+308,6.25e+307 -8.75e+307,8.75e+307 -6.25e+307,1e+308 -2.5e+307,1e+308 2.5e+307,8.75e+307 6.25e+307,6.25e+307 8.75e+307,2.5e+307 1e+308,-2.5e+307 1e+308,-6.25e+307 8.75e+307,-8.75e+307 6.25e+307,-1e+308 2.5e+307,-1e+308 -2.5e+307,-8.75e+307 -6.25e+307,-6.25e+307 -8.75e+307,-2.5e+307 -1e+308))
+-- a transformation whose result is a number although a term of it is not
+POINT(1e+308 1e+308)	LINESTRING(1e+308 1e+308,10 17,5 6)
+LINESTRING(1e+308 1e+308,1e+308 1.2e+308)	LINESTRING(1e+308 1e+308,1e+308 1.2e+308)	LINESTRING(1e+300 1e+300,1e+300 1.2e+300)
+LINESTRING(0 -5e+307,-1e+308 -6.25e+307)	POINT(-1e+308 -1e+308)
+POINT(1e+308 -1e+308)
+POINT(1e-320 7)
+-- a coordinate that is beyond the range is infinite
+POINT(Infinity Infinity)	POINT(Infinity -Infinity)	POINT(Infinity Infinity)	POINT(Infinity Infinity)	POINT(-1e+308 Infinity)
+-- the cells of a grid whose origin is at the other end of the range
+POLYGON((3.000000000000001e+307 3.000000000000001e+307,3.000000000000001e+307 1.3e+308,1.3e+308 1.3e+308,1.3e+308 3.000000000000001e+307,3.000000000000001e+307 3.000000000000001e+307))
+POLYGON((8.000000000000001e+307 -8.339745962155612e+307,1.05e+308 -1.26698729810778e+308,1.55e+308 -1.26698729810778e+308,Infinity -8.339745962155612e+307,1.55e+308 -4.009618943233419e+307,1.05e+308 -4.009618943233419e+307,8.000000000000001e+307 -8.339745962155612e+307))
+POLYGON((1.3e+308 0,1.3e+308 1e+308,Infinity 1e+308,Infinity 0,1.3e+308 0))
+['POLYGON((-1.7e+308 1.732050807568877e+307,-1.6e+308 0,-1.4e+308 0,-1.3e+308 1.732050807568877e+307,-1.4e+308 3.464101615137755e+307,-1.6e+308 3.464101615137755e+307,-1.7e+308 1.732050807568877e+307))']
+['POLYGON((-1.7e+300 1.732050807568877e+299,-1.6e+300 0,-1.4e+300 0,-1.3e+300 1.732050807568877e+299,-1.4e+300 3.464101615137755e+299,-1.6e+300 3.464101615137755e+299,-1.7e+300 1.732050807568877e+299))']
+['POLYGON((-1.5e+308 0,-7.5e+307 -1.299038105676658e+308,7.5e+307 -1.299038105676658e+308,1.5e+308 0,7.5e+307 1.299038105676658e+308,-7.5e+307 1.299038105676658e+308,-1.5e+308 0))']
+5	5
+-- a grid that is finer than the numbers next to the coordinates, and one from the other end of the range
+POINT(1e+300 -1e+300)	LINESTRING(0 0,1 1,2 3)
+POINT(1e+308 8.999999999999999e+307)	LINESTRING(1e+308 8.999999999999999e+307,-1e+308 0)	POINT(1e+300 9e+299)
+-- the number of results that are not the result of the usual scale multiplied by the power of two
+tileEnvelope	1021	35	0
+tileEnvelope	1020	35	0
+tileEnvelope	1000	35	0
+chaikinSmoothing	1021	15	0
+chaikinSmoothing	1020	15	0
+chaikinSmoothing	1000	15	0
+geometryAffine	1021	25	0
+geometryAffine	1020	25	0
+geometryAffine	1000	25	0
+geometryTransScale	1021	25	0
+geometryTransScale	1020	25	0
+geometryTransScale	1000	25	0
+geometryRotate	1021	25	0	0
+geometryRotate	1020	25	0	0
+geometryRotate	1000	25	0	0
+geometryScale	1021	25	0
+geometryScale	1020	25	0
+geometryScale	1000	25	0
+snapToGrid	1021	25	0
+snapToGrid	1020	25	0
+snapToGrid	1000	25	0
+squareGridCell	1021	5	0
+squareGridCell	1020	5	0
+squareGridCell	1000	5	0
+hexagonGridCell	1021	5	0
+hexagonGridCell	1020	5	0
+hexagonGridCell	1000	5	0
+squareGrid	1021	15	0
+squareGrid	1020	15	0
+squareGrid	1000	15	0
+hexagonGrid	1021	15	0
+hexagonGrid	1020	15	0
+hexagonGrid	1000	15	0

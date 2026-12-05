@@ -2,6 +2,7 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
+#include <Functions/geometryFunctions.h>
 
 #include <base/EnumReflection.h>
 
@@ -129,6 +130,7 @@ namespace DB
 
 /// A function of one geometry that returns a number, such as its area.
 /// `FunctionToCalculate` is called with the geometry of a row and its kind: `Float64 operator()(const Geo::GeometryView &, GeometryKind)`.
+/// The geometry is a value of a geometry data type, of `Geometry`, or a `String` with WKT or WKB.
 template <typename CoordinateSystem, typename FunctionToCalculate>
 class FunctionGeometry final : public IFunction
 {
@@ -178,7 +180,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        if (arguments[0]->getName() != "Geometry" && !getGeometryColumnTypeFromDataType(arguments[0]))
+        if (!GeometryArgument::classify(arguments[0], /* unnamed_arrays_are_areas= */ true))
         {
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument of function {} should be Geometry, got {}", getName(), arguments[0]->getName());
         }
@@ -197,61 +199,34 @@ public:
     /// and not with individual variant alternatives. So, don't use default implementation.
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
 
+    /// A string of a NULL row is not a geometry: do not parse it.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
         res_data.resize(input_rows_count);
 
-        /// The coordinates are not checked: the result for a NaN or an infinite coordinate is up to the function.
-        const bool check_finite = false;
+        /// The rings are taken as the function asks for them (as they are stored, unless it says otherwise),
+        /// and the coordinates are not checked: the result for a NaN or an infinite coordinate is up to the function.
+        GeometryFunctionOptions options;
+        options.correction = RingCorrection::None;
+        if constexpr (requires { FunctionToCalculate::ring_correction; })
+            options.correction = FunctionToCalculate::ring_correction;
+        options.check_finite = false;
+        /// These functions took an array without the name of a geometry data type as an area before.
+        options.unnamed_arrays_are_areas = true;
 
-        const auto * column_variant = typeid_cast<const ColumnVariant *>(arguments.front().column.get());
-        if (column_variant)
+        GeometryArgument geometries(arguments.front(), options, input_rows_count, getName());
+        Geo::GeometryView geometry;
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// Geometry (Variant) type path.
-            /// GeometryColumnType matches the global discriminators of the Geometry Variant, while the local
-            /// order can differ (e.g. after a variant-to-variant conversion), so map local to global per row.
-            /// Every alternative is a column of its own with only the rows of this alternative:
-            /// its geometries are prepared when the first row of the alternative is met.
-            constexpr size_t num_kinds = 7;
-            std::optional<ColumnGeometries> geometries_by_type[num_kinds];
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                auto global_discr = column_variant->globalDiscriminatorAt(i);
-                auto type = magic_enum::enum_cast<GeometryColumnType>(global_discr);
-                if (!type)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown type of geometry {}", static_cast<Int32>(global_discr));
-
-                if (*type == GeometryColumnType::Null)
-                {
-                    res_data[i] = 0;
-                    continue;
-                }
-
-                const GeometryKind kind = toGeometryKind(*type);
-                auto & geometries = geometries_by_type[static_cast<size_t>(*type)];
-                if (!geometries)
-                {
-                    const ColumnPtr & variant = column_variant->getVariantPtrByGlobalDiscriminator(global_discr);
-                    geometries.emplace(variant, kind, RingCorrection::None, variant->size(), check_finite);
-                }
-                res_data[i] = FunctionToCalculate()(geometries->get(column_variant->offsetAt(i)), kind);
-            }
-        }
-        else
-        {
-            /// Individual geometry type path (e.g. Polygon from readWKTPolygon).
-            auto geo_type = getGeometryColumnTypeFromDataType(arguments.front().type);
-            if (!geo_type)
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "First argument of function {} should be Geometry, got {}", getName(), arguments.front().type->getName());
-
-            const GeometryKind kind = toGeometryKind(*geo_type);
-            ColumnGeometries geometries(arguments.front().column, kind, RingCorrection::None, input_rows_count, check_finite);
-            for (size_t i = 0; i < input_rows_count; ++i)
-                res_data[i] = FunctionToCalculate()(geometries.get(i), kind);
+            /// NULL of `Geometry` has no area, perimeter or length.
+            if (geometries.get(i, geometry))
+                res_data[i] = FunctionToCalculate()(geometry, geometry.type);
+            else
+                res_data[i] = 0;
         }
 
         return res_column;

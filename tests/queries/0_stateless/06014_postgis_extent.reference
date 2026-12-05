@@ -1,0 +1,43 @@
+-- A polygon, a line and a point
+POLYGON((-1 0.2,-1 5,0.3 5,0.3 0.2,-1 0.2))
+POLYGON((0 -2,0 9,7 9,7 -2,0 -2))
+POLYGON((-4 0,-4 20,11 20,11 0,-4 0))
+-- A box without a width or a height is a line, and a box that is a point is a point
+LINESTRING(1 2,1 5)
+LINESTRING(1 2,7 2)
+POINT(1 2)
+POINT(1 2)
+LINESTRING(3 0,3 9)
+-- The geometries without points and the NULL elements are skipped
+POLYGON((-1 0.2,-1 5,0.3 5,0.3 0.2,-1 0.2))
+POLYGON((3 6,3 8,5 8,5 6,3 6))
+-- NULL if no geometry has a point
+1	1
+1	1
+-- Large and small coordinates are kept as they are
+POLYGON((1e-300 0.1,1e-300 1e+300,0.3 1e+300,0.3 0.1,1e-300 0.1))
+POLYGON((-1.797693134862316e+308 0,-1.797693134862316e+308 1,1.797693134862316e+308 1,1.797693134862316e+308 0,-1.797693134862316e+308 0))
+-- Arrays of geometry data types and of Geometry
+POLYGON((1 -3,1 2,5 2,5 -3,1 -3))	Geometry
+POLYGON((-1 0,-1 5,2 5,2 0,-1 0))
+POLYGON((0 0,0 4,4 4,4 0,0 0))
+POLYGON((0 1,0 7,9 7,9 1,0 1))
+POINT(2 3)
+-- As an aggregate function of PostGIS: over groupArray
+POLYGON((0 0,0 6,3 6,3 0,0 0))
+0	POLYGON((0 0,0 9,9 9,9 0,0 0))
+1	POLYGON((0 0,0 7,7 7,7 0,0 0))
+2	POLYGON((0 0,0 8,8 8,8 0,0 0))
+0	POLYGON((2 4,2 16,4 16,4 4,2 4))
+1	POLYGON((3 9,3 25,5 25,5 9,3 9))
+-- Every row of a column
+0	\N
+1	POINT(0 1)
+2	POLYGON((0 1,0 2,1 2,1 1,0 1))
+3	POLYGON((0 1,0 3,2 3,2 1,0 1))
+POLYGON((1 2,1 4,3 4,3 2,1 2))
+POLYGON((1 2,1 4,3 4,3 2,1 2))
+POLYGON((1 2,1 4,3 4,3 2,1 2))
+POINT(3 4)
+POLYGON((1 2,1 4,3 4,3 2,1 2))
+-- Errors

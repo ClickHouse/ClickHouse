@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -55,7 +56,7 @@ public:
         /// Level 0 is the boxes themselves in the order of `ids`; every next level has the bounding boxes
         /// of `node_size` consecutive nodes of the previous one.
         level_offsets.push_back(0);
-        nodes.reserve(count + count / (node_size - 1) + 2);
+        nodes.reserve(packedTreeNodeCount(count, node_size));
         for (UInt32 id : ids)
             nodes.push_back(boxes[id]);
 

@@ -493,6 +493,18 @@ Parses a Well-Known Text (WKT) representation of Geometry and returns it in the 
 
     /// This was initially added by mistake, but we have to keep it:
     factory.registerAlias("readWkt", "readWKT");
+
+    /// The names of PostGIS. Unlike PostGIS, which returns NULL for a geometry of another type, these throw an exception.
+    factory.registerAlias("ST_PointFromText", ReadWKTPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_LineFromText", ReadWKTLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PolyFromText", ReadWKTPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PolygonFromText", ReadWKTPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPointFromText", ReadWKTMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiPointFromText", ReadWKTMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MLineFromText", ReadWKTMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiLineStringFromText", ReadWKTMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPolyFromText", ReadWKTMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiPolygonFromText", ReadWKTMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
 }
 
 }

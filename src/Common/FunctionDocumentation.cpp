@@ -244,6 +244,7 @@ String FunctionDocumentation::categoryAsString() const
         {Category::EmbeddedDictionary, "Embedded Dictionary"},
         {Category::Geo, "Geo"},
         {Category::GeoPolygon, "Geo Polygon"},
+        {Category::GeoPostGIS, "Geo PostGIS"},
         {Category::Encoding, "Encoding"},
         {Category::Encryption, "Encryption"},
         {Category::Financial, "Financial"},

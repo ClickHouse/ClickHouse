@@ -1,0 +1,28 @@
+large and small coordinates
+POINT(6e+200 8e+200)
+POINT(1.5e+200 2e+200)
+POINT(6e-200 8e-200)
+POINT(1e-320 2e-320)
+the two ends of the range
+POINT(1.08e+308 5.6e+307)
+POINT(1.08 0.56)
+POINT(6.055728e+307 5.27864e+306)
+POINT(0.605573 0.052786)
+a distance of another magnitude
+POINT(3e+300 4e+300)
+POINT(0.707107 0.707107)
+POINT(3e+300 4e+300)
+POINT(3e-300 4e-300)
+POINT(-3e-320 -4e-320)
+POINT(0 0)
+equal points
+POINT(3e+300 4)
+POINT(3e-300 4)
+a coordinate beyond the range is infinite
+POINT(Infinity 1.1e+308)
+POINT(Infinity Infinity)
+POINT(Infinity Infinity)
+POINT(Infinity Infinity)
+the units
+15856	0
+0

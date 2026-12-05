@@ -6,6 +6,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/geometry.h>
+#include <Functions/geometryFunctions.h>
 
 #include <algorithm>
 #include <limits>
@@ -35,6 +36,8 @@ std::optional<size_t> elementPosition(Int64 n, size_t size)
 
 /// A polygon is an array of rings and a line is an array of points, so an accessor takes an element of the array.
 /// For a `Geometry` argument the result is `Geometry`, which is NULL for a row of another type or without such an element.
+/// A `String` with WKT or WKB is a geometry as well, and the result for it is `Geometry`, which is NULL for a NULL string:
+/// the default implementation for `Nullable` gives an empty string in its place, and `parseGeometryColumn` takes it as NULL.
 /// For other arguments, a row without such an element gives the default value of the result type, as in `arrayElement`.
 template <typename Impl>
 class FunctionGeometryAccessor final : public IFunction
@@ -67,17 +70,23 @@ public:
         if (arguments[0]->getName() == "Geometry")
             return arguments[0];
 
+        if (isGeometryText(arguments[0]))
+            return GeometryResultColumn::getDataType({});
+
         const auto type = getGeometryColumnTypeFromDataType(arguments[0]);
         if (!type || !Impl::isContainer(*type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "The first argument of function {} must be {} or Geometry, got {}", getName(), Impl::containers, arguments[0]->getName());
+                "The first argument of function {} must be {}, Geometry, or a String with WKT or WKB, got {}",
+                getName(), Impl::containers, arguments[0]->getName());
 
         return DataTypeFactory::instance().get(Impl::element);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        const ColumnPtr column = arguments[0].column->convertToFullColumnIfConst();
+        const ColumnPtr column = isGeometryText(arguments[0].type)
+            ? parseGeometryColumn(arguments[0], input_rows_count, getName())
+            : arguments[0].column->convertToFullColumnIfConst();
 
         /// The position of the element to take from the array of `size` elements in the row.
         const bool index_is_uint64 = Impl::has_index && isUInt64(arguments[1].type);
@@ -190,7 +199,7 @@ struct PointN
 REGISTER_FUNCTION(GeometryAccessors)
 {
     const String geometry_result = R"(
-For a `Geometry` argument the result is `Geometry`, which is NULL if the row has another type or there is no such element, as in PostGIS.
+For a `Geometry` argument, and for a `String` with WKT or WKB, the result is `Geometry`, which is NULL if the row has another type or there is no such element, as in PostGIS.
 For other arguments, there is no NULL, so the result is the default value of its type, as in `arrayElement`.
 )";
     FunctionDocumentation::IntroducedIn introduced_in = {26, 11};
@@ -261,9 +270,9 @@ Returns the `n`-th point of a line or a ring, like `ST_PointN`.
         factory.registerFunction<FunctionGeometryAccessor<PointN>>(documentation);
     }
 
-    factory.registerAlias("ST_ExteriorRing", FunctionGeometryAccessor<ExteriorRing>::name);
-    factory.registerAlias("ST_InteriorRingN", FunctionGeometryAccessor<InteriorRingN>::name);
-    factory.registerAlias("ST_PointN", FunctionGeometryAccessor<PointN>::name);
+    factory.registerAlias("ST_ExteriorRing", FunctionGeometryAccessor<ExteriorRing>::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_InteriorRingN", FunctionGeometryAccessor<InteriorRingN>::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PointN", FunctionGeometryAccessor<PointN>::name, FunctionFactory::Case::Insensitive);
 }
 
 }

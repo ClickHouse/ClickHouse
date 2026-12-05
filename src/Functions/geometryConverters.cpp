@@ -1,10 +1,12 @@
 #include <Functions/geometryConverters.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/NaNUtils.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace DB
@@ -140,6 +142,17 @@ VectorWithMemoryTracking<Sequence> convertSequences(const ColumnPtr & col)
 /// (there must be room for it). Returns the new number of points.
 size_t correctRingInPlace(Geo::Point * ring, size_t size, bool is_exterior, RingCorrection correction)
 {
+    if (correction == RingCorrection::Close)
+    {
+        /// A ring of one or two points is left as is, as the other corrections do.
+        if (size > 2 && !(ring[0].x == ring[size - 1].x && ring[0].y == ring[size - 1].y))
+        {
+            ring[size] = ring[0];
+            ++size;
+        }
+        return size;
+    }
+
     const Geo::PointsView view(ring, size);
     const Geo::RingCorrection decision = correction == RingCorrection::Cartesian
         ? Geo::ringCorrection<Geo::Cartesian>(view, is_exterior)
@@ -151,7 +164,7 @@ size_t correctRingInPlace(Geo::Point * ring, size_t size, bool is_exterior, Ring
         ++size;
     }
     if (decision.reverse)
-        std::reverse(ring, ring + size);
+        Geo::reverseWithInterrupt(ring, ring + size);
     return size;
 }
 
@@ -160,15 +173,20 @@ void checkPointsAreFinite(const PointsOfColumn & column)
 {
     /// One pass with the check of all values combined into a single flag: the loop has no branches.
     bool all_finite = true;
-    for (size_t i = 0; i < column.size; ++i)
+    Geo::forEachIndexWithInterrupt(0, column.size, [&](size_t i)
+    {
         if (!std::isfinite(column.x[i]) || !std::isfinite(column.y[i]))
             all_finite = false;
+    });
 
     if (!all_finite)
     {
         for (size_t i = 0; i < column.size; ++i)
+        {
+            Geo::checkInterruptAtStep(i);
             if (!std::isfinite(column.x[i]) || !std::isfinite(column.y[i]))
                 throwBadCoordinate(column.x[i], column.y[i]);
+        }
     }
 }
 
@@ -258,9 +276,11 @@ VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::conv
 }
 
 
-ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite)
+ColumnGeometries::ColumnGeometries(
+    const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite, bool skip_empty_rings_)
     : kind(kind_)
     , correction(isAreal(kind_) ? correction_ : RingCorrection::None)
+    , skip_empty_rings(skip_empty_rings_)
 {
     switch (kind)
     {
@@ -333,6 +353,13 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
     if (check_finite)
         checkPointsAreFinite(source);
 
+    /// A point is one part of one point in every row, so `get` only writes the coordinates of the row.
+    if (kind == GeometryKind::Point)
+    {
+        points.resize(1);
+        parts.push_back(Geo::Part{points.data(), 1, false});
+    }
+
     /// A constant is converted now: it is needed for every row.
     if (is_const)
         convert(0);
@@ -388,7 +415,12 @@ void ColumnGeometries::convert(size_t row)
     /// A corrected ring can get one more point. The array only grows, and its elements are overwritten below.
     const size_t max_points = (point_end - point_begin) + (correct ? sequence_end - sequence_begin : 0);
     if (points.size() < max_points)
-        points.resize(max_points);
+    {
+        /// What the array holds is not needed, so it is not copied to the new memory.
+        if (points.capacity() < max_points)
+            points.clear();
+        Geo::resizeWithInterrupt(points, max_points);
+    }
     Geo::Point * const out = points.data();
     size_t used = 0;
 
@@ -399,26 +431,41 @@ void ColumnGeometries::convert(size_t row)
     {
         Geo::Point * const part = out + used;
         size_t size = end - begin;
-        for (size_t i = 0; i < size; ++i)
-            part[i] = Geo::Point(x[begin + i], y[begin + i]);
+        /// A geometry can have millions of parts, and a part can have millions of points: a part is a step,
+        /// and the points of a long part are copied in blocks, with a look at the query between them.
+        Geo::checkInterrupt();
+        for (size_t block_begin = 0; block_begin < size; block_begin += Geo::interrupt_period)
+        {
+            const size_t block_end = std::min(size, block_begin + Geo::interrupt_period);
+            for (size_t i = block_begin; i < block_end; ++i)
+                part[i] = Geo::Point(x[begin + i], y[begin + i]);
+            Geo::checkInterruptAfterPass(block_end - block_begin);
+        }
         if (correct)
             size = correctRingInPlace(part, size, starts_polygon, correction);
         parts.push_back(Geo::Part{part, size, starts_polygon});
         used += size;
     };
 
-    /// The rings of the polygon number `polygon`. A polygon without rings still is a polygon: it gets an empty exterior ring.
+    /// The rings of the polygon number `polygon`. With `skip_empty_rings`, a ring without points is left out, and
+    /// the first ring that has points is the exterior one. A polygon without rings still is a polygon: it gets an empty
+    /// exterior ring.
     auto add_polygon = [&](size_t polygon)
     {
         const size_t ring_begin = offset_at(*ring_offsets, polygon);
         const size_t ring_end = (*ring_offsets)[polygon];
-        if (ring_begin == ring_end)
-        {
-            parts.push_back(Geo::Part{out + used, 0, true});
-            return;
-        }
+        bool has_ring = false;
         for (size_t ring = ring_begin; ring < ring_end; ++ring)
-            add_part(offset_at(*point_offsets, ring), (*point_offsets)[ring], ring == ring_begin);
+        {
+            const size_t begin = offset_at(*point_offsets, ring);
+            const size_t end = (*point_offsets)[ring];
+            if (skip_empty_rings && begin == end)
+                continue;
+            add_part(begin, end, !has_ring);
+            has_ring = true;
+        }
+        if (!has_ring)
+            parts.push_back(Geo::Part{out + used, 0, true});
     };
 
     switch (kind)
