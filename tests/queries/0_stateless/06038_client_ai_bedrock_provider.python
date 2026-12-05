@@ -111,6 +111,11 @@ NOT_CHOSEN = re.compile(r"No AI provider was chosen\.[^\n]*\n")
 # The version of the client at the end of an exception message: it is not printed.
 VERSION = re.compile(r" \(version [^)]*\)")
 
+# The prefix of an exception message of the client: it is not printed, because `clickhouse-test`
+# fails a test that prints the word `Exception` to stdout. The name of the error code at the end of
+# the message is kept.
+EXCEPTION_PREFIX = re.compile(r"Code: \d+\. DB::Exception: ")
+
 # What the terminal is told along with the text: colors, cursor movements, modes.
 TERMINAL_SEQUENCE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -165,7 +170,7 @@ def show(text):
     text = text.replace(mock_tls_url, "https://MOCK").replace(mock_url, "http://MOCK").replace(WORK_DIR, "WORK")
     if default_model:
         text = text.replace(default_model, "DEFAULT-MODEL")
-    print(VERSION.sub("", text))
+    print(EXCEPTION_PREFIX.sub("", VERSION.sub("", text)))
 
 
 def screen(output):

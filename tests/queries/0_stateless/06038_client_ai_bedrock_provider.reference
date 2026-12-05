@@ -15,10 +15,10 @@ api_key_of_environment:
   request: POST /model/mock.text-on-demand-v1:0/converse, the API key environment-api-key, over TLS
   saved: mode 600: provider=bedrock aws_region=mock-region-1 model=mock.text-on-demand-v1:0
 api_key_of_environment_without_region:
-  error: Failed to initialize the AI agent: Code: 36. DB::Exception: The AWS Region of Amazon Bedrock is not known: set the `AWS_REGION` environment variable, or type `? login` and choose Amazon Bedrock. (BAD_ARGUMENTS)
+  error: Failed to initialize the AI agent: The AWS Region of Amazon Bedrock is not known: set the `AWS_REGION` environment variable, or type `? login` and choose Amazon Bedrock. (BAD_ARGUMENTS)
   request: none
 api_key_is_not_sent_without_tls:
-  error: Failed to initialize the AI agent: Code: 36. DB::Exception: The API key of Amazon Bedrock in the `AWS_BEARER_TOKEN_BEDROCK` environment variable is not sent over a connection without TLS, and the endpoint http://MOCK is not an `https` one. (BAD_ARGUMENTS)
+  error: Failed to initialize the AI agent: The API key of Amazon Bedrock in the `AWS_BEARER_TOKEN_BEDROCK` environment variable is not sent over a connection without TLS, and the endpoint http://MOCK is not an `https` one. (BAD_ARGUMENTS)
   request: none
 credentials_of_aws_do_not_select_the_provider:
   header: The AI agent is not available: no AI provider is configured. Choose one to set it up.
