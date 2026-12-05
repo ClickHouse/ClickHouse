@@ -127,10 +127,10 @@ EXPECTED_OUTCOME = {
     "not_null": "accepted",
     "row_tracking": "accepted",
     "timestamp_ntz": "accepted",
+    "type_widening": "accepted",
     "check_constraint": "rejected",
     "column_mapping_name": "rejected",
     "liquid_clustering": "rejected",
-    "type_widening": "rejected",
     "variant_column": "rejected",
 }
 
