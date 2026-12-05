@@ -16,7 +16,7 @@
 namespace ProfileEvents
 {
     extern const Event ApplyPatchesMicroseconds;
-    extern const Event BuildPatchesJoinMicroseconds;
+    extern const Event ProbePatchesJoinMicroseconds;
     extern const Event BuildPatchesMergeMicroseconds;
 }
 
@@ -375,7 +375,7 @@ PatchIndicesPtr applyPatchJoin(const Block & result_block, const PatchJoinCache:
     if (num_rows == 0 || join_entry.hash_map.empty())
         return patch_indices;
 
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::BuildPatchesJoinMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ProbePatchesJoinMicroseconds);
 
     auto block_number_column = result_block.getByName(BlockNumberColumn::name).column->convertToFullIfWrapped();
     auto block_offset_column = result_block.getByName(BlockOffsetColumn::name).column->convertToFullIfWrapped();
