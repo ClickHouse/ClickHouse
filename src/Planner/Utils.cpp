@@ -58,6 +58,8 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -180,7 +182,8 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     }
 }
 
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, ASTs * argument_name_aliases)
+ASTPtr queryNodeToSelectQuery(
+    const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, VectorWithMemoryTracking<ASTPtr> * argument_name_aliases)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
@@ -276,9 +279,28 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
-void collectIdentifierNames(const IAST & ast, NameSet & names)
+void collectIdentifierNames(
+    const IAST & ast, UnorderedSetWithMemoryTracking<String> & names, const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
 {
-    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
+    if (const auto * function = ast.as<ASTFunction>();
+        function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+    {
+        const auto * parameters_tuple = function->arguments->children[0]->as<ASTFunction>();
+        if (parameters_tuple && parameters_tuple->name == "tuple" && parameters_tuple->arguments)
+        {
+            /// The receiver binds an identifier of a lambda body to the parameters of that lambda first.
+            UnorderedSetWithMemoryTracking<String> parameters;
+            for (const auto & parameter : parameters_tuple->arguments->children)
+                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                    parameters.insert(parameter_identifier->name());
+
+            collectIdentifierNames(*function->arguments->children[1], names, &parameters);
+            return;
+        }
+    }
+
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast);
+        identifier && !(lambda_parameters && lambda_parameters->contains(identifier->name_parts.front())))
     {
         names.insert(identifier->name());
         if (identifier->compound())
@@ -286,11 +308,12 @@ void collectIdentifierNames(const IAST & ast, NameSet & names)
     }
 
     for (const auto & child : ast.children)
-        collectIdentifierNames(*child, names);
+        collectIdentifierNames(*child, names, lambda_parameters);
 }
 
 /// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
-void collectAliasedNodes(const ASTPtr & ast, std::unordered_map<String, std::vector<ASTWithAlias *>> & alias_to_nodes)
+void collectAliasedNodes(
+    const ASTPtr & ast, UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> & alias_to_nodes)
 {
     if (ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
         return;
@@ -305,16 +328,18 @@ void collectAliasedNodes(const ASTPtr & ast, std::unordered_map<String, std::vec
 /// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something
 /// else: an identifier of the query, or another expression of the same `SELECT` with that alias.
 void removeConflictingArgumentNameAliases(
-    ASTSelectQuery & select_query, const std::unordered_set<const IAST *> & injected, const NameSet & identifier_names)
+    ASTSelectQuery & select_query,
+    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    const UnorderedSetWithMemoryTracking<String> & identifier_names)
 {
     /// Removing an alias changes the hashes of the expressions that contain it, so repeat until nothing is removed.
     while (true)
     {
-        std::unordered_map<String, std::vector<ASTWithAlias *>> alias_to_nodes;
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> alias_to_nodes;
         for (const auto & child : select_query.children)
             collectAliasedNodes(child, alias_to_nodes);
 
-        std::vector<ASTWithAlias *> to_remove;
+        VectorWithMemoryTracking<ASTWithAlias *> to_remove;
         for (const auto & [alias, nodes] : alias_to_nodes)
         {
             auto is_injected = [&](const ASTWithAlias * node) { return injected.contains(node); };
@@ -337,7 +362,9 @@ void removeConflictingArgumentNameAliases(
 }
 
 void removeConflictingArgumentNameAliasesRecursive(
-    const ASTPtr & ast, const std::unordered_set<const IAST *> & injected, const NameSet & identifier_names)
+    const ASTPtr & ast,
+    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    const UnorderedSetWithMemoryTracking<String> & identifier_names)
 {
     for (const auto & child : ast->children)
         removeConflictingArgumentNameAliasesRecursive(child, injected, identifier_names);
@@ -350,7 +377,7 @@ void removeConflictingArgumentNameAliasesRecursive(
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
 {
-    ASTs argument_name_aliases;
+    VectorWithMemoryTracking<ASTPtr> argument_name_aliases;
 
     /// Remove CTEs information from distributed queries.
     /// Now, if cte_name is set for subquery node, AST -> String serialization will only print cte name.
@@ -362,12 +389,12 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
 
     if (!argument_name_aliases.empty())
     {
-        std::unordered_set<const IAST *> injected;
+        UnorderedSetWithMemoryTracking<const IAST *> injected;
         for (const auto & node : argument_name_aliases)
             injected.insert(node.get());
 
-        NameSet identifier_names;
-        collectIdentifierNames(*ast, identifier_names);
+        UnorderedSetWithMemoryTracking<String> identifier_names;
+        collectIdentifierNames(*ast, identifier_names, /*lambda_parameters=*/nullptr);
         removeConflictingArgumentNameAliasesRecursive(ast, injected, identifier_names);
     }
 

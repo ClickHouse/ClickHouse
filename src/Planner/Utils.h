@@ -46,7 +46,10 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     ContextPtr context);
 
 /// Convert query node to ASTSelectQuery
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name = true, ASTs * argument_name_aliases = nullptr);
+ASTPtr queryNodeToSelectQuery(
+    const QueryTreeNodePtr & query_node,
+    bool set_subquery_cte_name = true,
+    VectorWithMemoryTracking<ASTPtr> * argument_name_aliases = nullptr);
 
 /// Convert query node to ASTSelectQuery for distributed processing
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node);

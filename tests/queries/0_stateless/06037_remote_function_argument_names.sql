@@ -35,6 +35,8 @@ SELECT formatRowNoNewline('JSONEachRow', n AS x, k AS y) FROM t_06037;
 SELECT formatRowNoNewline('TSKV', v AS x) FROM dv_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT formatRowNoNewline('TSKV', v AS x) FROM tv_06037;
 SELECT formatRowNoNewline('TSKV', n AS x) FROM d_06037 SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', n AS x), arrayMap(x -> x + 1, [1]) FROM t_06037;
 
 SELECT '-- names without an alias';
 SELECT n + 1 AS y, formatRowNoNewline('TSKV', y) FROM d_06037 SETTINGS prefer_localhost_replica = 0;

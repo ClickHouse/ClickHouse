@@ -6,6 +6,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Common/Exception.h>
 #include <Common/TypePromotion.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <city.h>
 
@@ -95,7 +96,7 @@ struct ConvertToASTOptions
 
     /// If set, an argument of a function that writes the names of its arguments into its result (`formatRow`, a named `tuple`)
     /// is written with that name as an alias, and the argument's AST is added here.
-    ASTs * argument_name_aliases = nullptr;
+    VectorWithMemoryTracking<ASTPtr> * argument_name_aliases = nullptr;
 };
 
 class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
