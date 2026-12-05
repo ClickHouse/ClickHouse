@@ -32,13 +32,12 @@ CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 # CREATE and a full-definition ATTACH reject a colliding pair, so the cases that need one emulate a
 # table stored by an older version in a clickhouse-local data directory: it is created with a
 # placeholder index name, its stored definition is rewritten to the colliding one, and the next start
-# loads it.
+# loads it. Every clickhouse-local run is slow under sanitizers, so each one does as much as it can.
 data="${CLICKHOUSE_TMP:?}/04429_data"
 local_query() { ${CLICKHOUSE_LOCAL} --path="${data}" "$@"; }
 # $1: table, $2: its CREATE statement, $3: placeholder, $4: the text that replaces it.
 store_table() {
-    local_query -q "$2"
-    ${CLICKHOUSE_LOCAL} --param_metadata="${data}/metadata/default/$1.sql" --param_copy="${data}.sql" -q "
+    local_query --param_metadata="${data}/metadata/default/$1.sql" --param_copy="${data}.sql" -q "$2;
         SET engine_file_truncate_on_insert = 1;
         SELECT throwIf(position(raw_blob, '$3') = 0, 'the placeholder is missing') FROM file({metadata:String}, 'RawBLOB') FORMAT Null;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB') SELECT replaceOne(raw_blob, '$3', '$4') FROM file({metadata:String}, 'RawBLOB');
@@ -115,12 +114,12 @@ run_inverse_case() {
              packed_skip_index_max_bytes = 0,
              escape_index_filenames = ${escape},
              allow_experimental_text_index_phrase_search = 1" 'INDEX a_pos' 'INDEX `a.pos`'
-    local_query -q "
-    INSERT INTO ${tbl} (k, s, w) SELECT number, concat('hello', number % 50, ' world', number % 50), number FROM numbers(500);
-    OPTIMIZE TABLE ${tbl} FINAL"
 
     local part
-    part=$(local_query -q "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
+    part=$(local_query -q "
+    INSERT INTO ${tbl} (k, s, w) SELECT number, concat('hello', number % 50, ' world', number % 50), number FROM numbers(500);
+    OPTIMIZE TABLE ${tbl} FINAL;
+    SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
 
     # The text index's positional substream files, by their real on-disk names. The
     # assertion is file survival rather than a `hasPhrase` result on purpose: with
@@ -138,17 +137,21 @@ run_inverse_case() {
     if [ -e "${part}${pos_data}" ] && [ -e "${part}${pos_mark}" ]; then echo 1; else echo 0; fi
 
     # `mutations_sync` = 2 completes the drop before the following statements run, so
-    # the new part path and the index counts below are all post-drop.
-    local new_part
-    new_part=$(local_query -q "
+    # the new part path, the index counts and the check below are all post-drop. One call
+    # returns them in that order; they are echoed under their labels below.
+    local facts new_part
+    facts=$(local_query -q "
     ALTER TABLE ${tbl} DROP INDEX \`a.pos\` SETTINGS mutations_sync = 2;
-    SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1")
-
-    local_query -q "
-    SELECT '${label}_dropped_index_gone:';
+    SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1;
     SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a.pos';
-    SELECT '${label}_text_index_survives:';
-    SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a'"
+    SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a';
+    CHECK TABLE ${tbl}" | cut -f2)
+    new_part=$(echo "${facts}" | sed -n 1p)
+
+    echo "${label}_dropped_index_gone:"
+    echo "${facts}" | sed -n 2p
+    echo "${label}_text_index_survives:"
+    echo "${facts}" | sed -n 3p
     echo "${label}_text_pos_files_after:"
     if [ -e "${new_part}${pos_data}" ] && [ -e "${new_part}${pos_mark}" ]; then echo 1; else echo 0; fi
     # The survivor must not over-claim by EXTENSION either: the text index stores its
@@ -157,7 +160,7 @@ run_inverse_case() {
     echo "${label}_dropped_minmax_file_not_leaked:"
     if [ -e "${new_part}skp_idx_a.pos.idx2" ] || [ -e "${new_part}skp_idx_a%2Epos.idx2" ]; then echo 1; else echo 0; fi
     echo "${label}_check_table:"
-    local_query -q "CHECK TABLE ${tbl}; DROP TABLE ${tbl} SYNC" | cut -f2
+    echo "${facts}" | sed -n '4,$p'
 }
 
 # Dropping the index whose NAME carries the suffix, where the sibling is an
@@ -280,7 +283,11 @@ run_packed_survivor_not_packed_case() {
         INDEX keeper v TYPE minmax GRANULARITY 1
     )
     ENGINE = MergeTree ORDER BY k SETTINGS ${create_settings}" 'INDEX a_pst' 'INDEX `a.pst`'
-    local_query -q "
+
+    # One call does the drop and returns, in order: both part paths, the two index counts and
+    # whether the survivor still prunes. They are echoed under their labels below.
+    local facts part ref_part
+    facts=$(local_query -q "
     CREATE TABLE ${ref}
     (
         k UInt64,
@@ -295,16 +302,12 @@ run_packed_survivor_not_packed_case() {
     OPTIMIZE TABLE ${tbl} FINAL;
     INSERT INTO ${ref} (k, s, w, v) SELECT number, concat('hello', number % 50, ' world', number % 50), number, number FROM numbers(500);
     OPTIMIZE TABLE ${ref} FINAL;
-    ALTER TABLE ${tbl} DROP INDEX \`a.pst\` SETTINGS mutations_sync = 2"
-
-    # One call returns, in order: both part paths, then the two index counts. The counts
-    # are echoed under their labels below so the output order is unchanged.
-    local facts part ref_part
-    facts=$(local_query -q "
+    ALTER TABLE ${tbl} DROP INDEX \`a.pst\` SETTINGS mutations_sync = 2;
     SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${tbl}' AND active ORDER BY name LIMIT 1;
     SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '${ref}' AND active ORDER BY name LIMIT 1;
     SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}' AND name = 'a.pst';
-    SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}'")
+    SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${tbl}';
+    SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM ${tbl} WHERE v = 42) WHERE explain ILIKE '%Granules: 1/5%'")
     part=$(echo "${facts}" | sed -n 1p)
     ref_part=$(echo "${facts}" | sed -n 2p)
 
@@ -316,11 +319,8 @@ run_packed_survivor_not_packed_case() {
     # reference: a retained member of the dropped index makes this archive strictly larger.
     echo "${label}_dropped_member_not_retained:"
     if [ "$(stat -c%s "${part}skp_idx.packed")" = "$(stat -c%s "${ref_part}skp_idx.packed")" ]; then echo 0; else echo 1; fi
-    local_query -q "
-    SELECT '${label}_survivor_still_prunes:';
-    SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM ${tbl} WHERE v = 42) WHERE explain ILIKE '%Granules: 1/5%';
-    DROP TABLE ${tbl} SYNC;
-    DROP TABLE ${ref} SYNC"
+    echo "${label}_survivor_still_prunes:"
+    echo "${facts}" | sed -n 5p
 }
 
 # Unescaped names are the shape that collides: the stream name is the index name
