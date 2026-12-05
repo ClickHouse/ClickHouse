@@ -172,11 +172,18 @@ namespace
         };
     }
 
-    /// The shared schema and row count caches hold what any user read, possibly behind a redirect that only the
-    /// requests of the caller could check, so a caller with a filtered `READ ON URL` takes nothing from them.
-    bool callerMayUseSharedCache(const ContextPtr & context)
+    bool hasUnfilteredURLReadAccess(const ContextPtr & context)
     {
         return context->getAccess()->isGranted(AccessType::READ, toStringSource(AccessTypeObjects::Source::URL));
+    }
+
+    void checkURLReadAccessForOptions(const ContextPtr & context, const Strings & options)
+    {
+        for (const auto & option : options)
+        {
+            CurrentThread::checkIfNotCancelled();
+            ITableFunction::checkSourceAccessForURI(context, AccessType::READ, AccessTypeObjects::Source::URL, option);
+        }
     }
 
     void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
@@ -195,6 +202,29 @@ namespace
 bool urlWithGlobs(const String & uri)
 {
     return (uri.contains('{') && uri.contains('}')) || uri.contains('|');
+}
+
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+{
+    if (!urlWithGlobs(uri) || hasUnfilteredURLReadAccess(context))
+        return;
+
+    /// Check the options before a reader can stop at the first file or the initiator can hand out a task.
+    /// The reader never opens a shard whose replicas would exceed the remaining address budget. Leave
+    /// reporting that limit to the reader so that a query can still stop at an earlier shard.
+    const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
+    RemoteDescriptionGenerator shards(uri, 0, uri.size(), ',', max_addresses, caller, '|');
+    size_t remaining = max_addresses;
+    String shard;
+    for (size_t i = 0; i < max_addresses && remaining && shards.next(shard); ++i)
+    {
+        const auto count = countReplicasOfShard(shard, uri, remaining, caller);
+        if (!count)
+            break;
+
+        checkURLReadAccessForOptions(context, parseReplicasOfShard(shard, uri, max_addresses, caller));
+        remaining -= *count;
+    }
 }
 
 bool urlPathHasListableGlobs(std::string_view uri)
@@ -1452,7 +1482,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
     if (!canUseNumRowsFromSchemaCache(format_settings, getContext()))
         return std::nullopt;
 
-    if (check_redirect_access && !callerMayUseSharedCache(getContext()))
+    /// A shared cache entry can describe a redirect target that only the original reader was allowed to access.
+    if (check_redirect_access && !hasUnfilteredURLReadAccess(getContext()))
         return std::nullopt;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
@@ -1904,7 +1935,7 @@ namespace
             auto context = getContext();
             if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return std::nullopt;
-            if (check_redirect_access && !callerMayUseSharedCache(context))
+            if (check_redirect_access && !hasUnfilteredURLReadAccess(context))
                 return std::nullopt;
 
             auto & schema_cache = StorageURL::getSchemaCache(getContext());
@@ -1983,6 +2014,9 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     /// check here also covers the DESCRIBE / INSERT..SELECT / format-detection paths that never
     /// reach the StorageURL ctor body. The check takes a mutable reference, so validate a copy.
     context->getHTTPHeaderFilter().checkHeaders(headers);
+
+    if (check_redirect_access)
+        checkReadAccessForURLGlob(uri, context, caller);
 
     Poco::Net::HTTPBasicCredentials credentials;
 
@@ -2285,19 +2319,27 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
 
     if (storage->distributed_processing)
     {
+        const bool check_task_access = storage->check_redirect_access && !hasUnfilteredURLReadAccess(context);
         iterator_wrapper = std::make_shared<StorageURLSource::IteratorWrapper>(
-            [callback = context->getClusterFunctionReadTaskCallback(), max_addresses, caller = storage->glob_caller]()
+            [callback = context->getClusterFunctionReadTaskCallback(),
+             max_addresses, caller = glob_caller, context = context, check_task_access]()
             {
                 auto task = callback();
                 if (!task || task->isEmpty())
                     return StorageURLSource::FailoverOptions{};
                 /// The worker only knows its task, not the pattern of the initiator, which counts the
                 /// failover options of every task against the limit before handing it out.
-                return parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                auto options = parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                if (check_task_access)
+                    checkURLReadAccessForOptions(context, options);
+                return options;
             });
     }
     else
     {
+        if (storage->check_redirect_access)
+            checkReadAccessForURLGlob(storage->uri, context, glob_caller);
+
         /// Iterate through disclosed URLs and make a source for each file. Even a URL
         /// without globs must go through this iterator: it applies a deferred `_path`
         /// / `_file` filter before the source opens the URL.
