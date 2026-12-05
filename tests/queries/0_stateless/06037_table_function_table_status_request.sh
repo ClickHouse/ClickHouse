@@ -87,8 +87,10 @@ $CLICKHOUSE_CLIENT --query "
 echo "requests to the source after the tables are created: $(curl -sS "$SOURCE/held")"
 
 # The query is sent to the replica, where it executes the function and waits for the source.
+# It is sent as a text: to send a plan, the initiator would read the table itself to make the
+# plan, and would execute the function before it connects to the replica.
 QUERY_ID="${CLICKHOUSE_DATABASE}_distributed_query"
-$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --enable_parallel_replicas 0 --query "SELECT x FROM distributed" &
+$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --enable_parallel_replicas 0 --serialize_query_plan 0 --query "SELECT x FROM distributed" &
 QUERY_PID=$!
 
 for _ in {1..600}; do
