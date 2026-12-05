@@ -596,7 +596,7 @@ def parse_test_file(path: Path) -> list[Scenario]:
                     if series.native_histogram:
                         current.native_hist_series.append(series.label_map())
                     if series.start_timestamp:
-                        current.start_ts_metric_names.add(series.metric)
+                        current.start_ts_metric_names.add(series.label_map().get("__name__", ""))
                     i += 1
                 current.commands.append(block)
                 if with_nhcb:
@@ -739,8 +739,8 @@ def series_insert_values(interval_ns: int, series: SeriesSpec) -> Optional[str]:
     if not points:
         return None
     labels = dict(series.labels)
+    metric = series.metric or labels.get("__name__", "")
     labels.pop("__name__", None)
-    metric = series.metric or labels.pop("__name__", "")
     tag_items = ", ".join(
         f"{sql_literal(k)}: {sql_literal(v)}" for k, v in labels.items()
     )
