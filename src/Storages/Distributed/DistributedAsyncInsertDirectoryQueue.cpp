@@ -228,6 +228,17 @@ void DistributedAsyncInsertDirectoryQueue::refreshPoolIfClustersChanged()
         return;
 
     auto new_addresses = storage.parseAddresses(name, *cluster);
+
+    /// The shard or the replica of this directory is no longer in the cluster (e.g. `ALTER CLUSTER` or a config
+    /// reload removed it). There is no new endpoint for the files already queued, so they keep the pool they have,
+    /// as for a dropped cluster: a pool with no nested pools could never send them. If the shard or the replica is
+    /// added back, the clusters version changes again, and the pool is refreshed then.
+    if (new_addresses.empty())
+    {
+        clusters_version = current_clusters_version;
+        return;
+    }
+
     if (addressesChanged(addresses, new_addresses))
     {
         /// Build the replacement pool before publishing the addresses. If `createPool` throws, neither changes,
