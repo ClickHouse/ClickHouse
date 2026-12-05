@@ -64,8 +64,8 @@ SET use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization
 SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT v FROM t_small_read_top_k ORDER BY v LIMIT 10) WHERE explain ILIKE '%MergeTreeSelect%';
 -- The same with more than 16 requested streams.
 SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT v FROM t_small_read_top_k ORDER BY v LIMIT 10 SETTINGS max_threads = 32) WHERE explain ILIKE '%MergeTreeSelect%';
--- 11 marks: 1 task and a remainder of 3.
-SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT v FROM t_small_read_top_k WHERE k < 11 * 8192 ORDER BY v LIMIT 10) WHERE explain ILIKE '%MergeTreeSelect%';
+-- 11 marks: 1 task and a remainder of 3. The bound is inside a granule, so a DESC key selects the same marks.
+SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT v FROM t_small_read_top_k WHERE k < 10 * 8192 + 4096 ORDER BY v LIMIT 10) WHERE explain ILIKE '%MergeTreeSelect%';
 -- Without TopK, one stream.
 SELECT trimBoth(explain) FROM (EXPLAIN PIPELINE SELECT v FROM t_small_read_top_k ORDER BY v LIMIT 10 SETTINGS use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0) WHERE explain ILIKE '%MergeTreeSelect%';
 DROP TABLE t_small_read_top_k;
