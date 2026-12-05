@@ -722,6 +722,19 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     return result;
 }
 
+void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
+{
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
+    if (parent)
+        to.insert(ColumnWithTypeAndName(
+            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
+            parent->type->getSubcolumnType(column->getSubcolumnName()),
+            name));
+    else if (const auto * exact = block.findByName(name))
+        to.insert(*exact);
+}
+
 Block ProjectionDescription::calculate(
     const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr) const
 {

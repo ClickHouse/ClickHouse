@@ -3420,9 +3420,9 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             /// projection (plus `_row_exists` when present). This avoids retaining
             /// unrelated wide source columns in the pre-calculate squash buffer.
             Block slim_block;
+            const auto & storage_columns = ctx->metadata_snapshot->getColumns();
             for (const auto & name : pre_calculate_required_columns)
-                if (cur_block.has(name))
-                    slim_block.insert(cur_block.getByName(name));
+                ProjectionDescription::insertRequiredColumn(slim_block, cur_block, name, storage_columns);
             if (cur_block.has(RowExistsColumn::name))
                 slim_block.insert(cur_block.getByName(RowExistsColumn::name));
 
