@@ -240,21 +240,39 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 }
 
 bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
-    const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_, bool check_insert_grant)
+    const ASTInsertQuery & query,
+    const StoragePtr & table,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context_,
+    bool check_insert_grant)
 {
     /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
     if (query.table_function || !query.table_id)
         return false;
 
-    /// Any grant on the table implies `SHOW_TABLES` on it. A user without any grant on the table cannot
-    /// insert into it, so the query is denied here, on the table itself: neither the storage check (which
-    /// may name the target of an `Alias` table) nor the column expansion (whose errors may name the columns)
-    /// is reached.
-    if (!context_->getAccess()->isGranted(AccessType::SHOW_TABLES, query.table_id.getDatabaseName(), query.table_id.getTableName()))
+    /// The storage check may name what the storage guards (e.g. the target of an `Alias` table), and an error of the
+    /// column expansion may name the columns. So a user who cannot insert into any column of the table is denied here,
+    /// on the table itself, before either is reached. A grant on some of the columns is enough to pass: the exact
+    /// columns are checked after the expansion.
+    if (check_insert_grant)
     {
-        if (check_insert_grant)
+        const auto access = context_->getAccess();
+        const auto & database = query.table_id.getDatabaseName();
+        const auto & table_name = query.table_id.getTableName();
+        bool granted = access->isGranted(AccessType::INSERT, database, table_name);
+        if (!granted)
+        {
+            for (const auto & column : metadata_snapshot->getColumns().getAll())
+            {
+                if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
+                {
+                    granted = true;
+                    break;
+                }
+            }
+        }
+        if (!granted)
             context_->checkAccess(AccessType::INSERT, query.table_id);
-        return false;
     }
 
     table->checkInsertIsAllowed(context_);
@@ -1684,7 +1702,7 @@ BlockIO InterpreterInsertQuery::execute()
     /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
     /// transformer) would otherwise show it to a user without access to the target.
     bool storage_insert_access_checked
-        = checkStorageInsertAccessBeforeColumnExpansion(query, table, context, !skip_target_insert_access_check);
+        = checkStorageInsertAccessBeforeColumnExpansion(query, table, metadata_snapshot, context, !skip_target_insert_access_check);
 
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing

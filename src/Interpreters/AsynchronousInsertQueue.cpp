@@ -593,7 +593,7 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// before the columns are expanded, as on the synchronous path (`InterpreterInsertQuery::execute`).
     bool storage_insert_access_checked
         = InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
-            insert_query, table, query_context, /* check_insert_grant */ true);
+            insert_query, table, metadata_snapshot, query_context, /* check_insert_grant */ true);
 
     auto sample_block = InterpreterInsertQuery::getSampleBlock(
         insert_query,
