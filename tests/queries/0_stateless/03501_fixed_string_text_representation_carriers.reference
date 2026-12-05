@@ -191,3 +191,11 @@ AFA	7979
 -- ORC and Arrow read the bytes of a FixedString with a representation that a Variant holds
 AKb	7A7A
 AKb	7A7A
+-- A Variant probe that holds a Map with a represented FixedString matches a subquery map of texts
+1	1	1
+0	0	0
+-- ORC reads the bytes of a map key that is a FixedString with a representation
+{'AKb':1}	7A7A
+-- The default of a dictionary attribute holds bytes: the inverse lookup keeps its value
+1
+1

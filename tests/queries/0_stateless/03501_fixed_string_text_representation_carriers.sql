@@ -150,7 +150,7 @@ WITH q AS (SELECT '6162') SELECT CAST(toUInt64(6162) AS Variant(FixedString(2, '
 SELECT '-- A numeric row of a Variant with a represented FixedString matches the text of the number';
 SELECT toString(k), k = '6162', k IN (SELECT '6162') FROM (SELECT CAST(arrayJoin([toUInt64(6162), 6364]) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1;
 SELECT '-- Rows that hold the represented FixedString and the number match with equality and with a subquery';
-SELECT toString(k), variantType(k), k = '6162', k IN (SELECT '6162') FROM (SELECT arrayJoin([CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(toUInt64(1) AS Variant(FixedString(2, 'Hex'), UInt64))]) AS k) ORDER BY 2;
+SELECT toString(k), variantType(k), k = '6162', k IN (SELECT '6162') FROM (SELECT arrayJoin([CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(toUInt64(1) AS Variant(FixedString(2, 'Hex'), UInt64))]) AS k) ORDER BY 2, 1 DESC;
 SELECT '-- A text that is valid for only one alternative, a NULL, and a text that is valid for none';
 SELECT toString(k), k IN (SELECT '123'), k IN (SELECT 'abcd'), k IN (SELECT CAST(NULL AS Nullable(String))) FROM (SELECT arrayJoin([CAST(toUInt64(123) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))]) AS k) ORDER BY 1;
 SELECT k IN (SELECT 'zzzz') FROM (SELECT CAST(toUInt64(123) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k); -- { serverError INCORRECT_DATA }
@@ -250,3 +250,17 @@ INSERT INTO FUNCTION file(currentDatabase() || '_03501_variant.orc', ORC) SELECT
 SELECT x, hex(CAST(x AS FixedString(2))) FROM file(currentDatabase() || '_03501_variant.orc', ORC, 'x Variant(FixedString(2, \'Base58\'), UInt64)');
 INSERT INTO FUNCTION file(currentDatabase() || '_03501_variant.arrow', Arrow) SELECT CAST('AKb' AS Variant(FixedString(2, 'Base58'), UInt64)) AS x SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
 SELECT x, hex(CAST(x AS FixedString(2))) FROM file(currentDatabase() || '_03501_variant.arrow', Arrow, 'x Variant(FixedString(2, \'Base58\'), UInt64)');
+
+SELECT '-- A Variant probe that holds a Map with a represented FixedString matches a subquery map of texts';
+SELECT k = map('ABCD', 1), k IN (SELECT map('ABCD', 1)), k IN (map('ABCD', 1)) FROM (SELECT CAST(map(CAST(arrayJoin(['abcd', '6364']) AS FixedString(2, 'Hex')), 1) AS Variant(Map(FixedString(2, 'Hex'), UInt8), UInt64)) AS k) ORDER BY 1 DESC, 2 DESC, 3 DESC;
+
+SELECT '-- ORC reads the bytes of a map key that is a FixedString with a representation';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_map.orc', ORC) SELECT map(CAST('AKb' AS FixedString(2, 'Base58')), toUInt64(1)) AS x SETTINGS engine_file_truncate_on_insert = 1;
+SELECT x, hex(mapKeys(x)[1]) FROM file(currentDatabase() || '_03501_map.orc', ORC, 'x Map(FixedString(2, \'Base58\'), UInt64)');
+
+SELECT '-- The default of a dictionary attribute holds bytes: the inverse lookup keeps its value';
+DROP DICTIONARY IF EXISTS d_fs_repr_default;
+CREATE DICTIONARY d_fs_repr_default (id UInt64, a Array(FixedString(2, 'Base58')) DEFAULT ['AKb']) PRIMARY KEY id SOURCE(NULL()) LIFETIME(0) LAYOUT(HASHED());
+SELECT dictGet('d_fs_repr_default', 'a', number) IN ([CAST('AKb' AS FixedString(2, 'Base58'))]) FROM numbers(1) SETTINGS optimize_inverse_dictionary_lookup = 0;
+SELECT dictGet('d_fs_repr_default', 'a', number) IN ([CAST('AKb' AS FixedString(2, 'Base58'))]) FROM numbers(1) SETTINGS optimize_inverse_dictionary_lookup = 1;
+DROP DICTIONARY d_fs_repr_default;

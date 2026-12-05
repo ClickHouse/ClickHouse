@@ -3573,7 +3573,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// that parsed type cannot be ClickHouse Map key type.
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested, .case_insensitive = case_insensitive_matching};
-                castColumnToRequestedType(key_column, key_type_hint, cast_settings);
+                /// The bytes of a `FixedString(N, 'representation')` are read as they are, not parsed as a text: the columns of the two types are the same.
+                castColumnToRequestedType(key_column, removeFixedStringTextRepresentation(key_type_hint), cast_settings);
+                key_column.type = key_type_hint;
             }
 
             auto value_column = readColumnFromORCColumn(

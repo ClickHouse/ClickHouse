@@ -158,10 +158,17 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
                 QueryTreeNodes values;
                 for (const auto & alternative : variant->getVariants())
                 {
-                    if (!alternative->canBeInsideNullable())
-                        continue;
                     if (!is_text && !storedStringFacesRepresentedFixedString(alternative, columns[i].type))
                         continue;
+                    if (!alternative->canBeInsideNullable())
+                    {
+                        /// An `Array` or a `Map` cannot be read as a NULL if its text is not valid: it is cast to the alternative, which throws.
+                        if (!is_text)
+                            values.push_back(make_variant_node(createResolvedFunction(
+                                query_context, "accurateCast",
+                                {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())})));
+                        continue;
+                    }
                     auto alternative_name_node
                         = std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>());
                     QueryTreeNodePtr as_alternative = make_variant_node(
