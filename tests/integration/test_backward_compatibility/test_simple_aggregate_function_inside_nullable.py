@@ -219,12 +219,13 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     )
     old.query("INSERT INTO ts_id (metric_name, tags, samples) VALUES ('m', {'a': 'b'}, [(1, 2.)])", settings=time_series)
     old.restart_with_latest_version()
-    assert old.query("SELECT metric_name, samples[1].2 FROM ts_id") == "m\t2\n"
+    # A query waits for a `TimeSeries` table to load, but not for its inner tables.
+    assert_eq_with_retry(old, "SELECT metric_name, samples[1].2 FROM ts_id", "m\t2")
     assert (
         old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01')) AS x, toTypeName(x)")
         == "\\N\tSimpleAggregateFunction(sum, Nullable(UInt64))\n"
     )
-    assert old.query("SELECT metric_name, samples[1].2 FROM ts") == "m\t2\n"
+    assert_eq_with_retry(old, "SELECT metric_name, samples[1].2 FROM ts", "m\t2")
     old.query("CREATE TABLE ts_copy AS ts", settings=time_series)
     old.query("RESTORE TABLE ts AS ts_restored FROM File('/var/lib/clickhouse/backups/ts')", settings=time_series)
     assert old.query("SELECT metric_name, samples[1].2 FROM ts_restored") == "m\t2\n"
