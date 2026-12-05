@@ -1397,9 +1397,12 @@ QValue QCompiler::compileLambdaCall(const QNode & lambda, QValues args, QEnviron
     ++inline_depth;
     SCOPE_EXIT({ --inline_depth; });
 
+    /// The source text of the function is not in the message: it can have the secrets of an embedded query,
+    /// and the message goes to the logs and to `system.query_log`, where only the text of the query is masked.
+    /// The position in the program shows which function it is.
     if (args.size() > lambda.params.size())
         throwQError(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, lambda.offset,
-            fmt::format("The function {} takes {} arguments, but {} are given", lambda.source, lambda.params.size(), args.size()));
+            fmt::format("The function takes {} arguments, but {} are given", lambda.params.size(), args.size()));
 
     QEnvironment locals;
     locals.globals = env.globals ? env.globals : &env;
@@ -1958,7 +1961,14 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         else
         {
             seed_value = element;
-            initial = makeASTFunction("arrayElement", list.ast, makeLiteral(Field(static_cast<UInt64>(1))));
+            ASTPtr first_index = makeLiteral(Field(static_cast<UInt64>(1)));
+            /// Without a seed, the over of an empty list is the empty list itself in q, which is not a value of the
+            /// type of the result here (that of an item), so it is an exception rather than an invented value.
+            if (over)
+                first_index = makeASTFunction("plus", first_index,
+                    makeASTFunction("throwIf", makeASTFunction("empty", list.ast),
+                        makeLiteral(Field(String("The over of a function without a seed is not supported for an empty list in the q dialect")))));
+            initial = makeASTFunction("arrayElement", list.ast, first_index);
             items = makeASTFunction("arrayPopFront", list.ast);
         }
 
@@ -2004,6 +2014,10 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         ASTPtr result_ast = makeASTFunction("arrayFold", makeLambda({accumulator, item}, step_ast), items, makeASTFunction("array", initial));
         if (args.size() == 2)
             result_ast = makeASTFunction("arrayPopFront", result_ast);
+        else
+            /// Without a seed, the first item is the first result, and there is none for an empty list: the result
+            /// has as many items as the list.
+            result_ast = makeASTFunction("arraySlice", result_ast, makeLiteral(Field(static_cast<UInt64>(1))), makeASTFunction("length", list.ast));
         QValue result = scalar(result_ast, step.depth + 1);
         result.aggregated = list.aggregated;
         result.qtype = step.qtype;
