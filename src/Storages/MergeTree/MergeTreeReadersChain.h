@@ -54,8 +54,7 @@ public:
     [[nodiscard]] const Block & getSampleBlock() const;
     [[nodiscard]] bool isCurrentRangeFinished() const;
 
-    /// Marks of the completely read granules that the query PREWHERE emptied on its own (counted in
-    /// `GranulesSkippedByPrewhereReaders`) since the previous call.
+    /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
 
 private:
@@ -157,7 +156,6 @@ private:
     bool prewhere_pending_read = false;
     bool prewhere_pending_survived = false;
     bool prewhere_pending_contaminated = false;
-    /// Only a read that records them in the query condition cache collects `prewhere_dropped_marks`.
     bool collect_prewhere_dropped_marks = false;
     MarkRanges prewhere_dropped_marks;
 

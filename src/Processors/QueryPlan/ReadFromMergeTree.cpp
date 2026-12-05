@@ -756,8 +756,7 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
-/// Whether `lhs` and `rhs` are the same condition on the same storage columns, looking through aliases. Functions must
-/// be the same object: a function built elsewhere with the same name may have captured other settings.
+/// Looks through aliases. Functions must be the same object: one with the same name may have captured other settings.
 static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
 {
     while (lhs->type == ActionsDAG::ActionType::ALIAS)
@@ -786,10 +785,7 @@ static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node
     }
 }
 
-/// A join runtime filter makes the PREWHERE it is in non-deterministic, so the reader records nothing under that
-/// PREWHERE. It can record the granules that the query conjuncts of the PREWHERE empty on their own (the readers
-/// chain tracks them for `GranulesSkippedByPrewhereReaders`) under the WHERE key that index analysis probes, if
-/// each of those conjuncts is a conjunct of `filter_actions_dag`: then the WHERE condition implies them.
+/// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
 static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
     const ReadFromMergeTree & read_step, UInt64 settings_salt)
 {
