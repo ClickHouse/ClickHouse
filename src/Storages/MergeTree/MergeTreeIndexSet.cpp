@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/quoteString.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -40,6 +41,22 @@ namespace ErrorCodes
 static bool hasMeaningfulFieldExtremes(const IDataType & type)
 {
     return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
+}
+
+/// The range of the values in rows [begin, end) of an index column that is not LowCardinality.
+static Range getIndexColumnRange(const IDataType & type, const IColumn & column, size_t begin, size_t end)
+{
+    if (!hasMeaningfulFieldExtremes(type))
+        return Range::createWholeUniverse();
+
+    Field min_val;
+    Field max_val;
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
+        column_nullable->getExtremesNullLast(min_val, max_val, begin, end);
+    else
+        column.getExtremes(min_val, max_val, begin, end);
+
+    return Range(min_val, true, max_val, true);
 }
 
 
@@ -127,8 +144,6 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
 
     size_t num_columns = block.columns();
     set_hyperrectangle.clear();
-    Field min_val;
-    Field max_val;
 
     for (size_t i = 0; i < num_columns; ++i)
     {
@@ -141,22 +156,11 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
         serializations[i]->deserializeBinaryBulkWithMultipleStreams(*mutable_col, rows_to_read, settings, state, nullptr);
         elem.column = std::move(mutable_col);
 
-        if (!hasMeaningfulFieldExtremes(*elem.type))
-        {
-            set_hyperrectangle.push_back(Range::createWholeUniverse());
-            continue;
-        }
-
         /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
         /// columns are untouched. LC(Nullable(T)) then keeps the NULL sentinel via getExtremesNullLast
         /// (otherwise IS NULL can wrongly prune); getExtremes on LC materializes internally anyway.
         const auto column = elem.column->lowCardinality() ? elem.column->convertToFullColumnIfLowCardinality() : elem.column;
-        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            column_nullable->getExtremesNullLast(min_val, max_val, 0, column->size());
-        else
-            column->getExtremes(min_val, max_val, 0, column->size());
-
-        set_hyperrectangle.emplace_back(min_val, true, max_val, true);
+        set_hyperrectangle.push_back(getIndexColumnRange(*elem.type, *column, 0, column->size()));
     }
 }
 
@@ -171,11 +175,15 @@ MergeTreeIndexBulkGranulesSet::MergeTreeIndexBulkGranulesSet(
     for (size_t i = 0; i < num_columns; ++i)
         serializations[i] = block.getByPosition(i).type->getDefaultSerialization();
 
+    String granule_num_name = "_granule_num";
+    while (block.has(granule_num_name))
+        granule_num_name += '_';
+
     block.insert(ColumnWithTypeAndName
     {
         ColumnUInt64::create(),
         std::make_shared<DataTypeUInt64>(),
-        "_granule_num"
+        granule_num_name
     });
 }
 
@@ -459,7 +467,27 @@ std::string MergeTreeIndexConditionSet::getDescription() const
     return condition.getDescription().condition;
 }
 
-MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const
+bool MergeTreeIndexConditionSet::bulkFilteringPreservesPartialDisjunctions() const
+{
+    auto is_number = [](const DataTypePtr & type) { return !type->lowCardinality() && removeNullable(type)->isValueRepresentedByNumber(); };
+    if (max_rows != 0 || !std::ranges::all_of(index_data_types, is_number))
+        return false;
+
+    return isUseless()
+        || std::ranges::all_of(
+               actions->getActionsDAG().getNodes(),
+               [&](const ActionsDAG::Node & node)
+               {
+                   if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->hasObservableSideEffects())
+                       return false;
+                   return node.type == ActionsDAG::ActionType::COLUMN || (node.column && isColumnConst(*node.column))
+                       || is_number(node.result_type);
+               });
+}
+
+MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(
+    const MergeTreeIndexBulkGranulesPtr & idx_granules,
+    const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const
 {
     FilteredGranules res;
     const MergeTreeIndexBulkGranulesSet & granules = assert_cast<const MergeTreeIndexBulkGranulesSet &>(*idx_granules);
@@ -474,19 +502,77 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     Block block = granules.block;
     size_t block_size = block.rows();
 
+    /// Sorted. Granules dropped by the hyperrectangle check; their values are removed from `block`.
+    VectorWithMemoryTracking<size_t> dropped_granules;
+
     /// Condition is useless (does not allow using the index)
     /// Or index granules have no set elements.
-    auto whole_range = [total_granules, min_granule = granules.min_granule]
+    auto whole_range = [total_granules, min_granule = granules.min_granule, &dropped_granules]
     {
         FilteredGranules whole;
-        whole.resize(total_granules);
+        whole.reserve(total_granules - dropped_granules.size());
+        auto dropped_it = dropped_granules.begin();
         for (size_t i = 0; i < total_granules; ++i)
-            whole[i] = min_granule + i;
+        {
+            if (dropped_it != dropped_granules.end() && *dropped_it == min_granule + i)
+                ++dropped_it;
+            else
+                whole.push_back(min_granule + i);
+        }
         return whole;
     };
 
     if (block_size == 0 || isUseless())
         return whole_range();
+
+    if (create_update_partial_disjunction_result_fn)
+    {
+        const size_t num_index_columns = block.columns() - 1;
+        Columns index_columns(num_index_columns);
+        for (size_t i = 0; i < num_index_columns; ++i)
+            index_columns[i] = block.getByPosition(i).column->convertToFullColumnIfConst();
+
+        const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByPosition(num_index_columns).column).getData();
+        IColumn::Filter filter(block_size, 1);
+        Hyperrectangle hyperrectangle;
+        hyperrectangle.reserve(num_index_columns);
+
+        for (size_t begin = 0; begin < block_size;)
+        {
+            const size_t granule_num = granule_nums[begin];
+            size_t end = begin + 1;
+            while (end < block_size && granule_nums[end] == granule_num)
+                ++end;
+
+            hyperrectangle.clear();
+            for (size_t i = 0; i < num_index_columns; ++i)
+                hyperrectangle.push_back(getIndexColumnRange(*block.getByPosition(i).type, *index_columns[i], begin, end));
+
+            if (!condition.checkInHyperrectangle(hyperrectangle, index_data_types, {}, create_update_partial_disjunction_result_fn(granule_num)).can_be_true)
+            {
+                dropped_granules.push_back(granule_num);
+                std::fill(filter.begin() + begin, filter.begin() + end, 0);
+            }
+
+            begin = end;
+        }
+
+        if (!dropped_granules.empty())
+        {
+            for (size_t i = 0; i < block.columns(); ++i)
+            {
+                auto & column = block.getByPosition(i).column;
+                column = column->filter(filter, -1);
+            }
+
+            block_size = block.rows();
+            if (block_size == 0)
+                return whole_range();
+        }
+    }
+
+    /// The granule numbers are the last column, taken by position because an index column can have the same name.
+    const ColumnPtr granule_num_column = block.getByPosition(block.columns() - 1).column;
 
     /// Calculate the condition expression on top of every element of every set.
     actions->execute(block);
@@ -513,15 +599,22 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
 
     const auto & filter_result = col_uint8->getData();
     /// The column containing the corresponding granule nums. We will take the granules where the filter is true.
-    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByName("_granule_num").column).getData();
+    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*granule_num_column).getData();
 
     /// We will iterate over the range of granules and check if there is at least one elemnent from the sets passing the filter.
     /// But if there are no set elements at all, it means no info, and the granule will also pass.
     size_t block_pos = 0;
+    auto dropped_it = dropped_granules.begin();
     for (size_t i = 0; i < total_granules; ++i)
     {
         size_t current_granule = granules.min_granule + i;
         size_t current_granule_in_block = block_pos < block_size ? granule_nums[block_pos] : 0;
+
+        if (dropped_it != dropped_granules.end() && *dropped_it == current_granule)
+        {
+            ++dropped_it;
+            continue;
+        }
 
         if (block_pos >= block_size || current_granule < current_granule_in_block)
         {
