@@ -36,6 +36,7 @@ SELECT * FROM prometheusQuery(ts, 'x[5m:0s]', 1000); -- { serverError CANNOT_PAR
 SELECT * FROM prometheusQueryRange(ts, 'rate(x[0s])', 100, 200, 10); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 SELECT 'a subquery without a step is valid';
-SELECT value FROM prometheusQuery(ts, 'count_over_time(x[5m:])', -40);
+-- It is evaluated with the default step, which is set here as it was before it became a setting.
+SELECT value FROM prometheusQuery(ts, 'count_over_time(x[5m:])', -40) SETTINGS promql_default_subquery_step = 15;
 
 DROP TABLE ts;

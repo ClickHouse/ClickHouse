@@ -43,5 +43,5 @@ a table created from prometheusQuery uses the settings of the query reading it:
 5
 20
 the promql dialect:
-{'__name__':'m','l':'a'}	1970-01-12 13:59:00.000	1
-{'l':'a'}	1970-01-12 13:57:00.000	20
+{'__name__':'m','l':'a'}	1970-01-12 13:59:00.000	1	\N
+{'l':'a'}	1970-01-12 13:57:00.000	20	\N
