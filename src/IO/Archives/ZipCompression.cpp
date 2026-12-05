@@ -481,7 +481,9 @@ std::unique_ptr<ReadBuffer> createDecompressingReadBuffer(std::unique_ptr<ReadBu
                 (flags & ZipFormat::FLAG_LZMA_END_OF_STREAM_MARKER) ? std::nullopt : std::make_optional(uncompressed_size));
         case ZipFormat::METHOD_ZSTD_DEPRECATED:
         case ZipFormat::METHOD_ZSTD:
-            return std::make_unique<ZstdInflatingReadBuffer>(std::move(in));
+            /// The end of the data of a file inside of a frame is an error, as it is with the other methods.
+            return std::make_unique<ZstdInflatingReadBuffer>(
+                std::move(in), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ true);
         case ZipFormat::METHOD_XZ:
             return std::make_unique<LZMAInflatingReadBuffer>(std::move(in));
 #if USE_BZIP2

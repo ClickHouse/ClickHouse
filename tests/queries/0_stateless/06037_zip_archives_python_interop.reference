@@ -50,3 +50,6 @@ no_compression: OK
 The deprecated number of the method zstd
 changed headers: OK
 restored: OK
+A truncated stream of the method zstd
+zstd_whole: OK
+zstd_truncated: ZSTD stream is truncated

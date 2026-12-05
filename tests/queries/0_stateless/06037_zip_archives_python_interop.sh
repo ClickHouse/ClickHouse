@@ -295,4 +295,39 @@ RESULT=$($CLICKHOUSE_LOCAL --config-file "$DATA_DIR/config.xml" --path "$DATA_DI
 " 2>&1)
 [ "$RESULT" == "$REFERENCE" ] && echo "restored: OK" || echo "restored: FAIL: $RESULT"
 
+echo "A truncated stream of the method zstd"
+# The largest file of the backup is put into two archives of one file: as it is, and without the last byte
+# of its compressed data, with the headers of the cut data. This byte is of the checksum of the zstd frame,
+# so all the data of the file is decompressed, and it is an error anyway: the stream has not ended.
+EXPECTED_SIZE=$(python3 - "$DATA_DIR/backups/zstd.zip" "$DATA_DIR" <<'EOF'
+import os
+import struct
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    info = max(archive.infolist(), key=lambda info: info.file_size)
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+
+name_size, extra_size = struct.unpack_from("<HH", data, info.header_offset + 26)
+start = info.header_offset + 30 + name_size + extra_size
+compressed = data[start : start + info.compress_size]
+
+name = b"file.bin"
+for archive_name, cut in [("zstd_whole.zip", 0), ("zstd_truncated.zip", 1)]:
+    stream = compressed[: len(compressed) - cut]
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 93, 0, 0, info.CRC, len(stream), info.file_size, len(name), 0) + name
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 93, 0, 0, info.CRC, len(stream), info.file_size, len(name), 0, 0, 0, 0, 0, 0) + name
+    end = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local) + len(stream), 0)
+    with open(os.path.join(sys.argv[2], archive_name), "wb") as f:
+        f.write(local + stream + central + end)
+
+print(info.file_size)
+EOF
+)
+RESULT=$($CLICKHOUSE_LOCAL --query "SELECT length(d) FROM file('$DATA_DIR/zstd_whole.zip :: file.bin', RawBLOB, 'd String')" 2>&1)
+[ "$RESULT" == "$EXPECTED_SIZE" ] && echo "zstd_whole: OK" || echo "zstd_whole: FAIL: $RESULT instead of $EXPECTED_SIZE"
+echo "zstd_truncated: $($CLICKHOUSE_LOCAL --query "SELECT length(d) FROM file('$DATA_DIR/zstd_truncated.zip :: file.bin', RawBLOB, 'd String')" 2>&1 | grep -o -m1 "ZSTD stream is truncated" | head -n1)"
+
 rm -rf "$DATA_DIR"
