@@ -5,13 +5,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A `CHECK` constraint containing a forbidden subquery is rejected on `CREATE TABLE`,
-# but metadata created before that validation existed must keep loading, and a backup
-# of such a table must stay restorable: `RESTORE` deliberately skips the fresh-definition
-# validation (like the other `is_restore_from_backup` relaxations in
-# `InterpreterCreateQuery`), because rejecting the definition would make existing backups
-# unrestorable. The restored table behaves exactly like the grandfathered original: it
-# loads and is readable, the first `INSERT` fails when the constraint is compiled, and
-# `ALTER TABLE ... DROP CONSTRAINT` recovers it.
+# but metadata created before that validation existed must keep loading. `RESTORE`
+# creates new state from the definition in the backup, so it validates that definition
+# like a `CREATE` and refuses the grandfathered constraint. Dropping the constraint from
+# the original table with `ALTER TABLE ... DROP CONSTRAINT` makes a new backup restorable.
 #
 # To obtain a grandfathered table, create it with a valid constraint in a
 # `clickhouse local` session with a persistent path, rewrite the constraint in the
@@ -33,17 +30,15 @@ sed -i "s/CHECK c0 > 0/CHECK c0 + (SELECT throwIf(max(c1) = 5) FROM default.aux)
 $CLICKHOUSE_LOCAL --path "$WORK_DIR" < /dev/null --query "
     SELECT 'load-ok', count() FROM src;
 
-    -- A backup of the grandfathered table must stay restorable.
+    -- RESTORE validates the definition like CREATE and refuses the constraint.
     BACKUP TABLE src TO Memory('backup_04816') FORMAT Null;
-    RESTORE TABLE src AS dst FROM Memory('backup_04816') FORMAT Null;
-    SELECT 'restore-ok', count() FROM dst;
+    RESTORE TABLE src AS dst FROM Memory('backup_04816') FORMAT Null; -- { serverError BAD_ARGUMENTS }
+    SELECT 'restore-refused', count() FROM system.tables WHERE database = currentDatabase() AND name = 'dst';
 
-    -- The restored table behaves like the grandfathered original: the constraint
-    -- fails when it is compiled on the first INSERT.
-    INSERT INTO dst VALUES (2); -- { serverError BAD_ARGUMENTS }
-
-    -- Dropping the constraint recovers the table.
-    ALTER TABLE dst DROP CONSTRAINT c;
+    -- After dropping the constraint from the original, a new backup is restorable.
+    ALTER TABLE src DROP CONSTRAINT c;
+    BACKUP TABLE src TO Memory('backup_04816_fixed') FORMAT Null;
+    RESTORE TABLE src AS dst FROM Memory('backup_04816_fixed') FORMAT Null;
     INSERT INTO dst VALUES (2);
     SELECT 'after-drop-ok', count() FROM dst;
 "

@@ -1234,10 +1234,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// user input that also runs under `LoadingStrictnessLevel::ATTACH`, so it counts as fresh too. Definitions
     /// read back from metadata stored on this server (short `ATTACH TABLE t`, `ATTACH DATABASE`, server restart)
     /// are marked with `attach_short_syntax` or use `FORCE_ATTACH`/`FORCE_RESTORE`. `SECONDARY_CREATE` covers
-    /// DDL replay in `Replicated` databases (already validated on the initiator) and `RESTORE`: a backup may hold
-    /// grandfathered metadata that predates a validation, and rejecting it here would make the backup unrestorable,
-    /// which is worse than the restored table failing later when the definition is compiled (the same grandfathering
-    /// the local metadata-loading paths get; see the other `is_restore_from_backup` relaxations in this file).
+    /// DDL replay in `Replicated` databases (already validated on the initiator). A `RESTORE` creates new state
+    /// from a definition in the backup, so it is validated like a `CREATE`.
     /// A definition replayed on a secondary replica of a `Replicated` database, or reconstructed from metadata stored
     /// in Keeper (`SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES`), can arrive as a plain `CREATE`,
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
