@@ -334,12 +334,25 @@ private:
     [[nodiscard]] String getColumnNameInPart(const NameAndTypePair & required_column) const;
     [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(const NameAndTypePair & required_column) const;
 
+    /// A subcolumn (`p.null`, `arr.size0`) of a typed path of a `JSON` column that the part stores untyped or with
+    /// another type (a type hint added lazily, or by a mutation that has not rewritten the part): the part would resolve
+    /// it as the dynamic path `p.null`, which holds nothing. The path is read instead, converted to its type in the
+    /// table metadata and the subcolumn taken from it.
+    struct SubcolumnOfConvertedPath
+    {
+        NameAndTypePair path; /// the typed path, as a subcolumn of its column in the table metadata
+        String subcolumn_name; /// the requested subcolumn of the path
+    };
+
+    [[nodiscard]] std::optional<SubcolumnOfConvertedPath> tryGetSubcolumnOfConvertedPath(const NameAndTypePair & required_column) const;
+
     /// The column and its serialization as they are in the part, both of which can differ from table metadata.
     struct ColumnAndSerializationInPart
     {
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        std::optional<SubcolumnOfConvertedPath> subcolumn_of_converted_path = std::nullopt; /// `column` is that path
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -358,6 +371,9 @@ private:
     /// The serialization of @column_in_part the part holds (composed for a subcolumn), or null when the part holds
     /// none for it or when it is not safe to share with the other readers.
     [[nodiscard]] SerializationPtr tryGetSerializationFromPart(const NameAndTypePair & column_in_part) const;
+
+    /// For each element of `columns_to_read`, see `SubcolumnOfConvertedPath`.
+    std::vector<std::optional<SubcolumnOfConvertedPath>> subcolumns_of_converted_paths;
 
     /// Columns that are requested to read.
     NamesAndTypesList original_requested_columns;

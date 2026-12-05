@@ -1,0 +1,24 @@
+old parts	t_json_compact	Compact	Full
+old parts	t_json_packed	Wide	Packed
+old parts	t_json_wide	Wide	Full
+mutations	0
+agg	wide	0	11	3	11	3	3	12	2	7	7	9	9	12
+agg	wide	1	11	3	11	3	3	12	2	7	7	9	9	12
+agg	compact	1	11	3	11	3	3	12	2	7	7	9	9	12
+agg	packed	1	11	3	11	3	3	12	2	7	7	9	9	12
+direct	0	0	0	2	2	[1,0]
+direct	1	1	1	0	0	[]
+direct	3	1	1	0	1	[1]
+direct	100	0	1	1	2	[1,1]
+where	[0,6,100]
+where	[0,6,100]
+prewhere	[2,4,8,10,100]
+prewhere	[2,4,8,10,100]
+prewhere	[(0,0),(6,6),(100,7)]
+prewhere	[(0,0),(6,6),(100,7)]
+merged	1	11	3	11	3	3	12	2	7	7	9	9	12
+pending	1
+pending	5	5	5
+killed	0
+killed	5	5	5
+killed	5	5	5
