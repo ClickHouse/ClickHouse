@@ -1586,7 +1586,7 @@ void AlterCommand::apply(
         }
 
         for (auto & index : metadata.lookup_indices)
-            rename_visitor.visit(index.definition_ast);
+            rename_in(index.definition_ast, rename_data);
     }
     else if (type == MODIFY_SQL_SECURITY)
         metadata.setSQLSecurity(sql_security->as<ASTSQLSecurity &>());
