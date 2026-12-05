@@ -33,7 +33,9 @@ def write_stored_definition(database, table, engine):
     write_metadata(
         node,
         f"{metadata_path}{table}.sql",
-        f"ATTACH TABLE _ (key UInt64) ENGINE = {engine}\n",
+        # Without a UUID the stored definition names the table itself; `_` is only the
+        # placeholder of the UUID-based definitions of `Atomic`.
+        f"ATTACH TABLE {table} (key UInt64) ENGINE = {engine}\n",
     )
 
 
