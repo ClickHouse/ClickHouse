@@ -1,0 +1,7 @@
+rc=0
+CREATE DATABASE d_a
+CREATE TABLE d_a.t
+default: 0
+--- a user whose profile allows only queries shorter than a list of every database
+rc=0 long-named databases: 25
+rc=0 long-named databases: 0 d_a: 1

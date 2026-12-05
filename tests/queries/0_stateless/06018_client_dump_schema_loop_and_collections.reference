@@ -1,0 +1,88 @@
+CREATE DATABASE d_m
+CREATE TABLE d_m.base
+CREATE VIEW d_m.zzz_src
+CREATE MATERIALIZED VIEW d_m.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_c
+CREATE TABLE d_c.base
+CREATE VIEW d_c.zzz_src
+CREATE MATERIALIZED VIEW d_c.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_r
+CREATE TABLE d_r.base
+CREATE VIEW d_r.zzz_src
+CREATE MATERIALIZED VIEW d_r.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_n
+CREATE TABLE d_n.base
+CREATE VIEW d_n.zzz_src
+CREATE DICTIONARY d_n.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_d
+CREATE TABLE d_d.base
+CREATE VIEW d_d.zzz_src
+CREATE MATERIALIZED VIEW d_d.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_t
+CREATE TABLE d_t.base
+CREATE VIEW d_t.zzz_src
+CREATE MATERIALIZED VIEW d_t.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_q
+CREATE TABLE d_q.base
+CREATE VIEW d_q.zzz_src
+CREATE DICTIONARY d_q.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_w
+CREATE TABLE d_w.base
+CREATE VIEW d_w.zzz_src
+CREATE DICTIONARY d_w.aab
+CREATE MATERIALIZED VIEW d_w.aaa
+CREATE VIEW d_w.aac
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+dump rc=0
+Dumped database d_dz schema to WORK/dir_read/d_dz.sql
+Dumped database d_da schema to WORK/dir_read/d_da.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_da.d uses named collection d_dir_nc, which the dump does not create; create it before replaying.
+equal
+dump rc=0
+Dumped database d_dx schema to WORK/dir_own/d_dx.sql
+Dumped database d_dy schema to WORK/dir_own/d_dy.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_dx.d uses named collection d_own_nc, which the dump does not create; create it before replaying.
+Warning: d_dx.d reads a named collection, so it may read a table of database d_dy, whose file is replayed after its own.
+equal
+Warning: d_cc.aaa uses named collection d_base_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.zzz uses named collection d_aaa_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.aaa, d_cc.zzz read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.
+CREATE DATABASE d_u
+CREATE TABLE d_u.zzz_src
+CREATE TABLE d_u.aaa_proxy
+dump rc=0
+replay rc=0
+re-dump equal

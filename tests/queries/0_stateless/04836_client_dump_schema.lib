@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Helpers of the 04836_client_dump_schema tests. Their databases are ${D}_<suffix>, printed as d_<suffix>.
+
+D="${CLICKHOUSE_DATABASE}"
+WORK="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -rf "$WORK"
+mkdir -p "$WORK"
+
+normalize() { sed -e "s/${D}_/d_/g" -e "s|${WORK}/|WORK/|g"; }
+
+# The kind and name of each CREATE in a dump file, in order.
+heads() { grep -oE '^CREATE (TABLE|VIEW|MATERIALIZED VIEW|DICTIONARY|DATABASE( IF NOT EXISTS)?) [^ ]+' "$1" | normalize; }
+
+# Runs statements, stopping at the first error.
+run() { $CLICKHOUSE_CLIENT --multiquery -q "$1"; }
+
+drop() { local q=""; for db in "$@"; do q+="DROP DATABASE IF EXISTS \`$db\` SYNC; "; done; run "$q"; }
+
+# Prints the error message of a command, then its exit code.
+error() { "$@" 2>&1 | grep -oE 'DB::Exception: .*' | sed 's/DB::Exception: //' | normalize; echo "rc=${PIPESTATUS[0]}"; }
+
+# Dumps the comma-separated databases $1 to $WORK/dump.sql, drops them, replays the dump with the other arguments as
+# client options, and checks that a second dump is equal.
+round_trip() {
+    local dbs=$1
+    shift
+    $CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/dump.sql" 2> "$WORK/dump.err"
+    echo "dump rc=$?"
+    local names
+    IFS=, read -ra names <<< "$dbs"
+    drop "${names[@]}"
+    $CLICKHOUSE_CLIENT "$@" --multiquery --queries-file "$WORK/dump.sql"
+    echo "replay rc=$?"
+    $CLICKHOUSE_CLIENT --dump-schema="$dbs" 2>/dev/null | cmp -s - "$WORK/dump.sql" && echo "re-dump equal"
+}

@@ -513,6 +513,9 @@ try
     auto & access_control = client_context->getAccessControl();
     access_control.setPasswordComplexityRules(connection->getPasswordComplexityRules());
 
+    if (tryRunDumpSchema())
+        return 0;
+
     if (is_interactive && !delayed_interactive && !buzz_house)
     {
         runInteractive();
@@ -1264,6 +1267,7 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("inline-insert-data",
             "Send INSERT data as is in the query text instead of converting it to blocks in the native format. "
             "The server will parse the inline data itself, avoiding the round-trip to receive table structure.");
+    addDumpSchemaOptions(options_description);
 
     /// Commandline options related to external tables.
 
@@ -1497,6 +1501,9 @@ void Client::processConfig()
     if (!queries.empty() && !queries_files.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--query' and '--queries-file' cannot be specified at the same time");
 
+    checkDumpSchemaOptions(!external_tables.empty() || !external_scalars.empty(), "'--external' or '--scalar'");
+    const bool dump_schema = getClientConfiguration().has("dump-schema");
+
     /// Batch mode is enabled if one of the following is true:
     /// - -q (--query) command line option is present.
     ///   The value of the option is used as the text of query (or of multiple queries).
@@ -1504,9 +1511,10 @@ void Client::processConfig()
     /// - stdin is not a terminal. In this case queries are read from it.
     /// - --queries-file command line option is present.
     ///   The value of the option is used as file with query (or of multiple queries) to execute.
+    /// - --dump-schema is present. Its output is SQL, so no banner or warning may mix into it.
 
     delayed_interactive = config().has("interactive") && (!queries.empty() || !queries_files.empty());
-    if (stdin_is_a_tty && (delayed_interactive || (queries.empty() && queries_files.empty())))
+    if (!dump_schema && stdin_is_a_tty && (delayed_interactive || (queries.empty() && queries_files.empty())))
     {
         is_interactive = true;
     }

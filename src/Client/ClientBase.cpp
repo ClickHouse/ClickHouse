@@ -6,6 +6,7 @@
 #include <Client/ClientSlashCommands.h>
 #include <Client/InternalTextLogs.h>
 #include <Client/LineReader.h>
+#include <Client/SchemaDumper.h>
 #include <Client/TerminalKeystrokeInterceptor.h>
 #include <Client/TerminalMarkdownRenderer.h>
 #include <Client/TestHint.h>
@@ -7667,6 +7668,15 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
     ;
 }
 
+void ClientBase::addDumpSchemaOptions(OptionsDescription & options_description)
+{
+    options_description.main_description->add_options()
+        ("dump-schema", po::value<std::string>()->implicit_value(""), "Dump the schema DDL - `CREATE` statements for databases, tables, views, materialized views, and dictionaries - for the given comma-separated database(s) (or all user databases, if no value is given) to stdout in dependency order, then exit. Backquote a name that contains a comma or a leading or trailing space, doubling any backquote inside the backquotes. Similar to `pg_dump --schema-only`. Cannot be combined with `--query` or `--queries-file`.")
+        ("dump-schema-exclude", po::value<std::string>(), "Comma-separated list of database(s) to skip when dumping all databases with `--dump-schema` (no value). Names may be backquoted as in `--dump-schema`. Cannot be combined with an explicit database list.")
+        ("dump-schema-dir", po::value<std::string>(), "Used with `--dump-schema`: write the SQL of each dumped database to its own `<database>.sql` file in this directory (created if it doesn't exist), and print the written files to stdout in the order to replay them.")
+    ;
+}
+
 void ClientBase::addSettingsToProgramOptionsAndSubscribeToChanges(OptionsDescription & options_description)
 {
     if (allow_repeated_settings)
@@ -7713,6 +7723,12 @@ void ClientBase::addOptionsToTheClientConfiguration(const CommandLineOptions & o
     }
     if (options.contains("config-file"))
         getClientConfiguration().setString("config-file", options["config-file"].as<std::string>());
+    if (options.contains("dump-schema"))
+        getClientConfiguration().setString("dump-schema", options["dump-schema"].as<std::string>());
+    if (options.contains("dump-schema-exclude"))
+        getClientConfiguration().setString("dump-schema-exclude", options["dump-schema-exclude"].as<std::string>());
+    if (options.contains("dump-schema-dir"))
+        getClientConfiguration().setString("dump-schema-dir", options["dump-schema-dir"].as<std::string>());
     if (options.contains("queries-file"))
     {
         if (isEmbeeddedClient())
@@ -7981,6 +7997,41 @@ void ClientBase::validateClientConfiguration()
     validate_numeric_key("history_max_entries", [&](const char * key) { config.getUInt(key); });
     /// Read via getInt in Client::connect and ClientBase::runInteractive.
     validate_numeric_key("suggestion_limit", [&](const char * key) { config.getInt(key); });
+}
+
+void ClientBase::checkDumpSchemaOptions(bool ignored_input_given, std::string_view ignored_input_names)
+{
+    const auto & config = getClientConfiguration();
+    const bool dump_schema = config.has("dump-schema");
+    if (dump_schema && (!queries.empty() || !queries_files.empty()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with '--query' or '--queries-file'");
+    if (dump_schema && ignored_input_given)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with {}", ignored_input_names);
+    if (!dump_schema && (config.has("dump-schema-exclude") || config.has("dump-schema-dir")))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'");
+    if (config.has("dump-schema-dir") && config.getString("dump-schema-dir").empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema-dir' needs a directory");
+    if (dump_schema && !config.getString("dump-schema").empty() && config.has("dump-schema-exclude"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`");
+}
+
+bool ClientBase::tryRunDumpSchema()
+{
+    if (!getClientConfiguration().has("dump-schema"))
+        return false;
+
+    dumpDatabaseSchema(
+        *connection,
+        connection_parameters.timeouts,
+        client_context->getClientInfo(),
+        client_context,
+        getClientConfiguration().getString("dump-schema"),
+        getClientConfiguration().getString("dump-schema-exclude", ""),
+        getClientConfiguration().getString("dump-schema-dir", ""),
+        output_stream,
+        error_stream);
+    return true;
 }
 
 void ClientBase::runInteractive()
