@@ -526,6 +526,22 @@ void ASTTableIdentifier::resetTable(const String & database_name, const String &
 void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     hash_state.update(uuid);
+
+    /// A path of more than two parts (`db.ns.t`, see `enable_table_namespaces`) names the table `ns.t`
+    /// of the database `db`, and is formatted so (``db.`ns.t` ``), which is parsed back into two parts.
+    /// Fold the parts as the formatter writes them, so the tree hash survives the round-trip.
+    if (name_parts.size() > 2)
+    {
+        const String table_name = getTableName();
+        hash_state.update(static_cast<size_t>(2));
+        hash_state.update(name_parts[0].size());
+        hash_state.update(name_parts[0]);
+        hash_state.update(table_name.size());
+        hash_state.update(table_name);
+        ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+        return;
+    }
+
     ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
