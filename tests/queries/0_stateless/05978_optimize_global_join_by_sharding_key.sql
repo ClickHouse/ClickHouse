@@ -29,6 +29,8 @@ DROP TABLE IF EXISTS l_local_def_05978;
 DROP TABLE IF EXISTS r_local_def_05978;
 DROP TABLE IF EXISTS l_dist_def_05978;
 DROP TABLE IF EXISTS r_dist_def_05978;
+DROP TABLE IF EXISTS r_local_nonkey_def_05978;
+DROP TABLE IF EXISTS r_dist_nonkey_def_05978;
 DROP TABLE IF EXISTS r_dist_secret_cluster_05978;
 DROP TABLE IF EXISTS r_dist_ir_cluster_05978;
 DROP TABLE IF EXISTS l_dist_multi_rep_05978;
@@ -100,6 +102,13 @@ CREATE TABLE l_dist_def_05978 AS l_local_def_05978
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_def_05978, k);
 CREATE TABLE r_dist_def_05978 AS r_local_def_05978
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_def_05978, rk);
+
+-- Right table with non-key DEFAULT / MATERIALIZED column whose expression differs from the remote table
+-- (or is absent on the remote table) must not be localized when that column is projected.
+CREATE TABLE r_local_nonkey_def_05978 (rk UInt64, rv UInt64 DEFAULT rk + 200) ENGINE = MergeTree ORDER BY rk;
+INSERT INTO r_local_nonkey_def_05978 (rk) SELECT number FROM numbers(60);
+CREATE TABLE r_dist_nonkey_def_05978 (rk UInt64, rv UInt64 DEFAULT rk + 100)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_nonkey_def_05978, rk);
 
 -- Same shard addresses as `test_cluster_two_shards`, but different Cluster instance (with interserver secret).
 -- Note: on non-SSL builds (e.g. Fast test), falling back to global materialization on this cluster
@@ -237,6 +246,10 @@ SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; --
 
 -- DEFAULT expression on key column
 SELECT count() FROM l_dist_def_05978 AS l GLOBAL INNER ALL JOIN r_dist_def_05978 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- Projected non-key DEFAULT expression column on right table
+SELECT sum(r.rv) FROM l_dist_direct_05978 AS l GLOBAL INNER ALL JOIN r_dist_nonkey_def_05978 AS r ON l.k = r.rk
 SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 -- Disabled when prefer_global_in_and_join = 1
@@ -384,6 +397,8 @@ DROP TABLE l_dist_def_05978;
 DROP TABLE r_dist_def_05978;
 DROP TABLE l_local_def_05978;
 DROP TABLE r_local_def_05978;
+DROP TABLE r_dist_nonkey_def_05978;
+DROP TABLE r_local_nonkey_def_05978;
 DROP TABLE r_dist_secret_cluster_05978;
 DROP TABLE r_dist_ir_cluster_05978;
 DROP TABLE l_dist_multi_rep_05978;

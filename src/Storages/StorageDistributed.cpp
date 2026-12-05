@@ -1094,8 +1094,8 @@ public:
             columns.push_back(col);
     }
 
-    const NamesAndTypes & getColumns() const { return columns; }
-    bool hasExpressionColumn() const { return has_expression_column; }
+    [[nodiscard]] const NamesAndTypes & getColumns() const { return columns; }
+    [[nodiscard]] bool hasExpressionColumn() const { return has_expression_column; }
 
 private:
     const IQueryTreeNode * target_table;
@@ -1145,14 +1145,20 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     if (left_key->getColumnSource().get() != left || right_key->getColumnSource().get() != right)
         return query_tree;
 
-    const auto * left_description = source->getStorageSnapshot()->metadata->getColumns().tryGet(left_key->getColumnName());
-    const auto * right_description = right->getStorageSnapshot()->metadata->getColumns().tryGet(right_key->getColumnName());
-    if (!left_description || !right_description || left_description->default_desc.expression || right_description->default_desc.expression)
+    const auto & left_declared_columns = source->getStorageSnapshot()->metadata->getColumns();
+    const auto & right_declared_columns = right->getStorageSnapshot()->metadata->getColumns();
+    const auto * left_description = left_declared_columns.tryGet(left_key->getColumnName());
+    const auto * right_description = right_declared_columns.tryGet(right_key->getColumnName());
+    if (!left_description || !right_description
+        || left_description->default_desc.expression || right_description->default_desc.expression
+        || !left_declared_columns.hasPhysical(left_key->getColumnName())
+        || !right_declared_columns.hasPhysical(right_key->getColumnName()))
         return query_tree;
 
     /// Replacing the distributed right table must not bypass its access checks or filters.
     const auto & right_id = right->getStorageID();
-    if (!context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
+    if (!right_id.hasDatabase()
+        || !context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
         || getEffectiveRowPolicyFilter(*source_storage, context) || getEffectiveRowPolicyFilter(*right_storage, context))
         return query_tree;
 
@@ -1184,10 +1190,10 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     projection_nodes.reserve(referenced_columns.size());
     projection_columns.reserve(referenced_columns.size());
 
-    const auto & right_declared_columns = right->getStorageSnapshot()->metadata->getColumns();
     for (const auto & col : referenced_columns)
     {
-        if (!right_declared_columns.hasPhysical(col.name))
+        const auto * col_desc = right_declared_columns.tryGet(col.name);
+        if (!col_desc || col_desc->default_desc.expression || !right_declared_columns.hasPhysical(col.name))
             return query_tree;
         auto col_node = std::make_shared<ColumnNode>(col, local_table);
         auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());
