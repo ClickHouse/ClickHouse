@@ -910,7 +910,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         if (has_real_user && !from_existing_metadata)
             BackupFactory::instance().checkSourceAccess(BackupInfo::fromString(config.backup_info), args.context, IBackup::OpenMode::READ);
 
-        if (args.mode == LoadingStrictnessLevel::ATTACH && !args.create_query.attach_short_syntax && !args.is_metadata_replay)
+        if (args.mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
         {
             auto disk = args.context->getDatabaseDisk();
             auto path = DatabaseCatalog::getMetadataFilePath(args.database_name);
