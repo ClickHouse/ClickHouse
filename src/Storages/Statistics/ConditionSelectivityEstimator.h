@@ -3,6 +3,7 @@
 #include <Storages/Statistics/RelationProfile.h>
 #include <Storages/Statistics/Statistics.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <Core/PlainRanges.h>
 #include <Interpreters/ActionsDAG.h>
@@ -122,12 +123,39 @@ public:
 private:
     friend class ColumnStatistics;
 
+    /// The statistics of a column, merged from the parts into one accumulator per structure (see
+    /// `ColumnStatistics::structureEquals`). Statistics of different structures cannot be merged into one object: it has
+    /// one row count, and its estimates take each of its statistics to describe all of its rows. So every accumulator
+    /// estimates the rows it describes, and as the accumulators describe disjoint rows, their estimates add up.
     struct ColumnEstimator
     {
-        ColumnStatisticsPtr stats;
+        VectorWithMemoryTracking<ColumnStatisticsPtr> accumulators;
+        /// See `ConditionSelectivityEstimatorBuilder::setCardinality`.
+        std::optional<UInt64> external_cardinality;
+
+        /// The accumulators whose data type is the type of the column `column_name` in `metadata`, or all of them without
+        /// `metadata`; nullopt if there are none. The others are outdated (an `ALTER MODIFY COLUMN` is not materialized in
+        /// their parts yet), and their rows count as rows without statistics.
+        [[nodiscard]] std::optional<ColumnEstimator> selectCompatible(const StorageMetadataPtr & metadata, const String & column_name) const;
+
+        /// The share of the rows of all accumulators, from `estimate` of the share of the rows of each one.
+        template <typename EstimateOfAccumulator>
+        [[nodiscard]] Selectivity addUp(EstimateOfAccumulator && estimate) const;
 
         [[nodiscard]] Selectivity estimateRanges(const PlainRanges & ranges) const;
+        [[nodiscard]] static Selectivity estimateRanges(const ColumnStatisticsPtr & stats, const PlainRanges & ranges);
+        [[nodiscard]] Float64 estimateIsNull() const;
+        [[nodiscard]] Float64 estimateIsNotNull() const;
+
+        [[nodiscard]] bool hasCardinality() const;
+        /// Whether the distinct count adds up the distinct counts of several accumulators, see `estimateCardinality`.
+        [[nodiscard]] bool addsUpCardinalities() const;
         [[nodiscard]] UInt64 estimateCardinality() const;
+
+        /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction describe the selected
+        /// parts regardless of the filter. `described_rows_` are the rows the statistics have to count to cover the
+        /// relation, deleted rows included.
+        [[nodiscard]] ColumnStats makeColumnStats(UInt64 num_distinct_values, UInt64 described_rows_) const;
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
@@ -169,7 +197,8 @@ using ConditionSelectivityEstimatorPtr = std::shared_ptr<ConditionSelectivityEst
 /// `equals(x, x)` of one node whose type makes `x = x` true on every row (no NULL, NaN or composite values).
 bool isAlwaysTrueEquality(const ActionsDAG::Node & node);
 
-/// Builds an estimator for a set of data parts by merging their statistics column by column.
+/// Builds an estimator for a set of data parts by merging their statistics column by column, those of the same
+/// structure into one accumulator each.
 /// The statistics passed in are not modified, so they may come from the statistics cache.
 class ConditionSelectivityEstimatorBuilder
 {

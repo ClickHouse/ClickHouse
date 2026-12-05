@@ -112,53 +112,102 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(
     return estimateRelationProfileImpl(combined_rpn, metadata);
 }
 
-static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const ColumnStatisticsPtr & stats, const String & column_name)
+std::optional<ConditionSelectivityEstimator::ColumnEstimator> ConditionSelectivityEstimator::ColumnEstimator::selectCompatible(
+    const StorageMetadataPtr & metadata, const String & column_name) const
 {
     if (!metadata)
-        return true;
+        return *this;
 
     const auto * column = metadata->getColumns().tryGet(column_name);
     if (!column)
-        return false;
+        return {};
 
-    /// Skip if the column statistics has outdated data type.
-    /// It can happen after ALTER MODIFY COLUMN until mutations is not materialized in the data part.
-    return column->type->equals(*stats->getDataType());
+    ColumnEstimator result;
+    result.external_cardinality = external_cardinality;
+    for (const auto & stats : accumulators)
+    {
+        /// Skip if the column statistics has outdated data type.
+        /// It can happen after ALTER MODIFY COLUMN until mutations is not materialized in the data part.
+        if (column->type->equals(*stats->getDataType()))
+            result.accumulators.push_back(stats);
+    }
+    if (result.accumulators.empty())
+        return {};
+    return result;
 }
 
-/// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
-/// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
-/// have to count to cover the relation, deleted rows included.
-static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStatisticsPtr & stats, UInt64 described_rows)
+ColumnStats ConditionSelectivityEstimator::ColumnEstimator::makeColumnStats(UInt64 num_distinct_values, UInt64 described_rows_) const
 {
     ColumnStats result;
     result.num_distinct_values = num_distinct_values;
-    if (!stats)
+    if (accumulators.empty())
         return result;
 
-    result.ndv_provenance.origin = stats->hasCardinality() ? ColumnStatsOrigin::MeasuredStatistics : ColumnStatsOrigin::SyntheticFallback;
-    auto estimate = stats->getEstimate();
-    result.min_value = std::move(estimate.estimated_min);
-    result.max_value = std::move(estimate.estimated_max);
+    result.ndv_provenance.origin = hasCardinality() ? ColumnStatsOrigin::MeasuredStatistics : ColumnStatsOrigin::SyntheticFallback;
+
+    /// The accumulators describe disjoint rows: the value range is the union of their ranges, the NULL count is the sum
+    /// of their NULL counts if each of them has one, and the average string length is weighted by their non-NULL rows.
+    UInt64 rows = 0;
+    std::optional<UInt64> null_count = 0;
+    bool null_count_covers_all_rows = true;
+    bool min_max_covers_all_values = true;
+    bool has_rows_without_bounds = false;
+    Float64 string_bytes = 0;
+    UInt64 string_values = 0;
+    for (const auto & stats : accumulators)
+    {
+        auto estimate = stats->getEstimate();
+        rows += estimate.rows_count;
+        if (estimate.estimated_min)
+        {
+            if (result.min_value)
+                StatisticsUtils::updateMin(*result.min_value, *estimate.estimated_min);
+            else
+                result.min_value = std::move(estimate.estimated_min);
+        }
+        if (estimate.estimated_max)
+        {
+            if (result.max_value)
+                StatisticsUtils::updateMax(*result.max_value, *estimate.estimated_max);
+            else
+                result.max_value = std::move(estimate.estimated_max);
+        }
+        min_max_covers_all_values = min_max_covers_all_values && estimate.min_max_covers_all_values;
+        has_rows_without_bounds = has_rows_without_bounds || (!stats->hasMinMax() && estimate.rows_count > 0);
+        if (null_count && estimate.estimated_null_count)
+            *null_count += *estimate.estimated_null_count;
+        else
+            null_count.reset();
+        null_count_covers_all_rows = null_count_covers_all_rows && estimate.null_count_covers_all_rows;
+        if (auto avg_string_bytes = stats->getAvgStringBytes())
+        {
+            string_bytes += *avg_string_bytes * static_cast<Float64>(stats->getNonNullRowCount());
+            string_values += stats->getNonNullRowCount();
+        }
+    }
+
     if (result.min_value && result.max_value)
         result.range_provenance.origin = ColumnStatsOrigin::MeasuredStatistics;
     /// A NULL count merged with a summary that has none (e.g. of a data lake file with bounds alone) misses the NULLs of
     /// its rows, so the NULL fraction is unknown, while the bounds still cover the values.
-    if (estimate.estimated_null_count && estimate.null_count_covers_all_rows && estimate.rows_count)
-        result.null_fraction = std::min(1.0, static_cast<Float64>(*estimate.estimated_null_count) / static_cast<Float64>(estimate.rows_count));
-    if (auto avg_string_bytes = stats->getAvgStringBytes())
-        result.avg_bytes = *avg_string_bytes;
+    if (null_count && null_count_covers_all_rows && rows)
+        result.null_fraction = std::min(1.0, static_cast<Float64>(*null_count) / static_cast<Float64>(rows));
+    if (string_values)
+        result.avg_bytes = string_bytes / static_cast<Float64>(string_values);
 
     /// Bounds merged with a summary that has none (e.g. of a data lake file) miss the values of its rows. The distinct
     /// count of such statistics is set from data lake metadata, possibly from the bounds (see `ManifestColumnStatistics`),
-    /// so it is marked as well.
-    if (!estimate.min_max_covers_all_values)
+    /// so it is marked as well. So do the bounds of some accumulators, when another one has no source of bounds.
+    if (!min_max_covers_all_values || (has_rows_without_bounds && (result.min_value || result.max_value)))
         result.addTransformation(PartialStatisticsCoverage);
 
     /// Compared with the rows before deletes: the statistics still count the deleted rows, so the live rows can be
     /// as few as the counted ones although a part or file has no statistic.
-    if (stats->getNumRows() < described_rows)
+    if (rows < described_rows_)
         result.addTransformation(PartialStatisticsCoverage);
+
+    if (addsUpCardinalities())
+        result.ndv_provenance.add(PartialStatisticsCoverage);
     return result;
 }
 
@@ -260,12 +309,13 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
     result.rows = static_cast<UInt64>(final_rows);
     for (const auto & [column_name, estimator] : column_estimators)
     {
-        if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
+        const auto compatible = estimator.selectCompatible(metadata, column_name);
+        if (!compatible)
             continue;
 
-        const UInt64 estimated_cardinality = estimator.estimateCardinality();
+        const UInt64 estimated_cardinality = compatible->estimateCardinality();
         UInt64 cardinality = std::min(result.rows, estimated_cardinality);
-        auto column_stats = makeColumnStats(cardinality, estimator.stats, described_rows);
+        auto column_stats = compatible->makeColumnStats(cardinality, described_rows);
         column_stats.addTransformation(RowSubset);
         if (result.rows < estimated_cardinality)
             column_stats.ndv_provenance.add(EstimatedRowCountClamp);
@@ -280,9 +330,10 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(const Sto
     result.rows = total_rows;
     for (const auto & [column_name, estimator] : column_estimators)
     {
-        if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
+        const auto compatible = estimator.selectCompatible(metadata, column_name);
+        if (!compatible)
             continue;
-        result.column_stats.emplace(column_name, makeColumnStats(estimator.estimateCardinality(), estimator.stats, described_rows));
+        result.column_stats.emplace(column_name, compatible->makeColumnStats(compatible->estimateCardinality(), described_rows));
     }
     return result;
 }
@@ -719,28 +770,34 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
         return;
 
     has_data = true;
-    auto & column_estimator = estimator->column_estimators[column_name];
+    auto & accumulators = estimator->column_estimators[column_name].accumulators;
+
+    /// Statistics of another structure are not merged (see `ColumnEstimator`): they may also be incompatible (e.g. a
+    /// concurrent ALTER changed the column type, shifting the aggregate-function state layout), and merging them would
+    /// crash. They go to an accumulator of their own.
+    auto it = std::ranges::find_if(accumulators, [&](const ColumnStatisticsPtr & accumulator) { return accumulator->structureEquals(*column_stats); });
+    if (it != accumulators.end())
+    {
+        (*it)->merge(column_stats);
+        return;
+    }
 
     /// The statistics of a part are shared through the statistics cache, so they are never merged into
     /// in place: the estimator accumulates the parts into its own copy, starting from an empty one of
     /// the same structure.
-    if (column_estimator.stats == nullptr)
-    {
-        column_estimator.stats = column_stats->cloneEmpty();
-        column_estimator.stats->merge(column_stats);
-    }
-    else if (column_estimator.stats->structureEquals(*column_stats))
-    {
-        column_estimator.stats->merge(column_stats);
-    }
-    /// else: incompatible statistics (e.g. a concurrent ALTER changed the column type,
-    /// shifting the aggregate-function state layout). Skip this part's statistics so the
-    /// estimator still works with the compatible parts instead of crashing.
+    auto accumulator = column_stats->cloneEmpty();
+    accumulator->merge(column_stats);
+    accumulators.push_back(std::move(accumulator));
 }
 
 void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_name, UInt64 cardinality)
 {
-    estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
+    auto & column_estimator = estimator->column_estimators.at(column_name);
+    column_estimator.external_cardinality = cardinality;
+    /// The estimates of every accumulator divide its rows by the distinct count (e.g. `ColumnStatistics::estimateEqual`),
+    /// and with the distinct count of the whole column, they add up to the estimate of the whole column.
+    for (const auto & accumulator : column_estimator.accumulators)
+        accumulator->setCardinality(cardinality);
 }
 
 ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
@@ -773,7 +830,35 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Select
     };
 }
 
+template <typename EstimateOfAccumulator>
+ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::ColumnEstimator::addUp(EstimateOfAccumulator && estimate) const
+{
+    UInt64 rows = 0;
+    for (const auto & stats : accumulators)
+        rows += stats->getNumRows();
+
+    /// The weight of a single accumulator is exactly 1, so that its estimate is kept as is.
+    Selectivity result;
+    for (const auto & stats : accumulators)
+    {
+        const Float64 weight = rows
+            ? static_cast<Float64>(stats->getNumRows()) / static_cast<Float64>(rows)
+            : 1.0 / static_cast<Float64>(accumulators.size());
+        if (weight == 0)
+            continue;
+        const Selectivity selectivity = estimate(stats);
+        result.true_sel += selectivity.true_sel * weight;
+        result.null_sel += selectivity.null_sel * weight;
+    }
+    return result;
+}
+
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::ColumnEstimator::estimateRanges(const PlainRanges & ranges) const
+{
+    return addUp([&](const ColumnStatisticsPtr & stats) { return estimateRanges(stats, ranges); });
+}
+
+ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::ColumnEstimator::estimateRanges(const ColumnStatisticsPtr & stats, const PlainRanges & ranges)
 {
     if (stats->getNumRows() == 0)
         return {0, 0};
@@ -799,9 +884,53 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Column
     return {std::max(0.0, std::min(non_null_share, selectivity)), null_sel};
 }
 
+Float64 ConditionSelectivityEstimator::ColumnEstimator::estimateIsNull() const
+{
+    return addUp([](const ColumnStatisticsPtr & stats) { return Selectivity(stats->estimateIsNull()); }).true_sel;
+}
+
+Float64 ConditionSelectivityEstimator::ColumnEstimator::estimateIsNotNull() const
+{
+    return addUp([](const ColumnStatisticsPtr & stats) { return Selectivity(stats->estimateIsNotNull()); }).true_sel;
+}
+
+bool ConditionSelectivityEstimator::ColumnEstimator::hasCardinality() const
+{
+    return std::ranges::any_of(accumulators, [](const ColumnStatisticsPtr & stats) { return stats->hasCardinality(); });
+}
+
+bool ConditionSelectivityEstimator::ColumnEstimator::addsUpCardinalities() const
+{
+    return !external_cardinality && accumulators.size() > 1;
+}
+
 UInt64 ConditionSelectivityEstimator::ColumnEstimator::estimateCardinality() const
 {
-    return stats->estimateCardinality();
+    /// A distinct count from outside the statistics (data lake metadata) describes the whole column.
+    if (external_cardinality)
+        return *external_cardinality;
+    if (!addsUpCardinalities())
+        return accumulators.front()->estimateCardinality();
+
+    /// The sketches of different accumulators cannot be merged, so their distinct counts are added up: a value in the
+    /// rows of several accumulators is counted more than once, while the values of an accumulator without a sketch are
+    /// not counted at all. So the result is marked as partial (see `makeColumnStats`).
+    UInt64 rows = 0;
+    std::optional<UInt64> distinct_values;
+    UInt64 non_null_rows_with_distinct_values = 0;
+    for (const auto & stats : accumulators)
+    {
+        rows += stats->getNumRows();
+        if (!stats->hasCardinality())
+            continue;
+        distinct_values = distinct_values.value_or(0) + stats->estimateCardinality();
+        non_null_rows_with_distinct_values += stats->getNonNullRowCount();
+    }
+
+    /// Without any sketch, the same guess as `ColumnStatistics::estimateCardinality` makes.
+    if (!distinct_values)
+        return static_cast<UInt64>(static_cast<Float64>(rows) * default_cardinality_ratio);
+    return std::min(*distinct_values, non_null_rows_with_distinct_values);
 }
 
 Float64 ConditionSelectivityEstimator::getEqualFactor(const DataTypePtr & type, size_t num_values)
@@ -824,33 +953,40 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     const size_t set_size = set_elements.size();
 
     auto it = column_estimators.find(column_name);
-    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
+    const auto estimator = it == column_estimators.end() ? std::nullopt : it->second.selectCompatible(metadata, column_name);
+    if (!estimator)
     {
         /// No statistics: match what `finalize` assumes for a list of point ranges on an unknown column.
         const Selectivity selectivity{std::min(static_cast<Float64>(set_size) * getEqualFactor(set_type), 1.0), 0};
         return negative ? selectivity.applyNot() : selectivity;
     }
 
-    /// First upper bound: a row outside the set's bounds cannot be in the set. This is exactly as
-    /// accurate as any other range atom on this column - `estimateRanges` degrades to the same
-    /// defaults whenever the statistics cannot answer for a range.
-    Selectivity selectivity{1.0, 0};
     Field min_value;
     Field max_value;
     set_elements.getExtremes(min_value, max_value, 0, set_size);
-    if (!min_value.isNull() && !max_value.isNull())
-        selectivity = it->second.estimateRanges(PlainRanges(Range(min_value, true, max_value, true)));
 
-    /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
-    /// estimator assumes every distinct value carries the same share of rows, so at most
-    /// `set_size / cardinality` of them do. Only when the cardinality is measured - without a uniq
-    /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
-    /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
-    /// evidence.
-    const UInt64 cardinality = it->second.estimateCardinality();
-    if (cardinality && it->second.stats->hasCardinality())
-        selectivity.true_sel
-            = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+    /// Both bounds hold for the rows of each accumulator, with its own distinct count.
+    const Selectivity selectivity = estimator->addUp([&](const ColumnStatisticsPtr & stats)
+    {
+        /// First upper bound: a row outside the set's bounds cannot be in the set. This is exactly as
+        /// accurate as any other range atom on this column - `estimateRanges` degrades to the same
+        /// defaults whenever the statistics cannot answer for a range.
+        Selectivity stats_selectivity{1.0, 0};
+        if (!min_value.isNull() && !max_value.isNull())
+            stats_selectivity = ColumnEstimator::estimateRanges(stats, PlainRanges(Range(min_value, true, max_value, true)));
+
+        /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
+        /// estimator assumes every distinct value carries the same share of rows, so at most
+        /// `set_size / cardinality` of them do. Only when the cardinality is measured - without a uniq
+        /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
+        /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
+        /// evidence.
+        const UInt64 cardinality = stats->estimateCardinality();
+        if (cardinality && stats->hasCardinality())
+            stats_selectivity.true_sel
+                = std::min(stats_selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+        return stats_selectivity;
+    });
 
     return negative ? selectivity.applyNot() : selectivity;
 }
@@ -1086,12 +1222,12 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
         return Selectivity{std::min(equal_selectivity, 1.0), 0};
     };
 
-    auto get_estimator = [&](const String & column_name) -> const ColumnEstimator *
+    auto get_estimator = [&](const String & column_name) -> std::optional<ColumnEstimator>
     {
         auto it = column_estimators_.find(column_name);
-        if (it == column_estimators_.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
-            return nullptr;
-        return &it->second;
+        if (it == column_estimators_.end())
+            return {};
+        return it->second.selectCompatible(metadata, column_name);
     };
 
     /// Per-column accumulator. The map enforces independence across columns: each column
@@ -1100,7 +1236,7 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     std::unordered_map<String, Selectivity> estimate_results;
     for (const auto & [column_name, ranges] : column_ranges)
     {
-        if (const auto * est = get_estimator(column_name))
+        if (const auto est = get_estimator(column_name))
             estimate_results.emplace(column_name, est->estimateRanges(ranges));
         else
             estimate_results.emplace(column_name, estimate_unknown_ranges(column_name, ranges));
@@ -1109,7 +1245,7 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     for (const auto & [column_name, ranges] : column_not_ranges)
     {
         Selectivity not_ranges_selectivity;
-        if (const auto * est = get_estimator(column_name))
+        if (const auto est = get_estimator(column_name))
             not_ranges_selectivity = est->estimateRanges(ranges).applyNot();
         else
             not_ranges_selectivity = estimate_unknown_ranges(column_name, ranges).applyNot();
@@ -1163,8 +1299,8 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     for (const auto & column_name : null_check_columns)
     {
         Float64 cur_selectivity = default_cond_equal_factor;
-        if (const auto * est = get_estimator(column_name))
-            cur_selectivity = est->stats->estimateIsNull();
+        if (const auto est = get_estimator(column_name))
+            cur_selectivity = est->estimateIsNull();
 
         if (!estimate_results.contains(column_name))
         {
@@ -1189,8 +1325,8 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     for (const auto & column_name : not_null_check_columns)
     {
         Float64 cur_selectivity = 1.0 - default_cond_equal_factor;
-        if (const auto * est = get_estimator(column_name))
-            cur_selectivity = est->stats->estimateIsNotNull();
+        if (const auto est = get_estimator(column_name))
+            cur_selectivity = est->estimateIsNotNull();
 
         if (!estimate_results.contains(column_name))
         {
