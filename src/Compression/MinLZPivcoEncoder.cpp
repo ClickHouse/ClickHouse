@@ -13,6 +13,13 @@
 #    define MINLZ_PIVCO_NEON 1
 #endif
 
+/// The kernels with AVX2 are for the builds whose baseline has it: the usual build for x86-64 is for `x86-64-v3`.
+/// A build for an older baseline (`-DX86_ARCH_LEVEL=2`) gets the portable kernels.
+#if defined(__AVX2__) && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#    include <immintrin.h>
+#    define MINLZ_PIVCO_AVX2 1
+#endif
+
 /** The encoder of pivco blocks: the code lengths from a histogram, and the block from the values and a table.
   *
   * The encoder walks the coding tree from the root. At every node it splits the ranks of its values into the ones
@@ -20,7 +27,8 @@
   * leaves at one depth gets the codes of its values instead. The work is in five kernels (`Kernel` below):
   * the translation of the values to ranks, three kinds of partition and the packing of the codes.
   * They are ports of the ones of the reference implementation (the `minlz` crate: `pivco/huffman.rs`,
-  * `pivco/encode.rs`, `pivco/kernel/generic.rs`, `generic_pack.rs` and the encoder part of `neon.rs`).
+  * `pivco/encode.rs`, `pivco/kernel/generic.rs`, `generic_pack.rs` and the encoder parts of `neon.rs`
+  * and `avx2.rs`).
   */
 namespace DB::MinLZ::Pivco
 {
@@ -223,9 +231,9 @@ void limitLengths(UInt8 * lengths, const UInt8 * used, size_t num_used)
 
 /// --- Kernels ---
 
-/// The partitions may store up to this many bytes after the ranks that go right and after the bitmap.
-/// (The kernels of this file do not: it is the contract of the kernels of the reference, kept for the ones
-/// of other architectures.)
+/// The partitions of `count` ranks may store up to this many bytes after the first `count` bytes of the ranks
+/// that go right and after the bitmap: it is the contract of the kernels of the reference. Of the kernels
+/// of this file, only the ones with AVX2 do: up to 15 bytes and one byte.
 constexpr size_t RANK_SLACK = 64;
 
 /// The scratch is aligned so that the vector accesses of the kernels do not cross cache lines more than needed.
@@ -251,6 +259,10 @@ ALWAYS_INLINE void verticalSplit(size_t count, size_t depth, size_t & in_512, si
     if (rest >= 128)
         in_128 = rest & ~size_t(127);
 }
+
+/// The portable kernels. The ones with NEON use them for the rests that are shorter than a vector,
+/// and the ones with AVX2 process the rests themselves.
+#if !defined(MINLZ_PIVCO_AVX2)
 
 /// Translates the values to ranks. Returns the largest rank.
 UInt8 gatherGeneric(UInt8 * __restrict ranks, const UInt8 * __restrict src, size_t count, const UInt8 * __restrict value_to_rank)
@@ -406,6 +418,8 @@ void naturalPackGeneric(UInt8 * __restrict dst, size_t dst_size, const UInt8 * _
     packed += in_128 * depth / 8;
     naturalPackGeneric(dst + packed, size - packed, ranks + in_512 + in_128, count - in_512 - in_128, depth, base);
 }
+
+#endif
 
 /// Adds the numbers of the bytes to the 256 counts. Consecutive bytes are counted in four tables, so that a run
 /// of one value does not wait for the previous increment of its counter.
@@ -854,6 +868,590 @@ size_t naturalPackNEON(UInt8 * __restrict dst, size_t dst_size, const UInt8 * __
 #endif
 
 
+#if defined(MINLZ_PIVCO_AVX2)
+
+/// --- The kernels with AVX2 ---
+///
+/// They are ports of the ones of the AVX2 tier of the reference. Unlike the ones with NEON, they process
+/// the rest that is shorter than a vector too: in a vector with zeros after it.
+/// The loads of the values and of the ranks, the stores of the ranks that stay left and of the codes are inside
+/// the ranges that the callers give; a partition stores up to 15 bytes after the `count` bytes of the ranks
+/// that go right and one byte after the bitmap.
+static_assert(RANK_SLACK >= 16);
+
+/// The tables of the partitions, indexed by the mask of 8 ranks (bit k is set if the rank k goes right).
+/// A row is inside a cache line.
+struct alignas(64) PartitionShuffles
+{
+    /// `split_low[m0] | (16 bytes of split_high[m1] from the byte popcount(m0))` is the index of a shuffle
+    /// that puts the ranks of 16, with the masks m0 (the first 8) and m1, that stay left to the front, in order,
+    /// and the ones that go right to the back, in the reverse order.
+    UInt8 split_low[256][16] = {};
+    UInt8 split_high[256][32] = {};
+    /// `min(compact_low[m0], compact_high[popcount(m0)][m1])` is the index of a shuffle that puts the ranks of 16
+    /// that go right to the front, in order, and zeros after them: the index 0x80 gives zero.
+    UInt8 compact_low[256][16] = {};
+    UInt8 compact_high[9][256][16] = {};
+
+    constexpr PartitionShuffles()
+    {
+        for (size_t mask = 0; mask < 256; ++mask)
+        {
+            for (size_t i = 0; i < 16; ++i)
+                compact_low[mask][i] = 0x80;
+            size_t front_low = 0;
+            size_t back_low = 15;
+            size_t front_high = 8;
+            size_t back_high = 15;
+            size_t num_right = 0;
+            for (size_t k = 0; k < 8; ++k)
+            {
+                if ((mask >> k) & 1)
+                {
+                    split_low[mask][back_low--] = static_cast<UInt8>(k);
+                    split_high[mask][back_high--] = static_cast<UInt8>(8 + k);
+                    compact_low[mask][num_right++] = static_cast<UInt8>(k);
+                }
+                else
+                {
+                    split_low[mask][front_low++] = static_cast<UInt8>(k);
+                    split_high[mask][front_high++] = static_cast<UInt8>(8 + k);
+                }
+            }
+            for (size_t count_low = 0; count_low <= 8; ++count_low)
+            {
+                for (size_t i = 0; i < 16; ++i)
+                    compact_high[count_low][mask][i] = 0x80;
+                size_t position = count_low;
+                for (size_t k = 0; k < 8; ++k)
+                    if ((mask >> k) & 1)
+                        compact_high[count_low][mask][position++] = static_cast<UInt8>(8 + k);
+            }
+        }
+    }
+};
+
+constexpr PartitionShuffles partition_shuffles;
+
+/// The shuffles that gather the two strings of bits of a half of a vector, 8 codes of `depth` bits (2 to 7)
+/// in each 64 bits, into its first `2 * depth` bytes, with zeros after them.
+struct alignas(64) NaturalPackShuffles
+{
+    UInt8 gather[8][32] = {};
+
+    constexpr NaturalPackShuffles()
+    {
+        for (size_t depth = 2; depth <= 7; ++depth)
+        {
+            for (size_t i = 0; i < 32; ++i)
+            {
+                size_t lane = i % 16;
+                if (lane < depth)
+                    gather[depth][i] = static_cast<UInt8>(lane);
+                else if (lane < 2 * depth)
+                    gather[depth][i] = static_cast<UInt8>(8 + lane - depth);
+                else
+                    gather[depth][i] = 0x80;
+            }
+        }
+    }
+};
+
+constexpr NaturalPackShuffles natural_pack_shuffles;
+
+/// A shuffle with the 16 bytes from the byte `16 + k` of this as the index moves the lanes down by `k`,
+/// and with the ones from the byte `16 - k` up by `k`; the lanes that get nothing are zero.
+alignas(64) constexpr UInt8 LANE_SHIFTS[48] = {
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
+
+ALWAYS_INLINE __m128i load64(const UInt8 * p) { return _mm_loadl_epi64(reinterpret_cast<const __m128i *>(p)); }
+ALWAYS_INLINE __m128i load128(const UInt8 * p) { return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p)); }
+ALWAYS_INLINE __m256i load256(const UInt8 * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
+ALWAYS_INLINE void store64(UInt8 * p, __m128i v) { _mm_storel_epi64(reinterpret_cast<__m128i *>(p), v); }
+ALWAYS_INLINE void store128(UInt8 * p, __m128i v) { _mm_storeu_si128(reinterpret_cast<__m128i *>(p), v); }
+ALWAYS_INLINE void store256(UInt8 * p, __m256i v) { _mm256_storeu_si256(reinterpret_cast<__m256i *>(p), v); }
+
+/// The `size` bytes at `p` (0 to 16) in the first lanes of a vector, with zeros in the other ones.
+/// Reads only these bytes: two loads that overlap cover a size that is not a power of two.
+ALWAYS_INLINE __m128i loadExact(const UInt8 * p, size_t size)
+{
+    /// The last 8 bytes go up by `size - 8` lanes.
+    if (size >= 8)
+        return _mm_or_si128(load64(p), _mm_shuffle_epi8(load64(p + size - 8), load128(LANE_SHIFTS + 24 - size)));
+
+    UInt64 bytes = 0;
+    if (size >= 4)
+        bytes = unalignedLoad<UInt32>(p) | (static_cast<UInt64>(unalignedLoad<UInt32>(p + size - 4)) << (8 * (size - 4)));
+    else if (size >= 2)
+        bytes = unalignedLoad<UInt16>(p) | (static_cast<UInt64>(unalignedLoad<UInt16>(p + size - 2)) << (8 * (size - 2)));
+    else if (size == 1)
+        bytes = *p;
+    return _mm_cvtsi64_si128(static_cast<Int64>(bytes));
+}
+
+/// Stores the first `size` lanes of the vector (0 to 16) at `p`, and nothing else: with two stores that overlap.
+ALWAYS_INLINE void storeExact(UInt8 * p, size_t size, __m128i v)
+{
+    if (size >= 8)
+    {
+        store64(p, v);
+        /// The last 8 of the lanes come down by `size - 8`.
+        store64(p + size - 8, _mm_shuffle_epi8(v, load128(LANE_SHIFTS + 8 + size)));
+        return;
+    }
+
+    const UInt64 bytes = static_cast<UInt64>(_mm_cvtsi128_si64(v));
+    if (size >= 4)
+    {
+        unalignedStore<UInt32>(p, static_cast<UInt32>(bytes));
+        unalignedStore<UInt32>(p + size - 4, static_cast<UInt32>(bytes >> (8 * (size - 4))));
+    }
+    else if (size >= 2)
+    {
+        unalignedStore<UInt16>(p, static_cast<UInt16>(bytes));
+        unalignedStore<UInt16>(p + size - 2, static_cast<UInt16>(bytes >> (8 * (size - 2))));
+    }
+    else if (size == 1)
+        *p = static_cast<UInt8>(bytes);
+}
+
+/// The kernels are not inlined, as in the reference. The compiler would put them all into `Walk::node`,
+/// which has too many values for the registers: the loops of the kernels would load their pointers
+/// from the stack in every step.
+
+/// Two values are translated with one store of 16 bits: the rank of the first one plus the rank of the second one
+/// from a table that has it in the upper byte. The largest rank is found in the ranks after they are written.
+NO_INLINE UInt8 gatherAVX2(UInt8 * __restrict ranks, const UInt8 * __restrict src, size_t count, const UInt8 * __restrict value_to_rank)
+{
+    size_t i = 0;
+    if (count >= 16)
+    {
+        UInt16 upper[256];
+        for (size_t value = 0; value < 256; ++value)
+            upper[value] = static_cast<UInt16>(value_to_rank[value] << 8);
+
+        for (; count - i >= 16; i += 16)
+        {
+            for (size_t pair = 0; pair < 8; pair += 2)
+            {
+                const UInt16 first = unalignedLoad<UInt16>(src + i + pair);
+                unalignedStore<UInt16>(ranks + i + pair, static_cast<UInt16>(value_to_rank[first & 0xFF] + upper[first >> 8]));
+                const UInt16 second = unalignedLoad<UInt16>(src + i + 8 + pair);
+                unalignedStore<UInt16>(
+                    ranks + i + 8 + pair, static_cast<UInt16>(value_to_rank[second & 0xFF] + upper[second >> 8]));
+            }
+        }
+    }
+    /// Less than 16 values: vector code for them would be larger and not faster.
+#pragma clang loop vectorize(disable) interleave(disable)
+    for (; i < count; ++i)
+        ranks[i] = value_to_rank[src[i]];
+
+    /// The largest rank. The last vector overlaps the previous one if the count is not a multiple of its size.
+    __m128i largest = _mm_setzero_si128();
+    if (count >= 32)
+    {
+        __m256i largest_of_32 = load256(ranks + count - 32);
+        for (size_t k = 0; k + 32 <= count; k += 32)
+            largest_of_32 = _mm256_max_epu8(largest_of_32, load256(ranks + k));
+        largest = _mm_max_epu8(_mm256_castsi256_si128(largest_of_32), _mm256_extracti128_si256(largest_of_32, 1));
+    }
+    else if (count >= 16)
+        largest = _mm_max_epu8(load128(ranks), load128(ranks + count - 16));
+    else
+        largest = loadExact(ranks, count);
+    largest = _mm_max_epu8(largest, _mm_srli_si128(largest, 8));
+    largest = _mm_max_epu8(largest, _mm_srli_si128(largest, 4));
+    largest = _mm_max_epu8(largest, _mm_srli_si128(largest, 2));
+    largest = _mm_max_epu8(largest, _mm_srli_si128(largest, 1));
+    return static_cast<UInt8>(_mm_cvtsi128_si32(largest));
+}
+
+/// The bits of the ranks of a vector that are above the threshold. Unsigned bytes are compared through
+/// their maximum: a rank is above the threshold if the maximum of the two is not the threshold.
+ALWAYS_INLINE UInt32 maskOf32(__m256i ranks, __m256i threshold)
+{
+    return ~static_cast<UInt32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(threshold, _mm256_max_epu8(ranks, threshold))));
+}
+
+ALWAYS_INLINE UInt32 maskOf16(__m128i ranks, __m128i threshold)
+{
+    return static_cast<UInt32>(_mm_movemask_epi8(_mm_cmpeq_epi8(threshold, _mm_max_epu8(ranks, threshold)))) ^ 0xFFFF;
+}
+
+/// Puts the ranks of the vector that stay left to the front, in order, and the ones that go right to the back,
+/// in the reverse order. The lower 16 bits of `mask` are the bits of the ranks.
+ALWAYS_INLINE __m128i splitOf16(__m128i ranks, UInt32 mask)
+{
+    const size_t mask_low = mask & 0xFF;
+    const size_t mask_high = (mask >> 8) & 0xFF;
+    /// At most 8, so the load is inside the 32 bytes of the row.
+    const size_t count_low = static_cast<size_t>(std::popcount(mask_low));
+    const __m128i index_low = load128(partition_shuffles.split_low[mask_low]);
+    const __m128i index_high = load128(partition_shuffles.split_high[mask_high] + count_low);
+    return _mm_shuffle_epi8(ranks, _mm_or_si128(index_low, index_high));
+}
+
+/// Puts the ranks of the vector that go right to the front, in order, with zeros after them.
+ALWAYS_INLINE __m128i compactOf16(__m128i ranks, UInt32 mask)
+{
+    const size_t mask_low = mask & 0xFF;
+    const size_t mask_high = (mask >> 8) & 0xFF;
+    const size_t count_low = static_cast<size_t>(std::popcount(mask_low));
+    const __m128i index_low = load128(partition_shuffles.compact_low[mask_low]);
+    const __m128i index_high = load128(partition_shuffles.compact_high[count_low][mask_high]);
+    return _mm_shuffle_epi8(ranks, _mm_min_epu8(index_low, index_high));
+}
+
+enum class PartitionKind : UInt8
+{
+    Full,
+    Right,
+    None,
+};
+
+/// The three partitions: 32 ranks in a step, then 16, then the rest in a vector with zeros after it
+/// (a rank of zero never goes right). `left` is `ranks` for `PartitionKind::Full` and is not used by the other
+/// kinds; `right` is not used by `PartitionKind::None`.
+///
+/// A step stores 16 bytes for each 16 ranks to both sides. The stores to the left are in place: a step loads
+/// its ranks before it stores, there are not more ranks on the left than ranks before the end of a vector,
+/// and the bytes after them are inside the ranks that the step loaded; only the rest stores exactly its ranks.
+/// The stores to the right end not after the end of their vector, the one of the rest up to 15 bytes after it.
+template <PartitionKind KIND>
+ALWAYS_INLINE size_t partitionAVX2(const UInt8 * ranks, UInt8 * left, UInt8 * right, UInt8 * bitmap, size_t count, UInt8 threshold_)
+{
+    const __m256i threshold = _mm256_set1_epi8(static_cast<char>(threshold_));
+    const __m128i threshold_16 = _mm256_castsi256_si128(threshold);
+    const __m128i reverse = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    size_t i = 0;
+    size_t num_left = 0;
+    size_t num_right = 0;
+
+    /// The rest is taken from the last 16 ranks, which are loaded before the stores in place: a load
+    /// after them would wait for the stores that overlap it.
+    __m128i last = _mm_setzero_si128();
+    if (count >= 16)
+        last = load128(ranks + count - 16);
+
+    for (; count - i >= 32; i += 32)
+    {
+        const __m256i values = load256(ranks + i);
+        const UInt32 mask = maskOf32(values, threshold);
+        unalignedStore<UInt32>(bitmap + (i >> 3), mask);
+        if constexpr (KIND != PartitionKind::None)
+        {
+            const __m128i values_low = _mm256_castsi256_si128(values);
+            const __m128i values_high = load128(ranks + i + 16);
+            const size_t right_low = static_cast<size_t>(std::popcount(mask & 0xFFFF));
+            if constexpr (KIND == PartitionKind::Full)
+            {
+                const __m128i split_low = splitOf16(values_low, mask);
+                store128(left + num_left, split_low);
+                store128(right + num_right, _mm_shuffle_epi8(split_low, reverse));
+                const __m128i split_high = splitOf16(values_high, mask >> 16);
+                store128(left + num_left + 16 - right_low, split_high);
+                store128(right + num_right + right_low, _mm_shuffle_epi8(split_high, reverse));
+            }
+            else
+            {
+                store128(right + num_right, compactOf16(values_low, mask));
+                store128(right + num_right + right_low, compactOf16(values_high, mask >> 16));
+            }
+        }
+        const size_t step_right = static_cast<size_t>(std::popcount(mask));
+        num_right += step_right;
+        num_left += 32 - step_right;
+    }
+
+    if (count - i >= 16)
+    {
+        const __m128i values = load128(ranks + i);
+        const UInt32 mask = maskOf16(values, threshold_16);
+        unalignedStore<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
+        if constexpr (KIND == PartitionKind::Full)
+        {
+            const __m128i split = splitOf16(values, mask);
+            store128(left + num_left, split);
+            store128(right + num_right, _mm_shuffle_epi8(split, reverse));
+        }
+        else if constexpr (KIND == PartitionKind::Right)
+            store128(right + num_right, compactOf16(values, mask));
+        const size_t step_right = static_cast<size_t>(std::popcount(mask));
+        num_right += step_right;
+        num_left += 16 - step_right;
+        i += 16;
+    }
+
+    const size_t rest = count - i;
+    if (rest)
+    {
+        /// The rest, 1 to 15 ranks, in the first lanes: if there are 16 ranks or more, the last lanes of `last`.
+        const __m128i values = i == 0 ? loadExact(ranks, rest) : _mm_shuffle_epi8(last, load128(LANE_SHIFTS + 32 - rest));
+        const UInt32 mask = maskOf16(values, threshold_16);
+        /// Two bytes where the bitmap has one or two.
+        unalignedStore<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
+        const size_t rest_right = static_cast<size_t>(std::popcount(mask));
+        if constexpr (KIND == PartitionKind::Full)
+        {
+            const __m128i split = splitOf16(values, mask);
+            /// The bytes after the ranks that stay left are not the ones of this node.
+            storeExact(left + num_left, rest - rest_right, split);
+            store128(right + num_right, _mm_shuffle_epi8(split, reverse));
+        }
+        else if constexpr (KIND == PartitionKind::Right)
+            store128(right + num_right, compactOf16(values, mask));
+        num_right += rest_right;
+    }
+    return num_right;
+}
+
+NO_INLINE size_t partitionFullAVX2(UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX2<PartitionKind::Full>(ranks, ranks, right, bitmap, count, threshold);
+}
+
+NO_INLINE size_t partitionRightAVX2(const UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX2<PartitionKind::Right>(ranks, nullptr, right, bitmap, count, threshold);
+}
+
+NO_INLINE size_t partitionNoneAVX2(const UInt8 * ranks, size_t count, UInt8 * bitmap, UInt8 threshold)
+{
+    return partitionAVX2<PartitionKind::None>(ranks, nullptr, nullptr, bitmap, count, threshold);
+}
+
+/// WIDTH lanes, 16 or 32, in the first lanes of a vector.
+template <size_t WIDTH>
+ALWAYS_INLINE __m256i loadLanes(const UInt8 * p)
+{
+    if constexpr (WIDTH == 32)
+        return load256(p);
+    else
+        return _mm256_zextsi128_si256(load128(p));
+}
+
+template <size_t WIDTH>
+ALWAYS_INLINE void storeLanes(UInt8 * p, __m256i v)
+{
+    if constexpr (WIDTH == 32)
+        store256(p, v);
+    else
+        store128(p, _mm256_castsi256_si128(v));
+}
+
+/// Adds the codes of the step STEP (of the 8) of a group of lanes to the columns, which are the bytes
+/// of the lanes: a code takes DEPTH bits of its lane from the bit `STEP * DEPTH`. The first code of a column
+/// is assigned, the next ones are joined to it. There are no shifts of bytes: a shift of 16 bits also moves
+/// bits from one byte of a pair to the other one, and the mask removes them.
+template <size_t DEPTH, size_t STEP>
+ALWAYS_INLINE void verticalInsert(__m256i * columns, __m256i codes)
+{
+    constexpr size_t COLUMN = (STEP * DEPTH) >> 3;
+    constexpr size_t SHIFT = (STEP * DEPTH) & 7;
+    if constexpr (SHIFT == 0)
+    {
+        columns[COLUMN] = codes;
+    }
+    else
+    {
+        const __m256i lower_bits = _mm256_and_si256(_mm256_slli_epi16(codes, SHIFT), _mm256_set1_epi8(static_cast<char>(0xFF << SHIFT)));
+        columns[COLUMN] = _mm256_or_si256(columns[COLUMN], lower_bits);
+        /// The bits of the code that do not fit start the next column.
+        if constexpr (SHIFT + DEPTH > 8)
+            columns[COLUMN + 1]
+                = _mm256_and_si256(_mm256_srli_epi16(codes, 8 - SHIFT), _mm256_set1_epi8(static_cast<char>(0xFF >> (8 - SHIFT))));
+    }
+}
+
+/// Packs WIDTH lanes (16 or 32) from the lane `offset` of a block of `lanes` lanes: the ranks of a step
+/// and the bytes of a column are at a stride of `lanes`. Loads the 8 steps and stores the DEPTH columns of the lanes.
+/// The subtraction saturates as in the reference; a rank is not below the base.
+template <size_t DEPTH, size_t WIDTH>
+ALWAYS_INLINE void verticalPackLanes(UInt8 * dst, const UInt8 * ranks, size_t lanes, size_t offset, __m256i base)
+{
+    __m256i columns[8] = {};
+    verticalInsert<DEPTH, 0>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + offset), base));
+    verticalInsert<DEPTH, 1>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + lanes + offset), base));
+    verticalInsert<DEPTH, 2>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 2 * lanes + offset), base));
+    verticalInsert<DEPTH, 3>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 3 * lanes + offset), base));
+    verticalInsert<DEPTH, 4>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 4 * lanes + offset), base));
+    verticalInsert<DEPTH, 5>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 5 * lanes + offset), base));
+    verticalInsert<DEPTH, 6>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 6 * lanes + offset), base));
+    verticalInsert<DEPTH, 7>(columns, _mm256_subs_epu8(loadLanes<WIDTH>(ranks + 7 * lanes + offset), base));
+    for (size_t column = 0; column < DEPTH; ++column)
+        storeLanes<WIDTH>(dst + column * lanes + offset, columns[column]);
+}
+
+/// Packs the 16 codes of DEPTH bits in each half of the vector into the first `2 * DEPTH` bytes of the half.
+/// The bytes after them are zero, except for the depth 4: its 8 bytes are repeated.
+/// The codes are joined by multiplications: of the bytes by 1 and 2^DEPTH with the sum of every two products,
+/// then the same for the sums; the four codes in the upper 32 bits of every 64 are then shifted down to the four
+/// in the lower bits, and a shuffle gathers the bytes.
+template <size_t DEPTH>
+ALWAYS_INLINE __m256i packCodes(__m256i codes)
+{
+    if constexpr (DEPTH == 8)
+    {
+        return codes;
+    }
+    else if constexpr (DEPTH == 4)
+    {
+        const __m256i pairs = _mm256_maddubs_epi16(_mm256_set1_epi16(0x1001), codes);
+        return _mm256_packus_epi16(pairs, pairs);
+    }
+    else
+    {
+        const __m256i pair_weights = _mm256_set1_epi16(static_cast<Int16>(1 | (1 << (DEPTH + 8))));
+        const __m256i four_weights = _mm256_set1_epi32(1 | (1 << (2 * DEPTH + 16)));
+        const __m256i lower_four = _mm256_set1_epi64x((Int64(1) << (4 * DEPTH)) - 1);
+        const __m256i fours = _mm256_madd_epi16(_mm256_maddubs_epi16(pair_weights, codes), four_weights);
+        const __m256i upper_four = _mm256_andnot_si256(lower_four, _mm256_srli_epi64(fours, 32 - 4 * DEPTH));
+        const __m256i eights = _mm256_or_si256(_mm256_and_si256(fours, lower_four), upper_four);
+        return _mm256_shuffle_epi8(eights, load256(natural_pack_shuffles.gather[DEPTH]));
+    }
+}
+
+/// Stores the first SIZE lanes of the vector: 16, 8 or 4 bytes with one store, the other sizes with two
+/// that overlap.
+template <size_t SIZE>
+ALWAYS_INLINE void storeFirst(UInt8 * p, __m128i v)
+{
+    if constexpr (SIZE == 16)
+    {
+        store128(p, v);
+    }
+    else if constexpr (SIZE == 8)
+    {
+        store64(p, v);
+    }
+    else if constexpr (SIZE == 4)
+    {
+        unalignedStore<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
+    }
+    else if constexpr (SIZE == 6)
+    {
+        unalignedStore<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
+        unalignedStore<UInt32>(p + 2, static_cast<UInt32>(_mm_cvtsi128_si32(_mm_srli_si128(v, 2))));
+    }
+    else
+    {
+        static_assert(SIZE == 10 || SIZE == 12 || SIZE == 14);
+        store64(p, v);
+        store64(p + SIZE - 8, _mm_srli_si128(v, SIZE - 8));
+    }
+}
+
+/// Packs the codes in the natural order: 32 in a step, then 16, then the rest in a vector with zeros after it.
+/// Writes exactly `(count * DEPTH + 7) / 8` bytes.
+template <size_t DEPTH>
+ALWAYS_INLINE void naturalPackAVX2(UInt8 * dst, const UInt8 * ranks, size_t count, __m256i base)
+{
+    /// The 16 codes of the depths 4 and 8 fill their store of 16 bytes; of the other depths, only `2 * DEPTH` of them.
+    constexpr bool FILLS_STORES = DEPTH == 4 || DEPTH == 8;
+    const UInt8 * const dst_end = dst + ((count * DEPTH + 7) >> 3);
+
+    for (; count >= 32; count -= 32)
+    {
+        /// The second store of the step ends `2 * DEPTH + 16` bytes from `dst`, with zeros after its codes:
+        /// it must end inside the codes, and the next steps write the bytes of the zeros again.
+        if (!FILLS_STORES && static_cast<size_t>(dst_end - dst) < 2 * DEPTH + 16)
+            break;
+        const __m256i packed = packCodes<DEPTH>(_mm256_subs_epu8(load256(ranks), base));
+        if constexpr (DEPTH == 8)
+        {
+            store256(dst, packed);
+        }
+        else if constexpr (DEPTH == 4)
+        {
+            store128(dst, _mm256_castsi256_si128(_mm256_permute4x64_epi64(packed, 0x08)));
+        }
+        else
+        {
+            store128(dst, _mm256_castsi256_si128(packed));
+            store128(dst + 2 * DEPTH, _mm256_extracti128_si256(packed, 1));
+        }
+        ranks += 32;
+        dst += 4 * DEPTH;
+    }
+
+    for (; count >= 16; count -= 16)
+    {
+        const __m256i packed = packCodes<DEPTH>(_mm256_subs_epu8(_mm256_zextsi128_si256(load128(ranks)), base));
+        storeFirst<2 * DEPTH>(dst, _mm256_castsi256_si128(packed));
+        ranks += 16;
+        dst += 2 * DEPTH;
+    }
+
+    if (count)
+    {
+        /// The lanes after the ranks are zero, and the subtraction of the base saturates: they stay zero,
+        /// and they are the zero bits after the last code.
+        const __m256i packed = packCodes<DEPTH>(_mm256_subs_epu8(_mm256_zextsi128_si256(loadExact(ranks, count)), base));
+        storeExact(dst, (count * DEPTH + 7) >> 3, _mm256_castsi256_si128(packed));
+    }
+}
+
+/// The codes of DEPTH bits of a flat region: `in_512` of them in blocks of 512, the next `in_128` in blocks of 128,
+/// the other ones in the natural order.
+template <size_t DEPTH>
+ALWAYS_INLINE void packDepthAVX2(UInt8 * dst, const UInt8 * ranks, size_t count, size_t in_512, size_t in_128, UInt8 base_)
+{
+    const __m256i base = _mm256_set1_epi8(static_cast<char>(base_));
+    if constexpr (DEPTH < 8)
+    {
+        for (size_t done = 0; done < in_512; done += 512)
+        {
+            /// The reference packs a block of the depth 7 in four quarters and of the other depths in two halves:
+            /// by its measurements.
+            if constexpr (DEPTH == 7)
+            {
+                verticalPackLanes<DEPTH, 16>(dst, ranks, 64, 0, base);
+                verticalPackLanes<DEPTH, 16>(dst, ranks, 64, 16, base);
+                verticalPackLanes<DEPTH, 16>(dst, ranks, 64, 32, base);
+                verticalPackLanes<DEPTH, 16>(dst, ranks, 64, 48, base);
+            }
+            else
+            {
+                verticalPackLanes<DEPTH, 32>(dst, ranks, 64, 0, base);
+                verticalPackLanes<DEPTH, 32>(dst, ranks, 64, 32, base);
+            }
+            ranks += 512;
+            dst += 64 * DEPTH;
+        }
+        for (size_t done = 0; done < in_128; done += 128)
+        {
+            verticalPackLanes<DEPTH, 16>(dst, ranks, 16, 0, base);
+            ranks += 128;
+            dst += 16 * DEPTH;
+        }
+    }
+    naturalPackAVX2<DEPTH>(dst, ranks, count - in_512 - in_128, base);
+}
+
+/// `depth` is from 2 to 8, and every code `ranks[i] - base` is below 2^depth.
+NO_INLINE void packAVX2(UInt8 * dst, const UInt8 * ranks, size_t count, size_t depth, UInt8 base)
+{
+    size_t in_512 = 0;
+    size_t in_128 = 0;
+    verticalSplit(count, depth, in_512, in_128);
+    switch (depth)
+    {
+        case 2: packDepthAVX2<2>(dst, ranks, count, in_512, in_128, base); break;
+        case 3: packDepthAVX2<3>(dst, ranks, count, in_512, in_128, base); break;
+        case 4: packDepthAVX2<4>(dst, ranks, count, in_512, in_128, base); break;
+        case 5: packDepthAVX2<5>(dst, ranks, count, in_512, in_128, base); break;
+        case 6: packDepthAVX2<6>(dst, ranks, count, in_512, in_128, base); break;
+        case 7: packDepthAVX2<7>(dst, ranks, count, in_512, in_128, base); break;
+        default: packDepthAVX2<8>(dst, ranks, count, in_512, in_128, base); break;
+    }
+}
+
+#endif
+
+
 /// The kernels that the encoder calls. An implementation for another instruction set is added here:
 /// the callers do not change.
 namespace Kernel
@@ -862,7 +1460,9 @@ namespace Kernel
 /// Sets `ranks[i] = value_to_rank[src[i]]` for the `count` values and returns the largest rank.
 ALWAYS_INLINE UInt8 gather(UInt8 * ranks, const UInt8 * src, size_t count, const UInt8 * value_to_rank)
 {
-#if defined(MINLZ_PIVCO_NEON)
+#if defined(MINLZ_PIVCO_AVX2)
+    return gatherAVX2(ranks, src, count, value_to_rank);
+#elif defined(MINLZ_PIVCO_NEON)
     size_t vectors = count & ~size_t(15);
     UInt8 largest = 0;
     if (vectors)
@@ -879,7 +1479,9 @@ ALWAYS_INLINE UInt8 gather(UInt8 * ranks, const UInt8 * src, size_t count, const
 /// and `bitmap` for `(count + 7) / 8 + RANK_SLACK`.
 ALWAYS_INLINE size_t partitionFull(UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
 {
-#if defined(MINLZ_PIVCO_NEON)
+#if defined(MINLZ_PIVCO_AVX2)
+    return partitionFullAVX2(ranks, count, right, bitmap, threshold);
+#elif defined(MINLZ_PIVCO_NEON)
     size_t steps = count & ~size_t(63);
     size_t num_right = 0;
     if (steps)
@@ -896,7 +1498,9 @@ ALWAYS_INLINE size_t partitionFull(UInt8 * ranks, size_t count, UInt8 * right, U
 /// `partitionFull` without compacting the ranks that stay left.
 ALWAYS_INLINE size_t partitionRight(const UInt8 * ranks, size_t count, UInt8 * right, UInt8 * bitmap, UInt8 threshold)
 {
-#if defined(MINLZ_PIVCO_NEON)
+#if defined(MINLZ_PIVCO_AVX2)
+    return partitionRightAVX2(ranks, count, right, bitmap, threshold);
+#elif defined(MINLZ_PIVCO_NEON)
     size_t steps = count & ~size_t(7);
     size_t num_right = 0;
     if (steps)
@@ -910,7 +1514,9 @@ ALWAYS_INLINE size_t partitionRight(const UInt8 * ranks, size_t count, UInt8 * r
 /// Writes only the bitmap and returns the number of its set bits.
 ALWAYS_INLINE size_t partitionNone(const UInt8 * ranks, size_t count, UInt8 * bitmap, UInt8 threshold)
 {
-#if defined(MINLZ_PIVCO_NEON)
+#if defined(MINLZ_PIVCO_AVX2)
+    return partitionNoneAVX2(ranks, count, bitmap, threshold);
+#elif defined(MINLZ_PIVCO_NEON)
     size_t steps = count & ~size_t(7);
     size_t num_right = 0;
     if (steps)
@@ -925,7 +1531,9 @@ ALWAYS_INLINE size_t partitionNone(const UInt8 * ranks, size_t count, UInt8 * bi
 /// `(count * depth + 7) / 8` bytes at `dst`; the unused bits of the last byte are zero.
 ALWAYS_INLINE void pack(UInt8 * dst, const UInt8 * ranks, size_t count, size_t depth, UInt8 base)
 {
-#if defined(MINLZ_PIVCO_NEON)
+#if defined(MINLZ_PIVCO_AVX2)
+    packAVX2(dst, ranks, count, depth, base);
+#elif defined(MINLZ_PIVCO_NEON)
     size_t in_512 = 0;
     size_t in_128 = 0;
     verticalSplit(count, depth, in_512, in_128);
