@@ -1353,6 +1353,9 @@ void LocalServer::setupUsers()
         /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
         access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
     }
+
+    /// The users config was loaded before the storage above was added, so its entities were not checked against it.
+    access_control.checkNoDottedNameCollisionsOfUsersConfig();
 }
 
 void LocalServer::connect()
@@ -2175,7 +2178,7 @@ void LocalServer::processConfig()
     if (getClientConfiguration().has("prompt"))
         prompt = getClientConfiguration().getString("prompt");
     else if (getClientConfiguration().has("prompt_by_server_display_name.default"))
-        prompt = getClientConfiguration().getRawString("prompt_by_server_display_name.default");
+        prompt = getClientConfiguration().getString("prompt_by_server_display_name.default");
     else
         prompt = "{display_name}";
 

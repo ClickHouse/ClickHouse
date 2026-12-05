@@ -227,7 +227,19 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
 
     /// The column-level block sizes of a `Quantized` column are for its vectors; its other streams use the table-level ones.
     const auto * custom_serialization = name_and_type.type->getCustomSerialization();
-    const bool is_quantized = custom_serialization && typeid(*custom_serialization) == typeid(SerializationQuantizedVector);
+    const bool is_quantized = custom_serialization && typeidEquals(typeid(*custom_serialization), typeid(SerializationQuantizedVector));
+
+    const auto column_desc = metadata_snapshot->columns.tryGetColumnDescription(GetColumnsOptions(GetColumnsOptions::AllPhysical), name_and_type.getNameInStorage());
+
+    UInt64 column_max_compress_block_size = 0;
+    if (column_desc)
+        if (const auto * value = column_desc->settings.tryGet("max_compress_block_size"))
+            column_max_compress_block_size = value->safeGet<UInt64>();
+    if (!column_max_compress_block_size)
+        column_max_compress_block_size = settings.max_compress_block_size;
+    /// Clamp to prevent absurd memory allocations from fuzzed or misconfigured column settings.
+    column_max_compress_block_size = std::min<UInt64>(column_max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
+    const UInt64 table_max_compress_block_size = std::min<UInt64>(settings.max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
 
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
@@ -271,18 +283,10 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
 
         auto compression_codec = getSubstreamCodec(name_and_type, substream_path);
 
-        CompressionCodecPtr marks_compression_codec = CompressionCodecFactory::instance().get(settings.marks_compression_codec);
+        if (!marks_compression_codec)
+            marks_compression_codec = CompressionCodecFactory::instance().get(settings.marks_compression_codec);
 
-        const auto column_desc = metadata_snapshot->columns.tryGetColumnDescription(GetColumnsOptions(GetColumnsOptions::AllPhysical), name_and_type.getNameInStorage());
-
-        UInt64 max_compress_block_size = 0;
-        if (column_desc && use_column_block_sizes)
-            if (const auto * value = column_desc->settings.tryGet("max_compress_block_size"))
-                max_compress_block_size = value->safeGet<UInt64>();
-        if (!max_compress_block_size)
-            max_compress_block_size = settings.max_compress_block_size;
-        /// Clamp to prevent absurd memory allocations from fuzzed or misconfigured column settings.
-        max_compress_block_size = std::min<UInt64>(max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
+        UInt64 max_compress_block_size = use_column_block_sizes ? column_max_compress_block_size : table_max_compress_block_size;
 
         /// A write buffer is allocated per stream below, and a single column can own thousands of
         /// streams (a Map with many buckets, a deeply nested Array or Tuple), so the threshold is
