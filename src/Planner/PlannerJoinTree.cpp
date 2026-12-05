@@ -18,6 +18,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
 
@@ -100,6 +102,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
@@ -1074,6 +1077,51 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
             return;
         }
     }
+}
+
+/// `astContainsSubquery` over the filter with the SQL UDFs it calls inlined, as the analyzer will resolve it.
+bool filterContainsSubquery(const ASTPtr & filter, const ContextPtr & context)
+{
+    if (!filter || UserDefinedSQLFunctionFactory::instance().empty())
+        return astContainsSubquery(filter);
+
+    ASTPtr expanded = filter->clone();
+    UserDefinedSQLFunctionVisitor::visit(expanded, context);
+    return astContainsSubquery(expanded);
+}
+
+/// Whether the query runs a subquery: in its expressions, in the row policy of its table, in a filter of `additional_table_filters`
+/// or `additional_result_filter`, or a scalar subquery not exempt from quotas, executed while the query was analyzed.
+bool runsSubquery(
+    const QueryTreeNodePtr & query_node,
+    const TableNode & table_node,
+    const SelectQueryOptions & select_query_options,
+    const ContextPtr & query_context)
+{
+    if (containsSubqueryNode(query_node))
+        return true;
+
+    const auto & storage = table_node.getStorage();
+
+    /// Built under the same condition as in `buildQueryPlanForTableExpression`.
+    if (!select_query_options.only_analyze)
+    {
+        auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, query_context);
+        if (row_policy_filter && filterContainsSubquery(row_policy_filter->expression, query_context))
+            return true;
+    }
+
+    SelectQueryInfo additional_filter_query_info;
+    parseAdditionalFilterAstIfNeeded(storage, table_node.getOriginalAlias(), additional_filter_query_info, query_context);
+    if (filterContainsSubquery(additional_filter_query_info.additional_filter_ast, query_context))
+        return true;
+
+    if (select_query_options.subquery_depth == 0
+        && filterContainsSubquery(parseAdditionalResultFilter(query_context->getSettingsRef()), query_context))
+        return true;
+
+    auto process_list_element = query_context->getProcessListElement();
+    return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
 }
 
 /// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
@@ -3896,7 +3944,8 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     if (is_single_table_expression)
     {
         auto * table_node = table_expressions_stack[0]->as<TableNode>();
-        if (table_node && shouldIgnoreQuota(*table_node))
+        if (table_node && shouldIgnoreQuota(*table_node)
+            && !runsSubquery(query_node, *table_node, select_query_options, planner_context->getQueryContext()))
             select_query_options.ignore_quota = true;
     }
 
