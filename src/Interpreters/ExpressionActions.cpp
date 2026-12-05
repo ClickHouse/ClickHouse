@@ -2,6 +2,7 @@
 #include <Interpreters/Set.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
@@ -1078,6 +1079,8 @@ void ExpressionActions::execute(
             e.addMessage(fmt::format("while executing '{}'", action.toString()));
             throw;
         }
+
+        CurrentThread::checkIfNotCancelled();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
