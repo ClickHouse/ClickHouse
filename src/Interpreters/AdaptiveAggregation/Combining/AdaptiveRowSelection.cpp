@@ -125,11 +125,58 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
         return {};
     const auto & ordering_type
         = aggregates[selection->ordering_aggregate].function->getArgumentTypes()[selection->ordering_argument];
-    if (!withOrderingValueType(ordering_type->getTypeId(), [](auto) {}))
+    if (!isRowSelectionOrderingType(ordering_type->getTypeId()))
         return {};
     selection->ordering_type = ordering_type->getTypeId();
     selection->count_aggregates = std::move(count_aggregates);
     return std::make_unique<const AdaptiveRowSelection>(std::move(*selection));
+}
+
+bool isRowSelectionOrderingType(TypeIndex type)
+{
+    return withOrderingValueType(type, [](auto) {});
+}
+
+namespace
+{
+
+template <typename F>
+void withOrderingValues(TypeIndex type, const IColumn & column, F && f)
+{
+    const bool ordered = withOrderingValueType(type, [&]<typename T>(std::type_identity<T>)
+    {
+        using OrderingColumn = ColumnVectorOrDecimal<T>;
+        if (const auto * vector = typeid_cast<const OrderingColumn *>(&column))
+        {
+            f(vector->getData());
+            return;
+        }
+        const ColumnPtr full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        f(assert_cast<const OrderingColumn &>(*full).getData());
+    });
+    chassert(ordered);
+}
+
+}
+
+void fillOrderedImages(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images)
+{
+    withOrderingValues(type, column, [&](const auto & data)
+    {
+        if (rows)
+            for (size_t i = 0; i < size; ++i)
+                images[i] = orderedImage(data[rows[i]]);
+        else
+            for (size_t i = 0; i < size; ++i)
+                images[i] = orderedImage(data[i]);
+    });
+}
+
+Int64 orderedImageAt(TypeIndex type, const IColumn & column, size_t row)
+{
+    Int64 image = 0;
+    withOrderingValues(type, column, [&](const auto & data) { image = orderedImage(data[row]); });
+    return image;
 }
 
 void fillRowSelectionRanks(

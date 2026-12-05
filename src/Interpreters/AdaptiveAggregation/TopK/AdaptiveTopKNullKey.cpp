@@ -12,7 +12,7 @@ void AdaptiveTopKNullKey::offerBeforeMerge(
     if (!held)
         return;
     if (!ascending)
-        offered = exact_ranks ? rank_sum : rank_max;
+        offered = exact_ranks && !ranks_combine_by_max ? rank_sum : rank_max;
     else if (exact_ranks && every_producer_finished)
         offered = rank_sum;
     if (offered)
@@ -22,7 +22,7 @@ void AdaptiveTopKNullKey::offerBeforeMerge(
 bool AdaptiveTopKNullKey::canReachTop(const AdaptiveTopKThreshold & threshold, bool pruned) const
 {
     if (pruned)
-        return rank_sum >= threshold.current();
+        return upperBound() >= threshold.current();
     if (ascending && offered)
         return *offered <= threshold.current();
     return !threshold.settled();

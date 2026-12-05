@@ -216,7 +216,7 @@ struct AdaptiveAggregationSession
     /// `adaptive_spill_min_buffer_bytes`), when the aggregation may spill.
     const TemporaryDataOnDiskScopePtr spill_scope;
 
-    /// Set when the aggregation feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact` or `uniqExactIf` (see
+    /// Set when the aggregation feeds `ORDER BY count() DESC LIMIT n`, the same by `uniqExact`, `uniqExactIf` or `max`, or `min` ASC (see
     /// `AdaptiveTopKPruning`). The producers hand their count bins, or their tables if they never froze, over to it,
     /// and after the finish barrier `Aggregator::prepareAdaptiveTopK` keeps it only for a merge that can
     /// prune. It is kept only together with `top_k_threshold`, whose value it prunes by.
@@ -689,6 +689,7 @@ struct AdaptiveAggregationProducer
     /// The producer's count bins when the aggregation prunes by the top-K, allocated by the first freeze and handed
     /// over at the finish.
     AdaptiveTopKCountBins count_bins;
+    PaddedPODArray<Int64> extremum_images;
 };
 
 }

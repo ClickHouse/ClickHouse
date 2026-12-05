@@ -934,7 +934,13 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.bucket_top_k)
     {
         const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (is_simple_count)
+        if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
+        {
+            bucket_top_k_rank = BucketTopKRank::Extremum;
+            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
+        }
+        else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
         else if (typeid_cast<const AggregateFunctionCount *>(&rank_function))
             bucket_top_k_rank = BucketTopKRank::CountState;
@@ -1064,7 +1070,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
         /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
         /// row. The count bins and the count-first units add the rows that each record carries.
-        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        /// An `Extremum` rank is the value of the record's best row instead.
+        chassert(
+            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
+            || bucket_top_k_rank == BucketTopKRank::Extremum);
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,
@@ -3412,18 +3421,20 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
         pools_for_output = &pools_with_bucket_arena;
     }
 
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
+    /// The threshold of the adaptive merge drops groups from a bucket of any size.
+    const size_t groups = method.data.impls[bucket].size();
+    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
+        && (bucket_top_k_rank != BucketTopKRank::Extremum || top_k_threshold
+            || Params::valueSelectionPays(groups, params.bucket_top_k)))
         return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
         const size_t result_top_k = params.result_bucket_top_k;
-        const size_t groups = method.data.impls[bucket].size();
         if (final && result_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
-            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
-                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
+            && Params::valueSelectionPays(groups, result_top_k))
             return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
     }
 
@@ -3467,7 +3478,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
+    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
@@ -3490,7 +3501,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
-    /// simple count, the count state's UInt64, or the result of `uniqExact` finalized from its state, see
+    /// simple count, the count state's UInt64, or the result of `uniqExact`, `max` or `min` finalized from its state, see
     /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
     /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
     /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
@@ -3548,7 +3559,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             key_bytes_meter->add(method, key);
     };
 
-    /// A finalized rank is the result of a `uniqExact` state, which owns its set, so every loser has a state to destroy:
+    /// A finalized rank is the result of a state, and a `uniqExact` one owns its set, so every loser has a state to destroy:
     /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
     /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
     std::vector<Candidate> top;
@@ -3593,7 +3604,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, ColumnUInt64::create().get(), arena), TableKey{}, null_key_place);
+            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -3623,9 +3634,9 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// behind its inline buffer.
         static constexpr size_t state_prefetch_distance = 32;
         const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] ColumnUInt64::MutablePtr scratch;
+        [[maybe_unused]] MutableColumnPtr scratch;
         if constexpr (finalized_rank)
-            scratch = ColumnUInt64::create();
+            scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
             TableKey key{};
@@ -3900,16 +3911,40 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
 UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const
 {
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        /// The result of a `max` or `min` of a group with rows always has a value.
+        if (!scratch.empty())
+            scratch.popBack(scratch.size());
+        aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
+    }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
-    const size_t rank = params.bucket_top_k_rank_index;
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
     return counts.back();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk) const
+MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
 {
-    return assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index]).getData();
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+        return aggregate_functions[params.bucket_top_k_rank_index]->getResultType()->createColumn();
+    return ColumnUInt64::create();
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const
+{
+    const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        keys.resize(column.size());
+        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
+        for (auto & key : keys)
+            key = extremumRankKey(static_cast<Int64>(key));
+        return {keys.data(), keys.size()};
+    }
+    return assert_cast<const ColumnUInt64 &>(column).getData();
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -3929,11 +3964,12 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// The top-K threshold merge produces the bucket's k best groups directly, merging only the
     /// groups that can rank among them, and counts only those for the group limit. It is not used when:
     /// - dataflow statistics are collected (`updater`): they must describe the merge of every group;
-    /// - the only aggregate is the rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
+    /// - the only aggregate is the count rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
     /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
     ///   the cell instead of a state, and the merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
-    if (final && params.threshold_top_k && !is_simple_count && (!params.bucket_top_k || params.aggregates_size > 1)
+    if (final && params.threshold_top_k && !is_simple_count
+        && (!params.bucket_top_k || params.aggregates_size > 1 || bucket_top_k_rank == BucketTopKRank::Extremum)
         && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && !updater)
         if (auto threshold_chunk = tryMergeAndConvertOneBucketToChunkThresholdTopK(
                 variants, arena, bucket, is_cancelled, threshold_top_k_verdict, merged_group_count))
