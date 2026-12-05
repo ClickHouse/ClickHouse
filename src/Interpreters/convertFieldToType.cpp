@@ -588,6 +588,14 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+const IDataType * getElementTypeHint(const DataTypePtr & source_type, const DataTypePtr & target_type)
+{
+    /// Preserve recursive normalization for storage-equivalent types such as `UInt8` and `Bool`.
+    if (removeLowCardinalityAndNullable(source_type)->equals(*removeLowCardinalityAndNullable(target_type)))
+        return nullptr;
+    return source_type.get();
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1169,14 +1177,18 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const Array & src_arr = src.safeGet<Array>();
             size_t src_arr_size = src_arr.size();
 
-            const auto & element_type = *(type_array->getNestedType());
+            const auto & element_type = type_array->getNestedType();
+            const auto * array_type_hint = typeid_cast<const DataTypeArray *>(from_type_hint);
+            const auto * element_type_hint
+                = array_type_hint ? getElementTypeHint(array_type_hint->getNestedType(), element_type) : nullptr;
+
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], *element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
+                if (res[i].isNull() && (!canContainNull(*element_type) || (strict && !src_arr[i].isNull())))
                 {
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
@@ -1202,13 +1214,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint);
+            const auto * tuple_type_hint
+                = typeid_cast<const DataTypeTuple *>(nullable_hint ? nullable_hint->getNestedType().get() : from_type_hint);
+            const bool has_element_type_hints = tuple_type_hint && tuple_type_hint->getElements().size() == src_tuple_size;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
-                const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
+                const auto & element_type = type_tuple->getElement(i);
+                const auto * element_type_hint
+                    = has_element_type_hints ? getElementTypeHint(tuple_type_hint->getElement(i), element_type) : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], *element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
+                if (res[i].isNull() && (!canContainNull(*element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
                      * Either the source element was Null, or the conversion did not

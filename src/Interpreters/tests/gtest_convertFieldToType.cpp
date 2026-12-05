@@ -372,6 +372,18 @@ INSTANTIATE_TEST_SUITE_P(
     })
 );
 
+TEST(ConvertFieldToTypeStrictness, NormalizeBoolInsideTuple)
+{
+    const auto & type_factory = DataTypeFactory::instance();
+    const auto from_type = type_factory.get("Tuple(UInt8, UInt8)");
+    const auto to_type = type_factory.get("Tuple(Bool, UInt16)");
+    const Field value{Tuple{UInt64{2}, UInt64{1}}};
+    const Field expected{Tuple{true, UInt64{1}}};
+
+    EXPECT_EQ(convertFieldToType(value, *to_type, from_type.get()), expected);
+    EXPECT_TRUE(convertFieldToType(value, *to_type, from_type.get(), {}, /*strict=*/ true).isNull());
+}
+
 /// https://github.com/ClickHouse/ClickHouse/issues/43144
 /// Conversion to a floating-point type is exact by default (a value that is not exactly
 /// representable returns Null), so optimizer/pruning callers do not build a wrong comparison
