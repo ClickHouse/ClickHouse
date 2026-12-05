@@ -1,5 +1,4 @@
 #include <Functions/FunctionDynamicAdaptor.h>
-#include <Formats/FormatSettings.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -158,9 +157,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return res;
         }
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        /// Nothing can appear when the function is executed on an empty type (e.g. arrayElement on Array(Nothing)).
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -249,8 +247,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -484,8 +482,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// Append nullptr in case of only NULL or Nothing values, we will insert NULL for rows of this selector.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// Append nullptr in case of only NULL values, we will insert NULL for rows of this selector.
+        if (nested_result_type->onlyNull())
         {
             variants_results.emplace_back();
         }
