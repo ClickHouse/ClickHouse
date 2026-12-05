@@ -159,6 +159,11 @@ bool injectRequiredColumnsRecursively(
         {
             /// Filled from the frozen default (see `IMergeTreeReader::getColumnAndSerializationInPart`): the current
             /// default expression is not evaluated for the part, so the columns that it reads are not needed.
+            /// The column itself is needed: when it is reached as a dependency of the default expression of another
+            /// column, that expression is evaluated over the frozen values, which only the reader provides. Without
+            /// the column in the block, `evaluateMissingDefaults` would calculate it from its current default.
+            /// A frozen default is not a physical column.
+            add_column(column_name);
             return false;
         }
     }
