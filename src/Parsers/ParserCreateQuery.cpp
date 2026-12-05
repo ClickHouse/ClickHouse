@@ -30,6 +30,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Core/UUID.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -1840,7 +1841,7 @@ bool ParserCreateNamedCollectionQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
         return false;
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     while (true)
     {
@@ -1994,9 +1995,9 @@ bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || dictionary_p.parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserCreateQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE"] =
     {

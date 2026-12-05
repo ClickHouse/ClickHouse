@@ -5,6 +5,7 @@
 #include <Interpreters/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IParserBase.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -1761,7 +1762,7 @@ public:
     SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConfiguration & config);
     SystemLogs(const SystemLogs & other) = default;
 
-    void flush(const std::vector<std::pair<String, String>> & names);
+    void flush(const VectorWithMemoryTracking<std::pair<String, String>> & names);
     void flushAndShutdown();
     void shutdown();
     void handleCrash();
@@ -1778,7 +1779,7 @@ public:
 private:
     [[nodiscard]] std::vector<ISystemLog *> getAllLogs() const;
 
-    void flushImpl(const std::vector<std::pair<String, String>>  & names, bool should_prepare_tables_anyway, bool ignore_errors);
+    void flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors);
 };
 
 #if CLICKHOUSE_CLOUD

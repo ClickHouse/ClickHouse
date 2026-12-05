@@ -82,7 +82,7 @@ static Float64 validateSleepArgumentValue(const InstrumentationManager::Instrume
     return value;
 }
 
-static void validateSleepArguments(const std::vector<InstrumentationManager::InstrumentedArgument> & args)
+static void validateSleepArguments(const VectorWithMemoryTracking<InstrumentationManager::InstrumentedArgument> & args)
 {
     if (args.empty() || args.size() > 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected one or two arguments for sleep instrumentation, but got {}", args.size());
@@ -243,7 +243,7 @@ bool InstrumentationManager::shouldPatchFunction(String function_to_patch, Strin
     return false;
 }
 
-void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const std::vector<InstrumentedArgument> & arguments)
+void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const VectorWithMemoryTracking<InstrumentedArgument> & arguments)
 {
     auto handler_name_lower = Poco::toLower(handler_name);
 
@@ -379,7 +379,19 @@ void InstrumentationManager::dispatchHandler(Int32 func_id, XRayEntryType entry_
 
     dispatching = true;
     SCOPE_EXIT(dispatching = false);
-    InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
+
+    /// Called from the XRay trampoline of the instrumented function, which an exception cannot unwind through.
+    /// Collecting the instrumentation points allocates, so it can throw `MEMORY_LIMIT_EXCEEDED` in a query near its
+    /// memory limit: then the points are skipped for this call, as when a handler throws.
+    try
+    {
+        InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
+    }
+    catch (...)
+    {
+        /// Without a message, which would allocate.
+        tryLogCurrentException(logger);
+    }
 }
 
 void InstrumentationManager::dispatchHandlerImpl(Int32 func_id, XRayEntryType entry_type)

@@ -382,7 +382,7 @@ void BackupMetadataFinder::findTableInBackupImpl(
 }
 
 void BackupMetadataFinder::findDatabaseInBackup(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     schedule(
         [this, database_name_in_backup, except_table_names]() { findDatabaseInBackupImpl(database_name_in_backup, except_table_names); },
@@ -390,7 +390,7 @@ void BackupMetadataFinder::findDatabaseInBackup(
 }
 
 void BackupMetadataFinder::findDatabaseInBackupImpl(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     std::optional<fs::path> metadata_path;
     std::unordered_set<String> table_names_in_backup;
@@ -491,7 +491,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 }
 
 void BackupMetadataFinder::findEverythingInBackup(
-    const std::set<String> & except_database_names, const std::set<DatabaseAndTableName> & except_table_names)
+    const SetWithMemoryTracking<String> & except_database_names, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     std::unordered_set<String> database_names_in_backup;
 
