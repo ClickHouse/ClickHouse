@@ -81,9 +81,23 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
 
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    /// The order-preserving gather restores the order of the chunks, not the order in which the streams
+    /// reach a function, so a stateful or non-deterministic function would observe an arbitrary
+    /// interleaving.
+    ///
+    /// A round-robin scatter and gather rather than `SortChunksBySequenceNumber`, which pushes a chunk only once
+    /// every stream holds one. Both transforms below produce exactly one chunk per input chunk, as the round-robin
+    /// requires.
+    const size_t num_parallel_streams = std::min(settings.max_threads, pipeline.getNumThreads());
+    const bool parallelize = parallelize_single_stream && pipeline.getNumStreams() == 1 && num_parallel_streams > 1
+        && !actions_dag.hasStatefulFunctions() && !actions_dag.hasNonDeterministic();
+
     auto actions_settings = settings.getActionsSettings();
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
     auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
+
+    if (parallelize)
+        pipeline.scatterPreservingOrder(num_parallel_streams);
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
@@ -109,6 +123,9 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
             return std::make_shared<ExpressionTransform>(header, converted_header, convert_actions);
         });
     }
+
+    if (parallelize)
+        pipeline.gatherPreservingOrder();
 }
 
 void ExpressionStep::describeActions(FormatSettings & settings) const
@@ -131,6 +148,8 @@ void ExpressionStep::updateOutputHeader()
     output_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(*input_headers.front(), actions_dag));
 }
 
+/// `parallelize_single_stream` is left out of the wire format: it only affects performance, and adding it
+/// would need a `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` bump.
 void ExpressionStep::serialize(Serialization & ctx) const
 {
     actions_dag.serialize(ctx.out, ctx.registry, ctx.input_header);

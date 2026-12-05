@@ -19,6 +19,7 @@ public:
     ExpressionStep(const ExpressionStep & other)
         : ITransformingStep(other)
         , actions_dag(other.actions_dag.clone())
+        , parallelize_single_stream(other.parallelize_single_stream)
         , can_compile_expressions(other.can_compile_expressions)
     {}
 
@@ -52,6 +53,11 @@ public:
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
+    /// `transformPipeline` decides on its own whether the parallel evaluation is also safe,
+    /// so this may be set on any expression.
+    void setParallelizeSingleStream() { parallelize_single_stream = true; }
+    [[nodiscard]] bool isSingleStreamParallelized() const { return parallelize_single_stream; }
+
 private:
     void updateOutputHeader() override;
 
@@ -78,6 +84,7 @@ private:
     [[nodiscard]] UnneededColumnsPlan analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
 
     ActionsDAG actions_dag;
+    bool parallelize_single_stream = false;
     bool can_compile_expressions = true;
 };
 
