@@ -102,6 +102,13 @@ public:
     /// indirect functions.
     [[nodiscard]] void * addressOfSymbol(const Symbol & symbol) const;
 
+    /// The run-time address of a defined symbol, without calling an IFUNC resolver: the link-time value
+    /// adjusted by `load_bias`, except for an absolute (`SHN_ABS`) symbol, whose value is used as is.
+    [[nodiscard]] uint64_t runtimeValueOfSymbol(const Symbol & symbol) const
+    {
+        return symbol.isAbsolute() ? symbol.value : load_bias + symbol.value;
+    }
+
     /// The version name an imported symbol requires (for the resolver to match against), or nullptr.
     [[nodiscard]] VersionRequirement importedSymbolVersion(uint32_t symbol_index) const;
 

@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+/// The loader is built only on Linux for x86-64 and AArch64 (see `src/CMakeLists.txt`).
+#if defined(OS_LINUX) && (defined(__x86_64__) || defined(__aarch64__))
+
 #include <Common/DynamicLoader/DynamicLoader.h>
 #include <Common/Exception.h>
 
@@ -854,3 +857,122 @@ TEST(DynamicLoader, VersionedReferenceIsNotBoundToAnotherVersion)
     DynamicLoader loader;
     EXPECT_THROW(loader.open((directory / "plugin.so").string()), DB::Exception);
 }
+
+
+/// An unresolved weak thread-local reference does not fail the load, and its address is null.
+TEST(DynamicLoader, UnresolvedWeakThreadLocalReference)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_weak_tls";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __attribute__((weak)) extern __thread int maybe;
+        int * maybe_address(void) { return &maybe; }
+    )";
+    if (!compileSharedObject(compiler, directory, "weak_tls", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "weak_tls.so").string());
+
+    auto maybe_address = loader.getSymbol<int * (*)()>(library, "maybe_address");
+    ASSERT_NE(maybe_address, nullptr);
+    EXPECT_EQ(maybe_address(), nullptr);
+
+    loader.close(library);
+}
+
+
+/// An absolute (`SHN_ABS`) symbol is not relocated by the load address of the object that defines it.
+TEST(DynamicLoader, AbsoluteSymbol)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_absolute";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string provider_source = R"(
+        int provided_value(void) { return 1; }
+    )";
+    if (!compileSharedObject(compiler, directory, "absolute_provider", provider_source,
+            "-Wl,-soname,absolute_provider.so -Wl,--defsym,absolute_answer=0x1234"))
+        GTEST_SKIP() << "cannot compile a shared object with an absolute symbol on this platform";
+
+    const std::string consumer_source = R"(
+        extern char absolute_answer;
+        char * answer_address(void) { return &absolute_answer; }
+    )";
+    if (!compileSharedObject(compiler, directory, "absolute_consumer", consumer_source,
+            "-Wl,-soname,absolute_consumer.so", (directory / "absolute_provider.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+    LoadedLibrary * provider = loader.open((directory / "absolute_provider.so").string());
+    LoadedLibrary * consumer = loader.open((directory / "absolute_consumer.so").string());
+
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(loader.getSymbol(provider, "absolute_answer")), 0x1234u);
+
+    auto answer_address = loader.getSymbol<char * (*)()>(consumer, "answer_address");
+    ASSERT_NE(answer_address, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(answer_address()), 0x1234u);
+
+    loader.close(consumer);
+    loader.close(provider);
+}
+
+
+#if defined(__aarch64__)
+/// On AArch64 an indirect function resolver gets the hardware capabilities tagged with `_IFUNC_ARG_HWCAP`
+/// and a pointer to a populated `__ifunc_arg_t`, as the system dynamic linker passes them.
+TEST(DynamicLoader, IndirectFunctionResolverArgumentsOnAArch64)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_ifunc_arguments";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        struct ifunc_arg { unsigned long size; unsigned long hwcap; unsigned long hwcap2; };
+        static int slow(void) { return 1; }
+        static int fast(void) { return 2; }
+        static void * choose(unsigned long hwcap, const struct ifunc_arg * arg)
+        {
+            const unsigned long flag = 1UL << 62;
+            if ((hwcap & flag) && arg && arg->size >= sizeof(*arg) && arg->hwcap == (hwcap & ~flag))
+                return (void *) fast;
+            return (void *) slow;
+        }
+        int chosen(void) __attribute__((ifunc("choose")));
+        int call_chosen(void) { return chosen(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "ifunc_arguments", source))
+        GTEST_SKIP() << "cannot compile a shared object with an indirect function on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "ifunc_arguments.so").string());
+
+    auto call_chosen = loader.getSymbol<int (*)()>(library, "call_chosen");
+    ASSERT_NE(call_chosen, nullptr);
+    EXPECT_EQ(call_chosen(), 2);
+
+    auto chosen = loader.getSymbol<int (*)()>(library, "chosen");
+    ASSERT_NE(chosen, nullptr);
+    EXPECT_EQ(chosen(), 2);
+
+    loader.close(library);
+}
+#endif
+
+#endif

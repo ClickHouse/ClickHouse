@@ -90,13 +90,36 @@ namespace
         return hash;
     }
 
+#if defined(__aarch64__)
+    /// The second argument of an IFUNC resolver on AArch64, as `__ifunc_arg_t` in `<sys/ifunc.h>`.
+    struct IndirectFunctionArgument
+    {
+        uint64_t size;
+        uint64_t hardware_capabilities;
+        uint64_t hardware_capabilities2;
+    };
+
+    /// `_IFUNC_ARG_HWCAP`: tells the resolver that its second argument points to `IndirectFunctionArgument`.
+    constexpr uint64_t INDIRECT_FUNCTION_ARGUMENT_FLAG = 1ULL << 62;
+#endif
+
     /// Call the resolver of an indirect function (IFUNC) and return the real address it selects.
-    /// The resolver is passed the hardware capability bitmask; extra arguments a simpler resolver ignores.
+    /// The arguments follow the ABI of the system dynamic linker: on x86-64 the resolver gets the hardware
+    /// capability bitmask (which resolvers usually ignore); on AArch64 it gets the bitmask tagged with
+    /// `_IFUNC_ARG_HWCAP` and a pointer to a populated `__ifunc_arg_t`.
     void * callIndirectFunctionResolver(uint64_t resolver_address)
     {
+#if defined(__aarch64__)
+        using ResolverFunction = void * (*)(uint64_t hardware_capabilities, const IndirectFunctionArgument * argument);
+        auto resolver = reinterpret_cast<ResolverFunction>(resolver_address);
+        uint64_t hardware_capabilities = ::getauxval(AT_HWCAP);
+        const IndirectFunctionArgument argument{sizeof(IndirectFunctionArgument), hardware_capabilities, ::getauxval(AT_HWCAP2)};
+        return resolver(hardware_capabilities | INDIRECT_FUNCTION_ARGUMENT_FLAG, &argument);
+#else
         using ResolverFunction = void * (*)(uint64_t hardware_capabilities, void * unused);
         auto resolver = reinterpret_cast<ResolverFunction>(resolver_address);
         return resolver(::getauxval(AT_HWCAP), nullptr);
+#endif
     }
 }
 
@@ -798,13 +821,13 @@ ResolvedSymbol LoadedLibrary::lookup(const char * name, const VersionRequirement
     const Symbol * symbol = findDefinedSymbol(name, version);
     if (symbol == nullptr)
         return {};
-    return ResolvedSymbol{this, symbol, reinterpret_cast<void *>(load_bias + symbol->value), true};
+    return ResolvedSymbol{this, symbol, reinterpret_cast<void *>(runtimeValueOfSymbol(*symbol)), true};
 }
 
 
 void * LoadedLibrary::addressOfSymbol(const Symbol & symbol) const
 {
-    uint64_t address = load_bias + symbol.value;
+    uint64_t address = runtimeValueOfSymbol(symbol);
     if (symbol.isIndirectFunction() && symbol.isDefined())
         return callIndirectFunctionResolver(address);
     return reinterpret_cast<void *>(address);
@@ -833,7 +856,7 @@ ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const 
     const Symbol & symbol = symbolAt(symbol_index);
     const char * name = symbolName(symbol);
 
-    ResolvedSymbol own_definition{this, &symbol, reinterpret_cast<void *>(load_bias + symbol.value), true};
+    ResolvedSymbol own_definition{this, &symbol, reinterpret_cast<void *>(runtimeValueOfSymbol(symbol)), true};
 
     /// A local definition is bound directly; it is not visible to (and need not be searched for in) the scope.
     /// The same holds for a definition with protected, hidden or internal visibility: the ELF rules require
@@ -909,10 +932,9 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
         else
         {
             ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
-            if (resolved.library == nullptr)
-                throw Exception(ErrorCodes::CANNOT_DLOPEN,
-                    "Thread-local symbol has no defining module in '{}'", file_path);
-            *target = resolved.library->tls_module_id;
+            /// An unresolved weak thread-local reference gets the module id 0, for which the accessor
+            /// returns the null address, as for any other unresolved weak reference.
+            *target = resolved.library ? resolved.library->tls_module_id : 0;
         }
     }
     else if (type == RelocationType::TLSModuleOffset)

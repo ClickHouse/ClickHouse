@@ -197,6 +197,8 @@ struct Symbol
     [[nodiscard]] uint8_t binding() const { return info >> 4; }     /// STB_LOCAL / STB_GLOBAL / STB_WEAK.
     [[nodiscard]] uint8_t type() const { return info & 0xf; }       /// STT_FUNC / STT_OBJECT / STT_GNU_IFUNC / STT_TLS ...
     [[nodiscard]] bool isDefined() const { return section_index != SHN_UNDEF; }
+    /// An `SHN_ABS` definition holds an absolute value that is not relative to the load address of the object.
+    [[nodiscard]] bool isAbsolute() const { return section_index == SHN_ABS; }
     [[nodiscard]] bool isWeak() const { return binding() == STB_WEAK; }
     [[nodiscard]] bool isIndirectFunction() const { return type() == STT_GNU_IFUNC; }
     [[nodiscard]] bool isThreadLocal() const { return type() == STT_TLS; }

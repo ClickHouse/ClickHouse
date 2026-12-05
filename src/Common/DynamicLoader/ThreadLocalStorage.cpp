@@ -93,6 +93,10 @@ void unregisterThreadLocalModule(uint64_t module_id)
 
 void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
 {
+    /// Module id 0 is what an unresolved weak thread-local reference gets: its address is null.
+    if (index.module_id == 0)
+        return nullptr;
+
     DynamicThreadVector & vector = threadVector();
 
     if (index.module_id >= vector.blocks.size())
@@ -105,7 +109,7 @@ void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
         ThreadLocalModule module;
         {
             std::lock_guard lock(modules_mutex);
-            if (index.module_id == 0 || index.module_id >= modules.size() || !modules[index.module_id].alive)
+            if (index.module_id >= modules.size() || !modules[index.module_id].alive)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Thread-local storage requested for unknown module id {}", index.module_id);
             module = modules[index.module_id];
