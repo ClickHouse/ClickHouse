@@ -17,31 +17,34 @@ SYSTEM STOP MERGES t_stream_limits;
 INSERT INTO t_stream_limits SELECT number % 4, number FROM numbers(40);
 INSERT INTO t_stream_limits SELECT number % 4, number + 40 FROM numbers(40);
 
--- Whole parts are read until the limit is reached. All threads share it.
+-- Whole parts are read until the limit is reached.
 SELECT 'break rows 30', count() FROM t_stream_limits STREAM BOUNDED
-SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 4;
+SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1;
 
 -- At least one part is read.
 SELECT 'break bytes 1', count() FROM t_stream_limits STREAM BOUNDED
-SETTINGS max_bytes_to_read = 1, read_overflow_mode = 'break', max_threads = 4;
+SETTINGS max_bytes_to_read = 1, read_overflow_mode = 'break', max_threads = 1;
 
--- All reads of a query share the limit. A read sees that it is reached when it counts a part, so the second read can read one part more.
+-- All threads share the limit. Threads that reach it at the same moment can each read one part more.
+SELECT 'break threads', count() BETWEEN 30 AND 60 FROM t_stream_limits STREAM BOUNDED
+SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 4;
+
+-- All reads of a query share the limit.
 SELECT 'break union', count() BETWEEN 100 AND 110
 FROM (SELECT k FROM t_stream_limits STREAM BOUNDED UNION ALL SELECT k FROM t_stream_limits STREAM BOUNDED)
-SETTINGS max_rows_to_read = 100, read_overflow_mode = 'break';
+SETTINGS max_rows_to_read = 100, read_overflow_mode = 'break', max_threads = 1;
 
 SELECT count()
 FROM (SELECT k FROM t_stream_limits STREAM BOUNDED UNION ALL SELECT k FROM t_stream_limits STREAM BOUNDED)
 SETTINGS max_rows_to_read = 100, read_overflow_mode = 'throw'; -- { serverError TOO_MANY_ROWS }
 
--- An unbounded stream ends when the limit is reached.
--- It runs in one thread: a thread that has nothing to read waits for new data and keeps the stream open.
+-- An unbounded stream ends when the limit is reached, also the threads that have nothing to read.
 -- It does not support aggregation, so its rows are collected into a table first.
 CREATE TABLE t_stream_limits_result (k UInt64) ENGINE = Memory;
 
 INSERT INTO t_stream_limits_result SELECT k FROM t_stream_limits STREAM LIMIT 80
-SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1;
-SELECT 'break unbounded', count() FROM t_stream_limits_result;
+SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 4;
+SELECT 'break unbounded', count() BETWEEN 30 AND 60 FROM t_stream_limits_result;
 
 -- A refresh of an incremental refreshable materialized view reads up to the limit, and the next one continues.
 CREATE TABLE t_stream_limits_target (k UInt64) ENGINE = MergeTree ORDER BY k;
@@ -49,7 +52,7 @@ CREATE TABLE t_stream_limits_target (k UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE MATERIALIZED VIEW t_stream_limits_mv
     REFRESH EVERY 10 YEAR APPEND INCREMENTAL
     TO t_stream_limits_target EMPTY
-    AS SELECT k FROM t_stream_limits SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break';
+    AS SELECT k FROM t_stream_limits SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1;
 
 SYSTEM REFRESH VIEW t_stream_limits_mv;
 SYSTEM WAIT VIEW t_stream_limits_mv;
