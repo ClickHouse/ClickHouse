@@ -141,6 +141,16 @@ $CLIENT -q "
     SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name IN ('two', '\xFF');"
 mssql_new_log_lines main '^query: SELECT'
 
+echo "--- Transact-SQL has no boolean type: true and false are sent as comparisons, another constant in place of a condition is not sent"
+$CLIENT -q "
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE id > 2 AND true ORDER BY id;
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE id < 2 OR false ORDER BY id;
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE NOT (id > 2 OR false) ORDER BY id;
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE id > 2 AND 2 ORDER BY id;
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE id > 2 OR NULL ORDER BY id;
+    SELECT id FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE id > 2 AND NULL ORDER BY id;"
+mssql_new_log_lines main '^query: SELECT'
+
 echo "--- Errors of the server"
 errors "
     SELECT count() FROM mssql($SOURCE, 'error_after_rows', $LOGIN, $OPTIONS);
