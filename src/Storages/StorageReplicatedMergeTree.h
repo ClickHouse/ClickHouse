@@ -815,11 +815,11 @@ private:
     std::unordered_set<String> currently_fetching_parts;
     mutable std::mutex currently_fetching_parts_mutex;
 
-    /// With the quorum being tracked, add a replica to the quorum for the part.
-    void updateQuorum(const String & part_name, bool is_parallel);
+    /// Add a replica acknowledgment, or only finalize a quorum whose stored acknowledgments already satisfy it.
+    void updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied = false);
 
-    /// Deletes info from quorum/last_part node for the partition of drop_range if drop_range contains the part stored there.
-    void cleanLastPartNode(const MergeTreePartInfo & drop_range);
+    /// Remove covered quorum watermarks and completed pending quorums for a dropped range.
+    void clearQuorumForDropRange(const MergeTreePartInfo & drop_range);
 
     /// Part name is stored in quorum/last_part for corresponding partition_id.
     bool partIsLastQuorumPart(const MergeTreePartInfo & part_info) const;
