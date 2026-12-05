@@ -203,13 +203,14 @@ struct MatchImpl
                     /// Allocated once per call (not per row); reused for every row below.
                     VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                     VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
+                    RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
 
                     size_t prev_offset = 0;
                     for (size_t i = 0; i < input_rows_count; ++i)
                     {
                         const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + prev_offset);
                         const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
-                        const bool matched = callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1;
+                        const bool matched = jit_searcher.search(str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data());
                         res[i] = negate ^ matched;
                         prev_offset = haystack_offsets[i];
                     }

@@ -1,0 +1,50 @@
+-- a run stops before a byte that starts no sequence
+0
+0
+0
+0
+0
+0
+0
+0
+-- RE2 accepts overlong E0, surrogates and F4 above U+10FFFF
+1
+1
+1
+-- valid UTF-8
+1	0
+-- the start of a match
+0	1
+0	1
+-- extract, extractAll, replaceRegexpOne, replaceRegexpAll
+6162
+78C3A9
+['61','C3A9','63']
+3C61623EFF63
+3C61623EFF3C633EC33C643E
+-- a pattern that is not UTF-8: RE2 runs in Latin-1
+1	1
+-- the same results as RE2 on random rows
+1
+^[^a]+$	1
+^.*$	1
+^\\D+$	1
+^(?:x)?[^/]+/	1
+[^/]+/	1
+x[^a]+$	1
+a[^b]+b	1
+/[^/]*$	1
+1\\D*$	1
+-- rows that are valid UTF-8 only together
+78C3	0	0
+A979	0	0
+C3A9	1	1
+D0B6E2	0	0
+	0	1
+82AC	0	0
+['C3A9','78']
+-- many chunks, some invalid rows, rows longer than a chunk
+^[^a]+$	1
+^.*$	1
+[^/]+	1
+x[^a]*$	1
