@@ -117,7 +117,7 @@ Review target:
 """
 
 
-def _pre_review_tools(pr_number, repo_name):
+def _pre_review_tools(pr_number, repo_name, pr_url):
     return f"""\
 Tools:
 - Prefix every `gh` call with `{GH_PREFIX}`.
@@ -152,9 +152,17 @@ Tools:
 - Resolve or unresolve bot-authored review threads with:
   `{GH_PREFIX} python3 -m ci.praktika.gh resolve-pr-review-thread --thread-id <thread_node_id>`
   `{GH_PREFIX} python3 -m ci.praktika.gh unresolve-pr-review-thread --thread-id <thread_node_id>`.
+- List the issues, open and closed, that already link to this PR, including the ones earlier review runs
+  created for it, with:
+  `{GH_PREFIX} python3 -m ci.praktika.gh list-pr-referencing-issues --pr {pr_number} --repo {repo_name}`.
+  Unlike the search API, it also returns issues created seconds ago.
 - Look for an existing issue about each pre-existing defect with `{GH_PREFIX} gh search issues` in `{repo_name}`,
   open and closed; for `ClickHouse/ClickHouse-private`, in `ClickHouse/ClickHouse` too. The search API allows 30
   requests per minute.
+- Create an issue with:
+  `{GH_PREFIX} python3 -m ci.praktika.gh create-issue --title-file <title.txt> --body-file <body.md> --related {pr_url} --repo {repo_name}`,
+  adding `--label <label>` for each label. It prints the URL of the new issue. Do NOT call `gh issue create`
+  directly: a title passed on the command line has lost its backticks to the shell before.
 - To reproduce a finding, download a CI binary as described in
   `.claude/skills/review/references/binaries.md` into `./ci/tmp`, and run it there.
 - Do NOT run `python3 -m ci.praktika run ...` (for example to run tests): you are inside a CI job, and
@@ -164,7 +172,7 @@ Tools:
 """
 
 
-def _pre_review_procedure(pr_url):
+def _pre_review_procedure(pr_url, repo_name):
     return f"""\
 Procedure:
 1. In GitHub discussions, "you" are the `clickhouse-gh` GitHub App. Its identity appears in two
@@ -211,6 +219,18 @@ Procedure:
    blockers in this review context: the build and Style Check jobs surface them with full toolchain
    output, so a review comment is pure noise. If you want to mention them, include them only as
    `💡 Nits` in the summary file, never as inline comments or as `❌ Blockers` / `⚠️ Majors`.
+10. Track every pre-existing defect that the PR does not claim to fix, so that it does not hold the approval.
+   This review runs in CI, so you create the missing issues yourself; a local review leaves them to the author.
+   (a) Look for an issue that tracks it, as described under ATTRIBUTION in the review skill, starting
+       with `list-pr-referencing-issues`.
+   (b) If there is none, run `list-pr-referencing-issues` once more right before creating it, because
+       another review run of this PR may have created it in the meantime, then create it with
+       `create-issue` in `{repo_name}`, following the rules for issues in `.claude/CLAUDE.md`. Create one
+       issue per cause and never create an issue twice: fix a wrong title or body with
+       `{GH_PREFIX} gh issue edit <number> --repo {repo_name} --title "$(cat <title.txt>)" --body-file <body.md>`
+       instead, where `<body.md>` ends with the line `Related: {pr_url}`, which `create-issue` added.
+   (c) List the defect in `Pre-existing issues` with `Tracked: <issue URL>`. Leave it `Not tracked` only
+       when creating the issue failed.
 """
 
 
@@ -240,8 +260,8 @@ def _pre_review_prompt(info):
     return _join_prompt(
         _pre_review_instructions(),
         _review_target(info),
-        _pre_review_tools(info.pr_number, repo_name),
-        _pre_review_procedure(info.pr_url),
+        _pre_review_tools(info.pr_number, repo_name, info.pr_url),
+        _pre_review_procedure(info.pr_url, repo_name),
         _pre_review_output(info.pr_url),
     )
 

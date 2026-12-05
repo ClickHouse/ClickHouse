@@ -293,6 +293,7 @@ namespace Net
         /// This is the iostream-free counterpart of the second half of `receiveResponse`,
         /// for callers that parse the response header themselves. The caller has to
         /// report the completion of the body with `setResponseBodyComplete`.
+        /// Throws `IllegalStateException` and closes the connection for an interim `1xx` response.
 
         bool isRequestBodyComplete();
         /// Whether the body of the last request was transferred to the end. A connection with a
@@ -362,8 +363,10 @@ namespace Net
         /// a "Expect: 100-continue" header.
 
         bool receiveEarlyResponse(HTTPResponse & response);
-        /// After sending the request failed, drops the rest of it and reads the response header the
-        /// server has already sent. If true, receiveResponse() must be called with the same response.
+        /// After sending the request failed, drops the rest of it and reads the final response header
+        /// the server has already sent, skipping interim `1xx` responses. Returns false and closes the
+        /// connection when the header cannot be read or is `101 Switching Protocols`. If true,
+        /// receiveResponse() must be called with the same response.
 
         virtual void flushRequest();
         /// Flushes the request stream.
@@ -467,6 +470,11 @@ namespace Net
 
         HTTPClientSession(const HTTPClientSession &);
         HTTPClientSession & operator=(const HTTPClientSession &);
+
+        void readFinalResponseHeader(HTTPResponse & response);
+        /// Reads response headers with `HTTPResponse::read` until the final one, skipping interim
+        /// `1xx` responses as `HTTPResponseParser` does. A `101 Switching Protocols` is returned to
+        /// the caller, which a `WebSocket` handshake expects.
 
         friend class WebSocket;
     };

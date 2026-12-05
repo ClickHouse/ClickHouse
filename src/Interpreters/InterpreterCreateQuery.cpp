@@ -1163,11 +1163,6 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
             name = literal->value.safeGet<String>();
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source must be a string");
-
-        /// The source reads the name from the dictionary configuration, which expands `${...}` with other values of the
-        /// definition (`${dictionary.comment}`), so the authorized name would not be the one used.
-        if (name.contains("${"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source cannot contain `${{`: {}", name);
         return name;
     }
     return {};
@@ -1249,6 +1244,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         throwIfEngineIsUnknownAndNotGranted(
             create.storage->engine->name, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
+        if (create.isTemporary() && create.storage->engine->name != "Memory")
+            getContext()->checkAccess(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
         getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
     }
 

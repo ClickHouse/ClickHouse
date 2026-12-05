@@ -44,6 +44,8 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -74,6 +76,9 @@ void QueryPipelineBuilder::init(Pipe pipe_)
     if (pipe_.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't initialize pipeline with empty pipe");
 
+    /// A new pipeline holds the processors of the sources that start its stream, which decide whether it may
+    /// never end. A caller that unites several streams sets `unbounded` from theirs instead.
+    unbounded = std::ranges::any_of(pipe_.getProcessors(), [](const ProcessorPtr & processor) { return processor->isUnboundedSource(); });
     pipe = std::move(pipe_);
 }
 
@@ -273,6 +278,7 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
     bool will_limit_max_threads = true;
     size_t max_threads = 0;
     bool concurrency_control = false;
+    bool unbounded = false;
     Pipes pipes;
     QueryPlanResourceHolder resources;
 
@@ -294,11 +300,16 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
 
         // Use concurrency control if at least one of pipelines is using it
         concurrency_control = concurrency_control || pipeline.getConcurrencyControl();
+
+        unbounded = unbounded || pipeline.unbounded;
     }
 
     QueryPipelineBuilder pipeline;
     pipeline.init(Pipe::unitePipes(std::move(pipes), collected_processors, false));
     pipeline.addResources(resources);
+    /// The scan of `init` would also count the sources that only feed dependencies, such as the build side of
+    /// a hash join. The united stream may never end exactly when one of the united streams may never end.
+    pipeline.unbounded = unbounded;
 
     if (will_limit_max_threads)
     {
@@ -338,6 +349,8 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::mergePipelines(
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
     left->resources = std::move(right->resources);
+    /// Both inputs feed the output, so it may never end when one of them may never end.
+    left->unbounded = left->unbounded || right->unbounded;
     return left;
 }
 
@@ -380,6 +393,9 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::selectPipeline(
     /// Transfer resources so they stay alive while processors execute.
     signal->resources.append(true_pipeline->resources);
     signal->resources.append(false_pipeline->resources);
+
+    /// The output comes from one of the two pipelines, and the signal only chooses which.
+    signal->unbounded = true_pipeline->unbounded || false_pipeline->unbounded;
 
     signal->pipe.resize(num_streams);
     return signal;
@@ -540,6 +556,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
     left->resources = std::move(right->resources);
+    /// A merge join reads both sides together, so the output may never end when one side may never end.
+    left->unbounded = left->unbounded || right->unbounded;
 
     assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Default);
     return left;
@@ -975,6 +993,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     left->resources = std::move(right->resources);
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
+    /// The join reads the whole right side before it outputs rows, so the output ends when the left side
+    /// ends, and `unbounded` stays that of the left side.
     return left;
 }
 
@@ -1007,10 +1027,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     if (left->hasTotals() || right->hasTotals())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Join by layers is supported only for pipelines without totals");
 
-    if (!join->isCloneSupported())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Clone is not supported for {}", join->getName());
-    if (join->hasDelayedBlocks())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Delayed ports from {} are not supported with join by layers", join->getName());
+    if (!join->isCloneForShardSupported())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} cannot be executed by shards", join->getName());
 
     ///                                     (left) ──────┐
     ///                                                  ╞> Joining ─> (joined)
@@ -1018,6 +1036,11 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     ///                                             └┼───┐
     /// (right) ─> FillingJoin ──────────────────────┘   ╞> Joining ─> (joined)
     /// (right) ─> FillingJoin ──────────────────────────┘
+    ///
+    /// A join which can spill its right side to disk also gets, for every shard, the source of the rows
+    /// joined after the build (the delayed blocks), connected to the `Joining` of the shard:
+    ///
+    ///                 DelayedJoinedBlocks ─> DelayedJoinedBlocksWorker ─> Joining
 
     size_t num_streams = left->getNumStreams();
     if (right->getNumStreams() != num_streams)
@@ -1033,7 +1056,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
         auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
         shard_table_join->clearSharedRuntimeFilterDescriptors();
-        joins.push_back(join->cloneNoParallel(shard_table_join, left->getSharedHeader(), header));
+        joins.push_back(join->cloneForShard(shard_table_join, left->getSharedHeader(), header, num_streams));
         auto finish_counter = std::make_shared<FinishCounter>(1);
         return std::make_shared<FillingRightJoinSideTransform>(header, joins.back(), finish_counter, JoinBuildContext::serial());
     });
@@ -1049,26 +1072,54 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         right->resize(num_streams);
     }
 
+    auto add_to_left_pipe = [&](ProcessorPtr processor)
+    {
+        if (collected_processors)
+            collected_processors->emplace_back(processor);
+        left->pipe.processors->emplace_back(std::move(processor));
+    };
+
     auto lit = left->pipe.output_ports.begin();
     auto rit = right->pipe.output_ports.begin();
 
     for (size_t i = 0; i < num_streams; ++i)
     {
+        const auto & shard_join = joins[i];
+
+        /// One `Joining` per shard, so it emits the non-joined rows of the shard itself.
+        if (shard_join->supportParallelNonJoinedBlocksProcessing())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "The join of a shard ({}) must not emit non-joined rows in parallel", shard_join->getName());
+
         auto finish_counter = std::make_shared<FinishCounter>(1);
         auto match_counter = std::make_shared<RightRowsMatchCounter>();
-        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, joins[i], max_block_size, false, false, finish_counter, match_counter);
+        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, shard_join, max_block_size, false, false, finish_counter, match_counter);
 
         connect(**lit, joining->getInputs().front());
         connect(**rit, joining->getInputs().back());
+
+        if (shard_join->hasDelayedBlocks())
+        {
+            /// As in `joinPipelinesRightLeft`, for one stream. If the join of the shard did not spill,
+            /// its `Joining` closes these transforms after the build.
+            auto delayed_root = std::make_shared<DelayedJoinedBlocksTransform>(1, shard_join);
+            auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
+                output_header,
+                [left_header, output_header, max_block_size, shard_join]()
+                { return shard_join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); });
+
+            connect(delayed_root->getOutputs().front(), delayed->getInputs().front());
+            connect(delayed->getOutputs().front(), joining->addDelayedBlocksInput());
+
+            add_to_left_pipe(std::move(delayed_root));
+            add_to_left_pipe(std::move(delayed));
+        }
 
         *lit = &joining->getOutputs().front();
 
         ++lit;
         ++rit;
-        if (collected_processors)
-            collected_processors->emplace_back(joining);
-
-        left->pipe.processors->emplace_back(std::move(joining));
+        add_to_left_pipe(std::move(joining));
     }
 
     assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Probe);
@@ -1082,6 +1133,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     left->resources = std::move(right->resources);
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
+    /// As in `joinPipelinesRightLeft`, `unbounded` stays that of the left side.
     return left;
 }
 
