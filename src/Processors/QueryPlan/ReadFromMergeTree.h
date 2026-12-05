@@ -400,6 +400,8 @@ public:
 
     /// The query takes no row from this read, so `selectRangesToRead` does not analyze its ranges.
     void setNoRowsNeeded() { no_rows_needed = true; }
+    /// A `LIMIT` that can stop the read early is above it, through filters and expressions only.
+    void setLimitCanStopReading() { limit_can_stop_reading = true; }
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
@@ -477,9 +479,8 @@ public:
     ///     granules at all;
     ///   - the filter actions, or the reader has no condition to record, so the query condition cache is
     ///     never populated and every later query over the same predicate misses it;
-    ///   - `limit`, which nothing in `ReadFromMergeTree` reads today - the ordered read takes its bound
-    ///     from `query_info.input_order_info` - but which the pass does produce, so a read that skipped
-    ///     the pass is missing it and would diverge here the moment that changes.
+    ///   - `limit`, which decides whether a vertical `FINAL` read may emit partial selections
+    ///     (`spreadMarkRangesAmongStreamsFinal`), so a read that skipped the pass is missing it.
     /// They are adopted together rather than one at a time as each turns out to be needed.
     /// Taken over wholesale rather than only where this read has nothing: it is called together with
     /// `setAnalyzedResult`, which replaces the ranges outright, and these are the conditions those ranges
@@ -496,6 +497,7 @@ public:
 
         limit = other.limit;
         no_rows_needed = other.no_rows_needed;
+        limit_can_stop_reading = other.limit_can_stop_reading;
 
         /// `FINAL` defers the row policy and `PREWHERE` past deduplication, and what does it is part of
         /// `applyFilters`, so a read of a plan optimized without that pass applies them during reading
@@ -1055,6 +1057,7 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+    bool limit_can_stop_reading = false;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 

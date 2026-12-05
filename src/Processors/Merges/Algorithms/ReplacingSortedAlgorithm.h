@@ -57,7 +57,8 @@ public:
         bool use_average_block_sizes = false,
         bool cleanup = false,
         bool enable_vertical_final_ = false,
-        bool read_in_reverse_ = false);
+        bool read_in_reverse_ = false,
+        bool emit_long_waiting_selections_ = false);
 
     [[nodiscard]] const char * getName() const override { return "ReplacingSortedAlgorithm"; }
     void initialize(Inputs inputs) override;
@@ -71,6 +72,7 @@ private:
 
     bool enable_vertical_final = false; /// Either we use skipping final algorithm
     bool read_in_reverse = false; /// Inputs are read in the reverse order relative to the storage order
+    bool emit_long_waiting_selections = false; /// Vertical FINAL under a LIMIT: emit the selections of chunks that waited too long
 
     /// Processing a row has no effects besides replacing `selected_row`, so the merge could jump
     /// over runs of equal keys within a batch straight to the last row of the run (see `merge`).
@@ -90,6 +92,13 @@ private:
     VectorWithMemoryTracking<SourceKeyRuns> source_key_runs;
 
     QueueWithMemoryTracking<detail::SharedChunkPtr> to_be_emitted;   /// To save chunks when using skipping final
+
+    /// Vertical FINAL: rows selected so far and the selections of chunks still being merged that waited too long.
+    size_t num_selected_rows = 0;
+    size_t next_waiting_selections_check = 0;
+    QueueWithMemoryTracking<Chunk> waiting_selections;
+    /// Per source: the selected rows its current chunk may wait before a partial emission, 0 = not computed yet.
+    VectorWithMemoryTracking<size_t> selection_max_wait;
 
     using RowRef = detail::RowRefWithOwnedChunk;
     static constexpr size_t max_row_refs = 2; /// last, current.
@@ -113,6 +122,8 @@ private:
     /// When changing current `selected_row`, if selected_row is the last owner of an input chunk and that chunk
     /// has selected rows, we also keep it
     void saveChunkForSkippingFinalFromSelectedRow();
+    void emitLongWaitingSelections();
+    Status popWaitingSelection();
 };
 
 }
