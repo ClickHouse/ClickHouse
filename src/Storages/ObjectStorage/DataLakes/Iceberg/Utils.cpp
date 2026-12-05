@@ -2400,7 +2400,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                             table_identity.data_source_description, normalizeUuid(*table_uuid), metadata_file_path));
                     if (candidate)
                     {
-                        auto & candidate_metadata = candidate->getMetadataObject();
+                        const auto & candidate_metadata = candidate->getMetadataObject();
                         if (candidate_metadata->has(Iceberg::f_table_uuid)
                             && normalizeUuid(candidate_metadata->getValue<String>(Iceberg::f_table_uuid)) == normalizeUuid(*table_uuid)
                             && candidate_metadata->has(Iceberg::f_location)
@@ -2434,7 +2434,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                         /* table_uuid */ std::nullopt,
                         table_identity,
                         /* validate = */ false);
-                    auto & loaded_metadata = metadata_file_cell->getMetadataObject();
+                    const auto & loaded_metadata = metadata_file_cell->getMetadataObject();
                     if (metadata_cache && loaded_metadata->has(Iceberg::f_table_uuid))
                         metadata_cache->setTableMetadata(
                             IcebergMetadataFilesCache::getKey(

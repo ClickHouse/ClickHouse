@@ -298,7 +298,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
                 IcebergMetadataFilesCache::getKey(table_identity.data_source_description, normalized_hint, metadata_file_path));
             if (cached_cell)
             {
-                auto & cached_metadata = cached_cell->getMetadataObject();
+                const auto & cached_metadata = cached_cell->getMetadataObject();
                 if (cached_metadata->has(f_table_uuid)
                     && normalizeUuid(cached_metadata->getValue<String>(f_table_uuid)) == normalized_hint
                     && cached_metadata->has(f_location)
