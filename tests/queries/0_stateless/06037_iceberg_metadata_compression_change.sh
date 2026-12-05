@@ -36,7 +36,7 @@ codec = sys.argv[2]
 newest = max(metadata_dir.glob("v*.metadata.json"), key=lambda p: int(re.match(r"v(\d+)", p.name).group(1)))
 version = int(re.match(r"v(\d+)", newest.name).group(1))
 raw = newest.read_bytes()
-if not re.search(r"\.[a-z0-9]+\.metadata\.json$", newest.name):
+if re.search(r"\.[a-z0-9]+\.metadata\.json$", newest.name):
     raw = gzip.decompress(raw)
 metadata = json.loads(raw)
 metadata["last-updated-ms"] += 1
