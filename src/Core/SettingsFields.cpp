@@ -53,7 +53,7 @@ namespace
         auto column = type_map.createColumn();
 
         ReadBufferFromString buf(str);
-        serialization->deserializeTextEscaped(*column, buf, {});
+        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
         return (*column)[0].safeGet<Map>();
     }
 
