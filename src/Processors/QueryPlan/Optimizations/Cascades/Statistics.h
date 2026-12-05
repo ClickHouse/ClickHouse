@@ -2,6 +2,7 @@
 
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/EquivalenceClasses.h>
 #include <Core/Block.h>
@@ -45,6 +46,12 @@ struct ExpressionStatistics
 
     /// Statistics for output columns of the expression
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_statistics;
+
+    /// The effective numbers of distinct values of columns estimated from the metadata of the data, see
+    /// `DistinctValuesFromMetadata`. They describe the rows of a read: the statistics of a read have them, an
+    /// expression passes them on for the columns that hold the values of its input, and every other step forgets
+    /// them (see `StatisticsDerivation::deriveStatistics`). Only the estimate of a join asks for them.
+    DistinctValuesFromMetadata distinct_values_from_metadata;
 
     /// Classes of output columns that hold equal values on every row.
     EquivalenceClasses<String> equivalences;
@@ -105,6 +112,12 @@ Float64 estimateOutputRowWidth(
 /// the input columns that `actions` do not read; these keep their statistics.
 void remapColumnStatsOfStep(
     UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions, const Block & output_header);
+
+/// The same for the columns with numbers of distinct values estimated from metadata (`DistinctValuesFromMetadata::columns`):
+/// the outputs of `actions` get them as in `remapDistinctValuesFromMetadata`, and the input columns that `actions` do
+/// not read keep them.
+void remapDistinctValuesFromMetadataOfStep(
+    UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions, const Block & output_header);
 
 std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 

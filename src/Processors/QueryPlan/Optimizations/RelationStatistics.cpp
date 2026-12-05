@@ -7,6 +7,37 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
+namespace DB
+{
+
+void DistinctValuesFromMetadata::set(const Names & column_names, Estimator estimator)
+{
+    columns.clear();
+    for (const auto & column_name : column_names)
+        columns.emplace(column_name, column_name);
+    source = std::make_shared<Source>(Source{.estimator = std::move(estimator), .estimates = {}});
+}
+
+std::optional<UInt64> DistinctValuesFromMetadata::get(const String & column_name) const
+{
+    const auto column = columns.find(column_name);
+    if (column == columns.end() || !source)
+        return std::nullopt;
+
+    const auto [estimate, inserted] = source->estimates.try_emplace(column->second);
+    if (inserted)
+        estimate->second = source->estimator(column->second);
+    return estimate->second;
+}
+
+void DistinctValuesFromMetadata::clear()
+{
+    columns.clear();
+    source.reset();
+}
+
+}
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -61,10 +92,21 @@ void updateJoinKeyDistinctCounts(
     }
 
     const UInt64 minimum = std::min(left_stats.num_distinct_values, right_stats.num_distinct_values);
+    const bool left_is_measured = hasMeasuredDistinctCount(left_stats);
+    const bool right_is_measured = hasMeasuredDistinctCount(right_stats);
+
+    /// The count that a key takes from the other key is a guess if it is a guess there, whatever the count of the key
+    /// was: a measured count of 100000 lowered to the guess of 10000 for the other key is not a measured 10000.
+    const auto update = [&](ColumnStats & stats, bool other_is_measured)
+    {
+        if (minimum < stats.num_distinct_values && !other_is_measured)
+            stats.ndv_provenance.add(Unmodeled);
+        stats.num_distinct_values = minimum;
+    };
     if (update_left)
-        left_stats.num_distinct_values = minimum;
+        update(left_stats, right_is_measured);
     if (update_right)
-        right_stats.num_distinct_values = minimum;
+        update(right_stats, left_is_measured);
 }
 
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)
@@ -106,6 +148,29 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
         if (!output_lineage.input->preserves_width)
             stats.avg_bytes = 0;
         mapped[outputs[output_lineage.output_position]->result_name] = stats;
+    }
+}
+
+void remapDistinctValuesFromMetadata(UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions)
+{
+    if (mapped.empty())
+        return;
+
+    UnorderedMapWithMemoryTracking<String, String> original;
+    original.swap(mapped);
+
+    const auto lineage = traceActionsDAGLineage(actions);
+    const auto & inputs = actions.getInputs();
+    const auto & outputs = actions.getOutputs();
+    for (const auto & output_lineage : lineage)
+    {
+        if (!output_lineage.input || output_lineage.input->kind == ActionsDAGLineageKind::DistinctValuesBound
+            || output_lineage.input->ndv_delta != 0)
+            continue;
+
+        const auto it = original.find(inputs[output_lineage.input->input_position]->result_name);
+        if (it != original.end())
+            mapped[outputs[output_lineage.output_position]->result_name] = it->second;
     }
 }
 

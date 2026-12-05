@@ -1,0 +1,5 @@
+Self-joins on the key: the number of distinct values of the key that the join is estimated with.
+A constant, of which every row joins every row	1
+Keys of NULLs: the rows of the self-join, and the number of distinct values that it is estimated with.
+NULLs	0	100000
+NULLs in LowCardinality	0	100000

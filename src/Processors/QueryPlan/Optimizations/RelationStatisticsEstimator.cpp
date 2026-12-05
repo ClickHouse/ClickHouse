@@ -36,6 +36,7 @@
 #include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeDistinctValuesFromMetadata.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
@@ -50,6 +51,7 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool use_statistics;
+extern const SettingsBool estimate_distinct_values_from_metadata;
 }
 
 namespace QueryPlanOptimizations
@@ -292,6 +294,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         {
             const auto & expression_step = static_cast<const ExpressionStep &>(step);
             remapColumnStats(input_stats.column_stats, expression_step.getExpression());
+            remapDistinctValuesFromMetadata(input_stats.distinct_values_from_metadata.columns, expression_step.getExpression());
             return input_stats;
         }
         case UnaryStepStatsKind::ArrayJoin: {
@@ -505,6 +508,62 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     };
 }
 
+/// Lets the effective numbers of distinct values be estimated from the metadata of the parts
+/// (`RelationStats::distinct_values_from_metadata`) for the columns of the read that have no distinct count measured
+/// by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator takes a
+/// fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`. Nothing is estimated here:
+/// the estimate of a column reads the beginnings of its data files, so it is made when a join asks for the column.
+///
+/// The metadata describes the values stored in all rows of the parts, so only a read that returns exactly those
+/// gets the numbers. A read that may drop rows gets none: a filter, also one that the primary key index or
+/// statistics estimate, can keep the rows whose values differ from those of most rows (10000 unique keys behind
+/// 990000 rows of one key are a column of about one value, and a filter that selects them leaves a unique key);
+/// so can a lightweight `DELETE`, a `LIMIT`, sampling or `FINAL`. Neither does a read that may return other values
+/// than the stored ones: with patch parts or mutations applied on the fly (a lightweight `UPDATE` can make a
+/// constant column unique while its patch is pending), with a masking policy or with a pending `RENAME COLUMN`.
+/// See `ReadCoverage`.
+void addDistinctValuesFromMetadata(
+    const ReadFromMergeTree & reading,
+    const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
+    const ConditionSelectivityEstimator * estimator,
+    const ReadCoverage & coverage,
+    UInt64 selected_rows,
+    RelationStats & stats)
+{
+    if (!stats.estimated_rows || coverage.may_rewrite_values || coverage.mayDropRows(selected_rows))
+        return;
+
+    const auto & settings = reading.getContext()->getSettingsRef();
+    if (!settings[Setting::use_statistics] || !settings[Setting::estimate_distinct_values_from_metadata])
+        return;
+
+    Names column_names;
+    for (const auto & column_name : reading.getAllColumnNames())
+        if (!stats.column_stats.contains(column_name) || (estimator && !estimator->hasCardinality(column_name)))
+            column_names.push_back(column_name);
+    if (column_names.empty())
+        return;
+
+    /// The estimator keeps the data parts themselves, not the read or its analysis: the statistics can outlive the
+    /// step, and the read moves the parts out of its analysis when it builds the pipeline.
+    const auto & parts_with_ranges = analyzed_result ? analyzed_result->parts_with_ranges : reading.getParts();
+    auto data_parts = std::make_shared<DataPartsVector>();
+    data_parts->reserve(parts_with_ranges.size());
+    for (const auto & part : parts_with_ranges)
+        data_parts->push_back(part.data_part);
+    stats.distinct_values_from_metadata.set(
+        column_names,
+        [parts = std::move(data_parts), metadata = reading.getStorageMetadata(), rows = std::max<UInt64>(*stats.estimated_rows, 1)](
+            const String & column_name) -> std::optional<UInt64>
+        {
+            const auto distinct_values = estimateDistinctValuesFromMetadata(*parts, metadata, {column_name});
+            const auto it = distinct_values.find(column_name);
+            if (it == distinct_values.end())
+                return std::nullopt;
+            return std::clamp<UInt64>(it->second, 1, rows);
+        });
+}
+
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
 /// already optimized logical join. Returns `std::nullopt` for every other step.
 std::optional<RelationStats>
@@ -629,6 +688,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                     .table_name = table_display_name,
                     .rows_exact = !coverage.mayDropRows(relation_profile.rows),
                     .source = RowEstimateSource::Statistics};
+                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), coverage, relation_profile.rows, stats);
                 coverage.recordIn(stats, relation_profile.rows);
                 LOG_TRACE(getLogger("optimizeJoin"), "estimate statistics {}", dumpRelationStatsForLogs(stats));
                 return stats;
@@ -637,28 +697,27 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         if (auto stats_hint = parseTableStatsHint(reading->getContext(), table_display_name); !stats_hint.table_name.empty())
             return stats_hint;
 
-        if (!analyzed_result)
-            return RelationStats{
-                .estimated_rows = {},
-                .table_name = table_display_name,
-                .imprecise_estimate = true,
-                .source = RowEstimateSource::NoStatistics};
-
+        RelationStats stats;
         /// If any conditions are pushed down to storage but not used in the index,
         /// we cannot precisely estimate the row count
-        if (has_filter && !is_filtered_by_index)
-            return RelationStats{
+        if (!analyzed_result || (has_filter && !is_filtered_by_index))
+            stats = RelationStats{
                 .estimated_rows = {},
                 .table_name = table_display_name,
                 .imprecise_estimate = true,
                 .source = RowEstimateSource::NoStatistics};
+        else
+            stats = RelationStats{
+                .estimated_rows = analyzed_result->selected_rows,
+                .table_name = table_display_name,
+                .imprecise_estimate = true,
+                .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
+                .source = RowEstimateSource::PrimaryIndex};
 
-        return RelationStats{
-            .estimated_rows = analyzed_result->selected_rows,
-            .table_name = table_display_name,
-            .imprecise_estimate = true,
-            .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
-            .source = RowEstimateSource::PrimaryIndex};
+        const UInt64 selected_rows = analyzed_result ? analyzed_result->selected_rows : 0;
+        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, coverage, selected_rows, stats);
+        coverage.recordIn(stats, selected_rows);
+        return stats;
     }
 
     if (const auto * reading = typeid_cast<const ReadFromObjectStorageStep *>(step))

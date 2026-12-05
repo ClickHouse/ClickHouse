@@ -2555,6 +2555,59 @@ void IMergeTreeDataPart::removeMetadataVersion()
     getDataPartStorage().removeFileIfExists(METADATA_VERSION_FILE_NAME);
 }
 
+bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const
+{
+    std::lock_guard lock(columns_stored_with_general_purpose_codecs_mutex);
+    if (const auto it = columns_stored_with_general_purpose_codecs.find(column_name); it != columns_stored_with_general_purpose_codecs.end())
+        return it->second;
+
+    /// Not `NONE`: the size of data that is stored as it is tells nothing about its values. A writer with a
+    /// compressing codec never stores a block so, except for adaptive codec selection, which also stores blocks by
+    /// specialized codecs, so such a frame is a sign of it.
+    const auto is_general_purpose = [](const ICompressionCodec & codec)
+    {
+        return !codec.isNone() && codec.isGenericCompression() && !codec.isEncryption();
+    };
+
+    /// A Compact part keeps the columns in one file, whose first frame belongs to whichever column is the first.
+    bool has_data = false;
+    bool only_general_purpose = true;
+    const auto & part_columns = getColumns();
+    const auto part_column = std::ranges::find_if(part_columns, [&](const auto & column) { return column.name == column_name; });
+    if (getType() == MergeTreeDataPartType::Wide && part_column != part_columns.end())
+    {
+        getSerialization(column_name)->enumerateStreams([&](const ISerialization::SubstreamPath & substream_path)
+        {
+            if (!only_general_purpose)
+                return;
+
+            const auto stream_name = getStreamNameForColumn(*part_column, substream_path, ".bin", getDataPartStorage(), storage.getSettings());
+            if (!stream_name)
+                return;
+
+            /// A file can exist and be empty, e.g. `column_name.dict.null.bin` of `LowCardinality(Nullable(...))`.
+            const auto file_name = *stream_name + ".bin";
+            if (getDataPartStorage().getFileSize(file_name) == 0)
+                return;
+
+            has_data = true;
+            const auto codec = getCompressionCodecForFile(getDataPartStorage(), file_name);
+            if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+                only_general_purpose = std::ranges::all_of(multiple->getCodecs(), [&](const auto & stage) { return is_general_purpose(*stage); });
+            else
+                only_general_purpose = is_general_purpose(*codec);
+        });
+    }
+
+    const bool result = has_data && only_general_purpose;
+    {
+        /// Part-lifetime metadata: not charged to the query that asks for it, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        columns_stored_with_general_purpose_codecs.emplace(column_name, result);
+    }
+    return result;
+}
+
 CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std::function<CompressionCodecPtr()> & get_fallback_codec) const
 {
     /// Consult the metadata that actually describes this part's columns: for a projection part the
