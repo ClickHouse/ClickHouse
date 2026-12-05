@@ -934,15 +934,14 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
     {
         ASTPtr node;
         LambdaArgumentsPtr lambda_arguments;
-        Slot slot;
     };
 
     StackWithMemoryTracking<NodeToUpdate> ast_nodes_to_update;
-    ast_nodes_to_update.push({node, scope.lambda_arguments, Slot::Call});
+    ast_nodes_to_update.push({node, scope.lambda_arguments});
 
     while (!ast_nodes_to_update.empty())
     {
-        auto [ast_node_to_update, lambda_arguments, node_slot] = std::move(ast_nodes_to_update.top());
+        auto [ast_node_to_update, lambda_arguments] = std::move(ast_nodes_to_update.top());
         ast_nodes_to_update.pop();
 
         for (auto & child : ast_node_to_update->children)
@@ -991,11 +990,10 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 continue;
             }
 
-            const auto child_slot = getChildSlot(*ast_node_to_update, node_slot, child.get());
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && isCall(*child, child_slot) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && isCall(*child, Slot::Call) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.
@@ -1012,7 +1010,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 /// It is not a SQL function, so its arguments are the arguments of a usual function.
             }
 
-            ast_nodes_to_update.push({child, std::move(lambda_arguments_inside), child_slot});
+            ast_nodes_to_update.push({child, std::move(lambda_arguments_inside)});
         }
     }
 }
