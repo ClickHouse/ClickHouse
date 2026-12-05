@@ -56,35 +56,6 @@ String cachedDateTimeTimezone()
     return assert_cast<const DataTypeDateTime &>(*type).getTimeZone().getTimeZone();
 }
 
-/// Looks up `DateTime` with every allocation failing, as under a memory limit, and returns the error code.
-int lookUpWithFailingAllocations(ThreadStatus & thread_status)
-{
-    const Int64 saved_untracked_limit = thread_status.untracked_memory_limit;
-    const Int64 saved_hard_limit = thread_status.memory_tracker.getHardLimit();
-    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
-    SCOPE_EXIT_SAFE({
-        thread_status.memory_tracker.setHardLimit(saved_hard_limit);
-        thread_status.untracked_memory_limit = saved_untracked_limit;
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
-    });
-
-    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-    thread_status.untracked_memory_limit = 0;
-    CurrentThread::flushUntrackedMemory();
-    /// Negative, so that every allocation exceeds it, whatever the lookup frees first.
-    thread_status.memory_tracker.setHardLimit(std::numeric_limits<Int64>::min());
-
-    try
-    {
-        getDataTypesCache().getType("DateTime");
-    }
-    catch (const Exception & e)
-    {
-        return e.code();
-    }
-    return 0;
-}
-
 }
 
 TEST(DataTypesCache, ReusesEntriesWithinOneQuery)
@@ -212,6 +183,64 @@ TEST(DataTypesCache, InvalidatedOnSettingsReplacedWithinOneContext)
     ASSERT_EQ(cachedDateTimeTimezone(), "Europe/Amsterdam");
 }
 
+TEST(DataTypesCache, InvalidatedOnQueryContextChangeWithoutSettingsChanges)
+{
+    ResetCurrentThreadGuard reset_current_thread;
+    ThreadStatus thread_status;
+
+    /// Both contexts are created before the first query, so no setting changes between the two queries.
+    auto first_context = makeQueryContext("data_types_cache_test_same_settings_query_1", "UTC");
+    auto second_context = makeQueryContext("data_types_cache_test_same_settings_query_2", "UTC");
+
+    SerializationPtr first_serialization;
+    {
+        auto query_scope = QueryScope::create(first_context);
+        first_serialization = getDataTypesCache().getSerialization("JSON");
+    }
+
+    {
+        auto query_scope = QueryScope::create(second_context);
+        ASSERT_NE(getDataTypesCache().getSerialization("JSON").get(), first_serialization.get());
+    }
+}
+
+/// Sanitizers replace `operator new`, so its allocations are not tracked and cannot hit the memory limit.
+#if !defined(SANITIZER)
+
+namespace
+{
+
+/// Looks up `DateTime` with every allocation failing, as under a memory limit, and returns the error code.
+int lookUpWithFailingAllocations(ThreadStatus & thread_status)
+{
+    const Int64 saved_untracked_limit = thread_status.untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_status.memory_tracker.getHardLimit();
+    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    SCOPE_EXIT_SAFE({
+        thread_status.memory_tracker.setHardLimit(saved_hard_limit);
+        thread_status.untracked_memory_limit = saved_untracked_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+    });
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    thread_status.untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    /// Negative, so that every allocation exceeds it, whatever the lookup frees first.
+    thread_status.memory_tracker.setHardLimit(std::numeric_limits<Int64>::min());
+
+    try
+    {
+        getDataTypesCache().getType("DateTime");
+    }
+    catch (const Exception & e)
+    {
+        return e.code();
+    }
+    return 0;
+}
+
+}
+
 TEST(DataTypesCache, InvalidatedOnSessionTimezoneChangeAfterFailedRefresh)
 {
     ResetCurrentThreadGuard reset_current_thread;
@@ -253,23 +282,4 @@ TEST(DataTypesCache, InvalidatedOnQueryContextChangeAfterFailedRefresh)
     ASSERT_EQ(cachedDateTimeTimezone(), "UTC");
 }
 
-TEST(DataTypesCache, InvalidatedOnQueryContextChangeWithoutSettingsChanges)
-{
-    ResetCurrentThreadGuard reset_current_thread;
-    ThreadStatus thread_status;
-
-    /// Both contexts are created before the first query, so no setting changes between the two queries.
-    auto first_context = makeQueryContext("data_types_cache_test_same_settings_query_1", "UTC");
-    auto second_context = makeQueryContext("data_types_cache_test_same_settings_query_2", "UTC");
-
-    SerializationPtr first_serialization;
-    {
-        auto query_scope = QueryScope::create(first_context);
-        first_serialization = getDataTypesCache().getSerialization("JSON");
-    }
-
-    {
-        auto query_scope = QueryScope::create(second_context);
-        ASSERT_NE(getDataTypesCache().getSerialization("JSON").get(), first_serialization.get());
-    }
-}
+#endif
