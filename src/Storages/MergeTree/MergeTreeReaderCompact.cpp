@@ -115,8 +115,10 @@ void MergeTreeReaderCompact::fillColumnPositions()
             const bool has_subcolumn = is_quantize
                 ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
                 : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name);
+            /// The reader will extract the missing subcolumn from the converted parent.
+            /// Looking for offsets of a sibling here could select a different array in the same parent.
             if (!has_subcolumn)
-                position.reset();
+                continue;
         }
 
         column_positions[i] = std::move(position);
