@@ -8874,6 +8874,14 @@ static Strings getPatchParts(const std::vector<SourceReplicaParts> & replicas_pa
     return patch_parts;
 }
 
+Strings StorageReplicatedMergeTree::getUnappliedPatchPartsOnAnyReplica(
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & part_info) const
+{
+    return findPatchPartsAboveDataVersion(
+        getPatchParts(getPartsOfAllReplicas(zookeeper, zookeeper_path, format_version)),
+        format_version, part_info.getPartitionId(), part_info.getDataVersion());
+}
+
 /** The patch check above is blind once a replica has materialized the update - `APPLY PATCHES`
   * mutates its base parts past the patch - and `clearUnusedPatchParts` has removed the patch: that
   * happens per replica, without waiting for the others. A replica that has not executed the
@@ -9598,6 +9606,14 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
             "is not finished. Wait until it finishes, or kill it", fmt::join(mutations, ", "));
     }
 
+    /// A move between shards copies a part without its patches. A lagging replica holds a moving part's rows in other parts.
+    PinnedPartUUIDs pinned;
+    if (String pinned_str; zookeeper->tryGet(fs::path(zookeeper_path) / "pinned_part_uuids", pinned_str, &pinned.stat))
+    {
+        pinned.fromString(pinned_str);
+        update_holder.pinned_part_uuids_version = pinned.stat.version;
+    }
+
     /// With `enable_shared_storage_snapshot_in_query` the update reads with the snapshot of this table
     /// cached for the whole query. Anything analyzed before this point may have cached one: the pruning
     /// analysis in `allocateBlockNumbersInAffectedPartitions`, or the validation of `IN` operands in
@@ -9607,6 +9623,30 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     discardSharedStorageSnapshot(context_copy);
 
     auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy);
+
+    if (!pinned.part_uuids.empty())
+    {
+        auto throw_part_is_moving = [](const String & part_name, const String & partition_id)
+        {
+            throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
+                "Cannot execute a lightweight update, because part {} of partition {} is being moved between shards. "
+                "Wait until the move finishes (see system.part_moves_between_shards), or cancel it with KILL PART_MOVE_TO_SHARD",
+                part_name, partition_id);
+        };
+
+        for (const auto & move : part_moves_between_shards_orchestrator.readEntries(zookeeper))
+        {
+            if (!pinned.part_uuids.contains(move.part_uuid))
+                continue;
+            auto partition_id = MergeTreePartInfo::fromPartName(move.part_name, format_version).getPartitionId();
+            if (block_numbers.contains(partition_id))
+                throw_part_is_moving(move.part_name, partition_id);
+        }
+
+        for (const auto & part : getDataPartsVectorForInternalUsage({MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated}))
+            if (block_numbers.contains(part->info.getPartitionId()) && pinned.part_uuids.contains(part->uuid))
+                throw_part_is_moving(part->name, part->info.getPartitionId());
+    }
 
     auto sink = std::make_shared<ReplicatedMergeTreeSinkPatch>(
         *this,

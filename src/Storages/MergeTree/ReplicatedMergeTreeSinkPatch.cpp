@@ -31,6 +31,7 @@ ReplicatedMergeTreeSinkPatch::ReplicatedMergeTreeSinkPatch(
     , patch_metadata(std::move(patch_metadata_))
 {
     deduplicate = false;
+    expected_pinned_part_uuids_version = update_holder.pinned_part_uuids_version;
 }
 
 ReplicatedMergeTreeSinkPatch::~ReplicatedMergeTreeSinkPatch()
