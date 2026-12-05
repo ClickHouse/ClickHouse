@@ -1037,7 +1037,7 @@ namespace
 /// A column is kept in compressed form only when compression shrinks its data by at least 10%;
 /// otherwise it is just shrunk to fit. This keeps barely- or in-compressible columns directly readable,
 /// so they incur no probe-time decompression cost (and `have_compressed` stays false if nothing helped).
-/// `stats` accumulates the data size of the columns and their stored footprint, see `HashJoin::InMemoryCompressionStats`.
+/// `stats` accumulates the emitted size of the columns and their stored footprint, see `HashJoin::InMemoryCompressionStats`.
 ColumnPtr compressColumnIfWorthwhile(const ColumnPtr & column, std::atomic<bool> & compressed_any, HashJoin::InMemoryCompressionStats & stats)
 {
     auto compressed = column->compress(/*force_compression=*/true);
@@ -1054,7 +1054,9 @@ ColumnPtr compressColumnIfWorthwhile(const ColumnPtr & column, std::atomic<bool>
     }
     else
         result = column->cloneResized(column->size());
-    stats.source_bytes.fetch_add(source_bytes, std::memory_order_relaxed);
+    /// Not `source_bytes`: `byteSize` counts the values of a `ColumnReplicated` once, while the output repeats them
+    /// for every row that points to them.
+    stats.emit_bytes.fetch_add(getMaterializedByteSize(*column), std::memory_order_relaxed);
     stats.stored_bytes.fetch_add(result->allocatedBytes(), std::memory_order_relaxed);
     return result;
 }
@@ -1649,7 +1651,7 @@ size_t HashJoin::getAvgJoinedBytesPerRow() const
     const size_t stored_bytes = in_memory_compression_stats.stored_bytes.load(std::memory_order_relaxed);
     if (stored_bytes)
         bytes = static_cast<size_t>(static_cast<double>(bytes)
-            * static_cast<double>(in_memory_compression_stats.source_bytes.load(std::memory_order_relaxed))
+            * static_cast<double>(in_memory_compression_stats.emit_bytes.load(std::memory_order_relaxed))
             / static_cast<double>(stored_bytes));
     return bytes / std::max<size_t>(1, data->rows_to_join.load(std::memory_order_relaxed));
 }

@@ -809,17 +809,20 @@ public:
     /// so they must be decompressed before reading at probe time.
     bool haveCompressed() const { return have_compressed.load(std::memory_order_relaxed); }
 
-    /// The data size of the stored columns that went through `enable_join_in_memory_compression` and their stored
-    /// footprint after it, compressed or not. Their ratio converts the compressed `allocated_size` back to the
-    /// size of the data, which the output block size estimates (`max_joined_block_size_bytes`) are about.
+    /// The size the stored columns that went through `enable_join_in_memory_compression` take once emitted
+    /// into the output (`getMaterializedByteSize`: the values of a `ColumnReplicated` or `ColumnConst` expanded
+    /// to every row, the values of a `LowCardinality` dictionary that its rows use), and their stored footprint
+    /// after it, compressed or not. Their ratio converts the compressed `allocated_size` to the size of the
+    /// output, which the output block size estimates (`max_joined_block_size_bytes`) are about.
     /// Updated by all build streams, and `compressed_any` is set when some column was kept compressed.
     struct InMemoryCompressionStats
     {
-        std::atomic<size_t> source_bytes = 0;
+        std::atomic<size_t> emit_bytes = 0;
         std::atomic<size_t> stored_bytes = 0;
     };
 
-    /// The average size of the data of a stored right-side row, as it is after decompression.
+    /// The average size of a stored right-side row as the join emits it, decompressed and with replicated
+    /// values expanded.
     size_t getAvgJoinedBytesPerRow() const;
 
     /// Returns a decompressed view of the given stored (compressed) `StoredBlock`. Every call
