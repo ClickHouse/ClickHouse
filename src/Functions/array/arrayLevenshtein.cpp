@@ -79,6 +79,10 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
     if (!column_from || !column_to)
         return false;
 
+    if constexpr (is_decimal<N>)
+        if (column_from->getScale() != column_to->getScale())
+            return false;
+
     const ColumnArray::Offsets & from_offsets = from_array.getOffsets();
     ColumnArray::Offset prev_from_offset = 0;
 
@@ -252,6 +256,9 @@ std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & fr
         const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&to_array.getData());
         if (!column_from || !column_to)
             return false;
+        if constexpr (is_decimal<N>)
+            if (column_from->getScale() != column_to->getScale())
+                return false;
         res = std::make_unique<NumericElementsOfArrays>(from_array, to_array, column_from->getData().data(), column_to->getData().data());
         return true;
     };
