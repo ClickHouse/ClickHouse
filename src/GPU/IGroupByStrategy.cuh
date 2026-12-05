@@ -35,24 +35,4 @@ public:
     virtual DeviceColumnView value(size_t bucket, size_t index) const = 0;
 };
 
-/// What a step knows of its `GROUP BY` that the choice of a strategy for it takes.
-struct GroupByOptions
-{
-    size_t num_lanes = 1;
-    size_t num_buckets = 1;
-    /// Of the earlier runs of the query, or 0 where none is known.
-    size_t expected_groups = 0;
-    /// Whether the groups may be in one hash table of all the lanes, where it takes the keys and aggregates:
-    /// `gpu_aggregation_hash_table`.
-    bool allow_hash_table = true;
-    /// Of the object itself, apart from the streams of the lanes and buckets: not the device's default stream.
-    cuda::stream_ref stream;
-};
-
-/// The strategy for a `GROUP BY` of these keys and aggregates: one hash table of all the lanes where it takes them and it is
-/// allowed, else groups of each lane merged by buckets. The caller owns it. Not a `std::unique_ptr`, which the island, of
-/// libstdc++, would return otherwise than ClickHouse, of libc++, takes it.
-IGroupByStrategy * makeGroupByStrategy(
-    GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates, const GroupByOptions & options);
-
 }
