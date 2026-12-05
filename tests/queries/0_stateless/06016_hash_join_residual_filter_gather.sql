@@ -20,8 +20,9 @@ INSERT INTO l_06016 SELECT number + 301, number % 7, number % 17, toString(numbe
 INSERT INTO r_06016 SELECT number + 1, if(number % 13 = 0, NULL, number % 7), number % 11, if(number % 9 = 0, NULL, toString(number % 4)) FROM numbers(250);
 INSERT INTO r_06016 SELECT number + 251, number % 9, number % 19, toString(number % 6) FROM numbers(150);
 
-DROP VIEW IF EXISTS pairs_06016;
-CREATE VIEW pairs_06016 AS
+-- Each oracle is stored once in a table, so each check runs only the join under test.
+DROP TABLE IF EXISTS pairs_06016;
+CREATE TABLE pairs_06016 ENGINE = Memory AS
     SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN r_06016 AS r ON l.k = r.k WHERE l.v > r.v AND l.s != r.s;
 
 SELECT 'Number of pairs', count() > 100 FROM pairs_06016;
@@ -80,8 +81,8 @@ SET max_joined_block_size_rows = DEFAULT;
 
 SELECT 'Keys with one row and keys with two rows in the same block';
 -- `r.id % 300` gives one right row for the values from 100 to 299 and two right rows for the others.
-DROP VIEW IF EXISTS mixed_pairs_06016;
-CREATE VIEW mixed_pairs_06016 AS
+DROP TABLE IF EXISTS mixed_pairs_06016;
+CREATE TABLE mixed_pairs_06016 ENGINE = Memory AS
     SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN r_06016 AS r ON l.id = r.id % 300 WHERE l.v > r.v AND l.s != r.s;
 SELECT 'Number of pairs', count() > 50 FROM mixed_pairs_06016;
 SELECT 'LEFT SEMI',
@@ -97,14 +98,17 @@ SELECT 'FULL ALL',
         SELECT cityHash64(lid, rid) AS h FROM mixed_pairs_06016
         UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (SELECT lid FROM mixed_pairs_06016)
         UNION ALL SELECT cityHash64(toUInt32(0), id) FROM r_06016 WHERE id NOT IN (SELECT rid FROM mixed_pairs_06016)));
+DROP TABLE IF EXISTS unique_pairs_06016;
+CREATE TABLE unique_pairs_06016 ENGINE = Memory AS
+    SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN r_06016 AS r ON l.id = r.id WHERE l.v > r.v;
 SELECT 'Every key with one row: LEFT ALL',
     (SELECT count(), sum(cityHash64(ifNull(l.id, 0), ifNull(r.id, 0))) FROM l_06016 AS l LEFT JOIN r_06016 AS r
         ON l.id = r.id AND l.v > r.v)
     = (SELECT count(), sum(h) FROM (
-        SELECT cityHash64(l.id, r.id) AS h FROM l_06016 AS l INNER JOIN r_06016 AS r ON l.id = r.id WHERE l.v > r.v
-        UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (
-            SELECT l.id FROM l_06016 AS l INNER JOIN r_06016 AS r ON l.id = r.id WHERE l.v > r.v)));
-DROP VIEW mixed_pairs_06016;
+        SELECT cityHash64(lid, rid) AS h FROM unique_pairs_06016
+        UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (SELECT lid FROM unique_pairs_06016)));
+DROP TABLE unique_pairs_06016;
+DROP TABLE mixed_pairs_06016;
 
 SELECT 'Nested right columns, copied one row at a time, beside a column copied in a batch';
 DROP VIEW IF EXISTS nested_r_06016;
@@ -112,8 +116,8 @@ CREATE VIEW nested_r_06016 AS
     SELECT id, k, v, range(v % 4) AS a, CAST(if(v % 2 = 0, toString(v), NULL), 'Variant(String, UInt8)') AS w,
         tuple(range(v % 3), v) AS t
     FROM r_06016;
-DROP VIEW IF EXISTS nested_pairs_06016;
-CREATE VIEW nested_pairs_06016 AS
+DROP TABLE IF EXISTS nested_pairs_06016;
+CREATE TABLE nested_pairs_06016 ENGINE = Memory AS
     SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN nested_r_06016 AS r ON l.k = r.k
     WHERE has(r.a, l.v % 4) AND l.v > r.v AND (r.w IS NULL OR variantElement(r.w, 'String') != toString(l.v)) AND length(r.t.1) + r.t.2 >= l.v % 5;
 SELECT 'Number of pairs', count() > 100 FROM nested_pairs_06016;
@@ -131,7 +135,7 @@ SELECT 'LEFT ALL',
     = (SELECT count(), sum(h) FROM (
         SELECT cityHash64(lid, rid) AS h FROM nested_pairs_06016
         UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (SELECT lid FROM nested_pairs_06016)));
-DROP VIEW nested_pairs_06016;
+DROP TABLE nested_pairs_06016;
 DROP VIEW nested_r_06016;
 
 -- `Nullable(UInt32)` is wide enough for the lazy replication of `ARRAY JOIN`.
@@ -146,8 +150,8 @@ SELECT 'LEFT SEMI',
 SELECT 'A plain String right column with empty values, copied in a batch';
 DROP VIEW IF EXISTS string_r_06016;
 CREATE VIEW string_r_06016 AS SELECT id, k, v, toString(ifNull(s, '')) AS s FROM r_06016;
-DROP VIEW IF EXISTS string_pairs_06016;
-CREATE VIEW string_pairs_06016 AS
+DROP TABLE IF EXISTS string_pairs_06016;
+CREATE TABLE string_pairs_06016 ENGINE = Memory AS
     SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l INNER JOIN string_r_06016 AS r ON l.k = r.k WHERE l.v > r.v AND l.s != r.s;
 SELECT 'Number of pairs', count() > 1024 FROM string_pairs_06016;
 SELECT 'LEFT ALL',
@@ -159,23 +163,24 @@ SELECT 'LEFT ALL',
 SELECT 'RIGHT SEMI',
     (SELECT count(), sum(r.id) FROM l_06016 AS l RIGHT SEMI JOIN string_r_06016 AS r ON l.k = r.k AND l.v > r.v AND l.s != r.s)
     = (SELECT count(), sum(id) FROM r_06016 WHERE id IN (SELECT rid FROM string_pairs_06016));
-DROP VIEW string_pairs_06016;
+DROP TABLE string_pairs_06016;
 DROP VIEW string_r_06016;
 
 SELECT 'Two disjuncts keep the check for rows that both match';
 -- The oracle stays a cross join with a filter.
 SET cross_to_inner_join_rewrite = 0;
+DROP TABLE IF EXISTS or_pairs_06016;
+CREATE TABLE or_pairs_06016 ENGINE = Memory AS
+    SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l CROSS JOIN r_06016 AS r
+    WHERE (l.k = r.k AND l.v > r.v AND l.s != r.s) OR (l.v = r.v AND l.s != r.s);
 SELECT 'LEFT ALL',
     (SELECT count(), sum(cityHash64(ifNull(l.id, 0), ifNull(r.id, 0))) FROM l_06016 AS l LEFT JOIN r_06016 AS r
         ON (l.k = r.k AND l.v > r.v AND l.s != r.s) OR (l.v = r.v AND l.s != r.s))
     = (SELECT count(), sum(h) FROM (
-        SELECT cityHash64(lid, rid) AS h FROM (
-            SELECT l.id AS lid, r.id AS rid FROM l_06016 AS l CROSS JOIN r_06016 AS r
-            WHERE (l.k = r.k AND l.v > r.v AND l.s != r.s) OR (l.v = r.v AND l.s != r.s))
-        UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (
-            SELECT l.id FROM l_06016 AS l CROSS JOIN r_06016 AS r
-            WHERE (l.k = r.k AND l.v > r.v AND l.s != r.s) OR (l.v = r.v AND l.s != r.s))));
+        SELECT cityHash64(lid, rid) AS h FROM or_pairs_06016
+        UNION ALL SELECT cityHash64(id, toUInt32(0)) FROM l_06016 WHERE id NOT IN (SELECT lid FROM or_pairs_06016)));
+DROP TABLE or_pairs_06016;
 
-DROP VIEW pairs_06016;
+DROP TABLE pairs_06016;
 DROP TABLE l_06016;
 DROP TABLE r_06016;
