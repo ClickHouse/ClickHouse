@@ -13,10 +13,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/WriteBufferFromString.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
@@ -32,6 +29,7 @@
 #include <Interpreters/Context.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/ScopedDateLUTOverride.h>
 #include <Common/checkStackSize.h>
 
 
@@ -202,73 +200,30 @@ static String getExplicitTimeZoneOfDateTimeArgument(const DataTypePtr & source)
     return {};
 }
 
-/// Reconstruct implicit-timezone `DateTime` / `DateTime64` nodes under the initiator's effective
-/// timezone (or the current query's `session_timezone` when `target_tz` is empty), matching
-/// `NativeReader::getTypeByName` on remote reads before `RemoteQueryExecutor::adaptBlockStructure`
-/// invokes `castColumn`.
-static DataTypePtr refreshImplicitDateTimeTimeZones(const DataTypePtr & type, const String & target_tz)
+/// Reconstruct implicit-timezone `DateTime` / `DateTime64` nodes under the current `DateLUT::instance()`
+/// (respecting any active `ScopedDateLUTOverride`), while preserving `has_explicit_time_zone = false`
+/// and the implicit type name (`DateTime` / `DateTime64(scale)`). This matches `NativeReader::getTypeByName`
+/// on remote reads before `RemoteQueryExecutor::adaptBlockStructure` invokes `castColumn`.
+static DataTypePtr refreshImplicitDateTimeTimeZones(const DataTypePtr & type)
 {
-    const String effective_tz = target_tz.empty() ? DateLUT::instance().getTimeZone() : target_tz;
     return rewriteTypeTree(
         type,
-        [&effective_tz](const DataTypePtr & node) -> DataTypePtr
+        [](const DataTypePtr & node) -> DataTypePtr
         {
             if (const auto * dt = typeid_cast<const DataTypeDateTime *>(node.get()); dt && !dt->hasExplicitTimeZone())
-                return std::make_shared<DataTypeDateTime>(effective_tz);
+                return std::make_shared<DataTypeDateTime>();
             if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(node.get()); dt64 && !dt64->hasExplicitTimeZone())
-                return std::make_shared<DataTypeDateTime64>(dt64->getScale(), effective_tz);
+                return std::make_shared<DataTypeDateTime64>(dt64->getScale());
             return node;
         },
         CustomizationPolicy::Keep);
 }
 
-/// Rewrite binary-encoded type prefixes inside a `ColumnDynamic` shared variant (or `ColumnObject`
-/// shared data values) so any implicit-timezone `DateTime` / `DateTime64` carries `effective_tz`
-/// explicitly when `ConvertImplFromDynamicToColumn` decodes it via `decodeDataType`.
-static ColumnPtr refreshSharedVariantValuesTimeZones(const ColumnPtr & shared_values_col, const String & target_tz)
-{
-    const auto * col_str = typeid_cast<const ColumnString *>(shared_values_col.get());
-    if (!col_str || col_str->empty())
-        return shared_values_col;
-
-    MutableColumnPtr new_col;
-    for (size_t i = 0; i < col_str->size(); ++i)
-    {
-        auto value = col_str->getDataAt(i);
-        ReadBufferFromMemory buf(value);
-        auto type = decodeDataType(buf);
-        auto refreshed_type = refreshImplicitDateTimeTimeZones(type, target_tz);
-        if (refreshed_type.get() == type.get())
-        {
-            if (new_col)
-                new_col->insertData(value.data(), value.size());
-            continue;
-        }
-
-        if (!new_col)
-        {
-            new_col = ColumnString::create();
-            new_col->reserve(col_str->size());
-            for (size_t j = 0; j < i; ++j)
-            {
-                auto prev = col_str->getDataAt(j);
-                new_col->insertData(prev.data(), prev.size());
-            }
-        }
-
-        WriteBufferFromOwnString out;
-        encodeDataType(refreshed_type, out);
-        out.write(buf.position(), buf.available());
-        const auto & encoded = out.str();
-        new_col->insertData(encoded.data(), encoded.size());
-    }
-
-    return new_col ? ColumnPtr(std::move(new_col)) : shared_values_col;
-}
-
 /// Recursively refresh implicit-timezone `DateTime` / `DateTime64` variant types stored inside
-/// runtime `ColumnDynamic` / `ColumnObject` columns (including nested inside containers).
-static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const DataTypePtr & type, const String & target_tz)
+/// runtime `ColumnDynamic` / `ColumnObject` columns (including nested inside containers) under the
+/// current `DateLUT::instance()`, preserving implicit type names (so `dynamicType` / `dynamicElement`
+/// remain unchanged and never collide with explicit-timezone variants).
+static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const DataTypePtr & type)
 {
     if (!column || !type || !type->hasDynamicStructure())
         return column;
@@ -277,7 +232,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
 
     if (const auto * col_const = typeid_cast<const ColumnConst *>(column.get()))
     {
-        auto refreshed_data = refreshDynamicColumnTimeZones(col_const->getDataColumnPtr(), type, target_tz);
+        auto refreshed_data = refreshDynamicColumnTimeZones(col_const->getDataColumnPtr(), type);
         if (refreshed_data.get() == col_const->getDataColumnPtr().get())
             return column;
         return ColumnConst::create(std::move(refreshed_data), col_const->size());
@@ -288,7 +243,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         const auto * type_nullable = typeid_cast<const DataTypeNullable *>(type.get());
         if (!type_nullable)
             return column;
-        auto refreshed_nested = refreshDynamicColumnTimeZones(col_nullable->getNestedColumnPtr(), type_nullable->getNestedType(), target_tz);
+        auto refreshed_nested = refreshDynamicColumnTimeZones(col_nullable->getNestedColumnPtr(), type_nullable->getNestedType());
         if (refreshed_nested.get() == col_nullable->getNestedColumnPtr().get())
             return column;
         return ColumnNullable::create(refreshed_nested, col_nullable->getNullMapColumnPtr());
@@ -299,7 +254,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         const auto * type_array = typeid_cast<const DataTypeArray *>(type.get());
         if (!type_array)
             return column;
-        auto refreshed_data = refreshDynamicColumnTimeZones(col_array->getDataPtr(), type_array->getNestedType(), target_tz);
+        auto refreshed_data = refreshDynamicColumnTimeZones(col_array->getDataPtr(), type_array->getNestedType());
         if (refreshed_data.get() == col_array->getDataPtr().get())
             return column;
         return ColumnArray::create(refreshed_data, col_array->getOffsetsPtr());
@@ -310,7 +265,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         const auto * type_map = typeid_cast<const DataTypeMap *>(type.get());
         if (!type_map)
             return column;
-        auto refreshed_nested = refreshDynamicColumnTimeZones(col_map->getNestedColumnPtr(), type_map->getNestedType(), target_tz);
+        auto refreshed_nested = refreshDynamicColumnTimeZones(col_map->getNestedColumnPtr(), type_map->getNestedType());
         if (refreshed_nested.get() == col_map->getNestedColumnPtr().get())
             return column;
         return ColumnMap::create(std::move(refreshed_nested));
@@ -330,7 +285,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         refreshed_cols.reserve(cols.size());
         for (size_t i = 0; i < cols.size(); ++i)
         {
-            auto refreshed = refreshDynamicColumnTimeZones(cols[i], elem_types[i], target_tz);
+            auto refreshed = refreshDynamicColumnTimeZones(cols[i], elem_types[i]);
             if (refreshed.get() != cols[i].get())
                 changed = true;
             refreshed_cols.push_back(std::move(refreshed));
@@ -354,7 +309,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         {
             const auto & var_col = col_variant->getVariantPtrByLocalDiscriminator(local_discr);
             const auto global_discr = local_to_global[local_discr];
-            auto refreshed = refreshDynamicColumnTimeZones(var_col, variant_types[global_discr], target_tz);
+            auto refreshed = refreshDynamicColumnTimeZones(var_col, variant_types[global_discr]);
             if (refreshed.get() != var_col.get())
                 changed = true;
             refreshed_variants.push_back(std::move(refreshed));
@@ -382,7 +337,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
                 new_variants.push_back(old_variants[i]);
                 continue;
             }
-            auto refreshed = refreshImplicitDateTimeTimeZones(old_variants[i], target_tz);
+            auto refreshed = refreshImplicitDateTimeTimeZones(old_variants[i]);
             if (refreshed.get() != old_variants[i].get())
                 type_changed = true;
             new_variants.push_back(std::move(refreshed));
@@ -399,13 +354,10 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
             const auto global_discr = local_to_global[local_discr];
             if (global_discr == shared_discr)
             {
-                auto refreshed_shared = refreshSharedVariantValuesTimeZones(sub_col, target_tz);
-                if (refreshed_shared.get() != sub_col.get())
-                    col_changed = true;
-                refreshed_nested.push_back(std::move(refreshed_shared));
+                refreshed_nested.push_back(sub_col);
                 continue;
             }
-            auto refreshed = refreshDynamicColumnTimeZones(sub_col, old_variants[global_discr], target_tz);
+            auto refreshed = refreshDynamicColumnTimeZones(sub_col, old_variants[global_discr]);
             if (refreshed.get() != sub_col.get())
                 col_changed = true;
             refreshed_nested.push_back(std::move(refreshed));
@@ -445,7 +397,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
             auto it = typed_path_types.find(path);
             if (it != typed_path_types.end())
             {
-                auto refreshed = refreshDynamicColumnTimeZones(col_ptr, it->second, target_tz);
+                auto refreshed = refreshDynamicColumnTimeZones(col_ptr, it->second);
                 if (refreshed.get() != col_ptr.get())
                     changed = true;
                 col_ptr = std::move(refreshed);
@@ -459,27 +411,10 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         for (const auto & [path, sub_col] : col_object->getDynamicPaths())
         {
             ColumnPtr col_ptr = sub_col;
-            auto refreshed = refreshDynamicColumnTimeZones(col_ptr, dyn_type, target_tz);
+            auto refreshed = refreshDynamicColumnTimeZones(col_ptr, dyn_type);
             if (refreshed.get() != col_ptr.get())
                 changed = true;
             new_dynamic_paths.emplace(path, std::move(refreshed));
-        }
-
-        ColumnPtr new_shared_data = col_object->getSharedDataPtr();
-        if (const auto * shared_arr = typeid_cast<const ColumnArray *>(new_shared_data.get()))
-        {
-            if (const auto * shared_tuple = typeid_cast<const ColumnTuple *>(shared_arr->getDataPtr().get());
-                shared_tuple && shared_tuple->tupleSize() == 2)
-            {
-                const auto & vals_col = shared_tuple->getColumnPtr(1);
-                auto refreshed_vals = refreshSharedVariantValuesTimeZones(vals_col, target_tz);
-                if (refreshed_vals.get() != vals_col.get())
-                {
-                    changed = true;
-                    auto new_tuple = ColumnTuple::create(Columns{shared_tuple->getColumnPtr(0), std::move(refreshed_vals)});
-                    new_shared_data = ColumnArray::create(new_tuple, shared_arr->getOffsetsPtr());
-                }
-            }
         }
 
         if (!changed)
@@ -488,7 +423,7 @@ static ColumnPtr refreshDynamicColumnTimeZones(const ColumnPtr & column, const D
         return ColumnObject::create(
             new_typed_paths,
             new_dynamic_paths,
-            new_shared_data,
+            col_object->getSharedDataPtr(),
             col_object->getMaxDynamicPaths(),
             col_object->getMaxDynamicPathsUpperBound(),
             col_object->getGlobalMaxDynamicPaths(),
@@ -537,6 +472,12 @@ private:
         if (arguments.empty())
             return inner->execute(arguments, result_type, input_rows_count, dry_run);
 
+        /// Override `DateLUT::instance()` on the current thread so implicit-timezone `DateTime` /
+        /// `DateTime64` nodes (including nested types decoded inside shared variants during
+        /// `ConvertImplFromDynamicToColumn`) resolve under the initiator's effective timezone while
+        /// preserving implicit type names.
+        ScopedDateLUTOverride tz_override(target_tz);
+
         /// Pass only the first two arguments (`expr`, `target_type`) to the inner cast function.
         ColumnsWithTypeAndName refreshed_arguments;
         refreshed_arguments.reserve(std::min<size_t>(arguments.size(), 2));
@@ -544,7 +485,7 @@ private:
         refreshed_arguments[0].type = refreshed_source_type;
         if (refreshed_arguments[0].column && refreshed_source_type->hasDynamicStructure())
             refreshed_arguments[0].column = refreshDynamicColumnTimeZones(
-                refreshed_arguments[0].column, refreshed_source_type, target_tz);
+                refreshed_arguments[0].column, refreshed_source_type);
         if (arguments.size() >= 2)
             refreshed_arguments.push_back(arguments[1]);
         return inner->execute(refreshed_arguments, result_type, input_rows_count, dry_run);
@@ -575,6 +516,7 @@ public:
     {
         if (arguments.empty())
             return inner->prepare(arguments);
+        ScopedDateLUTOverride tz_override(target_tz);
         ColumnsWithTypeAndName refreshed_arguments;
         refreshed_arguments.reserve(std::min<size_t>(arguments.size(), 2));
         refreshed_arguments.push_back(arguments[0]);
@@ -741,7 +683,8 @@ protected:
                     target_tz = tz_col->getValue<String>();
             }
 
-            DataTypePtr refreshed_source_type = refreshImplicitDateTimeTimeZones(arguments[0].type, target_tz);
+            ScopedDateLUTOverride tz_override(target_tz);
+            DataTypePtr refreshed_source_type = refreshImplicitDateTimeTimeZones(arguments[0].type);
             const bool needs_wrapper = refreshed_source_type.get() != arguments[0].type.get()
                 || refreshed_source_type->hasDynamicStructure()
                 || arguments.size() == 3;

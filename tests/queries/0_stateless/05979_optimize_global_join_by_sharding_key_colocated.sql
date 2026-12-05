@@ -183,12 +183,40 @@ ORDER BY l.k
 SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'America/Los_Angeles', max_rows_to_transfer = 1;
 
 -- Verify explicit 3rd-argument timezone override on `__castColumn` (simulates initiator vs shard
--- having different server default timezones when `session_timezone` is empty).
+-- having different server default timezones when `session_timezone` is empty), including nested
+-- Dynamic values inside shared variants (`Array(Dynamic)` inside `Dynamic(max_types=0)`).
 SELECT 'cast_column_explicit_initiator_timezone';
 SELECT
     __castColumn(toDateTime('2026-12-01 00:00:00'), 'Date', 'America/Los_Angeles'),
     __castColumn(toDateTime64('2026-12-01 00:00:00.123', 3), 'String', 'Asia/Tokyo'),
-    __castColumn(CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic(max_types=0)), 'Date', 'America/Los_Angeles');
+    __castColumn(CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic(max_types=0)), 'Date', 'America/Los_Angeles'),
+    __castColumn(CAST([CAST(toDateTime('2026-12-01 00:00:00') AS Dynamic)] AS Dynamic(max_types=0)), 'Array(Date)', 'America/Los_Angeles');
+
+-- Identity conversion of `Dynamic` containing implicit `DateTime` (and mixed implicit `DateTime`
+-- + explicit `DateTime('UTC')`) must keep `dynamicType` and `dynamicElement` intact without colliding.
+SELECT 'dynamic_identity_preserves_implicit_datetime_type_name';
+DROP TABLE IF EXISTS shard_0.r_local_dyn_id_05979;
+DROP TABLE IF EXISTS shard_1.r_local_dyn_id_05979;
+DROP TABLE IF EXISTS r_dist_dyn_id_05979;
+CREATE TABLE shard_0.r_local_dyn_id_05979 (k UInt64, d Dynamic) ENGINE = Memory;
+CREATE TABLE shard_1.r_local_dyn_id_05979 AS shard_0.r_local_dyn_id_05979 ENGINE = Memory;
+CREATE TABLE r_dist_dyn_id_05979 (k UInt64, d Dynamic)
+ENGINE = Distributed(test_cluster_two_shards_different_databases, '', r_local_dyn_id_05979, k);
+INSERT INTO r_dist_dyn_id_05979 VALUES (1, toDateTime('2026-12-01 00:00:00')), (2, toDateTime('2026-12-01 00:00:00', 'UTC'));
+
+SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'DateTime'), dynamicElement(r.d, 'DateTime(\'UTC\')')
+FROM r_dist_dyn_id_05979 AS l GLOBAL INNER ALL JOIN r_dist_dyn_id_05979 AS r ON l.k = r.k
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 0, session_timezone = 'UTC';
+
+SELECT l.k, dynamicType(r.d), dynamicElement(r.d, 'DateTime'), dynamicElement(r.d, 'DateTime(\'UTC\')')
+FROM r_dist_dyn_id_05979 AS l GLOBAL INNER ALL JOIN r_dist_dyn_id_05979 AS r ON l.k = r.k
+ORDER BY l.k
+SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'UTC', max_rows_to_transfer = 1;
+
+DROP TABLE r_dist_dyn_id_05979;
+DROP TABLE shard_0.r_local_dyn_id_05979;
+DROP TABLE shard_1.r_local_dyn_id_05979;
 
 -- Authorization and row-policy guardrails on Distributed wrappers.
 SELECT 'access_and_row_policy_guards';
