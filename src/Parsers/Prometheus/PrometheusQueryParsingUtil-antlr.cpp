@@ -687,13 +687,21 @@ namespace
                     if (ok && timestamp_ctx->SUB())
                         timestamp = -timestamp;
                 }
-                else if (timestamp_ctx->START())
+                else if (auto * function_name_ctx = timestamp_ctx->FUNCTION())
                 {
-                    new_node->at_modifier = Offset::AtModifier::Start;
-                }
-                else if (timestamp_ctx->END())
-                {
-                    new_node->at_modifier = Offset::AtModifier::End;
+                    /// As in Prometheus, `start` and `end` are keywords here, so their letter case doesn't matter.
+                    const auto function_name = getText(function_name_ctx);
+                    if (equalsCaseInsensitive(function_name, "start"))
+                        new_node->at_modifier = Offset::AtModifier::Start;
+                    else if (equalsCaseInsensitive(function_name, "end"))
+                        new_node->at_modifier = Offset::AtModifier::End;
+                    else
+                    {
+                        error_listener.setError(
+                            fmt::format("Function '{}' can't be used in the @ modifier, only start() or end()", function_name),
+                            getStartPos(function_name_ctx));
+                        ok = false;
+                    }
                 }
                 else
                     throwInconsistentSchema("OffsetOp", ctx->getText());
@@ -915,7 +923,8 @@ namespace
             if (auto * function_name_ctx = ctx->FUNCTION())
             {
                 const auto function_name = getText(function_name_ctx);
-                if ((function_name == "step" || function_name == "range") && !arguments.empty())
+                if ((function_name == "step" || function_name == "range" || function_name == "start" || function_name == "end")
+                    && !arguments.empty())
                 {
                     error_listener.setError(
                         fmt::format("Function '{}' expects no arguments", function_name),
@@ -924,10 +933,6 @@ namespace
                 }
                 return makeFunction(function_name, arguments);
             }
-            if (ctx->START())
-                return makeFunction("start", arguments);
-            if (ctx->END())
-                return makeFunction("end", arguments);
             throwInconsistentSchema("Function", ctx->getText());
         }
 
