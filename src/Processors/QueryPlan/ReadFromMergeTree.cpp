@@ -717,6 +717,10 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     parallel_replicas_step->virtual_row_conversion = virtual_row_conversion;
     parallel_replicas_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
     parallel_replicas_step->index_read_tasks = index_read_tasks;
+    /// The constructor creates a fresh registry of the sets of `DEFAULT ... IN <table>` expressions, but a
+    /// read under `ReadFromMerge` was given one shared by all its children (`setDefaultExpressionsSets`),
+    /// so that the table on the right side is read once per logical read. Keep sharing it after the rebuild.
+    parallel_replicas_step->reader_settings.default_expressions_sets = reader_settings.default_expressions_sets;
 
     /// This replaces the read step in place, so it must carry over the same state as `clone`: a step
     /// that was already stamped by `tryOptimizeTopK` would otherwise look like a plain read here and
