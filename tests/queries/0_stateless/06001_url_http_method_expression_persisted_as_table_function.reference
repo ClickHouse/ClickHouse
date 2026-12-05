@@ -1,0 +1,4 @@
+CREATE TABLE default.url_method_expr_as
+(
+    `x` UInt8
+) AS url('http://localhost:1/data.csv', CSV, 'x UInt8', http_method = 'POST')
