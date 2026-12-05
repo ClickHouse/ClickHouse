@@ -75,6 +75,8 @@ namespace DB
         NameSet columns_added_after_format;
         /// The filter without the conjuncts on hive partition, virtual columns and `columns_added_after_format`:
         /// they are added after the format, and a column of the data file with the same name holds other values.
+        /// Also without the conjuncts on columns with a `DEFAULT` expression: `AddingDefaultsTransform` rewrites the values
+        /// the format reports as missing.
         std::shared_ptr<const ActionsDAG> getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
