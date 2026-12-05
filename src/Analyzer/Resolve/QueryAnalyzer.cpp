@@ -2897,10 +2897,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         {
                             const auto & table_expression_data = table_expression_data_it->second;
                             const auto & column_name = using_column_from_table.getColumnName();
-                            /// Use `column_names` (cheap to populate) rather than forcing the
-                            /// `column_name_to_column_node` map to be built just for a `contains` check.
-                            table_expression_data.ensureColumnMembershipSetsArePopulated();
-                            return !table_expression_data.column_names.contains(column_name);
+                            return !table_expression_data.hasColumn(column_name);
                         }
                         return false;
                     };
@@ -6212,24 +6209,14 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
         }
 
         auto column_names_and_types = storage_snapshot->getColumns(get_column_options);
-        table_expression_data.column_names_and_types = NamesAndTypes(column_names_and_types.begin(), column_names_and_types.end());
-
-        /// Eager: only the cheap things we need for membership / first-part checks.
-        /// Building `ColumnNode`s for every regular table column is deferred to the
-        /// populator installed via `setColumnNodeMapPopulator` below and runs only if some
-        /// identifier resolution actually requires the map. Wide tables with no referenced columns
-        /// (for example `SELECT count() FROM t`) skip ~100 `ColumnNode` allocations.
-        const auto & columns_description = storage_snapshot->metadata->getColumns();
-        for (const auto & column_name_and_type : table_expression_data.column_names_and_types)
-            for (const auto & subcolumn : columns_description.getSubcolumns(column_name_and_type.name))
-                table_expression_data.subcolumn_names.insert(subcolumn.name);
+        table_expression_data.column_names_and_types = NamesAndTypes(
+            std::make_move_iterator(column_names_and_types.begin()), std::make_move_iterator(column_names_and_types.end()));
     }
     else if (query_node || union_node)
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
 
-        /// Subquery / union projection lists are typically small; populate eagerly so the
-        /// lazy populator is never installed. Emplacing the optional marks the map populated.
+        /// Subquery / union projection lists are typically small, so the nodes of all their columns are built here.
         auto & node_map = table_expression_data.emplaceColumnNodeMap();
         node_map.reserve(table_expression_data.column_names_and_types.size());
         for (const auto & column_name_and_type : table_expression_data.column_names_and_types)
@@ -6238,10 +6225,6 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
             node_map.emplace(column_name_and_type.name, column_node);
         }
     }
-
-    /// `column_names` and `column_identifier_first_parts` are populated lazily by
-    /// `ensureColumnMembershipSetsArePopulated()`; they're only consulted when a
-    /// query references columns from this table (skipped for `SELECT count() FROM t`).
 
     if (auto * scope_query_node = scope.scope_node->as<QueryNode>())
     {
@@ -6255,47 +6238,17 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     if (!inserted)
         return;
 
-    /// For the table / table-function path, install a populator that materialises
-    /// the column-node map on first use, and a resolver of ALIAS column expressions,
-    /// which is called for each ALIAS column only if the query uses it.
-    /// They capture the in-map `data` (its address is stable across
-    /// `unordered_map` rehashes) and a kept-alive `storage_snapshot`.
+    /// The resolver of ALIAS column expressions captures the in-map `data`, whose address is stable across `unordered_map` rehashes.
     if (table_node || table_function_node)
     {
         auto & data = data_it->second;
-        auto populator = [&data, table_expression_node, captured_storage_snapshot = storage_snapshot]
-            (ColumnNameToColumnNodeMap & node_map)
-        {
-            const auto & columns_description = captured_storage_snapshot->metadata->getColumns();
-
-            std::vector<std::string> alias_columns;
-
-            /** For ALIAS columns in table we must additionally analyze ALIAS expressions.
-              * Example: CREATE TABLE test_table (id UInt64, alias_value_1 ALIAS id + 5);
-              *
-              * Here we only collect the ALIAS columns, and their expressions are built and resolved
-              * by the resolver below when the column is requested.
-              */
-            node_map.reserve(data.column_names_and_types.size());
-            for (const auto & column_name_and_type : data.column_names_and_types)
-            {
-                const auto & column_default = columns_description.getDefault(column_name_and_type.name);
-                if (column_default && column_default->kind == ColumnDefaultKind::Alias)
-                    alias_columns.push_back(column_name_and_type.name);
-
-                auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
-                node_map.emplace(column_name_and_type.name, column_node);
-            }
-
-            return alias_columns;
-        };
 
         /** An ALIAS column can reference other ALIAS columns.
           * Example: CREATE TABLE test_table (id UInt64, alias_value_1 ALIAS id + alias_value_2, alias_value_2 ALIAS id + 5) ENGINE=TinyLog;
           *
           * During resolve of alias_value_1, alias_value_2 column will be resolved.
           */
-        auto alias_column_resolver = [this, &data, &scope, captured_storage_snapshot = std::move(storage_snapshot)](const ColumnNodePtr & alias_column_to_resolve)
+        auto alias_column_resolver = [this, &data, &scope, captured_storage_snapshot = storage_snapshot](const ColumnNodePtr & alias_column_to_resolve)
         {
             const auto & column_default = captured_storage_snapshot->metadata->getColumns().getDefault(alias_column_to_resolve->getColumnName());
             if (!column_default || column_default->kind != ColumnDefaultKind::Alias)
@@ -6334,7 +6287,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
             alias_column_resolved = true;
         };
 
-        data.setColumnNodeMapPopulator(std::move(populator), std::move(alias_column_resolver));
+        data.setTableColumnsSource(table_expression_node, std::move(storage_snapshot), std::move(alias_column_resolver));
     }
 }
 
