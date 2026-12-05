@@ -353,6 +353,23 @@ struct Frame
 
 using Stack = VectorWithMemoryTracking<Frame>;
 
+/// What the steps above a source step filter and limit its rows by.
+struct FiltersAndLimitOfSource
+{
+    struct Filter
+    {
+        ActionsDAG dag;
+        String column_name;
+    };
+    VectorWithMemoryTracking<Filter> filters;
+    std::optional<size_t> limit;
+    /// A `LIMIT 0` that does not read till the end.
+    bool no_rows_needed = false;
+};
+
+/// Collects them for the source step at the top of the stack; `optimizePrimaryKeyConditionAndLimit` hands them to it.
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack);
+
 /// Second pass optimizations
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
