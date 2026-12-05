@@ -1772,14 +1772,19 @@ def test_drop_collection_replaced_in_config_dictionary_source(cluster):
 
 
 
-@pytest.mark.parametrize("rename_table", [False, True])
-def test_drop_collection_replaced_in_database_qualified_config_dictionary_source(cluster, rename_table):
+@pytest.mark.parametrize(
+    "database_engine, rename_table",
+    [("Atomic", False), ("Atomic", True), ("Ordinary", True)],
+)
+def test_drop_collection_replaced_in_database_qualified_config_dictionary_source(cluster, database_engine, rename_table):
     """Like `test_drop_collection_replaced_in_config_dictionary_source`, but for the dictionary
     `config_dict_db.config_dict_in_database`, whose definition sets a `<database>`, while an unrelated
-    table of an `Atomic` database has the same qualified name. The table neither registered the entry
-    of the old collection nor references it, so it must not keep the collection from being dropped -
-    also after the table is renamed: the entry of the dictionary must not follow the rename, because
-    the loader keeps identifying the dictionary by the name from its definition."""
+    table has the same qualified name. The table neither registered the entry of the old collection
+    nor references it, so it must not keep the collection from being dropped - also after the table is
+    renamed: the entry of the dictionary must not follow the rename, because the loader keeps
+    identifying the dictionary by the name from its definition. A table of an `Ordinary` database
+    records its entries without a UUID, exactly like the dictionary, so while it keeps the name the
+    two cannot be told apart and only the renamed case is checked for it."""
     node = cluster.instances["node"]
     dictionary_config = "/etc/clickhouse-server/dictionaries/config_dict_in_database.xml"
     uri = "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', collection = 'c'"
@@ -1790,7 +1795,10 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
     node.query(f"CREATE NAMED COLLECTION config_dict_db_collection_new AS {uri}")
 
     node.query("DROP DATABASE IF EXISTS config_dict_db")
-    node.query("CREATE DATABASE config_dict_db ENGINE = Atomic")
+    node.query(
+        f"CREATE DATABASE config_dict_db ENGINE = {database_engine}",
+        settings={"allow_deprecated_database_ordinary": 1},
+    )
     node.query("CREATE TABLE config_dict_db.config_dict_in_database (key UInt64) ENGINE = Memory")
 
     # The load registers the dependency and then fails to connect, which does not matter here.

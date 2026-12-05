@@ -2,9 +2,12 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/NamedCollectionsHelpers.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
@@ -34,6 +37,47 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char rename_table_pause_after_locks[];
+}
+
+namespace
+{
+
+/// The collections whose dependency entries without a UUID under the name of a table without a UUID belong
+/// to a dictionary defined in the configuration files with the same qualified name, rather than to the
+/// table: such a dictionary registers its entries under the identifier from its definition, exactly like a
+/// table of an `Ordinary` database. These are the collections that the current definition of the dictionary
+/// references and the definition of the table does not. An entry of a collection that both reference
+/// follows the table, which keeps needing it, while the dictionary stays protected by its definition.
+std::vector<String> getCollectionsOfSameNameConfigDictionary(
+    const ContextPtr & context, const IDatabase & database, const String & database_name, const String & table_name)
+{
+    std::vector<String> result;
+
+    const auto & dictionaries_loader = context->getExternalDictionariesLoader();
+    const auto dictionary_name = database_name + "." + table_name;
+    if (!dictionaries_loader.has(dictionary_name))
+        return result;
+
+    const auto load_result = dictionaries_loader.getLoadResult(dictionary_name);
+    if (!load_result.config)
+        return result;
+
+    auto dictionary_collections = getNamedCollectionsReferencedByDictionaryConfig(*load_result.config->config, load_result.config->key_in_config);
+    if (dictionary_collections.empty())
+        return result;
+
+    std::vector<String> table_collections;
+    if (const auto create_query = database.tryGetCreateTableQuery(table_name, context))
+        table_collections = getNamedCollectionsReferencedByTableDefinition(create_query->as<const ASTCreateQuery &>());
+
+    for (auto & collection_name : dictionary_collections)
+    {
+        if (std::find(table_collections.begin(), table_collections.end(), collection_name) == table_collections.end())
+            result.push_back(std::move(collection_name));
+    }
+    return result;
+}
+
 }
 
 InterpreterRenameQuery::InterpreterRenameQuery(const ASTPtr & query_ptr_, ContextPtr context_)
@@ -186,6 +230,13 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
         const bool from_table_has_uuid = database->tryGetTableUUID(elem.from_table_name) != UUIDHelpers::Nil;
         const bool to_table_has_uuid = exchange_tables
             && database_catalog.getDatabase(elem.to_database_name)->tryGetTableUUID(elem.to_table_name) != UUIDHelpers::Nil;
+        const auto from_dictionary_collections = from_table_has_uuid
+            ? std::vector<String>{}
+            : getCollectionsOfSameNameConfigDictionary(getContext(), *database, elem.from_database_name, elem.from_table_name);
+        const auto to_dictionary_collections = !exchange_tables || to_table_has_uuid
+            ? std::vector<String>{}
+            : getCollectionsOfSameNameConfigDictionary(
+                getContext(), *database_catalog.getDatabase(elem.to_database_name), elem.to_database_name, elem.to_table_name);
 
         StorageID from_table_id{elem.from_database_name, elem.from_table_name};
         StorageID to_table_id{elem.to_database_name, elem.to_table_name};
@@ -227,6 +278,14 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
                 exchange_tables,
                 rename.dictionary);
 
+            /// Right after the rename is published, before the steps below that can throw: the table is
+            /// already under its new name, and the catch below restores only the dependency graph, so an
+            /// exception in between would leave the entries of a table without a UUID under the old name,
+            /// where the stale-entry cleanup of `DROP NAMED COLLECTION` prunes them as a failed create.
+            NamedCollectionFactory::instance().renameDependencies(
+                from_table_id, to_table_id, exchange_tables, from_table_has_uuid, to_table_has_uuid,
+                from_dictionary_collections, to_dictionary_collections);
+
             DatabaseCatalog::instance().addDependencies(to_table_id, from_ref_dependencies, from_loading_dependencies, from_mv_dependencies);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
@@ -235,9 +294,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
             if (!exchange_tables)
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
-
-            NamedCollectionFactory::instance().renameDependencies(
-                from_table_id, to_table_id, exchange_tables, from_table_has_uuid, to_table_has_uuid);
 
             /// The name -> storage mapping just changed. Drop the affected names from this query's
             /// per-query storage cache so the query's own subsequent lookups resolve to the current

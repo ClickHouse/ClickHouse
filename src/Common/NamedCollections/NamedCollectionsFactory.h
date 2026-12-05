@@ -163,9 +163,18 @@ public:
     /// `EXCHANGE`, under the new one) was identified by a UUID before the rename. Such a table records its
     /// entries with that UUID, so an entry without a UUID under its name is not its own - it is the
     /// registration of a dictionary defined in the configuration files with the same qualified name,
-    /// which the loader keeps under that name - and it stays where it is.
+    /// which the loader keeps under that name - and it stays where it is. A table without a UUID records
+    /// its entries exactly like such a dictionary, so the caller tells which of them belong to the dictionary:
+    /// `from_dictionary_collections` and `to_dictionary_collections` list the collections whose entries
+    /// without a UUID under the old name (and, for an `EXCHANGE`, under the new one) stay where they are.
     void renameDependencies(
-        const StorageID & from_table_id, const StorageID & to_table_id, bool exchange, bool from_table_has_uuid, bool to_table_has_uuid);
+        const StorageID & from_table_id,
+        const StorageID & to_table_id,
+        bool exchange,
+        bool from_table_has_uuid,
+        bool to_table_has_uuid,
+        const std::vector<String> & from_dictionary_collections,
+        const std::vector<String> & to_dictionary_collections);
     /// A `RENAME TABLE` that moves a table between an `Ordinary` and an `Atomic` database changes the
     /// identity the dependency is keyed by: the move into `Atomic` assigns a fresh UUID to the table and
     /// the move out of it drops the UUID, while the rename interpreter only knows the names. Re-key the

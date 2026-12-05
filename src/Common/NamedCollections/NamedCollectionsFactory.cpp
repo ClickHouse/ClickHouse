@@ -8,6 +8,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/UUID.h>
+#include <algorithm>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
 
@@ -796,7 +797,13 @@ void NamedCollectionFactory::markDependenciesOfFailedCreateDetached(const Storag
 }
 
 void NamedCollectionFactory::renameDependencies(
-    const StorageID & from_table_id, const StorageID & to_table_id, bool exchange, bool from_table_has_uuid, bool to_table_has_uuid)
+    const StorageID & from_table_id,
+    const StorageID & to_table_id,
+    bool exchange,
+    bool from_table_has_uuid,
+    bool to_table_has_uuid,
+    const std::vector<String> & from_dictionary_collections,
+    const std::vector<String> & to_dictionary_collections)
 {
     std::lock_guard lock(mutex);
 
@@ -832,24 +839,28 @@ void NamedCollectionFactory::renameDependencies(
     /// registration of a dictionary defined in the configuration files whose `<database>` and name happen
     /// to match. The loader keeps identifying that dictionary by the name from its definition, and
     /// `DROP NAMED COLLECTION` validates the entry against that definition only under that name, so the
-    /// entry must not follow the rename of an unrelated table.
+    /// entry must not follow the rename of an unrelated table. A table without a UUID records the same
+    /// entries as such a dictionary, so the caller lists the collections that only the dictionary uses.
     ///
     /// The renamed entries are built first and then replace the old ones in place, see `replaceDependencies`.
     std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> moved;
-    auto take_entries = [&](const StorageID & old_name, const StorageID & new_name, bool table_has_uuid)
+    auto take_entries = [&](const StorageID & old_name, const StorageID & new_name, bool table_has_uuid, const std::vector<String> & dictionary_collections)
     {
         auto range = name_idx.equal_range(std::make_tuple(old_name.database_name, old_name.table_name));
         for (auto it = range.first; it != range.second; ++it)
         {
-            if (table_has_uuid && !it->table_id.hasUUID())
+            if (!it->table_id.hasUUID()
+                && (table_has_uuid
+                    || std::find(dictionary_collections.begin(), dictionary_collections.end(), it->collection_name)
+                        != dictionary_collections.end()))
                 continue;
             moved.emplace_back(it, NamedCollectionDependency(it->collection_name, StorageID{new_name.database_name, new_name.table_name, it->table_id.uuid}));
         }
     };
 
-    take_entries(from_table_id, to_table_id, from_table_has_uuid);
+    take_entries(from_table_id, to_table_id, from_table_has_uuid, from_dictionary_collections);
     if (exchange)
-        take_entries(to_table_id, from_table_id, to_table_has_uuid);
+        take_entries(to_table_id, from_table_id, to_table_has_uuid, to_dictionary_collections);
 
     replaceDependencies(name_idx, moved);
 }
