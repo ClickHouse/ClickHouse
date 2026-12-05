@@ -445,6 +445,19 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
+bool FutureSetFromSubquery::buildInplaceBuildPrerequisites(const ContextPtr & context)
+{
+    for (const auto & set : inplace_build_prerequisites)
+    {
+        /// Ordered first, so that index analysis can still use the set.
+        if (!set->get() && !set->buildOrderedSetInplace(context))
+            set->buildSetInplace(context);
+        if (!set->get())
+            return false;
+    }
+    return true;
+}
+
 void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
 {
     if (external_table_set)
@@ -453,6 +466,9 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     /// Correlated subqueries contain PLACEHOLDER actions that cannot be executed standalone.
     /// They will be decorrelated and executed as part of the outer query instead.
     if (source && hasCorrelatedExpressions(source->getRootNode()))
+        return;
+
+    if (!buildInplaceBuildPrerequisites(context))
         return;
 
     const auto & settings = context->getSettingsRef();
@@ -535,6 +551,9 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     /// Correlated subqueries contain PLACEHOLDER actions that cannot be executed standalone.
     /// They will be decorrelated and executed as part of the outer query instead.
     if (hasCorrelatedExpressions(source->getRootNode()))
+        return nullptr;
+
+    if (!buildInplaceBuildPrerequisites(context))
         return nullptr;
 
     const auto & settings = context->getSettingsRef();
