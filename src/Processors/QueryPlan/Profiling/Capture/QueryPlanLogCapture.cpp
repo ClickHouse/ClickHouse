@@ -1,5 +1,6 @@
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
@@ -7,6 +8,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -23,6 +25,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 
 #include <random>
+#include <ranges>
 
 namespace DB
 {
@@ -35,6 +38,7 @@ extern const SettingsBool log_query_plans;
 extern const SettingsBool log_query_plans_join_matches;
 extern const SettingsBool log_query_plans_time;
 extern const SettingsFloat log_query_plans_probability;
+extern const SettingsString log_query_plans_with_steps;
 extern const SettingsBool make_distributed_plan;
 }
 
@@ -168,16 +172,52 @@ CollectedStatistics QueryPlanLogCapture::collectedStatisticsFromSettings(const S
         .join_matches = settings[Setting::log_query_plans_join_matches]};
 }
 
+QueryPlanLogCapture::StepNames QueryPlanLogCapture::stepsToCaptureFromSettings(const Settings & settings)
+{
+    const String & list = settings[Setting::log_query_plans_with_steps];
+
+    /// The list is written by a human, so allow spaces around the names and a trailing comma, as
+    /// `trace_profile_events_list` does. A list of only separators and spaces is empty, so it
+    /// captures any plan.
+    StepNames steps;
+    for (const auto name : std::views::split(std::string_view(list), ','))
+    {
+        const std::string_view trimmed = trimWhitespace(std::string_view(name.begin(), name.end()));
+        if (!trimmed.empty())
+            steps.emplace(trimmed);
+    }
+
+    return steps;
+}
+
 void QueryPlanLogCapture::declineCapture(const ContextPtr & context, const char * reason)
 {
     if (!context->getSettingsRef()[Setting::log_query_plans])
         return;
 
+    logDeclined(reason);
+}
+
+void QueryPlanLogCapture::logDeclined(const char * reason)
+{
     LOG_TRACE(
         getLogger("QueryPlanLogCapture"),
         "Not storing the query plan in 'system.query_log' even though setting `log_query_plans`"
         " is true, because {}.",
         reason);
+}
+
+bool QueryPlanLogCapture::hasStepToCapture(const PlanWalk & walk) const
+{
+    if (steps_to_capture.empty())
+        return true;
+
+    for (const auto & visited : walk.steps)
+        if (steps_to_capture.contains(visited.step->getName()))
+            return true;
+
+    logDeclined("the plan has none of the steps of setting `log_query_plans_with_steps`");
+    return false;
 }
 
 QueryPlanLogCapture::~QueryPlanLogCapture()

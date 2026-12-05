@@ -3735,7 +3735,9 @@ static BlockIO executeQueryImpl(
                 }
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
-                    context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
+                    context->enablePlanLogCapture(
+                        QueryPlanLogCapture::collectedStatisticsFromSettings(settings),
+                        QueryPlanLogCapture::stepsToCaptureFromSettings(settings));
 
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(

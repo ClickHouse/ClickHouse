@@ -10928,9 +10928,9 @@ const ServerSettings & Context::getServerSettings() const
     return shared->server_settings;
 }
 
-void Context::enablePlanLogCapture(const CollectedStatistics & collected)
+void Context::enablePlanLogCapture(const CollectedStatistics & collected, UnorderedSetWithMemoryTracking<String> steps_to_capture)
 {
-    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected);
+    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected, std::move(steps_to_capture));
     setJoinAnalyzeMode(collected.join_matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
 }
 

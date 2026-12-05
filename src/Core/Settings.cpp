@@ -2891,7 +2891,7 @@ Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the def
 
 The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
-Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
+Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries, and [`log_query_plans_with_steps`](/reference/settings/session-settings/log-query#log_query_plans_with_steps) to capture only queries whose plan has some given steps, such as joins.
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
 
@@ -2903,12 +2903,13 @@ See also:
 - [`EXPLAIN PLAN`](/reference/statements/explain#explain-plan)
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
 - [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches)
+- [`log_query_plans_with_steps`](/reference/settings/session-settings/log-query#log_query_plans_with_steps)
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to capture the query plan actually executed, together with per-step runtime statistics."}) \
     DECLARE(Float, log_query_plans_probability, 1., R"(
 Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for a sample of queries selected randomly with the specified probability. A query that is not selected does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
 
-The choice is made per query, once it is known that the plan of the query can be captured, so queries that are never captured (for example, queries other than `SELECT`) do not take part in the sampling.
+The choice is made per query, once it is known that the plan of the query can be captured, so queries that are never captured (for example, queries other than `SELECT`) do not take part in the sampling. The steps that [`log_query_plans_with_steps`](/reference/settings/session-settings/log-query#log_query_plans_with_steps) asks for are known only later, once the plan has been built, so queries without any of them do take part. That does not change the share: a query with one of the steps has its plan captured with the given probability.
 
 It applies on top of [`log_queries_probability`](/reference/settings/session-settings/log-queries#log_queries_probability): a query whose rows are not written has no plan captured either, so with both settings at `0.5` about a quarter of the queries have their plan captured.
 
@@ -2921,6 +2922,18 @@ Possible values:
 - 1 — The plan of every query is captured.
 )", EXPERIMENTAL, \
         {"26.12", 1., 1., "New setting to capture the query plan of only a random sample of queries when `log_query_plans` is enabled."}) \
+    DECLARE(String, log_query_plans_with_steps, "", R"(
+Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for queries whose plan has at least one of the listed steps. A query without any of them does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
+
+The value is a comma-separated list of step names, for example `'Join,Aggregating'`. The name of a step is the one [`EXPLAIN PLAN`](/reference/statements/explain#explain-plan) shows before its description in parentheses, which the `NodeType` of the step in `system.query_log.query_plan` holds too, for example `Join`, `Aggregating`, `Sorting` or `ReadFromMergeTree`. Names are compared exactly, so `join` matches no step, and a name that no step has matches nothing. Spaces around the names are ignored. An empty list, the default, captures the plan of every query.
+
+The steps of the plans that a step holds count as well, as they are part of the stored plan: for example, the plan of a query reading a [`Merge`](/reference/engines/table-engines/special/merge) table has the `ReadFromMergeTree` steps of the underlying tables below its `ReadFromMerge` step.
+
+The steps of a query are known only once its plan has been built, so the choice is made then, right before the query runs. What was decided while the plan was built still applies to a query without any of the steps: with [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches), its joins still do their extra bookkeeping.
+
+It applies together with [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability): a query has its plan captured only if it is selected by the sampling and its plan has one of the steps, so with `log_query_plans_probability = 0.1` about one in ten of the queries with one of the steps have their plan captured. Like the sampling, the choice cannot depend on how long the query takes: with [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log-queries#log_queries_min_query_duration_ms), the slow queries with one of the steps write rows that carry a plan, and every query with one of the steps, fast ones included, pays the profiling cost.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting to capture the query plan only of queries whose plan has one of the given steps when `log_query_plans` is enabled."}) \
     DECLARE(Bool, log_query_plans_time, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, also collect the work intervals of its processors, the same as the `time` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-concurrency). The plan stored in `system.query_log.query_plan` then has `Time` and `Concurrency` groups on its steps, with the wall-clock time and the concurrency level of each step and of its branch, and an `ExecutionTimeBreakdown` at its root, which splits the execution time into the time spent in the steps of the plan, outside them, and with no thread running anything.
 

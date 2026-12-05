@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
@@ -988,8 +989,9 @@ public:
     void setUserScriptsPath(const String & path);
     void setDynamicUserDefinedExecutableFunctionsPath(const String & path);
 
-    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
-    void enablePlanLogCapture(const CollectedStatistics & collected);
+    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for,
+    /// if the plan has one of `steps_to_capture`, or whatever its steps when that is empty.
+    void enablePlanLogCapture(const CollectedStatistics & collected, UnorderedSetWithMemoryTracking<String> steps_to_capture);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.

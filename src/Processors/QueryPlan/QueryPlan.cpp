@@ -338,8 +338,10 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
             const PlanWalk walk = PlanWalk::of(*this, /*only_built_child_plans=*/ true);
             chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
 
-            /// An empty walk has nothing to key the plan by: see `PlanWalk`.
-            if (walk.plan)
+            /// An empty walk has nothing to key the plan by: see `PlanWalk`. A plan without any of
+            /// the steps of `log_query_plans_with_steps` is not captured, and gets no profiler, so
+            /// the query pays none of the cost of profiling.
+            if (walk.plan && log_capture->hasStepToCapture(walk))
             {
                 log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
                 last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
