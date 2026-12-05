@@ -251,6 +251,12 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
         }
         throw;
     }
+    {
+        /// The address has set up a connection, for whoever needed one: see `control_unanswered`. An idle
+        /// connection of the pool, above, tells nothing about what its address does now.
+        std::lock_guard lock(pools_mutex);
+        control_unanswered.erase(std::pair{address.host, address.port});
+    }
     return Lease(*this, node_id, std::move(connection), pooled);
 }
 
@@ -286,15 +292,6 @@ std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
 
     std::lock_guard lock(pools_mutex);
 
-    /// The known brokers in a circle, and the addresses of the configuration after them, in a circle too:
-    /// a call gets to them when no known broker gives a connection.
-    const size_t start = control_round_robin++;
-    const auto middle = candidates.begin() + static_cast<ptrdiff_t>(known);
-    if (known)
-        std::rotate(candidates.begin(), candidates.begin() + static_cast<ptrdiff_t>(start % known), middle);
-    if (const size_t configured = candidates.size() - known)
-        std::rotate(middle, middle + static_cast<ptrdiff_t>(start % configured), candidates.end());
-
     /// What is not a candidate anymore is forgotten: the old address of a broker that has moved.
     std::erase_if(control_unanswered, [&](const auto & unanswered)
     {
@@ -310,18 +307,38 @@ std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
     /// turn, also in the calls that have the time for one candidate only. This is by address, and whoever
     /// asks marks the address in the same way: the callers of several threads do not make each other skip
     /// a candidate.
-    std::vector<std::pair<UInt64, size_t>> order;
-    order.reserve(candidates.size());
+    std::vector<std::pair<Int32, BrokerAddress>> answering_known;
+    std::vector<std::pair<Int32, BrokerAddress>> answering_configured;
+    std::vector<std::pair<UInt64, size_t>> unanswered;
     for (size_t i = 0; i < candidates.size(); ++i)
     {
         const auto it = control_unanswered.find(std::pair{candidates[i].second.host, candidates[i].second.port});
-        order.emplace_back(it == control_unanswered.end() ? 0 : it->second, i);
+        if (it != control_unanswered.end())
+            unanswered.emplace_back(it->second, i);
+        else if (i < known)
+            answering_known.push_back(std::move(candidates[i]));
+        else
+            answering_configured.push_back(std::move(candidates[i]));
     }
-    std::sort(order.begin(), order.end());
+
+    /// The known brokers that answer in a circle, and the addresses of the configuration after them, in a circle
+    /// too: a call gets to them when no known broker gives a connection. The circle is of the ones that answer:
+    /// with the others in it, the broker after one that does not answer would be the first twice as often.
+    const size_t start = control_round_robin++;
+    const auto rotate = [&](std::vector<std::pair<Int32, BrokerAddress>> & list)
+    {
+        if (!list.empty())
+            std::rotate(list.begin(), list.begin() + static_cast<ptrdiff_t>(start % list.size()), list.end());
+    };
+    rotate(answering_known);
+    rotate(answering_configured);
+    std::sort(unanswered.begin(), unanswered.end());
 
     std::vector<std::pair<Int32, BrokerAddress>> result;
     result.reserve(candidates.size());
-    for (const auto & [_, i] : order)
+    result.insert(result.end(), answering_known.begin(), answering_known.end());
+    result.insert(result.end(), answering_configured.begin(), answering_configured.end());
+    for (const auto & [_, i] : unanswered)
         result.push_back(std::move(candidates[i]));
     return result;
 }
@@ -348,8 +365,6 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
                     "{}:{} of the configured list of brokers is asked: the brokers of the metadata have not given a connection",
                     address.host,
                     address.port);
-            std::lock_guard lock(pools_mutex);
-            control_unanswered.erase(std::pair{address.host, address.port});
             return lease;
         }
         catch (const Exception & e)
@@ -358,8 +373,14 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
                 throw;
             if (e.getKind() == ErrorKind::Timeout)
             {
-                /// A candidate that had no time was not asked.
-                if (time_for_setup.count() > 0)
+                /// The candidate is remembered when it had its time: the whole time of a setup, or all the time
+                /// that the call had, when no candidate before it has taken a part of that time by not
+                /// answering. One that got what such a candidate had left is not remembered: its number would
+                /// be the larger of the two, so it would be asked after that candidate again, and with calls
+                /// whose time is a little longer than the time of a setup it would never get the time that it
+                /// needs. A candidate that had no time at all was not asked.
+                const bool had_its_time = time_for_setup == config.connect_timeout || !timeout;
+                if (had_its_time && time_for_setup.count() > 0)
                 {
                     std::lock_guard lock(pools_mutex);
                     control_unanswered[std::pair{address.host, address.port}] = ++control_unanswered_attempts;

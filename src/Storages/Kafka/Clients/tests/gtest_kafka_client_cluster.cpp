@@ -542,8 +542,12 @@ namespace
 /// candidate only: what `acquireControl` remembers from one call to another.
 struct RigOfSilentCandidates : Rig
 {
-    explicit RigOfSilentCandidates(size_t silent_candidates)
-        : Rig(scripts(silent_candidates), config())
+    explicit RigOfSilentCandidates(
+        size_t silent_candidates,
+        std::chrono::milliseconds time_of_a_call_ = std::chrono::milliseconds{150},
+        std::chrono::milliseconds connect_timeout = makeConfig().connect_timeout)
+        : Rig(scripts(silent_candidates), config(connect_timeout))
+        , time_of_a_call(time_of_a_call_)
     {
         for (size_t i = 1; i < transports.size(); ++i)
             transports[i]->wait_for_silent_broker = true;
@@ -562,14 +566,18 @@ struct RigOfSilentCandidates : Rig
     }
 
     /// No connection is kept: every candidate that is asked is the next connection of the test.
-    static ClientConfig config()
+    static ClientConfig config(std::chrono::milliseconds connect_timeout)
     {
         auto config = makeConfig();
         config.max_connections_per_broker = 0;
+        config.connect_timeout = connect_timeout;
         return config;
     }
 
-    void ask() { cluster.refreshMetadata({"t"}, false, false, Net::Deadline::after(std::chrono::milliseconds{150})); }
+    /// By default a call has the time for one candidate only.
+    std::chrono::milliseconds time_of_a_call;
+
+    void ask() { cluster.refreshMetadata({"t"}, false, false, Net::Deadline::after(time_of_a_call)); }
 
     /// Asks so many times, one call after another, and returns the hosts that were asked by all the calls
     /// of the test. Nothing when the test was stalled: a call whose time is over before its candidate is
@@ -643,6 +651,121 @@ TEST(KafkaClientCluster, TwoCallersAtOnceDoNotMakeEachOtherSkipACandidate)
     if (!hosts)
         GTEST_SKIP() << "The test was stalled";
     EXPECT_EQ(*hosts, (std::vector<String>{"host-one", "host-one", "bootstrap", "host-one"}));
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// The time of a call is a little longer than the time of a setup: the second candidate of a call gets what
+/// the first one has left. It did not have its time, so it is not put after the first one for the next
+/// call: it would get what is left again and again, and a broker that is slower than that would never be
+/// connected.
+TEST(KafkaClientCluster, ACandidateThatGotWhatWasLeftOfTheTimeIsAskedFirstByTheNextCall)
+{
+    RigOfSilentCandidates rig(6, std::chrono::milliseconds{300}, std::chrono::milliseconds{200});
+
+    const auto hosts = rig.askedHosts(3);
+    if (!hosts)
+        GTEST_SKIP() << "The test was stalled";
+    EXPECT_EQ(*hosts, (std::vector<String>{"host-one", "bootstrap", "bootstrap", "host-one", "host-one", "bootstrap"}));
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// A broker that did not answer a request for the metadata gives a connection to someone else later, to
+/// a producer or to a reader. It answers again, and it has its turn of the circle again.
+TEST(KafkaClientCluster, ABrokerThatGivesAConnectionAgainIsAskedInItsTurnAgain)
+{
+    auto one_broker = metadataResponse(1);
+    one_broker.brokers = {{1, "host-one", 11111, std::nullopt}};
+    const auto metadata = [&](Int32 correlation_id)
+    {
+        return frameResponse(correlation_id, true, [&](Writer & w) { one_broker.encode(w, 12); });
+    };
+
+    Rig rig({
+        /// The configured broker answers the first call, and the second one after the known broker.
+        {apiVersionsFrame(), metadata(2), metadata(3)},
+        /// The known broker does not answer the second call.
+        {},
+        /// And it answers later: a connection for the data, through which the third call asks.
+        {apiVersionsFrame(), metadata(2)},
+    });
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+    {
+        auto lease = rig.cluster.acquire(1, BrokerAddress{"host-one", 11111}, forever);
+    }
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[2]->writtenFrames().size(), 2u);
+    EXPECT_EQ(rig.transports[0]->writtenFrames().size(), 3u);
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// The circle is of the brokers that answer. With the one that does not answer in it, the broker after it
+/// would be asked first twice as often as the others.
+TEST(KafkaClientCluster, TheBrokersThatAnswerAreAskedInACircleWithoutTheOneThatDoesNot)
+{
+    auto three_brokers = metadataResponse(1);
+    three_brokers.brokers.push_back({3, "host-three", 33333, std::nullopt});
+    const auto metadata = [&](Int32 correlation_id)
+    {
+        return frameResponse(correlation_id, true, [&](Writer & w) { three_brokers.encode(w, 12); });
+    };
+
+    Rig rig({
+        {apiVersionsFrame(), metadata(2)},
+        /// The second call starts with the broker 2, which does not answer.
+        {},
+        /// The broker 3 answers that call, and the broker 1 the next one: three calls for each of the two.
+        {apiVersionsFrame(), metadata(2), metadata(3), metadata(4)},
+        {apiVersionsFrame(), metadata(2), metadata(3), metadata(4)},
+    });
+
+    for (size_t i = 0; i < 7; ++i)
+        rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-two");
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-three");
+    EXPECT_EQ(rig.transports[3]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[2]->writtenFrames().size(), 4u);
+    EXPECT_EQ(rig.transports[3]->writtenFrames().size(), 4u);
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// A call that has waited for a candidate ends with a timeout, also when its time is not over and the last
+/// candidate has refused the connection: whoever called has to know that the time was spent.
+TEST(KafkaClientCluster, ACallThatHasWaitedForACandidateEndsWithATimeout)
+{
+    auto one_broker = metadataResponse(1);
+    one_broker.brokers = {{1, "host-one", 11111, std::nullopt}};
+    auto config = Rig::makeConfig();
+    config.max_connections_per_broker = 0;
+
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { one_broker.encode(w, 12); })},
+            /// The known broker does not answer.
+            {},
+            /// The configured one refuses the connection.
+            {},
+        },
+        config);
+    rig.transports[2]->scriptEof();
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    try
+    {
+        rig.cluster.refreshMetadata({"t"}, false, false, forever);
+        FAIL() << "The metadata was read";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+    }
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[2]->connected_host, "bootstrap");
     EXPECT_TRUE(rig.pending->empty());
 }
 

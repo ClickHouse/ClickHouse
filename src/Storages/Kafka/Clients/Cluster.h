@@ -100,8 +100,9 @@ public:
     /// are asked in a circle. The addresses of the configuration are for a cluster whose brokers are not known
     /// yet, and for one whose known brokers do not give a connection anymore (`ClientConfig::rebootstrap`).
     /// A candidate has `ClientConfig::connect_timeout` for the setup of its connection, and the call goes on
-    /// to the next one while it has time. `ErrorKind::Timeout` is thrown before the deadline when
-    /// the candidates are over and one of them did not answer.
+    /// to the next one while it has time. The candidates that did not answer when they were asked last are
+    /// asked after the others. `ErrorKind::Timeout` is thrown before the deadline when the candidates are over
+    /// and one of them did not answer: a caller that has to go on until its deadline asks again.
     Lease acquireControl(const Net::Deadline & deadline);
 
     /// Fetch metadata for `topics` from any broker and merge it into the
@@ -129,7 +130,8 @@ public:
     /// Connection to the group coordinator, resolving and caching it via
     /// FindCoordinator on first use.
     Lease acquireCoordinator(const String & group, const Net::Deadline & deadline);
-    /// Drop the cached coordinator (NOT_COORDINATOR / COORDINATOR_NOT_AVAILABLE).
+    /// Drop the cached coordinator: it has answered that it is not the one (NOT_COORDINATOR /
+    /// COORDINATOR_NOT_AVAILABLE), or it has not answered at all.
     void invalidateCoordinator(const String & group);
 
     struct BrokersSnapshot
@@ -186,6 +188,7 @@ private:
     /// The addresses (host and port) of the candidates of `acquireControl` that did not set up a connection in
     /// time when they were asked last, with the number of that attempt: a later attempt has a larger number.
     /// It is by address and not by broker: a broker that has another address now is another candidate.
+    /// An address is forgotten when a connection to it is set up, by `acquireControl` or by anyone else.
     MapWithMemoryTracking<std::pair<String, UInt16>, UInt64> control_unanswered;
     UInt64 control_unanswered_attempts = 0;
 
