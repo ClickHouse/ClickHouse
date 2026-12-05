@@ -69,7 +69,8 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const PreformattedMessage & help_message,
     const StorageID * dependent_table_id,
     const RemoteDescriptionCaller & caller,
-    bool limit_total_addresses)
+    bool limit_total_addresses,
+    String * used_named_collection_name)
 {
     ParsedRemoteFunctionArguments result;
     ClusterPtr & cluster = result.cluster;
@@ -140,7 +141,8 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             if (key_name == "database" || key_name == "db")
                 throwIfUnknownTableFunction(equals->arguments->children[1], context);
         }
-        named_collection = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id);
+        named_collection = tryGetNamedCollectionWithOverrides(
+            args, context, throw_unknown_collection, &complex_args, dependent_table_id, /*settings=*/ nullptr, used_named_collection_name);
     }
 
     if (named_collection)
