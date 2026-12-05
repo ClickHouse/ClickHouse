@@ -135,7 +135,8 @@ public:
         Int32 controller_id = -1;
     };
     BrokersSnapshot knownBrokers() const;
-    /// The address of a broker in the metadata that was read last, if the broker is there.
+    /// The address of a broker that was learned last, if the broker is in the metadata that was read last.
+    /// It is the address of that metadata, or of the lookup of a coordinator that was made after it.
     std::optional<BrokerAddress> brokerAddress(Int32 node_id) const;
 
     /// Deadline-aware retry backoff that honours wakeup().

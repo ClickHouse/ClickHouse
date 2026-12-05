@@ -124,6 +124,19 @@ String fetchFrame(
     return frameResponse(correlation_id, true, [&](Writer & w) { response.encode(w, 13); });
 }
 
+/// The node 1 is the coordinator of the group `g`, at this host.
+String coordinatorFrame(Int32 correlation_id, const String & host)
+{
+    FindCoordinatorResponse response;
+    Coordinator coordinator;
+    coordinator.key = "g";
+    coordinator.node_id = 1;
+    coordinator.host = host;
+    coordinator.port = 11111;
+    response.coordinators = {coordinator};
+    return frameResponse(correlation_id, true, [&](Writer & w) { response.encode(w, 4); });
+}
+
 /// Builds a Cluster whose connections consume pre-scripted transports in
 /// creation order.
 struct Rig
@@ -473,6 +486,65 @@ TEST(KafkaClientCluster, TheConfiguredBrokersAreAskedFirstWhenTheKnownOnesDoNotA
     EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
     EXPECT_EQ(rig.transports[2]->connected_host, "bootstrap");
     EXPECT_EQ(rig.transports[3]->connected_host, "host-one");
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// A broker has one address at a time, the one that was learned last. The coordinator of a group was looked up
+/// before the metadata gave its broker another address: the coordinator is asked at the new one. With the old
+/// address for the coordinator and the new one for the rest, each of the two would take the connections of
+/// the broker away from the other.
+TEST(KafkaClientCluster, TheCoordinatorIsAskedAtTheAddressThatTheMetadataHasForItsBroker)
+{
+    auto moved = metadataResponse(1);
+    moved.brokers[0].host = "host-one-moved";
+
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        /// The node 2 is asked for the coordinator: it is the node 1.
+        {apiVersionsFrame(), coordinatorFrame(2, "host-one")},
+        /// The node 1 at its old address: the coordinator, and then it is asked for the metadata.
+        {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { moved.encode(w, 12); })},
+        /// The node 1 at its new address.
+        {apiVersionsFrame()},
+    });
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    {
+        auto lease = rig.cluster.acquireCoordinator("g", forever);
+        EXPECT_EQ(lease->getHost(), "host-one");
+    }
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    ASSERT_TRUE(rig.cluster.brokerAddress(1));
+    ASSERT_EQ(rig.cluster.brokerAddress(1)->host, "host-one-moved");
+    {
+        auto lease = rig.cluster.acquireCoordinator("g", forever);
+        EXPECT_EQ(lease->getHost(), "host-one-moved");
+    }
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-one");
+    EXPECT_FALSE(rig.transports[2]->isOpen());
+    EXPECT_EQ(rig.transports[3]->connected_host, "host-one-moved");
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+/// And the other way around: the lookup of a coordinator is newer than the metadata, and it has another address
+/// for the broker. The leaders of the partitions are asked at that address too.
+TEST(KafkaClientCluster, TheAddressOfACoordinatorIsTheAddressOfItsBroker)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        {apiVersionsFrame(), coordinatorFrame(2, "host-one-moved")},
+        {apiVersionsFrame()},
+    });
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    EXPECT_EQ(rig.cluster.leaderFor({"t", 0}, forever).address.host, "host-one");
+    {
+        auto lease = rig.cluster.acquireCoordinator("g", forever);
+        EXPECT_EQ(lease->getHost(), "host-one-moved");
+    }
+    ASSERT_TRUE(rig.cluster.brokerAddress(1));
+    EXPECT_EQ(rig.cluster.brokerAddress(1)->host, "host-one-moved");
+    EXPECT_EQ(rig.cluster.leaderFor({"t", 0}, forever).address.host, "host-one-moved");
     EXPECT_TRUE(rig.pending->empty());
 }
 

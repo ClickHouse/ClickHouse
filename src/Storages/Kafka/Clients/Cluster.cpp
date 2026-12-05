@@ -494,7 +494,14 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
         std::lock_guard lock(cache_mutex);
         const auto it = coordinators.find(group);
         if (it != coordinators.end())
+        {
             cached = it->second;
+            /// A broker has one address at a time, the one that was learned last (see below). With the address
+            /// of the lookup here and another one of the metadata for the fetches, each of the two would take
+            /// the connections of the broker away from the other (see `acquire`).
+            if (const auto broker = brokers.find(cached->first); broker != brokers.end())
+                cached->second = BrokerAddress{broker->second.host, static_cast<UInt16>(broker->second.port)};
+        }
     }
     /// Not under the lock: it can open a connection, and the other threads need the cache meanwhile.
     if (cached)
@@ -527,6 +534,14 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
     {
         std::lock_guard lock(cache_mutex);
         coordinators[group] = {coordinator->node_id, address};
+        /// The response is newer than the metadata. If it has another address for the broker, the broker has
+        /// moved, and the metadata that will be read next will say the same (librdkafka updates a broker from
+        /// both responses as well, `rd_kafka_broker_update`).
+        if (const auto broker = brokers.find(coordinator->node_id); broker != brokers.end())
+        {
+            broker->second.host = coordinator->host;
+            broker->second.port = coordinator->port;
+        }
     }
     LOG_DEBUG(log, "Coordinator for group '{}' is node {}", group, coordinator->node_id);
     return acquire(coordinator->node_id, address, deadline);
