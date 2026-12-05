@@ -4,7 +4,7 @@
 [0,1,2]
 Expression ((Project names + (Projection + WHERE [split])))
   ArrayJoin (ARRAY JOIN)
-    Expression (((WHERE [split] + WHERE) + (DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + Change column names to column identifiers))))
+    Expression ((((WHERE [split] + WHERE) + (DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + Change column names to column identifiers))) + (((WHERE [split] + WHERE) + (DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + Change column names to column identifiers))))[split]))
       ReadFromMergeTree (default.test)
       Indexes:
         Skip

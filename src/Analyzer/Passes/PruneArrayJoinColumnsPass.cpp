@@ -5,16 +5,26 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
+
+#include <Common/typeid_cast.h>
 
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/array/arrayWithConstant.h>
 
 #include <Interpreters/Context.h>
+
+#include <Storages/IStorage.h>
 
 namespace DB
 {
@@ -23,6 +33,7 @@ namespace Setting
 {
 
 extern const SettingsBool enable_unaligned_array_join;
+extern const SettingsBool optimize_functions_to_subcolumns;
 
 }
 
@@ -72,6 +83,9 @@ struct ExpressionUsage
 struct ArrayJoinUsage
 {
     ArrayJoinNode * array_join_node = nullptr;
+
+    /// only `FunctionToSubcolumnsPass` reads the sizes without the array
+    bool can_read_only_sizes = false;
 
     /// Keyed by the ARRAY JOIN column name.
     std::unordered_map<std::string, ExpressionUsage> expressions;
@@ -129,6 +143,7 @@ public:
 
         ArrayJoinUsage usage;
         usage.array_join_node = array_join_node;
+        usage.can_read_only_sizes = getSettings()[Setting::optimize_functions_to_subcolumns];
 
         for (const auto & join_expr : array_join_node->getJoinExpressions().getNodes())
         {
@@ -278,6 +293,57 @@ private:
     ArrayJoinUsageMap & usage_map;
     const std::unordered_set<const IQueryTreeNode *> & definition_nodes;
 };
+
+/// No element of `ARRAY JOIN arr` is used: it becomes `ARRAY JOIN arrayWithConstant(length(arr), ())`,
+/// and `FunctionToSubcolumnsPass` then reads `arr.size0` instead of `arr`, or `restoreArrayJoinOfArraysWithoutSizesSubcolumn` restores `arr`.
+bool keepOnlyArraySizes(ColumnNode & column_node, const ContextPtr & context)
+{
+    /// the arrays of `nested()` have equal sizes
+    auto array = column_node.getExpression();
+    if (auto * function_node = array->as<FunctionNode>(); function_node && function_node->getFunctionName() == "nested")
+    {
+        const auto & arguments = function_node->getArguments().getNodes();
+        if (arguments.size() < 2)
+            return false;
+        array = arguments[1];
+    }
+
+    /// only a column of a table that reads the sizes subcolumn without the array
+    const auto * table_column = array->as<ColumnNode>();
+    auto source = table_column ? table_column->getColumnSourceOrNull() : nullptr;
+    StoragePtr storage;
+    bool has_final = false;
+    if (const auto * table_node = source ? source->as<TableNode>() : nullptr)
+    {
+        storage = table_node->getStorage();
+        has_final = table_node->hasTableExpressionModifiers() && table_node->getTableExpressionModifiers()->hasFinal();
+    }
+    else if (const auto * table_function_node = source ? source->as<TableFunctionNode>() : nullptr)
+    {
+        storage = table_function_node->getStorage();
+        has_final = table_function_node->hasTableExpressionModifiers() && table_function_node->getTableExpressionModifiers()->hasFinal();
+    }
+    if (!storage || !storage->supportsOptimizationToSubcolumns())
+        return false;
+
+    /// `FunctionToSubcolumnsPass` keeps `length(arr)` under `FINAL` of a value-combining engine
+    if (has_final && !storage->supportsSubcolumnOptimizationWithFinal())
+        return false;
+
+    auto length = std::make_shared<FunctionNode>("length");
+    length->getArguments().getNodes() = {std::move(array)};
+    resolveOrdinaryFunctionNodeByName(*length, "length", context);
+
+    auto unit_type = std::make_shared<DataTypeTuple>(DataTypes{});
+    auto units = std::make_shared<FunctionNode>("arrayWithConstant");
+    units->getArguments().getNodes() = {std::move(length), std::make_shared<ConstantNode>(Tuple{}, unit_type)};
+    /// the original `ARRAY JOIN` does not limit the number of elements in a block
+    units->resolveAsFunction(createInternalFunctionArrayWithConstantOfSizes()->build(units->getArgumentColumns()));
+
+    column_node.getExpression() = std::move(units);
+    column_node.setColumnType(std::move(unit_type));
+    return true;
+}
 
 /// Prune unused subcolumn arguments from a nested() function and build an index remap
 /// so that numeric tupleElement indices can be updated to reflect the new positions.
@@ -470,6 +536,9 @@ void PruneArrayJoinColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextP
                 continue;
 
             auto & expr_usage = expr_it->second;
+            if (usage.can_read_only_sizes && !expr_usage.isUsed() && keepOnlyArraySizes(*column_node, context))
+                continue;
+
             if (expr_usage.fully_used || !expr_usage.hasNested())
                 continue;
 
@@ -484,6 +553,44 @@ void PruneArrayJoinColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextP
     /// 3c: Update types of reference ColumnNodes, rewrite numeric indices, and re-resolve tupleElement and getSubcolumn functions.
     UpdateArrayJoinReferenceTypesVisitor type_updater(context, usage_map);
     type_updater.visit(query_tree_node);
+}
+
+void restoreArrayJoinOfArraysWithoutSizesSubcolumn(QueryTreeNodePtr & query_tree_node)
+{
+    class RestoreArraysVisitor : public InDepthQueryTreeVisitor<RestoreArraysVisitor>
+    {
+    public:
+        void visitImpl(QueryTreeNodePtr & node)
+        {
+            auto * array_join_node = node->as<ArrayJoinNode>();
+            if (!array_join_node)
+                return;
+
+            for (auto & join_expr : array_join_node->getJoinExpressions().getNodes())
+            {
+                auto * column_node = join_expr->as<ColumnNode>();
+                auto * units = column_node && column_node->hasExpression() ? column_node->getExpression()->as<FunctionNode>() : nullptr;
+                auto function = units ? units->getFunction() : nullptr;
+                if (!function || !isInternalFunctionArrayWithConstantOfSizes(*function))
+                    continue;
+
+                /// `arr.size0` is read in place of `length(arr)`
+                auto * length = units->getArguments().getNodes().front()->as<FunctionNode>();
+                if (!length || length->getFunctionName() != "length")
+                    continue;
+
+                auto array = length->getArguments().getNodes().front();
+                auto type = array->getResultType();
+                if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+                    type = map_type->getNestedType();
+
+                column_node->setColumnType(assert_cast<const DataTypeArray &>(*type).getNestedType());
+                column_node->getExpression() = std::move(array);
+            }
+        }
+    };
+
+    RestoreArraysVisitor().visit(query_tree_node);
 }
 
 }

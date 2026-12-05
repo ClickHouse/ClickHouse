@@ -1,0 +1,19 @@
+<test>
+    <!-- No element of the ARRAY JOIN is used, so the query reads only the sizes of the arrays. -->
+    <create_query>
+        CREATE TABLE array_join_only_sizes (id UInt64, arr Array(UInt64), strs Array(String))
+        ENGINE = MergeTree ORDER BY id
+    </create_query>
+    <fill_query>
+        INSERT INTO array_join_only_sizes SELECT number, range(number % 100), arrayMap(x -> toString(x), range(number % 50))
+        FROM numbers(2000000)
+    </fill_query>
+
+    <query>SELECT count() FROM array_join_only_sizes ARRAY JOIN arr</query>
+    <query>SELECT count() FROM array_join_only_sizes LEFT ARRAY JOIN strs AS s</query>
+    <query>SELECT sum(id) FROM array_join_only_sizes ARRAY JOIN strs</query>
+    <!-- regression guard: a filter reads the array, so the query cannot read the sizes alone -->
+    <query>SELECT count() FROM array_join_only_sizes ARRAY JOIN arr AS x WHERE has(arr, 50)</query>
+
+    <drop_query>DROP TABLE IF EXISTS array_join_only_sizes</drop_query>
+</test>

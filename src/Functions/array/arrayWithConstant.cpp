@@ -1,8 +1,11 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/array/arrayWithConstant.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
+#include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
 
@@ -30,7 +33,9 @@ class FunctionArrayWithConstant final : public IFunction
 public:
     static constexpr auto name = "arrayWithConstant";
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayWithConstant>(); }
+    explicit FunctionArrayWithConstant(bool limit_zero_byte_values_) : limit_zero_byte_values(limit_zero_byte_values_) {}
+
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayWithConstant>(true); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
@@ -69,9 +74,10 @@ public:
             if (unlikely(estimated_size > max_array_size_in_columns_bytes))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Array size {} with element size {} bytes is too large: while executing function {}", array_size, element_size, getName());
 
-            offset += array_size;
+            if (unlikely(common::addOverflow(offset, static_cast<ColumnArray::Offset>(array_size), offset)))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} while executing function {}", array_size, getName());
 
-            if (unlikely(offset > max_arrays_size_in_columns))
+            if (unlikely((limit_zero_byte_values || element_size != 0) && offset > max_arrays_size_in_columns))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} (will generate at least {} elements) while executing function {}", array_size, offset, getName());
 
             offsets.push_back(offset);
@@ -79,7 +85,25 @@ public:
 
         return ColumnArray::create(col_value->replicate(offsets)->convertToFullColumnIfConst(), std::move(offsets_col));
     }
+
+private:
+    friend bool isInternalFunctionArrayWithConstantOfSizes(const IFunctionBase & function);
+
+    /// other functions add the sizes of arrays without a check of overflow
+    const bool limit_zero_byte_values;
 };
+
+FunctionOverloadResolverPtr createInternalFunctionArrayWithConstantOfSizes()
+{
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionArrayWithConstant>(false));
+}
+
+bool isInternalFunctionArrayWithConstantOfSizes(const IFunctionBase & function)
+{
+    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
+    const auto * impl = adaptor ? typeid_cast<const FunctionArrayWithConstant *>(adaptor->getFunction().get()) : nullptr;
+    return impl && !impl->limit_zero_byte_values;
+}
 
 REGISTER_FUNCTION(ArrayWithConstant)
 {

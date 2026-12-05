@@ -4,6 +4,8 @@
 
 -- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
 SET force_primary_key_reverse_order = 0;
+-- the plan shows the sizes subcolumn of an unused array
+SET optimize_functions_to_subcolumns = 1;
 
 DROP TABLE IF EXISTS t_aj_explain;
 
