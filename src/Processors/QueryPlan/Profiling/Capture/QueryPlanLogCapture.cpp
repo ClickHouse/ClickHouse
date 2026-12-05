@@ -236,6 +236,12 @@ void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
+
+    /// The work intervals were asked for, but dropped at the memory limit, see `StepProfiler::dropWorkIntervals`.
+    /// The plan then tells that they were not collected, so that the missing `Time` and `Concurrency` groups
+    /// of a step are not taken for a step that did no work.
+    if (profiler->areWorkIntervalsDropped())
+        captured->collected.work_intervals = false;
 }
 
 }
