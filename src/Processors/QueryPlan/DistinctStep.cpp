@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
-#include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Transforms/DistinctLimitsCheckingTransform.h>
 #include <Processors/Transforms/DistinctSortedStreamTransform.h>
 #include <Processors/Transforms/DistinctTransform.h>
@@ -45,7 +44,7 @@ namespace Setting
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsUInt64 max_bytes_before_external_distinct;
     extern const SettingsDouble max_bytes_ratio_before_external_distinct;
-    extern const SettingsUInt64 max_external_merge_fan_in;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
@@ -60,7 +59,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_distinct;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_distinct;
-    extern const QueryPlanSerializationSettingsUInt64 max_external_merge_fan_in;
+    extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsString temporary_files_codec;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 temporary_files_buffer_size;
@@ -87,7 +86,7 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
     max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
 
-    max_external_merge_fan_in = ExternalMergeSource::validateFanIn(settings_[Setting::max_external_merge_fan_in]);
+    max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings_[Setting::temporary_files_buffer_size];
@@ -105,7 +104,7 @@ DistinctStep::Settings::Settings(const QueryPlanSerializationSettings & settings
     max_bytes_before_external_distinct = settings_[QueryPlanSerializationSetting::max_bytes_before_external_distinct];
     max_bytes_ratio_before_external_distinct = settings_[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct];
 
-    max_external_merge_fan_in = ExternalMergeSource::validateFanIn(settings_[QueryPlanSerializationSetting::max_external_merge_fan_in]);
+    max_external_merge_fan_in = settings_[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings_[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings_[QueryPlanSerializationSetting::temporary_files_buffer_size]);

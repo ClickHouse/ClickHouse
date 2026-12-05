@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <Core/BaseSettings.h>
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
@@ -28,12 +29,12 @@ void registerLimitByStep(QueryPlanStepRegistry & registry);
 
 namespace Setting
 {
-    extern const SettingsUInt64 max_external_merge_fan_in;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
 }
 
 namespace QueryPlanSerializationSetting
 {
-    extern const QueryPlanSerializationSettingsUInt64 max_external_merge_fan_in;
+    extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
 }
 }
 
@@ -210,9 +211,15 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST(ExternalMergeFanInSettings, InvalidSerializedValueIsRejected)
 {
+    /// No peer can set 1 either, so the test writes the serialized setting by hand, as
+    /// `BaseSettings::write` does.
+    WriteBufferFromOwnString out;
+    BaseSettingsHelpers::writeString("max_external_merge_fan_in", out);
+    BaseSettingsHelpers::writeFlags(BaseSettingsHelpers::Flags{}, out);
+    BaseSettingsHelpers::writeString("1", out);
+    BaseSettingsHelpers::writeString(std::string_view{}, out);
+
     QueryPlanSerializationSettings settings;
-    settings[QueryPlanSerializationSetting::max_external_merge_fan_in] = 1;
-    EXPECT_THROW((void)SortingStep::Settings{settings}, Exception);
-    EXPECT_THROW((void)DistinctStep::Settings{settings}, Exception);
-    EXPECT_THROW((void)LimitByStep::Settings{settings}, Exception);
+    ReadBufferFromString in(out.str());
+    EXPECT_THROW(settings.read(in), Exception);
 }

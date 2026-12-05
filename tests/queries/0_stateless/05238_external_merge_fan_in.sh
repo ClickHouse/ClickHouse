@@ -59,7 +59,7 @@ groups, log = check('partial_merge_join', '''
 assert set(groups) == {2}, groups
 assert all(int(n) <= 2 for n in re.findall(r'Starting final external merge with (\d+) files', log))
 
-# Invalid user values must be rejected before constructing a merge pipeline.
+# The setting rejects a fan-in of 1 as soon as it is set.
 with (root / 'invalid_fan_in.log').open('w') as stderr:
     result = subprocess.run(command + ['--max_external_merge_fan_in=1', '--query',
         'SELECT number FROM numbers(100) ORDER BY cityHash64(number)'],

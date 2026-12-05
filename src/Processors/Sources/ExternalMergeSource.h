@@ -63,10 +63,6 @@ public:
         SharedHeader header, Groups groups_, SourcePtr tail_, MergeFactory final_merge_, size_t max_fan_in_,
         TemporaryDataOnDiskScopePtr tmp_data_, size_t min_free_disk_space_, LoggerPtr log_);
 
-    /// Returns `fan_in` when it is a valid limit: 0 for unlimited, or at least 2. Throws `BAD_ARGUMENTS` for 1,
-    /// because a merge of one file removes none.
-    static size_t validateFanIn(size_t fan_in);
-
     /// Estimates the memory that temporary files take while `num_files` files are merged under `max_fan_in`. Without
     /// intermediate merges, the final merge reads every file at once: `files_read_memory`, the sum of the readers of
     /// the files. Otherwise the merges run one at a time, each reading at most `max_fan_in` files, and an intermediate

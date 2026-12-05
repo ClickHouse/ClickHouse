@@ -4,7 +4,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
-#include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -19,11 +18,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
 
 namespace
 {
@@ -68,13 +62,6 @@ ExternalMergeSource::Group::Group(Files files, MergeFactory merge_)
     runs.reserve(files.size());
     for (auto & file : files)
         runs.emplace_back(std::move(file));
-}
-
-size_t ExternalMergeSource::validateFanIn(size_t fan_in)
-{
-    if (fan_in == 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "External merge fan-in must be 0 (unlimited) or at least 2, got {}", fan_in);
-    return fan_in;
 }
 
 size_t ExternalMergeSource::estimateFileMemory(
