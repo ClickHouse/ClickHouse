@@ -8,6 +8,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -72,6 +73,12 @@ size_t getCompoundTypeDepth(const IDataType & type)
         if (which_type.isArray())
         {
             current_type = assert_cast<const DataTypeArray &>(*current_type).getNestedType().get();
+            ++depth;
+        }
+        else if (which_type.isFixedArray())
+        {
+            /// `FixedArray` has the same literals as `Array`: `[1, 2]::FixedArray(2, UInt8) IN ([1, 2], [3, 4])`.
+            current_type = assert_cast<const DataTypeFixedArray &>(*current_type).getNestedType().get();
             ++depth;
         }
         else if (which_type.isTuple())
