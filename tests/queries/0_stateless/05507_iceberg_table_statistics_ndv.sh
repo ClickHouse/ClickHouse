@@ -25,8 +25,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CLICKHOUSE_CLIENT_TRACE=${CLICKHOUSE_CLIENT/"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"/"--send_logs_level=trace"}
 
-# The rules without the estimate from the sizes of the columns (`estimate_distinct_values_from_metadata`), which
-# 05636_iceberg_ndv_from_column_sizes tests.
+# The MergeTree tables of the joins do not estimate their numbers of distinct values from the metadata of their parts
+# (`estimate_distinct_values_from_metadata`).
 # The join order, the trace line, the labels and the Iceberg file layout depend on these; most are randomized.
 PINS="--query_plan_optimize_join_order_randomize=0 --query_plan_optimize_join_order_limit=10
     --query_plan_optimize_join_order_algorithm=greedy --query_plan_join_swap_table=auto

@@ -332,7 +332,7 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
             distinct_values[i] = estimateDistinctValuesFromDictionaries(*target.order, target.row_groups);
 
         /// A column without the NULL counts (the writer may omit them) still has its number of distinct values, so it
-        /// gets the statistics with an unknown NULL count, as an Iceberg column with only the sizes of its files.
+        /// gets the statistics with an unknown NULL count.
         if (!target.has_statistics && distinct_values[i])
         {
             statistics_builder.addStatistics(

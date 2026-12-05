@@ -21,9 +21,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The join order, the labels and the Iceberg file layout depend on these; most are randomized. The numbers of distinct
-# values are not estimated from the sizes of the columns (`estimate_distinct_values_from_metadata`), which
-# 05636_iceberg_ndv_from_column_sizes tests.
+# The join order, the labels and the Iceberg file layout depend on these; most are randomized.
+# The MergeTree tables of the joins do not estimate their numbers of distinct values from the metadata of their parts
+# (`estimate_distinct_values_from_metadata`).
 PINS="--query_plan_optimize_join_order_randomize=0 --query_plan_optimize_join_order_limit=10
     --query_plan_optimize_join_order_algorithm=greedy --query_plan_join_swap_table=auto
     --use_hash_table_stats_for_join_reordering=0 --collect_hash_table_stats_during_joins=0
