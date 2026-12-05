@@ -13,6 +13,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/hasExactMetricNameMatcher.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 #include <iterator>
@@ -131,8 +132,18 @@ SQLQueryPiece applyFunctionPredictLinear(
     /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
     const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
         || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
+    const bool can_fuse_drop_metric_name = ((range_argument.store_method == StoreMethod::SAMPLES)
+            || (range_argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
+        && hasExactMetricNameMatcher(range_argument.node);
 
     SelectQueryBuilder builder;
+
+    if (range_argument.select_query)
+    {
+        auto & subqueries = context.subqueries;
+        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
+        builder.from_table = subqueries.back().name;
+    }
 
     if (from_scalar)
     {
@@ -141,7 +152,7 @@ SQLQueryPiece applyFunctionPredictLinear(
     }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        addGroupToSelectListAndGroupBy(builder, can_fuse_drop_metric_name);
     }
 
     ASTPtr regression = addParametersToAggregateFunction(
@@ -183,16 +194,6 @@ SQLQueryPiece applyFunctionPredictLinear(
     builder.select_list.push_back(std::move(aggregate_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (range_argument.select_query)
-    {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
-    }
-
     SQLQueryPiece res = range_argument;
     res.store_method = StoreMethod::VECTOR_GRID;
     res.scalar_value = {};
@@ -203,11 +204,13 @@ SQLQueryPiece applyFunctionPredictLinear(
     res.start_time = start_time;
     res.end_time = end_time;
     res.step = step;
+    if (can_fuse_drop_metric_name)
+        res.metric_name_dropped = true;
 
     /// `predict_linear` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
     if (from_scalar)
         res.metric_name_dropped = true;
-    else
+    else if (!res.metric_name_dropped)
         res = dropMetricName(std::move(res), context);
 
     return res;

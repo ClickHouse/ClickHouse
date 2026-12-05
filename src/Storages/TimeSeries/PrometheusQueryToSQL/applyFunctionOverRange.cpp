@@ -12,6 +12,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/hasExactMetricNameMatcher.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -244,8 +245,20 @@ SQLQueryPiece applyFunctionOverRange(
     /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
     const bool from_scalar = (argument.store_method == StoreMethod::CONST_SCALAR)
         || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
+    const bool should_drop_metric_name = drop_metric_name.value_or(impl_info->drop_metric_name);
+    const bool can_fuse_drop_metric_name = ((argument.store_method == StoreMethod::SAMPLES)
+            || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
+        && should_drop_metric_name
+        && hasExactMetricNameMatcher(argument.node);
 
     SelectQueryBuilder builder;
+
+    if (argument.select_query)
+    {
+        auto & subqueries = context.subqueries;
+        subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
+        builder.from_table = subqueries.back().name;
+    }
 
     if (from_scalar)
     {
@@ -254,7 +267,7 @@ SQLQueryPiece applyFunctionOverRange(
     }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        addGroupToSelectListAndGroupBy(builder, can_fuse_drop_metric_name);
     }
 
     /// <aggregate_function>(<timestamps>, <values>) AS values
@@ -280,16 +293,6 @@ SQLQueryPiece applyFunctionOverRange(
     builder.select_list.push_back(std::move(aggregate_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (argument.select_query)
-    {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
-    }
-
     SQLQueryPiece res = argument;
     res.node = node;
     res.scalar_value = {};
@@ -300,13 +303,15 @@ SQLQueryPiece applyFunctionOverRange(
     res.start_time = start_time;
     res.end_time = end_time;
     res.step = step;
+    if (can_fuse_drop_metric_name)
+        res.metric_name_dropped = true;
 
     if (from_scalar)
     {
         /// A scalar has no metric name.
         res.metric_name_dropped = true;
     }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
+    else if (should_drop_metric_name && !res.metric_name_dropped)
     {
         res = dropMetricName(std::move(res), context);
     }
