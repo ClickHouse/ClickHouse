@@ -64,6 +64,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
+#include <Storages/Statistics/Statistics.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -1293,6 +1294,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         as_storage_lock = as_storage->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
+        /// The new table derives its own implicit statistics.
+        removeImplicitStatistics(properties.columns);
 
         /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs `SELECT` as in `setEngine`.
         auto check_access_to_copied_definition = [&](const IAST & definition)

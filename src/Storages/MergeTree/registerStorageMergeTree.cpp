@@ -1086,11 +1086,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         String statistics_types_str = (*storage_settings)[MergeTreeSetting::auto_statistics_types];
+        if (args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE)
+            statistics_types_str.clear();
 
-        if (!statistics_types_str.empty() && args.table_id.database_name != DatabaseCatalog::SYSTEM_DATABASE)
-        {
-            addImplicitStatistics(metadata.columns, statistics_types_str);
-        }
+        addImplicitStatistics(metadata.columns, statistics_types_str);
 
         if (args.query.columns_list && args.query.columns_list->projections)
         {
