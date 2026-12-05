@@ -90,7 +90,7 @@ struct IndexDescription
     [[nodiscard]] bool isSimpleSingleColumnIndex() const;
 };
 
-/// Checks that the functions referenced by the text index preprocessor and postprocessor expressions
+/// Checks that the functions referenced by the `text` or `bloom_sliced` index preprocessor and postprocessor expressions
 /// may run with the permissions of `context`, and that they read no table, set or dictionary. Call only
 /// where a user declares an index, on the node they submitted it to; elsewhere these resolve under the
 /// global context, and stored metadata is not re-checked.
@@ -100,7 +100,7 @@ void checkTextIndexPreAndPostProcessorPermissions(const IndexDescription & index
 void rejectTextIndexTransformWithoutInitiatorUser(const ASTIndexDeclaration & declaration);
 void rejectTextIndexTransformWithoutInitiatorUser(const IndexDescription & index);
 
-/// Whether the declaration is a text index with a `preprocessor` or a `postprocessor` argument.
+/// Whether the declaration is a `text` or `bloom_sliced` index with a `preprocessor` or a `postprocessor` argument.
 bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration);
 bool hasTextIndexPreOrPostProcessor(const IndexDescription & index);
 
