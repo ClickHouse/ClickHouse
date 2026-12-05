@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# Tag no-parallel: the MASTER THREAD CPU resource is system-global, the server allows only one at a time
+# Tag no-parallel: the CPU resource is system-global, the server allows only one at a time
 
-# With the `cpu_slot_preemption` server setting (on by default) "every thread renews its CPU slot
+# "Every thread renews its CPU slot
 # periodically (according to `cpu_slot_quantum_ns` server setting). Such a renewal can block
 # execution if CPU is overloaded" -- docs/concepts/features/configuration/server-config/
 # workload-scheduling.mdx, "Preemption and down-scaling". The session setting
@@ -24,7 +24,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 $CLICKHOUSE_CLIENT -nm -q "
     DROP WORKLOAD IF EXISTS 05902_wl;
     DROP RESOURCE IF EXISTS 05902_cpu;
-    CREATE RESOURCE 05902_cpu (MASTER THREAD, WORKER THREAD);
+    CREATE RESOURCE 05902_cpu (CONSUME CPU);
     CREATE WORKLOAD 05902_wl SETTINGS max_cpus = 0.2, max_burst_cpu_seconds = 0;
 "
 

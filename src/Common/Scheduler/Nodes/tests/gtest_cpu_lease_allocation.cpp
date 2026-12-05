@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Common/Scheduler/CPULeaseAllocation.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
@@ -9,16 +8,10 @@
 #include <Common/setThreadName.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <future>
 #include <thread>
 
 using namespace DB;
-
-namespace DB::ErrorCodes
-{
-    extern const int RESOURCE_ACCESS_DENIED;
-}
 
 namespace CurrentMetrics
 {
@@ -34,15 +27,6 @@ void burnCPU(ResourceCost cpu_ns)
     while (clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID) - start < static_cast<UInt64>(cpu_ns))
     {
     }
-}
-
-/// Checks that the scheduler thread still processes events
-bool schedulerIsAlive(TimeSharedScheduler & scheduler)
-{
-    auto processed = std::make_shared<std::promise<void>>();
-    auto future = processed->get_future();
-    scheduler.event_queue.enqueue([processed] { processed->set_value(); });
-    return future.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
 }
 
 /// Waits until `predicate` holds, or gives up after a while, so a broken invariant fails the test instead of hanging it
@@ -61,10 +45,9 @@ bool waitUntil(Predicate predicate)
 
 }
 
-/// Only worker threads compete for slots (like `CREATE RESOURCE cpu (WORKER THREAD)`), so the master request
-/// is free and finishing it returns no slot. A single report that covers several quanta finishes only the master
-/// request, and the master thread is preempted while its worker request is fully consumed and holds the only slot.
-/// The next worker request needs that slot, so the query must give it back on preemption, or it waits for itself.
+/// A single report that covers several quanta preempts the only running thread while its request is fully consumed
+/// and holds the only slot. The next request needs that slot, so the query must give it back on preemption,
+/// or it waits for itself.
 TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
 {
     TimeSharedScheduler scheduler;
@@ -79,12 +62,11 @@ TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
     CPULeaseSettings settings;
     settings.quantum_ns = quantum_ns;
     settings.report_ns = quantum_ns / 10;
-    ResourceLink worker_link;
-    worker_link.queue = queue.get();
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 3, ResourceLink{}, worker_link, settings);
+    ResourceLink link;
+    link.queue = queue.get();
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, settings);
 
-    // The free master request is granted immediately, the first worker request takes the only slot,
-    // and the second one waits in the queue.
+    // The first request takes the only slot, and the second one waits in the queue.
     while (semaphore->getInflights().first != 1 || queue->getQueueLengthAndCost().first != 1)
         std::this_thread::yield();
 
@@ -93,7 +75,7 @@ TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
         auto slot = allocation->acquire();
         auto * lease = dynamic_cast<ISlotLease *>(slot.get());
         lease->startConsumption();
-        burnCPU(4 * quantum_ns); // One processor step that consumes more than all three requests
+        burnCPU(3 * quantum_ns); // One processor step that consumes more than both requests
         return lease->renew();
     });
 
@@ -107,47 +89,7 @@ TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
     scheduler.stop();
 }
 
-/// Master and worker slots are requested from different queues, and the worker queue is purged (as if its workload got a child).
-/// Granting the master slot in the scheduler thread fails to enqueue the next (worker) request.
-/// The allocation must fail and the scheduler thread must keep running.
-TEST(SchedulerCPULeaseAllocation, GrantFailsAllocationIfNextQueueIsPurged)
-{
-    TimeSharedScheduler scheduler;
-    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
-    master_queue->basename = "master";
-    scheduler.attachChild(master_queue);
-    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
-    worker_queue.purgeQueue();
-    scheduler.start(ThreadName::TEST_SCHEDULER);
-
-    ResourceLink master_link;
-    master_link.queue = master_queue.get();
-    ResourceLink worker_link;
-    worker_link.queue = &worker_queue;
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, master_link, worker_link, CPULeaseSettings{});
-
-    bool failed = false;
-    for (auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30); !failed && std::chrono::steady_clock::now() < deadline;)
-    {
-        try
-        {
-            EXPECT_EQ(allocation->tryAcquire(), nullptr);
-            std::this_thread::yield();
-        }
-        catch (const Exception & e)
-        {
-            EXPECT_EQ(e.code(), ErrorCodes::RESOURCE_ACCESS_DENIED);
-            failed = true;
-        }
-    }
-    EXPECT_TRUE(failed);
-    EXPECT_TRUE(schedulerIsAlive(scheduler));
-
-    allocation->free();
-    scheduler.stop();
-}
-
-/// Master and worker threads share one resource, which is the mode with parking. The worker parks and gives its
+/// The worker parks and gives its
 /// slot back, another query takes it, and the master runs out of its quantum and is preempted. The next grant
 /// brings the query back to one allocated slot, held by the parked worker but unused. It must resume the master.
 TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
@@ -167,7 +109,7 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     settings.parking_enabled = true;
     ResourceLink link;
     link.queue = queue.get();
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, settings);
 
     // Both requests of the query are granted
     while (semaphore->getInflights().first != 2)
@@ -185,7 +127,7 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
         std::this_thread::yield();
 
     // Another query takes the free slot and waits for one more, so the next request of the first query waits behind it
-    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
+    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, settings);
     while (semaphore->getInflights().first != 2 || queue->getQueueLengthAndCost().first != 1)
         std::this_thread::yield();
 
@@ -224,54 +166,8 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     scheduler.stop();
 }
 
-/// Same as above for `CPUSlotsAllocation`
-TEST(SchedulerCPUSlotsAllocation, GrantFailsAllocationIfNextQueueIsPurged)
-{
-    TimeSharedScheduler scheduler;
-    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
-    master_queue->basename = "master";
-    scheduler.attachChild(master_queue);
-    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
-    worker_queue.purgeQueue();
-    scheduler.start(ThreadName::TEST_SCHEDULER);
-
-    ResourceLink master_link;
-    master_link.queue = master_queue.get();
-    ResourceLink worker_link;
-    worker_link.queue = &worker_queue;
-    auto allocation = std::make_shared<CPUSlotsAllocation>(/*master_slots=*/ 1, /*worker_slots=*/ 1, master_link, worker_link);
-
-    // The granted master slot may be acquired before the allocation fails
-    std::vector<AcquiredSlotPtr> slots;
-    auto acquire = std::async(std::launch::async, [&]
-    {
-        try
-        {
-            while (true)
-                slots.push_back(allocation->acquire());
-        }
-        catch (const Exception & e)
-        {
-            return e.code();
-        }
-    });
-    if (acquire.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
-    {
-        // The allocation is stranded: the waiting thread and the destructor of the allocation would wait forever
-        ADD_FAILURE() << "The allocation neither failed nor granted all slots";
-        std::abort();
-    }
-    EXPECT_EQ(acquire.get(), ErrorCodes::RESOURCE_ACCESS_DENIED);
-    EXPECT_LE(slots.size(), 1u);
-    EXPECT_TRUE(schedulerIsAlive(scheduler));
-
-    slots.clear();
-    allocation.reset();
-    scheduler.stop();
-}
-
-/// Master and worker threads share one resource, which is the mode with parking. A parked thread uses no CPU, so
-/// parking gives its slot back to the scheduler at once. No thread consumes CPU here, so nothing else frees the slot.
+/// A parked thread uses no CPU, so parking gives its slot back to the scheduler at once.
+/// No thread consumes CPU here, so nothing else frees the slot.
 TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
 {
     TimeSharedScheduler scheduler;
@@ -286,7 +182,7 @@ TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
     settings.parking_enabled = true;
     ResourceLink link;
     link.queue = queue.get();
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, settings);
 
     // Both requests of the query are granted
     while (semaphore->getInflights().first != 2)
@@ -296,7 +192,7 @@ TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
     auto * worker = dynamic_cast<ISlotLease *>(worker_slot.get());
 
     // Another query waits for a slot
-    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, settings);
+    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, settings);
     while (queue->getQueueLengthAndCost().first != 1)
         std::this_thread::yield();
 
@@ -328,7 +224,7 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
     settings.parking_enabled = true;
     ResourceLink link;
     link.queue = queue.get();
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 3, link, link, settings);
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 3, link, settings);
 
     // All three requests are granted
     while (semaphore->getInflights().first != 3)
