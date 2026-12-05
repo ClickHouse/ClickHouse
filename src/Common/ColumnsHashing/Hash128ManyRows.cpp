@@ -308,7 +308,7 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
         {
             const UInt8 * __restrict nulls = part.null_map;
             for (size_t row = begin + 1; row < end; ++row)
-                same[row] &= (nulls[row] == nulls[row - 1]) & (nulls[row] | compared[row]);
+                same[row] &= ((nulls[row] != 0) == (nulls[row - 1] != 0)) & ((nulls[row] != 0) | compared[row]);
         }
     }
 
@@ -360,7 +360,8 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                *pos++ = part.null_map[row];
+                /// Any nonzero byte of the null map means NULL: write 1, as `ColumnNullable::updateHashWithValue` does.
+                *pos++ = part.null_map[row] != 0;
                 if (part.null_map[row])
                     continue;
             }
