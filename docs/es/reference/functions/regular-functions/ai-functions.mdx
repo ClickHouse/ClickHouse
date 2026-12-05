@@ -225,10 +225,12 @@ El valor predeterminado es `8`. Un valor superior a `1` relaja dos garantías:
 
 ## Proveedores compatibles {#supported-providers}
 
-| Proveedor | Valor de `provider` | Funciones de chat | Notas                           |
-| --------- | ------------------- | ----------------- | ------------------------------- |
-| OpenAI    | `'openai'`          | Sí                | Proveedor por defecto.          |
-| Anthropic | `'anthropic'`       | Sí                | Usa el endpoint `/v1/messages`. |
+| Proveedor                         | Valor de `provider` | Funciones de chat | Notas                                                                                                       |
+| --------------------------------- | ------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| OpenAI                            | `'openai'`          | Sí                | Proveedor por defecto.                                                                                      |
+| Anthropic                         | `'anthropic'`       | Sí                | Usa el endpoint `/v1/messages`.                                                                             |
+| HuggingFace TEI                   | `'openai'`          | No                | Servidor de embeddings compatible con OpenAI para `aiEmbed` y `aiSimilarity`. No informa del uso de tokens. |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'`          | Sí                | Servidores compatibles con OpenAI.                                                                          |
 
 ## Observabilidad {#observability}
 

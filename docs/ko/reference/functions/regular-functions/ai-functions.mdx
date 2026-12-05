@@ -225,10 +225,12 @@ AI 함수는 처리량이 로컬 CPU나 I/O가 아니라 요청을 보내는 원
 
 ## 지원되는 프로바이더 {#supported-providers}
 
-| 프로바이더     | `provider` 값  | 채팅 함수 | 참고                              |
-| --------- | ------------- | ----- | ------------------------------- |
-| OpenAI    | `'openai'`    | 예     | 기본 프로바이더입니다.                    |
-| Anthropic | `'anthropic'` | 예     | `/v1/messages` endpoint를 사용합니다. |
+| 프로바이더                             | `provider` 값  | 채팅 함수 | 참고                                                                       |
+| --------------------------------- | ------------- | ----- | ------------------------------------------------------------------------ |
+| OpenAI                            | `'openai'`    | 예     | 기본 프로바이더입니다.                                                             |
+| Anthropic                         | `'anthropic'` | 예     | `/v1/messages` 엔드포인트를 사용합니다.                                          |
+| HuggingFace TEI                   | `'openai'`    | 아니요   | `aiEmbed` 및 `aiSimilarity`에 사용하는 OpenAI 호환 임베딩 서버입니다. 토큰 사용량은 보고하지 않습니다. |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'`    | 예     | OpenAI 호환 서버입니다.                                                         |
 
 ## 관측성 {#observability}
 

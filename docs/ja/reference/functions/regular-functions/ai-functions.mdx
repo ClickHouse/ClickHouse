@@ -225,10 +225,12 @@ AI関数は、そのスループットがローカルの CPU や I/O ではな�
 
 ## サポートされているプロバイダー {#supported-providers}
 
-| プロバイダー    | `provider` の値 | チャット関数 | 注記                              |
-| --------- | ------------- | ------ | ------------------------------- |
-| OpenAI    | `'openai'`    | はい     | デフォルトのプロバイダーです。                 |
-| Anthropic | `'anthropic'` | はい     | `/v1/messages` endpoint を使用します。 |
+| プロバイダー                            | `provider` の値 | チャット関数 | 注記                                                                            |
+| --------------------------------- | ------------- | ------ | ----------------------------------------------------------------------------- |
+| OpenAI                            | `'openai'`    | はい     | デフォルトのプロバイダーです。                                                               |
+| Anthropic                         | `'anthropic'` | はい     | `/v1/messages` エンドポイント を使用します。                                               |
+| HuggingFace TEI                   | `'openai'`    | いいえ    | `aiEmbed` および `aiSimilarity` 用の OpenAI-compatible な埋め込みサーバーです。トークン使用量は報告しません。 |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'`    | はい     | OpenAI-compatible なサーバーです。                                                    |
 
 ## オブザーバビリティ {#observability}
 

@@ -225,10 +225,12 @@ La valeur par défaut est `8`. Une valeur supérieure à `1` assouplit deux gara
 
 ## Fournisseurs pris en charge {#supported-providers}
 
-| Fournisseur | valeur de `provider` | Fonctions de chat | Notes                                  |
-| ----------- | -------------------- | ----------------- | -------------------------------------- |
-| OpenAI      | `'openai'`           | Oui               | Fournisseur par défaut.                |
-| Anthropic   | `'anthropic'`        | Oui               | Utilise le point de terminaison `/v1/messages`. |
+| Fournisseur                       | valeur de `provider` | Fonctions de chat | Notes                                                                                                                                |
+| --------------------------------- | -------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI                            | `'openai'`           | Oui               | Fournisseur par défaut.                                                                                                              |
+| Anthropic                         | `'anthropic'`        | Oui               | Utilise l’endpoint `/v1/messages`.                                                                                      |
+| HuggingFace TEI                   | `'openai'`           | Non               | Serveur de plongements vectoriels compatible avec OpenAI pour `aiEmbed` et `aiSimilarity`. Ne remonte pas la consommation de jetons. |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'`           | Oui               | Serveurs compatibles avec OpenAI.                                                                                                    |
 
 ## Observability {#observability}
 

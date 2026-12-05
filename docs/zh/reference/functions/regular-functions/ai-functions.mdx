@@ -225,10 +225,12 @@ AI 函数与大多数传统 ClickHouse 函数不同：其吞吐量几乎完全�
 
 ## 支持的提供商 {#supported-providers}
 
-| 提供商       | `provider` 值  | 聊天功能 | 说明                    |
-| --------- | ------------- | ---- | --------------------- |
-| OpenAI    | `'openai'`    | 是    | 默认提供商。                |
-| Anthropic | `'anthropic'` | 是    | 使用 `/v1/messages` 端点。 |
+| 提供商                            | `provider` 值  | 聊天功能 | 说明                                                              |
+| ------------------------------ | ------------- | ---- | --------------------------------------------------------------- |
+| OpenAI                         | `'openai'`    | 是    | 默认提供商。                                                          |
+| Anthropic                      | `'anthropic'` | 是    | 使用 `/v1/messages` 端点。                                           |
+| HuggingFace TEI                | `'openai'`    | 否    | 兼容 OpenAI 的嵌入向量服务器，可用于 `aiEmbed` 和 `aiSimilarity`。不上报 token 用量。 |
+| vLLM、Ollama、LiteLLM、OpenRouter | `'openai'`    | 是    | 兼容 OpenAI 的服务器。                                                 |
 
 ## 可观测性 {#observability}
 
