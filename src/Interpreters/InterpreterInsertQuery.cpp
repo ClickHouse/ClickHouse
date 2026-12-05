@@ -18,6 +18,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -462,7 +463,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                         col_idx,
                         ColumnWithTypeAndName(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
+                            makeNullableOrLowCardinalityNullable(
+                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
                             query_columns[col_idx].name));
                     nulls_from_source_only[col_idx] = true;
                 }

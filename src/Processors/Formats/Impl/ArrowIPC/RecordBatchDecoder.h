@@ -145,7 +145,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
 
 /// Decodes a column the writer had no Arrow mapping for and wrote with `serializeBinary`, back into the type
 /// its `clickhouse.opaque` tag names. Returns null when the field is not one, or names a type other than
-/// `to_no_null`, leaving the bytes to be read as `String`.
+/// `to_no_null` (read as a stored type), leaving the bytes to be read as `String`.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ColumnString & str,
     const NullMap * null_map,
@@ -158,9 +158,9 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
 /// nested field by the same rules, or a leaf the decoder converted comes back to a rewrite that
 /// cannot see it.
 
-/// Strips the outer `Nullable`/`LowCardinality` wrappers off a requested-type hint so the underlying
-/// type (number, Array, Tuple, Map) can be inspected: `removeLowCardinalityAndNullable` accepting an
-/// absent hint.
+/// Strips the outer `Nullable`/`LowCardinality` wrappers and `SimpleAggregateFunction` off a requested-type
+/// hint so the underlying type (number, Array, Tuple, Map) can be inspected; accepts an absent hint. The
+/// result may be a new type that `type` does not own.
 DataTypePtr stripHint(const DataTypePtr & type);
 
 /// The requested type hint for the element of an Array-like field, or null when the hint is not an Array.
