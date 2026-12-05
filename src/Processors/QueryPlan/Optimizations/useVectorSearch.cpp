@@ -14,6 +14,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -96,7 +97,7 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
     /// rows a later base row would have contributed are never produced and the query returns fewer rows than
     /// the `LIMIT` - e.g. the nearest base rows hold empty arrays, `arrayJoin` drops them, and the result is
     /// empty. This mirrors the `hasArrayJoin` guard in `optimizeTopK`. See #82279.
-    if (expression_step->getExpression().hasArrayJoin())
+    if (expression_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(expression_step->getExpression()))
         return no_layers_updated;
 
     if (node->children.size() != 1)
@@ -112,7 +113,7 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
             return no_layers_updated;
         /// Same reasoning as above: `arrayJoin` inside a `FilterStep` below the sort changes the number of rows
         /// before the sort and the limit, but vector search prunes rows before it.
-        if (filter_step->getExpression().hasArrayJoin())
+        if (filter_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(filter_step->getExpression()))
             return no_layers_updated;
         if (node->children.size() != 1)
             return no_layers_updated;
@@ -134,6 +135,10 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
     /// policy can then discard.
     if (read_from_mergetree_step->getRowLevelFilter())
         additional_filters_present = true;
+
+    /// The index must not skip the rows that a stateful function sees before the sort.
+    if (hasRowDependentFilters(*read_from_mergetree_step))
+        return no_layers_updated;
 
     if (additional_filters_present && settings.vector_search_filter_strategy == VectorSearchFilterStrategy::PREFILTER)
         return no_layers_updated; /// user explicitly wanted exact (brute-force) vector search

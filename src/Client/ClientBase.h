@@ -12,6 +12,7 @@
 #include <Common/QueryFuzzer.h>
 #include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ExternalTable.h>
 #include <Core/Field.h>
 #include <Interpreters/Context.h>
@@ -894,9 +895,9 @@ protected:
     /// The interactive setup was offered in this session because no provider is configured.
     /// It is offered by itself once: after that, `? login` runs it.
     bool ai_provider_setup_offered = false;
-    /// The environment variable of another provider whose API key is also set but not used
-    /// (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
-    std::string ai_unused_environment_key;
+    /// The environment variables of the other providers whose credentials are also set but
+    /// not used (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
+    VectorWithMemoryTracking<std::string> ai_unused_environment_keys;
     /// Set while the AI agent runs a query through the normal query path, so the
     /// query context buffer can attribute the entry to the agent
     bool ai_running_query = false;

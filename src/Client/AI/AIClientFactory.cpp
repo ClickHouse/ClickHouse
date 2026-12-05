@@ -46,7 +46,56 @@ std::string getBaseURLFromEnvironment(const char * name)
     return value ? AIClientFactory::normalizeBaseURL(value) : "";
 }
 
+/// The environment variables that hold the credential of a provider, in the order in which a
+/// provider is looked for there when none is chosen.
+struct EnvironmentCredential
+{
+    const char * variable;
+    std::string_view provider;
+};
+
+constexpr EnvironmentCredential ENVIRONMENT_CREDENTIALS[] = {
+    {"OPENAI_API_KEY", "openai"},
+    /// An API key takes precedence over a bearer token, as in the SDKs of Anthropic.
+    {"ANTHROPIC_API_KEY", "anthropic"},
+    {"ANTHROPIC_AUTH_TOKEN", "anthropic"},
+    /// `GOOGLE_API_KEY` takes precedence over `GEMINI_API_KEY`, as in the SDKs of Google.
+    {"GOOGLE_API_KEY", "google"},
+    {"GEMINI_API_KEY", "google"},
+};
+
+/// The credentials of the providers other than `provider` that the environment has as well: for
+/// each of those providers, the variable that would be used.
+VectorWithMemoryTracking<std::string> getEnvironmentKeysOfOtherProviders(std::string_view provider)
+{
+    VectorWithMemoryTracking<std::string> keys;
+    std::string_view previous_provider;
+    for (const auto & credential : ENVIRONMENT_CREDENTIALS)
+    {
+        if (credential.provider == provider || credential.provider == previous_provider || !getFromEnvironment(credential.variable))
+            continue;
+
+        keys.emplace_back(credential.variable);
+        previous_provider = credential.provider;
+    }
+    return keys;
+}
+
+/// The variable that the key of the `google` provider is taken from, when the environment has it.
+const char * getGoogleKeyVariable()
+{
+    for (const char * variable : {"GOOGLE_API_KEY", "GEMINI_API_KEY"})
+    {
+        if (getFromEnvironment(variable))
+            return variable;
+    }
+    return nullptr;
+}
+
 constexpr auto OPENAI_BASE_URL = "https://api.openai.com";
+
+/// The part of the path with the version of the Gemini API, which the SDK appends to the base URL.
+constexpr std::string_view GOOGLE_API_VERSION_PATH = "/v1beta";
 
 constexpr auto API_RESPONSES = "responses";
 constexpr auto API_CHAT_COMPLETIONS = "chat_completions";
@@ -115,13 +164,13 @@ bool readOutputOfCommand(const std::string & command, int stdout_fd, int stderr_
 
 }
 
-std::string AIClientFactory::normalizeBaseURL(std::string base_url)
+std::string AIClientFactory::normalizeBaseURL(std::string base_url, std::string_view version)
 {
     while (base_url.ends_with('/'))
         base_url.pop_back();
 
-    if (base_url.ends_with("/v1"))
-        base_url.resize(base_url.size() - 3);
+    if (base_url.ends_with(version))
+        base_url.resize(base_url.size() - version.size());
 
     return base_url;
 }
@@ -220,10 +269,7 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
             result.inferred_from_env = true;
             result.provider = "openai";
             result.environment_variable = "OPENAI_API_KEY";
-            if (getFromEnvironment("ANTHROPIC_API_KEY"))
-                result.unused_environment_key = "ANTHROPIC_API_KEY";
-            else if (getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
-                result.unused_environment_key = "ANTHROPIC_AUTH_TOKEN";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
 #else
             LOG_DEBUG(logger, "Ignoring OPENAI_API_KEY because OpenAI support is not compiled in");
@@ -239,6 +285,7 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
             result.inferred_from_env = true;
             result.provider = "anthropic";
             result.environment_variable = "ANTHROPIC_API_KEY";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
         }
 
@@ -249,12 +296,26 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
             result.inferred_from_env = true;
             result.provider = "anthropic";
             result.environment_variable = "ANTHROPIC_AUTH_TOKEN";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
         }
 #else
         if (getFromEnvironment("ANTHROPIC_API_KEY") || getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
             LOG_DEBUG(logger, "Ignoring the Anthropic credential of the environment because Anthropic support is not compiled in");
 #endif
+
+        if (const char * google_key_variable = getGoogleKeyVariable())
+        {
+#if defined(AI_SDK_HAS_GOOGLE)
+            result.client = ai::google::create_client(getFromEnvironment(google_key_variable));
+            result.inferred_from_env = true;
+            result.provider = "google";
+            result.environment_variable = google_key_variable;
+            return result;
+#else
+            LOG_DEBUG(logger, "Ignoring {} because Google support is not compiled in", google_key_variable);
+#endif
+        }
 
         result.no_configuration_found = true;
         return result;
@@ -311,9 +372,29 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         return result;
     }
 
+#if defined(AI_SDK_HAS_GOOGLE)
+    else if (config.provider == "google")
+    {
+        result.provider = "google";
+        result.base_url = normalizeBaseURL(config.base_url, GOOGLE_API_VERSION_PATH);
+
+        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        if (api_key.empty())
+        {
+            /// The SDK takes the key from the environment, and throws if there is none.
+            result.inferred_from_env = true;
+            const char * variable = getGoogleKeyVariable();
+            result.environment_variable = variable ? variable : "GOOGLE_API_KEY";
+        }
+
+        result.client = ai::google::create_client(api_key, result.base_url);
+        return result;
+    }
+#endif
+
     // Unknown provider
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic'",
+        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic', 'google'",
         config.provider);
 }
 
@@ -361,7 +442,7 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.system_prompt"))
         ai_config.system_prompt = config.getString("ai.system_prompt");
 
-    // Load custom base URL: an OpenAI-compatible API, or a gateway in front of the Anthropic API
+    // Load custom base URL: an OpenAI-compatible API, or a gateway in front of the API of the provider
     if (config.has("ai.base_url"))
         ai_config.base_url = config.getString("ai.base_url");
 
@@ -369,8 +450,8 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
         ai_config.enable_schema_access = config.getBool("ai.enable_schema_access");
 
     // Validate the loaded configuration
-    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic")
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid AI provider: '{}'. Must be 'openai' or 'anthropic'", ai_config.provider);
+    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic" && ai_config.provider != "google")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid AI provider: '{}'. Must be 'openai', 'anthropic' or 'google'", ai_config.provider);
 
     /// Without a provider, the base URL would apply to whichever provider the environment
     /// selects, and a command would never be run.
@@ -394,8 +475,10 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
 
     if ((!ai_config.auth_token.empty() || !ai_config.auth_token_command.empty()) && ai_config.provider != "anthropic")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The `ai.auth_token` and `ai.auth_token_command` settings are for the 'anthropic' provider. "
-            "The API key of the 'openai' provider is sent as a bearer token: use `ai.api_key` or `ai.api_key_command`");
+            "The `ai.auth_token` and `ai.auth_token_command` settings are for the 'anthropic' provider. {}",
+            ai_config.provider == "openai"
+                ? "The API key of the 'openai' provider is sent as a bearer token: use `ai.api_key` or `ai.api_key_command`"
+                : "Use `ai.api_key` or `ai.api_key_command`");
 
     const size_t credentials = !ai_config.api_key.empty() + !ai_config.auth_token.empty()
         + !ai_config.api_key_command.empty() + !ai_config.auth_token_command.empty();
