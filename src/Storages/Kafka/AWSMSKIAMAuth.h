@@ -46,6 +46,7 @@ std::chrono::seconds advertisedTokenLifetime(std::chrono::seconds remaining);
 
 /// Extract AWS region from MSK broker hostname.
 /// Matches patterns: *.kafka[-serverless].<region>[.vpce].amazonaws.com
+/// The address is an entry of the broker list: `[protocol://]host[:port]`.
 String extractRegionFromBroker(const String & broker_address);
 
 /// Returns true if region looks like a valid AWS region (e.g. us-east-1, us-gov-west-1).

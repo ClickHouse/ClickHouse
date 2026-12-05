@@ -116,6 +116,10 @@ String extractRegionFromBroker(const String & broker_address)
         return "";
 
     String broker_host = broker_address;
+    /// An entry of the broker list is `[protocol://]host[:port]`, and the protocol is not a part of the host.
+    static constexpr std::string_view protocol_separator = "://";
+    if (const size_t protocol_end = broker_host.find(protocol_separator); protocol_end != String::npos)
+        broker_host = broker_host.substr(protocol_end + protocol_separator.size());
     if (size_t colon_pos = broker_host.find(':'); colon_pos != String::npos)
     {
         if (colon_pos == 0)

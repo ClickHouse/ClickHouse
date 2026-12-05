@@ -71,6 +71,18 @@ TEST(AWSMSKIAMAuth, ExtractRegionMixedCaseBroker)
     EXPECT_EQ(extractRegionFromBroker("B-1.CLUSTER.KAFKA-SERVERLESS.AP-SOUTHEAST-1.amazonaws.com:9098"), "ap-southeast-1");
 }
 
+TEST(AWSMSKIAMAuth, ExtractRegionFromBrokerWithProtocol)
+{
+    /// An entry of the broker list as the engine keeps it: `[protocol://]host:port`.
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.us-east-1.amazonaws.com:9098"), "us-east-1");
+    EXPECT_EQ(extractRegionFromBroker("SASL_SSL://b-1.cluster.kafka-serverless.eu-west-1.amazonaws.com:9098"), "eu-west-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.cn-north-1.amazonaws.com.cn"), "cn-north-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.us-east-1.vpce.amazonaws.com:9098"), "us-east-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://:9098"), "");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://localhost:9092"), "");
+    EXPECT_EQ(extractRegionFromBroker("://"), "");
+}
+
 TEST(AWSMSKIAMAuth, ExtractRegionNegativeCases)
 {
     EXPECT_EQ(extractRegionFromBroker(""), "");
@@ -372,6 +384,33 @@ TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
     catch (...) // NOLINT(bugprone-empty-catch)
     {
         // Ok: non-BAD_ARGUMENTS exceptions (e.g. missing AWS credentials) are acceptable here.
+    }
+}
+
+TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerListWithProtocols)
+{
+    /// The broker list as the engine keeps it: every entry can have its protocol. The context is there
+    /// already, so nothing of the AWS SDK is needed: the region that is detected has to be the one of the context.
+    auto cached_ctx = std::make_shared<OAuthBearerTokenRefreshContext>();
+    cached_ctx->region = "eu-west-2";
+
+    auto config = emptyConfig();
+    std::shared_ptr<OAuthBearerTokenRefreshContext> ctx = cached_ctx;
+
+    EXPECT_NO_THROW(createTokenProvider(
+        *config, "", "sasl_ssl://localhost:9092,sasl_ssl://b-1.cluster.kafka.eu-west-2.amazonaws.com:9098", nullptr, ctx));
+    EXPECT_EQ(ctx, cached_ctx);
+
+    /// And it is the region of the broker, not whatever the context has.
+    cached_ctx->region = "us-east-1";
+    try
+    {
+        createTokenProvider(*config, "", "sasl_ssl://b-1.cluster.kafka.eu-west-2.amazonaws.com:9098", nullptr, ctx);
+        FAIL() << "Expected the regions to be different";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_TRUE(e.message().contains("got another region 'eu-west-2'")) << e.message();
     }
 }
 
