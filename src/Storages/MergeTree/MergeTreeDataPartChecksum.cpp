@@ -13,7 +13,6 @@
 #include <optional>
 
 #include <fmt/ranges.h>
-#include <fmt/std.h>
 
 
 namespace DB
@@ -70,13 +69,13 @@ void MergeTreeDataPartChecksum::checkSize(const IDataPartStorage & storage, cons
         return;
 
     if (!storage.existsFile(name))
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "{} doesn't exist", std::filesystem::path(storage.getRelativePath()) / name);
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "{} doesn't exist", (std::filesystem::path(storage.getRelativePath()) / name).string());
 
     UInt64 size = storage.getFileSize(name);
     if (size != file_size)
         throw Exception(ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
             "{} has unexpected size: {} instead of {}",
-            std::filesystem::path(storage.getRelativePath()) / name, size, file_size);
+            (std::filesystem::path(storage.getRelativePath()) / name).string(), size, file_size);
 }
 
 
