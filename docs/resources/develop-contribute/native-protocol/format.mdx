@@ -138,10 +138,10 @@ BlockInfo is a sequence of fields, each preceded by a VarUInt field ID, terminat
 | 1        | is_overflows         | UInt8            | 0            | Overflow block from GROUP BY. `0` for non-overflow blocks. |
 | 2        | bucket_number        | Int32            | 0            | Aggregation bucket. `-1` for non-bucketed blocks. |
 | 3        | out_of_order_buckets | List of Int32    | 54480        | Buckets delayed during distributed aggregation. Encoded as a VarUInt count followed by that many `Int32` values. |
-| 4        | from_unbounded_stream | UInt8           | 54499        | The stream of the query may never end (see the [protocol revision table](/resources/develop-contribute/native-protocol/protocol)). |
+| 4        | from_unbounded_stream | UInt8           | 54499        | The stream of the query may never end. Written only when it is `1` (see the [protocol revision table](/resources/develop-contribute/native-protocol/protocol)). |
 | 0        | (terminator)         | —                | —            | End of BlockInfo. Always required.             |
 
-Fields `1` and `2` have minimum revision `0`, so they are present whenever a `BlockInfo` is written at all. Field `3` is written only at revision `54480` and above, and field `4` only at revision `54499` and above. Wire layout for the common case (revision below `54480`):
+Fields `1` and `2` have minimum revision `0`, so they are present whenever a `BlockInfo` is written at all. Field `3` is written only at revision `54480` and above, and field `4` only at revision `54499` and above, and only when it is `1`. Wire layout for the common case (revision below `54480`):
 
 ```text
 [VarUInt: 1] [UInt8: is_overflows]

@@ -19,12 +19,26 @@ namespace ErrorCodes
 }
 
 
+namespace
+{
+
+/// Fields from `DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO` on are written only when they are set, so a block
+/// that does not set them stays readable by older servers, also in files and exchanges written at the current revision.
+template <typename T>
+bool isFieldWritten(UInt64 min_protocol_revision, const T & value, const std::type_identity_t<T> & default_value)
+{
+    return min_protocol_revision < static_cast<UInt64>(DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO)
+        || value != default_value;
+}
+
+}
+
 /// Write values in binary form. NOTE: You could use protobuf, but it would be overkill for this case.
 void BlockInfo::write(WriteBuffer & out, UInt64 server_protocol_revision) const
 {
 /// Set of pairs `FIELD_NUM`, value in binary form. Then 0.
 #define WRITE_FIELD(TYPE, NAME, DEFAULT, FIELD_NUM, MIN_PROTOCOL_REVISION) \
-    if (server_protocol_revision >= (MIN_PROTOCOL_REVISION)) \
+    if (server_protocol_revision >= (MIN_PROTOCOL_REVISION) && isFieldWritten((MIN_PROTOCOL_REVISION), NAME, DEFAULT)) \
     { \
         writeVarUInt(FIELD_NUM, out); \
         writeBinary(NAME, out); \

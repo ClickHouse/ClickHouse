@@ -68,7 +68,7 @@ def test_remote_stream_boundedness(start_cluster):
     # A shard sends whether its stream ends only to an initiator that knows the field.
     assert (
         node2.query(
-            "SELECT count() FROM (SELECT DISTINCT number FROM remote('node{1,2}', numbers(100)))",
+            "SELECT count() FROM (SELECT DISTINCT number FROM remote('node{1,2}', system.numbers) LIMIT 100)",
             settings={"prefer_localhost_replica": 0},
         )
         == "100\n"
