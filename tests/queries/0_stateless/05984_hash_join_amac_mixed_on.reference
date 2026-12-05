@@ -1,0 +1,10 @@
+FULL ALL	2	1	119844
+INNER ANY	2	1	819
+LEFT ALL	2	1	118614
+RIGHT ALL	2	1	95964
+ordered	2	1	127381
+unlimited	2	1	119844
+amac mixed|off|dense	1	0	0
+amac mixed|off|sparse	5	0	0
+amac mixed|on|dense	1	66001	66001
+amac mixed|on|sparse	5	66001	66001

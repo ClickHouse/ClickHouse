@@ -1,0 +1,46 @@
+-- With `join_algorithm = 'grace_hash'`, `LEFT SEMI`, `LEFT ANTI`, and `RIGHT ANY` joins must match with `enable_amac_in_hash_join` `on` and `off`.
+-- Each join must match the rows computed without a join, and `on` must count every left row in `JoinProbeAmacRows`.
+
+SET join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, grace_hash_join_max_buckets = 4;
+SET max_bytes_before_external_join = 1000000000, max_bytes_ratio_before_external_join = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, join_use_nulls = 0;
+
+CREATE TABLE r (k UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO r SELECT intHash64(number), 3 * number + 1 FROM numbers(12288);
+
+-- Even left rows match right row `x / 2`, and odd left rows miss `r`. Right rows from 8192 on have no match.
+CREATE TABLE l (x UInt64, k UInt64) ENGINE = Memory;
+INSERT INTO l SELECT number, intHash64(if(number % 2 = 0, intDiv(number, 2), number + 1000000)) FROM numbers(16384);
+
+{% set kinds = [
+    ('left semi', 'LEFT SEMI JOIN', 0, 'l', 'countIf(x % 2 = 0)', 'sumIf(cityHash64(x, 3 * intDiv(x, 2) + 1), x % 2 = 0)'),
+    ('left anti', 'LEFT ANTI JOIN', 0, 'l', 'countIf(x % 2 = 1)', 'sumIf(cityHash64(x, 0), x % 2 = 1)'),
+    ('right any', 'RIGHT ANY JOIN', 0, 'r', 'count()', 'sum(cityHash64(if(intDiv(v, 3) < 8192, 2 * intDiv(v, 3), 0), v))'),
+    ('right any, distinct right keys', 'RIGHT ANY JOIN', 1, 'r', 'count()', 'sum(cityHash64(if(intDiv(v, 3) < 8192, 2 * intDiv(v, 3), 0), v))'),
+] -%}
+
+CREATE TABLE results (kind String, mode String, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+{% for mode in ['on', 'off'] -%}
+{% for kind, join, distinct, table, expected_rows, expected_checksum in kinds -%}
+INSERT INTO results SELECT '{{ kind }}', '{{ mode }}', count(), sum(cityHash64(l.x, r.v)) FROM l {{ join }} r ON l.k = r.k
+SETTINGS enable_amac_in_hash_join = '{{ mode }}', any_join_distinct_right_table_keys = {{ distinct }},
+    log_comment = 'amac grace hash|{{ kind }}|{{ mode }}';
+{% endfor -%}
+{% endfor %}
+{% for kind, join, distinct, table, expected_rows, expected_checksum in kinds -%}
+SELECT '{{ kind }}', count(), uniqExact(rows, checksum), any(rows) = (SELECT {{ expected_rows }} FROM {{ table }}),
+    any(checksum) = (SELECT {{ expected_checksum }} FROM {{ table }})
+FROM results WHERE kind = '{{ kind }}';
+{% endfor %}
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[2] AS kind, splitByChar('|', log_comment)[3] AS mode,
+    ProfileEvents['JoinProbeAmacRows']
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND log_comment LIKE 'amac grace hash|%'
+ORDER BY kind, mode;
+
+DROP TABLE results;
+DROP TABLE l;
+DROP TABLE r;

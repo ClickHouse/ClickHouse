@@ -1,89 +1,30 @@
 #pragma once
 
-#include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Interpreters/HashJoin/AmacLookup.h>
 #include <Interpreters/HashJoin/FindKeys.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Common/ProfileEvents.h>
 
-#include <type_traits>
+#include <limits>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
 /// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
+namespace ProfileEvents
+{
+extern const Event JoinProbeAmacRows;
+}
+
 namespace DB
 {
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-}
-
-/// `addFoundRowAll` with a used flag per right row. Not inlined: when it is inlined, the row loops of the match steps spill
-/// registers, also for the rows without a match.
-template <typename AddedColumns>
-NO_INLINE bool addFoundRowAllWithFlagPerRow(
-    const RowRefList & mapped,
-    AddedColumns & added,
-    IColumn::Offset & current_offset,
-    KnownRowsHolder<true> & known_rows,
-    JoinStuff::JoinUsedFlags * claim_flags,
-    bool is_last_disjunct,
-    PODArray<UInt64> & new_known_rows)
-{
-    new_known_rows.clear();
-    bool any_row_added = false;
-
-    for (const UInt64 ref_word : refsOf(mapped.word))
-    {
-        if (known_rows.isKnown(ref_word))
-            continue;
-
-        if (claim_flags && !claim_flags->setUsedOnce<true>(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
-            continue;
-
-        added.appendFromBlock(ref_word);
-        ++current_offset;
-        any_row_added = true;
-        if (!is_last_disjunct)
-            new_known_rows.push_back(ref_word);
-    }
-
-    if (!is_last_disjunct)
-        known_rows.add(std::cbegin(new_known_rows), std::cend(new_known_rows));
-
-    return any_row_added;
-}
-
-/// With `claim_flags` set, a row is appended only if this call wins its used flag, so it is emitted
-/// for exactly one left row; pass nullptr when a row may be emitted more than once (ALL joins).
-/// Returns whether anything was appended.
-template <bool flag_per_row, typename AddedColumns>
-bool addFoundRowAll(
-    const RowRefList & mapped,
-    AddedColumns & added,
-    IColumn::Offset & current_offset,
-    KnownRowsHolder<flag_per_row> & known_rows [[maybe_unused]],
-    JoinStuff::JoinUsedFlags * claim_flags [[maybe_unused]],
-    bool is_last_disjunct [[maybe_unused]],
-    PODArray<UInt64> & new_known_rows [[maybe_unused]])
-{
-    if constexpr (flag_per_row)
-        return addFoundRowAllWithFlagPerRow(mapped, added, current_offset, known_rows, claim_flags, is_last_disjunct, new_known_rows);
-    else
-    {
-        /// No fast path for a single row is needed: a single ref lives inline in the cell word, and the iterator decodes it
-        /// without touching the arena node.
-        for (const UInt64 ref_word : refsOf(mapped.word))
-        {
-            added.appendFromBlock(ref_word);
-            ++current_offset;
-        }
-        return true;
-    }
 }
 
 template <bool add_missing, bool need_offset, typename AddedColumns>
@@ -105,122 +46,6 @@ void setUsed(IColumn::Filter & filter [[maybe_unused]], size_t pos [[maybe_unuse
         filter[pos] = 1;
         matched_rows.push_back(pos);
     }
-}
-
-template <typename AddedColumns>
-static ColumnPtr buildAdditionalFilter(
-    size_t first_row,
-    const PODArray<UInt64> & selected_rows,
-    const IColumn::Offsets & row_replicate_offset,
-    const AddedColumns & added_columns)
-{
-    ColumnPtr result_column;
-    do
-    {
-        if (selected_rows.empty())
-        {
-            result_column = ColumnUInt8::create();
-            break;
-        }
-
-        if (!added_columns.additional_filter_expression)
-        {
-            auto filter = ColumnUInt8::create();
-            filter->insertMany(1, selected_rows.size());
-            result_column = std::move(filter);
-            break;
-        }
-
-        auto required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
-        if (required_cols.empty())
-        {
-            Block block;
-            added_columns.additional_filter_expression->execute(block);
-            result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
-            break;
-        }
-
-        ColumnsWithTypeAndName required_columns;
-        required_columns.reserve(required_cols.size());
-        auto rhs_pos_it = added_columns.additional_filter_required_rhs_pos.begin();
-        auto req_cols_it = required_cols.begin();
-        for (size_t pos = 0; pos < required_cols.size(); ++pos, ++req_cols_it)
-        {
-            if (rhs_pos_it != added_columns.additional_filter_required_rhs_pos.end() && pos == rhs_pos_it->first)
-            {
-                const auto & req_col = *req_cols_it;
-                required_columns.emplace_back(nullptr, req_col.type, req_col.name);
-
-                auto col = req_col.type->createColumn();
-                for (const UInt64 selected_row : selected_rows)
-                {
-                    const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
-                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), rhs_pos_it->second);
-                    col->insertFrom(*src_col, row_pos);
-                }
-                required_columns[pos].column = std::move(col);
-                ++rhs_pos_it;
-            }
-            else
-            {
-                const auto & col_name = req_cols_it->name;
-                const auto * src_col = added_columns.left_block.findByName(col_name);
-                if (!src_col)
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "required columns: [{}], but not found any in left table. left table: {}, required column: {}",
-                        required_cols.toString(),
-                        added_columns.left_block.dumpNames(),
-                        col_name);
-
-                auto new_col = src_col->column->cloneEmpty();
-                for (size_t i = 0; i < row_replicate_offset.size(); ++i)
-                {
-                    size_t rows = row_replicate_offset[i] - row_replicate_offset[static_cast<ssize_t>(i) - 1];
-                    if (rows)
-                    {
-                        new_col->insertManyFrom(*src_col->column, first_row + i, rows);
-                    }
-                }
-                required_columns.push_back({std::move(new_col), src_col->type, col_name});
-            }
-        }
-
-        Block executed_block(std::move(required_columns));
-
-        for (const auto & col : executed_block.getColumnsWithTypeAndName())
-            if (!col.column || !col.type)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal nullptr column in input block: {}", executed_block.dumpStructure());
-
-        added_columns.additional_filter_expression->execute(executed_block);
-        result_column = executed_block.getByPosition(0).column->convertToFullColumnIfConst();
-        executed_block.clear();
-    } while (false);
-
-    result_column = result_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    if (result_column->isNullable())
-    {
-        /// Convert Nullable(UInt8) to UInt8 ensuring that nulls are zeros
-        /// Trying to avoid copying data, since we are the only owner of the column.
-        ColumnPtr mask_column = assert_cast<const ColumnNullable &>(*result_column).getNullMapColumnPtr();
-
-        MutableColumnPtr mutable_column;
-        {
-            ColumnPtr nested_column = assert_cast<const ColumnNullable &>(*result_column).getNestedColumnPtr();
-            result_column.reset();
-            mutable_column = IColumn::mutate(std::move(nested_column));
-        }
-
-        auto & column_data = assert_cast<ColumnUInt8 &>(*mutable_column).getData();
-        const auto & mask_column_data = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
-        for (size_t i = 0; i < column_data.size(); ++i)
-        {
-            if (mask_column_data[i])
-                column_data[i] = 0;
-        }
-        return mutable_column;
-    }
-    return result_column;
 }
 
 namespace JoinProbe
@@ -314,9 +139,7 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
-/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. A found row
-/// that loses its claim or has no ASOF row is a miss. The row refs are kept in order at the front of
-/// `JoinRightColumnsData::match_words`.
+/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys.
 template <typename Handling>
 class MatchAdder
 {
@@ -324,12 +147,16 @@ public:
     ALWAYS_INLINE explicit MatchAdder(JoinRightColumnsData & data_)
         : data(data_)
         , first_row(data_.batch_first_row)
-        , kept_words(data_.match_words)
         , record_row_refs(data_.added_columns.record_row_refs)
         , need_filter_at_run_time(data_.added_columns.need_filter)
     {
         AddedColumns & added_columns = data.added_columns;
         const size_t rows = data.batch_rows;
+        if (record_row_refs)
+        {
+            added_columns.lazy_output.row_refs.resize(rows);
+            kept_words = added_columns.lazy_output.row_refs.data();
+        }
         if (needFilter())
         {
             added_columns.filter.resize_fill(rows, 0);
@@ -469,7 +296,7 @@ private:
 
     JoinRightColumnsData & data;
     const size_t first_row;
-    MatchWord * kept_words;
+    MatchWord * kept_words = nullptr;
     const bool record_row_refs;
     const bool need_filter_at_run_time;
     UInt8 * offset_flags = nullptr;
@@ -482,6 +309,167 @@ private:
     size_t row_count = 0;
     size_t matches = 0;
     IColumn::Offset offset = 0;
+};
+
+enum class MatchLayout : uint8_t
+{
+    Fixed, /// One output row per left row, at its position. A miss gets a default row.
+    Selected, /// Kept left rows, in the order their lookups finish.
+    Indexed, /// One match word per left row, at its position, for the second pass (`AmacPostPass.cpp`) that keeps the row order.
+    MarkOnly, /// The pass outputs no row; it only sets the used flags.
+};
+
+/// Records each row as its ring lookup finishes, possibly out of left-row order.
+template <typename Handling, MatchLayout layout>
+class AmacMatchAdder
+{
+    static constexpr bool indexed = layout == MatchLayout::Indexed;
+    static constexpr bool selected = layout == MatchLayout::Selected;
+    static_assert(!Handling::need_replication || indexed);
+
+public:
+    ALWAYS_INLINE explicit AmacMatchAdder(JoinRightColumnsData & data_)
+        : data(data_)
+        , record_row_refs(data.added_columns.record_row_refs)
+        , need_filter(layout == MatchLayout::Fixed && data.added_columns.need_filter)
+    {
+        auto & added = data.added_columns;
+        auto & output = added.lazy_output;
+        const size_t rows = data.batch_rows;
+        if (layout != MatchLayout::MarkOnly && (record_row_refs || indexed))
+        {
+            output.row_refs.resize(rows);
+            words = output.row_refs.data();
+        }
+        if (need_filter)
+        {
+            added.filter.resize(rows);
+            filter = added.filter.data();
+        }
+        if constexpr (selected)
+        {
+            added.matched_rows.resize(rows);
+            matched = added.matched_rows.data();
+        }
+        if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+            offset_flags = data.used_flags.offsetFlags();
+        if constexpr (Handling::on_match == OnMatch::AsofRow)
+            asof_key = &added.leftAsofKey();
+    }
+
+    template <typename Result>
+    ALWAYS_INLINE void addFound(size_t i, size_t source_row [[maybe_unused]], const Result & result)
+    {
+        if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
+        {
+            if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, result.getOffset()))
+                return addMiss(i);
+        }
+        else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
+            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
+
+        if constexpr (Handling::on_match == OnMatch::AsofRow)
+        {
+            const RowRef * row = result.getMapped()->findAsof(*asof_key, source_row);
+            if (!row)
+                return addMiss(i);
+            write<true>(i, row->encode());
+        }
+        else if constexpr (Handling::on_match == OnMatch::FirstRowOfKey)
+            write<true>(i, record_row_refs ? firstRefWord(result.getMapped()) : 1);
+        else if constexpr (Handling::on_match == OnMatch::AllRowsOfKey)
+            write<true>(i, result.getMapped().word);
+        else
+            write<true>(i, 1);
+    }
+
+    ALWAYS_INLINE void addMiss(size_t i) { write<false>(i, 0); }
+
+    ALWAYS_INLINE size_t finish()
+    {
+        if constexpr (layout == MatchLayout::MarkOnly)
+            return data.batch_rows;
+        auto & added = data.added_columns;
+        if constexpr (indexed)
+        {
+            if constexpr (Handling::need_replication)
+                return replicateAmacMatches<Handling::add_missing>(data);
+            else
+                return compactAmacMatches<Handling::keeps_rows_without_match>(data);
+        }
+
+        if constexpr (selected)
+        {
+            added.matched_rows.resize_assume_reserved(matched_count);
+            /// When every left row is kept, `ScatteredBlock::filter` leaves the left block in place, so put the
+            /// right refs in left-row order instead of gathering.
+            if (matched_count == data.batch_rows)
+            {
+                if (record_row_refs && !Handling::keeps_rows_without_match)
+                    putAmacRowsInOrder(matched, words, matched_count);
+            }
+            else
+                added.lazy_output.gather_selected_rows = true;
+        }
+        if (record_row_refs)
+        {
+            const size_t output_rows = selected ? matched_count : data.batch_rows;
+            added.lazy_output.row_refs.resize_assume_reserved(output_rows);
+            added.lazy_output.row_count = output_rows;
+            added.lazy_output.hash_table_matches = Handling::add_missing ? matches : output_rows;
+#ifndef NDEBUG
+            for (MatchWord word : added.lazy_output.row_refs)
+                if (word)
+                    added.checkColumnsOfRef(word);
+#endif
+        }
+        return data.batch_rows;
+    }
+
+private:
+    template <bool hit>
+    ALWAYS_INLINE void write(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    {
+        constexpr bool keep = hit ? Handling::on_match != OnMatch::NoOutput : Handling::add_missing || Handling::keeps_rows_without_match;
+        if constexpr (layout == MatchLayout::MarkOnly)
+            static_assert(!keep);
+        else if constexpr (indexed)
+        {
+            /// A kept `LEFT ANTI` row has no right ref. A nonzero word marks it for `compactAmacMatches`.
+            if constexpr (Handling::keeps_rows_without_match)
+                words[i] = keep;
+            else
+                words[i] = keep ? word : 0;
+        }
+        else if constexpr (layout == MatchLayout::Fixed)
+        {
+            static_assert(keep);
+            if (need_filter)
+                filter[i] = hit;
+            if (record_row_refs)
+            {
+                words[i] = word;
+                matches += hit;
+            }
+        }
+        else if constexpr (selected && keep)
+        {
+            if (record_row_refs)
+                words[matched_count] = word;
+            matched[matched_count++] = i;
+        }
+    }
+
+    JoinRightColumnsData & data;
+    const bool record_row_refs;
+    const bool need_filter;
+    UInt8 * offset_flags = nullptr;
+    const IColumn * asof_key = nullptr;
+    MatchWord * words = nullptr;
+    UInt8 * filter = nullptr;
+    UInt64 * matched = nullptr;
+    size_t matched_count = 0;
+    size_t matches = 0;
 };
 
 /// Several disjuncts: adds the matches of the disjuncts of a row, in order. The used flags are per right row, so the match
@@ -527,7 +515,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     }
     /// A local, so that the stores of the loop do not make it reload the flag.
     [[maybe_unused]] const bool record_row_refs = added_columns.record_row_refs;
-    KnownRowsHolder<true> known_rows;
+    KnownRowsHolder known_rows;
     [[maybe_unused]] PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
     size_t j = 0;
     for (; j < batch_rows && (!Features::need_replication || current_offset < max_joined_rows); ++j)
@@ -555,11 +543,8 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
                 /// RIGHT ANY and RIGHT SEMI claim each right row they add: several keys can reach it, and only one left row
                 /// may emit it.
                 JoinStuff::JoinUsedFlags * claim_flags = Rules::used_flag_action == UsedFlagAction::SetUsedOnce ? &used_flags : nullptr;
-                /// The call takes the address of `offset`, so `current_offset` can stay in a register.
-                IColumn::Offset offset = current_offset;
-                addFoundRowAll(
-                    RowRefList::fromWord(word), added_columns, offset, known_rows, claim_flags, k + 1 == num_disjuncts, new_known_rows);
-                current_offset = offset;
+                current_offset
+                    += addFoundRowAllWithFlagPerRow(word, added_columns, known_rows, claim_flags, k + 1 == num_disjuncts, new_known_rows);
             }
             else if constexpr (Rules::on_match == OnMatch::FirstRowOfKey)
             {
@@ -608,7 +593,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
 /// An additional filter: first collects all the right rows that match a left row of the batch on the keys, then filters out
 /// the pairs for which the additional filter expression is not true. Stops before a row once the pairs of the call have
 /// reached the row limit, and returns how many rows of the batch it finished.
-template <typename Rules, bool need_filter>
+template <typename Rules>
 NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 {
     using Features = typename Rules::Features;
@@ -618,11 +603,12 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     JoinStuff::JoinUsedFlags & used_flags = data.used_flags;
     const size_t num_disjuncts = data.tables.size();
     const bool flag_per_row = Features::right || Features::full || num_disjuncts > 1;
+    const bool need_filter = Features::need_filter || added_columns.need_filter;
 
     const size_t batch_position = data.batch_first_row - data.first_row;
     if (batch_position == 0)
     {
-        if constexpr (need_filter)
+        if (need_filter)
         {
             added_columns.filter = IColumn::Filter(data.rows, 0);
             added_columns.matched_rows.reserve(data.rows);
@@ -632,74 +618,17 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             added_columns.offsets_to_replicate = IColumn::Offsets(data.rows);
     }
 
-    /// One ref per right row, so the additional filter can accept or reject each row.
-    class PreSelectedRows
-    {
-    public:
-        explicit PreSelectedRows(PODArray<UInt64> & container_) : container(container_) {}
-        void appendFromBlock(UInt64 ref_word) { container.push_back(ref_word); }
-
-        PODArray<UInt64> & container;
-    };
-
-    PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
-    selected_rows.clear();
-    selected_rows.reserve(data.batch_rows);
-
-    IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
-    row_replicate_offset.clear();
-    row_replicate_offset.reserve(data.batch_rows);
-
-    {
-        IColumn::Offset current_added_rows = 0;
-        PreSelectedRows selected_rows_view{selected_rows};
-        PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
-        for (size_t i = 0; i < data.batch_rows && data.added_rows + current_added_rows < data.max_joined_rows; ++i)
-        {
-            KnownRowsHolder<true> all_flag_known_rows;
-            KnownRowsHolder<false> single_flag_known_rows;
-            for (size_t k = 0; k < num_disjuncts; ++k)
-            {
-                const MatchWord word = data.matchWordsOf(k)[i];
-                if (!word)
-                    continue;
-                const RowRefList mapped = RowRefList::fromWord(word);
-                const bool is_last_disjunct = k + 1 == num_disjuncts;
-                if (flag_per_row)
-                    addFoundRowAll(
-                        mapped, selected_rows_view, current_added_rows, all_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
-                else
-                    addFoundRowAll(
-                        mapped, selected_rows_view, current_added_rows, single_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
-            }
-            row_replicate_offset.push_back(current_added_rows);
-        }
-
-        if (selected_rows.size() != current_added_rows)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Sizes are mismatched. selected_rows.size:{}, current_added_rows:{}, row_replicate_offset.size:{}",
-                selected_rows.size(),
-                current_added_rows,
-                row_replicate_offset.size());
-        data.added_rows += current_added_rows;
-    }
-
+    const ColumnPtr filter_col = evaluateAdditionalFilter(data);
+    const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+    const PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
+    const IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
     const size_t left_rows = row_replicate_offset.size();
+
     IColumn::Offset total_added_rows = 0;
     if constexpr (Features::need_replication)
         total_added_rows = batch_position ? added_columns.offsets_to_replicate[batch_position - 1] : 0;
 
     {
-        auto filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
-
-        const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
-
-        if (added_columns.match_stats) [[unlikely]]
-            for (size_t row = 0; row < selected_rows.size(); ++row)
-                if (filter_flags[row])
-                    added_columns.match_stats->markRightMatched(selected_rows[row]);
-
         [[maybe_unused]] UInt64 matched_left = 0;
         size_t prev_replicated_row = 0;
         /// Locals, so that the stores of the loop do not make it reload the arrays of the state.
@@ -894,44 +823,97 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
     UNREACHABLE();
 }
 
+template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, typename Handling, MatchLayout layout>
+NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
+{
+    using Maps = typename Handling::Maps;
+    constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
+    AmacMatchAdder<Handling, layout> adder(data);
+    ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
+    /// The used flags take one byte per cell. Prefetching one costs the ring one more step for each match, and pays only
+    /// when the flags do not fit in the L2 cache.
+    const UInt8 * flags_to_prefetch = nullptr;
+    if constexpr (prefetch_used_flags)
+        if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
+            flags_to_prefetch = data.used_flags.offsetFlags();
+    for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
+    {
+        const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
+        const size_t first = data.batch_first_row + begin;
+        const FindKeysArgs args{
+            .table = *data.tables[0],
+            .disjunct = data.left_block_state.disjuncts[0],
+            .rows = {.first = first, .rows = nullptr, .size = size}};
+        const auto on_row = [&](size_t i, size_t source_row, const auto & result) ALWAYS_INLINE
+        {
+            if (result.isFound())
+                adder.addFound(begin + i, source_row, result);
+            else
+                adder.addMiss(begin + i);
+        };
+        AmacLookup<robin_hood, prefetch_used_flags>::template run<TYPE, Maps, fast_path>(args, on_row, flags_to_prefetch);
+    }
+    return adder.finish();
+}
+
+template <typename Handling, MatchLayout layout>
+AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool robin_hood, bool fast_path)
+{
+    constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
+    const auto of_type = [&]<HashJoin::Type TYPE, bool robin>() -> AddMatchesFn
+    {
+        if constexpr (AmacLookup<robin, prefetch_used_flags>::template supports<TYPE, typename Handling::Maps>)
+            return fast_path ? &findKeysAndAddAmacMatches<TYPE, robin, true, Handling, layout>
+                             : &findKeysAndAddAmacMatches<TYPE, robin, false, Handling, layout>;
+        return nullptr;
+    };
+    switch (key_type)
+    {
+#define M(TYPE) \
+    case HashJoin::Type::TYPE: \
+        return robin_hood ? of_type.template operator()<HashJoin::Type::TYPE, true>() \
+                          : of_type.template operator()<HashJoin::Type::TYPE, false>();
+        APPLY_FOR_JOIN_VARIANTS(M)
+#undef M
+    }
+    UNREACHABLE();
+}
+
 /// With several disjuncts, the most rows of a batch of `runProbe`.
 constexpr size_t max_disjunct_batch_rows = 8192;
 
-/// Picks the functions of a join for one block, with `fast_path` from `canUseFastPath` and `need_filter` from
-/// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
-/// build filled the tables.
+/// Picks functions per left block: `fast_path` depends on the block, and the build can change `key_type` and strictness.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
+Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path, const AddedColumns & added, size_t rows)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
 
+    const size_t num_disjuncts = tables.size();
+    const bool need_filter = added.need_filter;
     Functions functions;
     /// A template, so that it is instantiated only where it is called. An ASOF join never calls it, so its file does not
     /// instantiate `selectFindKeys` for `MapsAsof`.
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
 
-    /// A join kind with `JoinFeatures::need_filter` always sets `AddedColumns::need_filter`, so it needs no copy of a function
-    /// for `need_filter` = false.
-    if (has_additional_filter)
+    if (added.additional_filter_expression)
     {
         if constexpr (Features::is_maps_all)
         {
-            /// The key search of the first disjunct stops once the pairs it found reach the row limit: a later disjunct
-            /// only adds pairs.
             functions.records_key_offsets
                 = Features::need_flags && !Features::right && !Features::full && !Features::is_anti_join && num_disjuncts == 1;
-            functions.find_keys_first = select_find_keys(
-                functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
-            functions.find_keys_later = select_find_keys(FindKeysMode::Words);
+            functions.add_matches = &addMatchesWithAdditionalFilter<Rules>;
             /// The filter runs once per batch, so the batches have no cap of their own.
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
-            if constexpr (Features::need_filter)
-                functions.add_matches = need_filter ? &addMatchesWithAdditionalFilter<Rules, true> : nullptr;
-            else
-                functions.add_matches
-                    = !need_filter ? &addMatchesWithAdditionalFilter<Rules, false> : &addMatchesWithAdditionalFilter<Rules, true>;
+            if (num_disjuncts == 1 && rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
+                functions.find_keys_first
+                    = selectMixedAmacKeys(key_type, tables.front()->bucketsAreRobinHood(), fast_path, functions.records_key_offsets);
+            if (!functions.find_keys_first)
+                functions.find_keys_first = select_find_keys(
+                    functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
+            if (num_disjuncts > 1)
+                functions.find_keys_later = select_find_keys(FindKeysMode::Words);
             return functions;
         }
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Additional filter expression is not supported for this JOIN");
@@ -958,9 +940,30 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected hash join with {} disjuncts", num_disjuncts);
     }
 
-    /// The pass reads `AddedColumns::need_filter` itself.
-    functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type)
-                                       : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type);
+    using Handling = typename Rules::Handling;
+    if (rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
+    {
+        const bool robin_hood = tables.front()->bucketsAreRobinHood();
+        constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
+        constexpr bool fixed = Handling::add_missing && !Handling::need_replication
+            && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
+
+        if constexpr (mark_only)
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::MarkOnly>(key_type, robin_hood, fast_path);
+        else if constexpr (fixed)
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Fixed>(key_type, robin_hood, fast_path);
+        else if constexpr (Handling::need_replication)
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);
+        else if (added.allow_reordering)
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Selected>(key_type, robin_hood, fast_path);
+        else
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);
+
+        if (functions.add_matches)
+            return functions;
+    }
+    functions.add_matches
+        = fast_path ? selectFindKeysAndAddMatches<Handling, true>(key_type) : selectFindKeysAndAddMatches<Handling, false>(key_type);
     return functions;
 }
 
@@ -976,11 +979,7 @@ size_t probeBlock(
     const ScatteredBlock::Selector & selector)
 {
     const auto functions = selectFunctions<KIND, STRICTNESS, Maps>(
-        key_type,
-        tables.size(),
-        added_columns.additional_filter_expression != nullptr,
-        canUseFastPath(left_block_state),
-        added_columns.need_filter);
+        key_type, tables, canUseFastPath(left_block_state), added_columns, selector.size());
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }
 }

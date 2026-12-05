@@ -301,6 +301,10 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
+    /// Lets `joinBlock` emit left-block rows out of order. Only `JoinStep` calls this when building
+    /// the pipeline of a join not pinned by `keepLeftPipelineInOrder`; `FilledJoinStep` never calls it.
+    virtual void allowLeftRowsReordering() { }
+
     /// Called by `FillingRightJoinSideTransform` after all data is inserted in join.
     virtual void onBuildPhaseFinish() { }
 

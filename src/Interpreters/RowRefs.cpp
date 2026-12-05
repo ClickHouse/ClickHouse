@@ -20,6 +20,7 @@
 #include <base/Decimal.h>
 #include <base/sort.h>
 #include <base/types.h>
+#include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
@@ -163,6 +164,14 @@ public:
 
 #undef BOUND_ITERATION
         return low;
+    }
+
+    void prefetchSearch() const override
+    {
+        __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
+        /// Only the search knows which `RowRef` matches, so prefetch `row_refs` only when it fits in one cache line.
+        if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
+            __builtin_prefetch(row_refs.data(), 0, 3);
     }
 
     const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override

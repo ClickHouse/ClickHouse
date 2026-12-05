@@ -1,0 +1,8 @@
+right any	0	2048	512	0	0
+left all	0	1792	256	0	0
+inner any	0	768	0
+left anti	0	256	0	0
+right any	1	2048	512	0	0
+left all	1	1792	256	0	0
+inner any	1	768	0
+left anti	1	256	0	0

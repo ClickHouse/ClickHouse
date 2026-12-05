@@ -3,6 +3,7 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
+#include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 
@@ -18,6 +19,9 @@ namespace DB::JoinProbe
   *  - With several disjuncts or an additional filter, each batch of left rows takes two steps. The key search looks up the
   *    keys of the rows in each ON disjunct and records what it found. It depends on the key type and the map, never on the
   *    join kind. The match step then does what the join kind does with what was found, the used flags included.
+  * For one disjunct, eligible lookups can finish out of order in the AMAC ring. With an additional filter, the key
+  * search writes match words at their left-row positions. Without one, the pass can also emit rows in completion order
+  * or use `AmacPostPass.cpp` to restore left-row order.
   * The row limit (`max_joined_block_size_rows`) can stop a call of `runProbe`; the next call goes on with the rest of the
   * block. `probeBlock` picks the functions and `runProbe` runs them. The key search is in `FindKeys.h`; the pass, the match
   * steps, `selectFunctions` and `probeBlock` are in `JoinRightColumnsImpl.h`.
@@ -28,6 +32,28 @@ struct JoinRightColumnsData;
 /// Adds the matches of the current batch to the result and returns how many rows of the batch it finished. The pass of a join
 /// with one disjunct has this type too, and finds the keys itself.
 using AddMatchesFn = size_t (*)(JoinRightColumnsData &);
+
+/// Turns per-left-row match words in `LazyOutput::row_refs` into replication offsets or `matched_rows`, in row order.
+template <bool add_missing>
+size_t replicateAmacMatches(JoinRightColumnsData & data);
+template <bool keeps_rows_without_match>
+size_t compactAmacMatches(JoinRightColumnsData & data);
+/// Reorders `words` in place and resets `matched` when `matched[0..rows)` is a permutation of `[0, rows)`.
+void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows);
+
+/// Appends right rows of `word` not in `known_rows`, and adds them to `known_rows` unless `is_last_disjunct`.
+/// With `claim_flags`, keeps only rows whose used flag this call sets first. Returns how many rows it appended.
+size_t addFoundRowAllWithFlagPerRow(
+    MatchWord word,
+    AddedColumns & added,
+    KnownRowsHolder & known_rows,
+    JoinStuff::JoinUsedFlags * claim_flags,
+    bool is_last_disjunct,
+    PODArray<UInt64> & new_known_rows);
+
+/// Fills `LeftBlockState::selected_rows` and `row_replicate_offset` with key-matching pairs of the batch up to the row
+/// limit, and adds their count to `added_rows`. Returns the additional filter column for those pairs.
+ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data);
 
 using Tables = std::span<const std::unique_ptr<HashJoinTable>>;
 
@@ -70,8 +96,7 @@ struct JoinRightColumnsData
     /// The current batch: the block rows `[batch_first_row, batch_first_row + batch_rows)`.
     size_t batch_first_row = 0;
     size_t batch_rows = 0;
-    /// `[k * words_stride + j]` is the match word of disjunct `k` for row `batch_first_row + j`. In the pass of one disjunct
-    /// and no additional filter, it holds the row refs of the batch instead, which the pass writes in row order.
+    /// `[k * words_stride + j]` is the match word of disjunct `k` for row `batch_first_row + j`.
     MatchWord * match_words = nullptr;
     /// How many rows the key search of the batch ran on: `batch_rows`, or more for the rest of a batch of an earlier call.
     size_t words_stride = 0;
