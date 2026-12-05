@@ -230,6 +230,10 @@ Avoid reordering rows when reading from Parquet files. Not recommended as row or
     DECLARE(Bool, input_format_parquet_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and min/max statistics in the Parquet metadata.
 )", 0) \
+    DECLARE(Bool, input_format_parquet_skip_prewhere_for_matching_row_groups, true, R"(
+When reading Parquet files, do not evaluate PREWHERE in the row groups where the min/max statistics in the Parquet metadata show that all rows pass it, and do not read the columns that only PREWHERE uses there. Not used when a row policy applies to the query. Requires `input_format_parquet_filter_push_down`.
+)", 0, \
+        {"26.12", true, true, "New setting."}) \
     DECLARE(Bool, input_format_parquet_bloom_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.
 )", 0, \
