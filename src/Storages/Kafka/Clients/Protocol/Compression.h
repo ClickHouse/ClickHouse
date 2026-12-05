@@ -7,6 +7,8 @@
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/Kafka/Clients/Types.h>
 
+#include <Common/StringWithMemoryTracking.h>
+
 #include <string_view>
 
 namespace DB::Kafka::Protocol
@@ -20,6 +22,8 @@ Bytes compress(CompressionType type, std::string_view data, int level = -1);
 
 /// Decompress a record-batch payload. Throws ErrorKind::NotSupported for
 /// codecs disabled at build time and ErrorKind::Protocol for corrupt data.
-Bytes decompress(CompressionType type, std::string_view data);
+/// The result is many times larger than the payload when the producer wanted it so, and the memory limit
+/// applies to it: a batch that does not fit is refused with `MEMORY_LIMIT_EXCEEDED`.
+StringWithMemoryTracking decompress(CompressionType type, std::string_view data);
 
 }

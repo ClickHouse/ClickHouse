@@ -497,7 +497,7 @@ struct PartitionProducer::Impl
             = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
         std::vector<std::pair<String, size_t>> blobs;
-        std::vector<Protocol::BatchRecord> batch_records;
+        VectorWithMemoryTracking<Protocol::BatchRecord> batch_records;
         std::vector<Int64> timestamps;
         size_t batch_bytes = Protocol::record_batch_header_size;
 

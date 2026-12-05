@@ -77,7 +77,7 @@ struct FetchResult
 {
     /// Absolute offsets/timestamps; control batches and pre-offset records
     /// (batch compaction artifacts) are already filtered out.
-    std::vector<Record> records;
+    VectorWithMemoryTracking<Record> records;
     Int64 high_watermark = -1;
     Int64 log_start_offset = -1;
     /// Where the next fetch should continue. Advances past control batches

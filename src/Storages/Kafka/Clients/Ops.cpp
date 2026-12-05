@@ -413,7 +413,7 @@ Client::ProduceResult produce(Cluster & cluster, const Client::ProduceSpec & spe
     /// -1 means "now".
     const Int64 now_ms
         = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    std::vector<Protocol::BatchRecord> records;
+    VectorWithMemoryTracking<Protocol::BatchRecord> records;
     records.reserve(spec.records.size());
     const Int64 first_timestamp = spec.records.front().timestamp_ms >= 0 ? spec.records.front().timestamp_ms : now_ms;
     Int64 max_timestamp = first_timestamp;

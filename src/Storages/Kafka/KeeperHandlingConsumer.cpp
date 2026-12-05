@@ -69,7 +69,7 @@ std::optional<int64_t> KeeperHandlingConsumer::MessageInfo::currentTimestampMs()
     return kafka_consumer.currentTimestampMs();
 }
 
-const std::vector<Kafka::RecordHeader> & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
+const VectorWithMemoryTracking<Kafka::RecordHeader> & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
 {
     return kafka_consumer.currentHeaderList();
 }

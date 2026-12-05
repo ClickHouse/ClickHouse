@@ -21,6 +21,7 @@
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
+#include "MemoryPeak.h"
 #include "ScriptedTransport.h"
 
 #include "config.h"
@@ -38,6 +39,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <thread>
 #include <utility>
@@ -119,7 +121,7 @@ TopicID topicID(const String & topic)
 
 String recordsBlob(Int64 base_offset, const std::vector<String> & values)
 {
-    std::vector<BatchRecord> records;
+    DB::VectorWithMemoryTracking<BatchRecord> records;
     for (size_t i = 0; i < values.size(); ++i)
     {
         BatchRecord record;
@@ -2513,6 +2515,66 @@ TEST(KafkaClientGroupConsumer, APollInterruptedInTheMiddleOfAResponseDoesNotLeav
 
     /// The consumer is used again, by the next query. The connection with a half of a response is not: with
     /// its request left in flight, the polls would wait for a response that cannot be read anymore.
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 2);
+}
+
+TEST(KafkaClientGroupConsumer, AResponseThatDoesNotFitIntoTheMemoryLimitLeavesNoPartitionInFlight)
+{
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1};
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.brokers.committed[{"t", 1}] = 0;
+    rig.expectJoin(1, {{"t", {0, 1}}});
+
+    /// One response for two partitions of a leader. The records of the first partition are many and small:
+    /// a few megabytes of the response, and fifteen times as much in memory.
+    constexpr size_t many = 300'000;
+    const std::vector<FetchedData> response{fetched("t", 0, 0, std::vector<String>(many)), fetched("t", 1, 0, {"x"})};
+    ASSERT_LT(response[0].records.size(), size_t{4} << 20);
+    rig.brokers.replyFetch(response);
+    rig.brokers.replyFetch(response);
+
+    /// The one who polls has a limit of the memory that the response fits into, and the records of
+    /// the first partition do not: the poll ends with the exception about the limit, which is not an error
+    /// of a broker.
+    EXPECT_TRUE(Tests::memoryLimitRefuses(16 << 20, [&] { rig.poll(); }));
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    /// The consumer is used again by a query that has the memory. The response was read and is gone, so both
+    /// partitions are fetched again: the second one too, which the exception did not let the consumer look at.
+    const auto records = rig.consumer.poll(0ms, many + 10);
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    ASSERT_EQ(fetches[1].request.topics.size(), 1);
+    ASSERT_EQ(fetches[1].request.topics[0].partitions.size(), 2);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[1].fetch_offset, 0);
+    EXPECT_EQ(records.size(), many + 1);
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{fmt::format("t[0]={}", many), "t[1]=1"}));
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, AnExceptionThatIsNotOfTheClientInTheMiddleOfAResponseDoesNotLeaveItsConnectionToTheNextPoll)
+{
+    Rig rig;
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.expectJoin(1, {{"t", {0}}});
+
+    /// The broker has sent a part of its response, and what ends the read of the rest is not an error of
+    /// the client: there is no memory for it.
+    rig.brokers.cutNextResponse<FetchRequest>(10);
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    rig.brokers.whileARequestWaits([] { throw std::bad_alloc(); });
+    EXPECT_THROW(rig.poll(), std::bad_alloc);
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    /// The connection with a half of a response is not used by the next poll, and its request is not waited
+    /// for: the partition is fetched again.
     rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
     EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
     EXPECT_TRUE(rig.errors.empty());

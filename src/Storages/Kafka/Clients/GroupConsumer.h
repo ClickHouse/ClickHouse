@@ -241,7 +241,7 @@ private:
         bool fetch_in_flight = false;
         /// Fetched records that `poll` did not return yet. The next fetch of the partition
         /// is sent only when all of them are returned, which bounds the memory.
-        std::vector<Record> buffer;
+        VectorWithMemoryTracking<Record> buffer;
         size_t buffer_pos = 0;
         std::optional<LeaderRef> leader;
         Clock::time_point leader_resolved_at{};

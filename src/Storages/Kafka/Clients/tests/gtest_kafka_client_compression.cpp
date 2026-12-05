@@ -50,7 +50,7 @@ void expectRoundtrip(CompressionType type, int level = -1)
     {
         const Bytes compressed = compress(type, payload, level);
         /// EXPECT_TRUE instead of EXPECT_EQ: a failure must not dump a 1 MiB blob.
-        EXPECT_TRUE(decompress(type, compressed) == payload)
+        EXPECT_TRUE(std::string_view(decompress(type, compressed)) == payload)
             << compressionTypeName(type) << " roundtrip broke a payload of " << payload.size() << " bytes";
     }
 }
@@ -75,7 +75,7 @@ TEST(KafkaClientCompression, NonePassesThrough)
     for (const auto & payload : testPayloads())
     {
         EXPECT_TRUE(compress(CompressionType::None, payload) == payload);
-        EXPECT_TRUE(decompress(CompressionType::None, payload) == payload);
+        EXPECT_TRUE(std::string_view(decompress(CompressionType::None, payload)) == payload);
     }
 }
 
@@ -111,7 +111,7 @@ TEST(KafkaClientCompression, GzipDataOfSeveralMembersIsDecodedWhole)
     compressed += compress(CompressionType::Gzip, "");
     compressed += compress(CompressionType::Gzip, last);
 
-    EXPECT_TRUE(decompress(CompressionType::Gzip, compressed) == first + second + last);
+    EXPECT_TRUE(std::string_view(decompress(CompressionType::Gzip, compressed)) == first + second + last);
 }
 
 TEST(KafkaClientCompression, GzipBytesAfterAMemberThatAreNotAMemberAreRejected)
@@ -141,7 +141,7 @@ TEST(KafkaClientCompression, DataOfSeveralFramesIsDecodedWholeByTheOtherCodecs)
         compressed += compress(type, second);
         compressed += compress(type, "");
         compressed += compress(type, last);
-        EXPECT_TRUE(decompress(type, compressed) == first + second + last) << compressionTypeName(type);
+        EXPECT_TRUE(std::string_view(decompress(type, compressed)) == first + second + last) << compressionTypeName(type);
 
         expectProtocolError(type, compress(type, first) + "not a frame");
         expectProtocolError(type, compress(type, first) + String(1, '\0'));
@@ -172,6 +172,30 @@ TEST(KafkaClientCompression, CorruptInputThrowsProtocolError)
 #if USE_SNAPPY
     expectProtocolError(CompressionType::Snappy, corrupt);
 #endif
+}
+
+TEST(KafkaClientCompression, DataThatDoesNotFitIntoTheMemoryLimitIsRefused)
+{
+    /// A few kilobytes of a batch are megabytes after the decompression when the producer wanted it so.
+    /// The limit of the memory of the one who reads applies to them.
+    const String payload(32 << 20, 'a');
+    constexpr Int64 limit = 4 << 20;
+
+    std::vector<CompressionType> types{CompressionType::Gzip, CompressionType::Lz4, CompressionType::Zstd};
+#if USE_SNAPPY
+    types.push_back(CompressionType::Snappy);
+#endif
+    for (const auto type : types)
+    {
+        const Bytes compressed = compress(type, payload);
+        ASSERT_LT(compressed.size(), payload.size() / 16) << compressionTypeName(type);
+        EXPECT_TRUE(DB::Kafka::Tests::memoryLimitRefuses(limit, [&] { decompress(type, compressed); })) << compressionTypeName(type);
+        /// With room for them, the same bytes are the data.
+        EXPECT_FALSE(DB::Kafka::Tests::memoryLimitRefuses(Int64{1} << 30, [&]
+        {
+            EXPECT_TRUE(std::string_view(decompress(type, compressed)) == payload) << compressionTypeName(type);
+        })) << compressionTypeName(type);
+    }
 }
 
 TEST(KafkaClientCompression, SupportedCodecs)
@@ -209,7 +233,7 @@ TEST(KafkaClientCompression, SnappyDecodesRawBlocks)
     const String payload = "raw snappy block produced by librdkafka";
     String raw_block;
     snappy::Compress(payload.data(), payload.size(), &raw_block);
-    EXPECT_TRUE(decompress(CompressionType::Snappy, raw_block) == payload);
+    EXPECT_TRUE(std::string_view(decompress(CompressionType::Snappy, raw_block)) == payload);
 }
 
 TEST(KafkaClientCompression, SnappyBlockThatDeclaresMoreThanItCanHoldIsRejectedBeforeTheAllocation)
@@ -242,9 +266,9 @@ TEST(KafkaClientCompression, SnappyDataOfTheHighestRatioIsDecoded)
     String raw_block;
     snappy::Compress(payload.data(), payload.size(), &raw_block);
     EXPECT_GT(payload.size() / raw_block.size(), 20u);
-    EXPECT_TRUE(decompress(CompressionType::Snappy, raw_block) == payload);
+    EXPECT_TRUE(std::string_view(decompress(CompressionType::Snappy, raw_block)) == payload);
 
-    EXPECT_TRUE(decompress(CompressionType::Snappy, compress(CompressionType::Snappy, payload)) == payload);
+    EXPECT_TRUE(std::string_view(decompress(CompressionType::Snappy, compress(CompressionType::Snappy, payload))) == payload);
 }
 
 #endif

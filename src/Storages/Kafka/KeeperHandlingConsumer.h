@@ -51,7 +51,7 @@ public:
         [[nodiscard]] String currentPayload() const;
         /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
         [[nodiscard]] std::optional<int64_t> currentTimestampMs() const;
-        [[nodiscard]] const std::vector<Kafka::RecordHeader> & currentHeaderList() const;
+        [[nodiscard]] const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const;
 
     private:
         const KafkaConsumer2 & kafka_consumer;

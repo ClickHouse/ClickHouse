@@ -126,7 +126,7 @@ public:
         const auto timestamp_ms = current[-1].record.timestamp_ms;
         return timestamp_ms >= 0 ? std::optional{timestamp_ms} : std::nullopt;
     }
-    const std::vector<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].record.headers; }
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].record.headers; }
     std::string_view currentPayload() const
     {
         const auto & value = current[-1].record.value;

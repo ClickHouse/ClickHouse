@@ -182,7 +182,7 @@ const char * compressionTypeName(CompressionType type)
     return "unknown";
 }
 
-RecordBatch RecordBatch::make(Int64 base_offset, std::vector<BatchRecord> records)
+RecordBatch RecordBatch::make(Int64 base_offset, VectorWithMemoryTracking<BatchRecord> records)
 {
     RecordBatch batch;
     batch.base_offset = base_offset;
@@ -334,14 +334,14 @@ RecordBatch RecordBatch::decode(Reader & r)
     }
     else
     {
-        const Bytes decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()));
+        const auto decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()));
         Reader records_reader(decompressed);
         read_records(records_reader);
     }
     return batch;
 }
 
-String encodeBatches(const std::vector<RecordBatch> & batches, CompressionType compression, int compression_level)
+String encodeBatches(const VectorWithMemoryTracking<RecordBatch> & batches, CompressionType compression, int compression_level)
 {
     Writer w;
     for (const auto & batch : batches)

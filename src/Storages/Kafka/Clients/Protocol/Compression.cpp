@@ -28,7 +28,7 @@ namespace
 constexpr size_t max_decompressed_size = 1 << 30;
 
 /// Grow the output buffer of a streaming decompression loop, enforcing the cap.
-void growDecompressionBuffer(Bytes & out, CompressionType type)
+void growDecompressionBuffer(StringWithMemoryTracking & out, CompressionType type)
 {
     if (out.size() >= max_decompressed_size)
         throw Exception(
@@ -112,7 +112,7 @@ Bytes gzipCompress(std::string_view data, int level)
     return out;
 }
 
-Bytes gzipDecompress(std::string_view data)
+StringWithMemoryTracking gzipDecompress(std::string_view data)
 {
     z_stream stream{};
     const int init_rc = inflateInit2(&stream, gzip_auto_window_bits);
@@ -120,7 +120,7 @@ Bytes gzipDecompress(std::string_view data)
         throwZlibError("decompression init", init_rc, stream);
     SCOPE_EXIT({ endInflate(stream); });
 
-    Bytes out;
+    StringWithMemoryTracking out;
     size_t in_pos = 0;
     size_t out_pos = 0;
     while (true)
@@ -185,7 +185,7 @@ Bytes lz4Compress(std::string_view data, int level)
     return out;
 }
 
-Bytes lz4Decompress(std::string_view data)
+StringWithMemoryTracking lz4Decompress(std::string_view data)
 {
     LZ4F_dctx * dctx = nullptr;
     const LZ4F_errorCode_t create_rc = LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION);
@@ -193,7 +193,7 @@ Bytes lz4Decompress(std::string_view data)
         throw Exception(ErrorKind::Protocol, "Lz4 decompression failed: {}", LZ4F_getErrorName(create_rc));
     SCOPE_EXIT({ LZ4F_freeDecompressionContext(dctx); });
 
-    Bytes out;
+    StringWithMemoryTracking out;
     size_t in_pos = 0;
     size_t out_pos = 0;
     /// Non-zero while the decoder is inside a frame and expects more bytes.
@@ -241,14 +241,14 @@ Bytes zstdCompress(std::string_view data, int level)
 
 /// Streaming decompression: the frame content size can be unknown (streaming
 /// producers), so a one-shot ZSTD_decompress is not an option.
-Bytes zstdDecompress(std::string_view data)
+StringWithMemoryTracking zstdDecompress(std::string_view data)
 {
     ZSTD_DStream * stream = ZSTD_createDStream();
     if (stream == nullptr)
         throw Exception(ErrorKind::Protocol, "Zstd decompression failed: cannot create a decompression stream");
     SCOPE_EXIT({ ZSTD_freeDStream(stream); });
 
-    Bytes out;
+    StringWithMemoryTracking out;
     size_t out_pos = 0;
     ZSTD_inBuffer input{data.data(), data.size(), 0};
     /// Non-zero while the decoder is inside a frame and expects more bytes.
@@ -305,7 +305,7 @@ UInt32 readBigEndian(const char * data)
 constexpr size_t max_snappy_expansion = 22;
 
 /// Decode one raw snappy block onto the end of `out`, enforcing the cap.
-void snappyUncompressBlock(std::string_view block, Bytes & out)
+void snappyUncompressBlock(std::string_view block, StringWithMemoryTracking & out)
 {
     size_t uncompressed_size = 0;
     if (!snappy::GetUncompressedLength(block.data(), block.size(), &uncompressed_size))
@@ -352,9 +352,9 @@ Bytes snappyCompress(std::string_view data)
     return out;
 }
 
-Bytes snappyDecompress(std::string_view data)
+StringWithMemoryTracking snappyDecompress(std::string_view data)
 {
-    Bytes out;
+    StringWithMemoryTracking out;
 
     if (data.size() >= sizeof(xerial_magic) && memcmp(data.data(), xerial_magic, sizeof(xerial_magic)) == 0)
     {
@@ -431,12 +431,12 @@ Bytes compress(CompressionType type, std::string_view data, int level)
     throw Exception(ErrorKind::Protocol, "Unknown compression type {}", static_cast<Int32>(type));
 }
 
-Bytes decompress(CompressionType type, std::string_view data)
+StringWithMemoryTracking decompress(CompressionType type, std::string_view data)
 {
     switch (type)
     {
         case CompressionType::None:
-            return Bytes(data);
+            return StringWithMemoryTracking(data);
         case CompressionType::Gzip:
             return gzipDecompress(data);
         case CompressionType::Snappy:

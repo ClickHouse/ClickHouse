@@ -158,7 +158,7 @@ public:
         const auto timestamp_ms = current[-1].timestamp_ms;
         return timestamp_ms >= 0 ? std::optional{timestamp_ms} : std::nullopt;
     }
-    const std::vector<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].headers; }
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].headers; }
     String currentPayload() const { return current[-1].value.value_or(""); }
 
     /// Build the full list of partitions for our subscribed topics. A topic that the brokers do not

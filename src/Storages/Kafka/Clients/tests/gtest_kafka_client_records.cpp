@@ -175,7 +175,7 @@ TEST(KafkaClientRecords, ARecordCountThatTheBytesCannotHoldIsRejected)
     /// The same bytes with the right count are a batch.
     const String valid = rawBatch(1, one.view());
     Reader r(valid);
-    EXPECT_EQ(RecordBatch::decode(r).records, (std::vector<BatchRecord>{record}));
+    EXPECT_EQ(RecordBatch::decode(r).records, (DB::VectorWithMemoryTracking<BatchRecord>{record}));
 }
 
 TEST(KafkaClientRecords, AHeaderCountThatTheRecordCannotHoldIsRejected)
@@ -193,7 +193,7 @@ TEST(KafkaClientRecords, AHeaderCountThatTheRecordCannotHoldIsRejected)
     Reader r(valid);
     const auto batch = RecordBatch::decode(r);
     ASSERT_EQ(batch.records.size(), 1);
-    EXPECT_EQ(batch.records[0].headers, (std::vector<RecordHeader>{{"", std::nullopt}}));
+    EXPECT_EQ(batch.records[0].headers, (DB::VectorWithMemoryTracking<RecordHeader>{{"", std::nullopt}}));
 }
 
 TEST(KafkaClientRecords, ACountDoesNotSizeTheAllocationBeyondTheBytesOfTheBatch)
@@ -234,6 +234,35 @@ TEST(KafkaClientRecords, ACountDoesNotSizeTheAllocationBeyondTheBytesOfTheBatch)
         EXPECT_LE(
             peak_of_decoding(rawBatch(1, recordWithHeaderCount(count, headers.view())), "Null record header key"),
             static_cast<Int64>(2 * payload_size));
+    }
+}
+
+TEST(KafkaClientRecords, RecordsThatDoNotFitIntoTheMemoryLimitAreRefused)
+{
+    /// The smallest record is seven bytes, and it is fifteen times as much in memory: a megabyte of a fetch
+    /// is fifteen megabytes of records, and a compressed megabyte is as many as the producer wanted.
+    /// The limit of the memory of the one who reads applies to the records.
+    constexpr size_t count = 150'000;
+    Writer records;
+    for (size_t i = 0; i < count; ++i)
+        records.writeRaw(recordWithHeaderCount(0, {}));
+    ASSERT_EQ(records.view().size(), 7 * count);
+    const String plain = rawBatch(static_cast<Int32>(count), records.view());
+    const String compressed
+        = rawBatch(static_cast<Int32>(count), compress(CompressionType::Gzip, records.view()), attributes_of_gzip);
+    ASSERT_LT(compressed.size(), size_t{64} << 10);
+
+    constexpr Int64 limit = 4 << 20;
+    for (const auto & bytes : {plain, compressed})
+    {
+        EXPECT_TRUE(DB::Kafka::Tests::memoryLimitRefuses(limit, [&] { decodeBatches(bytes); }));
+        EXPECT_TRUE(DB::Kafka::Tests::memoryLimitRefuses(limit, [&] { assembleFetchedRecords(bytes, 0, false, {}); }));
+
+        /// With room for them, the same bytes are the records.
+        EXPECT_FALSE(DB::Kafka::Tests::memoryLimitRefuses(Int64{1} << 30, [&]
+        {
+            EXPECT_EQ(assembleFetchedRecords(bytes, 0, false, {}).records.size(), count);
+        }));
     }
 }
 
@@ -317,7 +346,7 @@ TEST(KafkaClientRecords, AGzipBatchOfSeveralMembersIsReadWhole)
     second.value = Bytes{"second"};
 
     /// The bytes of the records: what follows the 61 bytes of the header of a batch.
-    const auto bytes_of_records = [](std::vector<BatchRecord> records)
+    const auto bytes_of_records = [](DB::VectorWithMemoryTracking<BatchRecord> records)
     {
         Writer w;
         RecordBatch::make(0, std::move(records)).encode(w);
@@ -337,7 +366,7 @@ TEST(KafkaClientRecords, AGzipBatchOfSeveralMembersIsReadWhole)
     const RecordBatch got = RecordBatch::decode(r);
     EXPECT_TRUE(r.empty());
     EXPECT_EQ(got.compressionType(), CompressionType::Gzip);
-    EXPECT_EQ(got.records, (std::vector<BatchRecord>{first, second}));
+    EXPECT_EQ(got.records, (DB::VectorWithMemoryTracking<BatchRecord>{first, second}));
 
     /// A batch that declares the record of the first member only: the second member is not left out
     /// without a word.
@@ -393,7 +422,7 @@ namespace
 /// A data or control batch for the read_committed assembly tests.
 RecordBatch makeTransactionalBatch(Int64 base_offset, Int64 producer_id, bool transactional, size_t record_count)
 {
-    std::vector<BatchRecord> records;
+    DB::VectorWithMemoryTracking<BatchRecord> records;
     for (size_t i = 0; i < record_count; ++i)
     {
         BatchRecord record;

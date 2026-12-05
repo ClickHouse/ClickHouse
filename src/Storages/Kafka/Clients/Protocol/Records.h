@@ -57,7 +57,7 @@ struct BatchRecord
     Int64 timestamp_delta = 0;
     std::optional<Bytes> key;
     std::optional<Bytes> value;
-    std::vector<RecordHeader> headers;
+    VectorWithMemoryTracking<RecordHeader> headers;
 
     bool operator==(const BatchRecord &) const = default;
 };
@@ -73,7 +73,11 @@ struct RecordBatch
     Int64 producer_id = -1;
     Int16 producer_epoch = -1;
     Int32 base_sequence = -1;
-    std::vector<BatchRecord> records;
+    /// The records of a fetch are as many as the bytes of the fetch can hold, and a record of seven bytes
+    /// takes fifteen times as much memory here (and a compressed batch holds more of them than its bytes).
+    /// So the containers of the records are the ones that the memory limit applies to: a fetch that does
+    /// not fit is refused with `MEMORY_LIMIT_EXCEEDED`, where a `std::vector` would only count it.
+    VectorWithMemoryTracking<BatchRecord> records;
 
     bool operator==(const RecordBatch &) const = default;
 
@@ -89,7 +93,7 @@ struct RecordBatch
     [[nodiscard]] Int64 nextOffset() const { return base_offset + last_offset_delta + 1; }
 
     /// Build a non-idempotent, non-transactional, uncompressed batch.
-    static RecordBatch make(Int64 base_offset, std::vector<BatchRecord> records);
+    static RecordBatch make(Int64 base_offset, VectorWithMemoryTracking<BatchRecord> records);
 
     void encode(Writer & w) const { encode(w, CompressionType::None); }
     /// Encode with the records section compressed (attributes bits set
@@ -103,7 +107,7 @@ struct RecordBatch
 
 struct DecodedBatches
 {
-    std::vector<RecordBatch> batches;
+    VectorWithMemoryTracking<RecordBatch> batches;
     /// True when the blob ended in a partial batch (the broker cut the
     /// response at max_bytes). The partial tail is discarded; re-fetching from
     /// the next offset returns it whole.
@@ -120,7 +124,9 @@ inline constexpr size_t record_batch_header_size = 61;
 
 /// Encode a batch sequence into one blob (the `records` field of Produce/Fetch).
 String encodeBatches(
-    const std::vector<RecordBatch> & batches, CompressionType compression = CompressionType::None, int compression_level = -1);
+    const VectorWithMemoryTracking<RecordBatch> & batches,
+    CompressionType compression = CompressionType::None,
+    int compression_level = -1);
 
 /// Decode every complete batch from a Fetch `records` blob, tolerating a
 /// truncated trailing batch.
@@ -140,7 +146,7 @@ struct AssembledRecords
     /// Absolute offsets/timestamps; control batches, pre-min_offset records
     /// (compaction artifacts) and — under read_committed — aborted
     /// transactional records are filtered out.
-    std::vector<Record> records;
+    VectorWithMemoryTracking<Record> records;
     /// Where the next fetch should continue. Advances past control batches and
     /// filtered gaps even when `records` is empty.
     Int64 next_offset = 0;

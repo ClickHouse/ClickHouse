@@ -1372,6 +1372,15 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
                 last_receive_timeout = node_id;
             failFetcher(node_id, fetcher, e);
         }
+        catch (...)
+        {
+            /// Not an error of the broker or of the connection: the response does not fit into the memory
+            /// limit of the one who polls. It is theirs to see, and the consumer stays usable: what was
+            /// read of the response is gone, so the request is forgotten together with its connection,
+            /// and the partitions of it are fetched again.
+            dropFetcher(fetcher);
+            throw;
+        }
     }
     return true;
 }
@@ -1433,6 +1442,14 @@ void GroupConsumer::onFetchResponse(Int32 node_id, Fetcher & fetcher, const Prot
     const auto fetched_partitions = std::move(fetcher.fetched);
     fetcher.fetched.clear();
 
+    /// The request is not in flight anymore for any partition of it, whatever happens to the response
+    /// below. The records of a partition can be more than the memory limit of the one who polls lets in,
+    /// and that is thrown out of here as it is: the partitions after that one are as they were before
+    /// the fetch, and the next poll fetches them again. With the mark left on them, nothing would.
+    for (const auto & fetched : fetched_partitions)
+        if (const auto it = partitions.find(fetched.partition); it != partitions.end())
+            it->second.fetch_in_flight = false;
+
     if (response.error_code != BrokerError::NONE)
     {
         ++fetch_errors;
@@ -1446,7 +1463,6 @@ void GroupConsumer::onFetchResponse(Int32 node_id, Fetcher & fetcher, const Prot
             continue;
         const auto & tp = it->first;
         auto & partition = it->second;
-        partition.fetch_in_flight = false;
         /// The position was changed while the request was in flight: the response is about the old one.
         if (partition.seek_epoch != fetched.seek_epoch || !partition.leader)
             continue;

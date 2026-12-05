@@ -103,7 +103,7 @@ String fetchFrame(
     String blob;
     if (partition_error == 0 && !values.empty())
     {
-        std::vector<BatchRecord> records;
+        DB::VectorWithMemoryTracking<BatchRecord> records;
         for (size_t i = 0; i < values.size(); ++i)
         {
             BatchRecord record;

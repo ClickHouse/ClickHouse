@@ -68,7 +68,7 @@ private:
     std::chrono::milliseconds fetch_max_wait{500};
     /// Fetched-but-not-yet-served records plus where the last fetch ended
     /// (which can be past the last record: trailing control batches).
-    std::vector<Record> buffer;
+    VectorWithMemoryTracking<Record> buffer;
     size_t buffer_pos = 0;
     Int64 fetched_next_offset = -1;
     /// Where the fetches go instead of the leader, until the replica fails or the choice gets old.

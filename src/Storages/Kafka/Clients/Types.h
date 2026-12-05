@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <array>
@@ -74,7 +75,8 @@ struct Record
     Int64 timestamp_ms = -1;
     std::optional<Bytes> key;
     std::optional<Bytes> value;
-    std::vector<RecordHeader> headers;
+    /// As many as the one who has written the record wanted, see `Protocol::RecordBatch::records`.
+    VectorWithMemoryTracking<RecordHeader> headers;
 
     bool operator==(const Record &) const = default;
 };
