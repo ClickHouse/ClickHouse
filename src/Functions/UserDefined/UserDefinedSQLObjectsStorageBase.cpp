@@ -175,19 +175,58 @@ bool UserDefinedSQLObjectsStorageBase::storeObject(
             return false;
     }
 
-    bool stored = storeObjectImpl(
-        current_context,
-        object_type,
-        object_name,
-        create_object_query,
-        throw_if_exists,
-        replace_if_exists,
-        settings);
+    /// Allocate the registry entry before the persistent change is committed: if the allocation fails afterwards,
+    /// the object would be persisted (and appear after a restart) while being absent from the live registry.
+    /// The placeholder is not visible to other threads, because `mutex` is held until it is either filled or removed.
+    bool inserted_placeholder = false;
+    if (it == object_name_to_create_object_map.end())
+    {
+        object_name_to_create_object_map.emplace(object_name, nullptr);
+        inserted_placeholder = true;
+    }
 
-    if (stored)
-        object_name_to_create_object_map[object_name] = create_object_query;
+    auto remove_placeholder = [&]
+    {
+        if (!inserted_placeholder)
+            return;
+        /// `storeObjectImpl` may have refreshed the entry, so remove it only if it is still the placeholder.
+        auto placeholder_it = object_name_to_create_object_map.find(object_name);
+        if (placeholder_it != object_name_to_create_object_map.end() && !placeholder_it->second)
+            object_name_to_create_object_map.erase(placeholder_it);
+    };
 
-    return stored;
+    bool stored = false;
+    try
+    {
+        stored = storeObjectImpl(
+            current_context,
+            object_type,
+            object_name,
+            create_object_query,
+            throw_if_exists,
+            replace_if_exists,
+            settings);
+    }
+    catch (...)
+    {
+        remove_placeholder();
+        throw;
+    }
+
+    if (!stored)
+    {
+        remove_placeholder();
+        return false;
+    }
+
+    /// `storeObjectImpl` may have modified the map (e.g. the ZooKeeper storage refreshes the stored object),
+    /// so the iterator is looked up again. Normally the entry exists, and assigning it does not allocate.
+    if (auto stored_it = object_name_to_create_object_map.find(object_name); stored_it != object_name_to_create_object_map.end())
+        stored_it->second = create_object_query;
+    else
+        object_name_to_create_object_map.emplace(object_name, create_object_query);
+
+    return true;
 }
 
 bool UserDefinedSQLObjectsStorageBase::removeObject(
