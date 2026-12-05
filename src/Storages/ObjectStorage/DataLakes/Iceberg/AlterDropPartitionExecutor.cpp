@@ -307,7 +307,6 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
         state.table_state = std::move(table_state);
     }
 
-    auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
     auto metadata_object = deepCopy(getMetadataJSONObject(
         state.table_state.metadata_file_path,
         object_storage,
