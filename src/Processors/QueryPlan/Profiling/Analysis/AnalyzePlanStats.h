@@ -74,7 +74,10 @@ public:
 private:
     void collectIOStats(const Processors & processors);
     void collectSpillStats(const Processors & processors);
-    ElapsedTimesPerStepGroup collectTimingStats(const StepProfiler & step_profiler, const Processors & processors);
+    /// Collects the times of `processors` and of the processors removed from the pipeline during
+    /// execution, whose time is also part of the wall clocks of their steps.
+    ElapsedTimesPerStepGroup collectTimingStats(
+        const StepProfiler & step_profiler, const Processors & processors, const RemovedProcessorProfiles & removed_profiles);
     void computeDistribution(const ElapsedTimesPerStepGroup & elapsed_per_step_group);
     void computeJoinBranchCosts();
 
