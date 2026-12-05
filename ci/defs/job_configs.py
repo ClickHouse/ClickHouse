@@ -126,6 +126,12 @@ CI_LOGS_CREDENTIALS_HOOK = (
     "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
 )
 
+# Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
+# the runner (where the CIDB secret is reachable) and hands the result to the
+# in-docker job, so the job never resolves the secret. A no-op for every job
+# that is not a targeted check.
+SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
+
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
@@ -195,7 +201,12 @@ fast_test_digest_config = Job.CacheDigestConfig(
 # must schedule the job (the shared digest above does not cover it).
 darwin_fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=fast_test_digest_config.include_paths
-    + ["./ci/jobs/scripts/fast_test_darwin.sh"],
+    + [
+        "./ci/jobs/scripts/fast_test_darwin.sh",
+        "./ci/jobs/tart_fast_test_job.py",
+        "./ci/jobs/scripts/darwin_tart.py",
+        "./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
+    ],
 )
 
 # The limited clang-tidy check is configured exactly like the full tidy build, so
@@ -239,7 +250,7 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
-    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
@@ -264,10 +275,16 @@ common_ft_job_config = Job.Config(
             # `find_tests.py` selects which tests this job runs, so the digest
             # must cover it.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
             "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/defs/functional_test_selection.py",
             # `find_tests.py` selects the targeted tests from CIDB and reads
             # `Info`, so both modules decide which tests this job runs.
@@ -337,6 +354,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
+    pre_hooks=[SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -347,8 +365,15 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/integration_coverage_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
+            "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/praktika/cidb.py",
             "./ci/praktika/info.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_upload_hook.py",
@@ -420,30 +445,15 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
         runs_on=None,  # from parametrize()
-        # macOS needs 127.0.0.2+ aliased on lo0 (it does not auto-route 127.0.0.0/8)
-        # so remote()/cluster() tests are reachable, and the aliases must be removed
-        # afterwards or the reused runner leaks them into later jobs. That setup and
-        # fail-closed teardown live in a wrapper script (not pre/post hooks, whose
-        # exit codes praktika does not propagate to job status). The script path is
-        # the whole command: an inlined shell command tripped str.format() braces and
-        # the run-command file-path validator. See ci/jobs/scripts/fast_test_darwin.sh.
-        command="./ci/jobs/scripts/fast_test_darwin.sh",
+        command="python3 ./ci/jobs/tart_fast_test_job.py",
         digest_config=darwin_fast_test_digest_config,
         result_name_for_cidb="Tests",
-        pre_hooks=[
-            "sudo rm -rf /Library/Logs/DiagnosticReports/*",
-        ],
-        post_hooks=[
-            # Timeout safety net only: a timed-out command is killed before its
-            # teardown runs, so drop any leaked aliases here (best-effort: a hook
-            # cannot fail the job, and a timed-out job already fails).
-            'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
-            "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
-            "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
-        ],
+        timeout=3600,
+        post_hooks=["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"],
     ).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.ARM_DARWIN,
@@ -2153,9 +2163,7 @@ class JobConfigs:
     )
     # One family per architecture: six selected-test shards, or eight full-suite shards.
     # pr-performance requests the full suite on ARM; ci-force-all does so on both architectures.
-    performance_comparison_pr_job = performance_comparison_with_master_head_job.copy()
-    performance_comparison_pr_job.enable_gh_read_token = True
-    performance_comparison_pr_jobs = performance_comparison_pr_job.parametrize(
+    performance_comparison_pr_jobs = performance_comparison_with_master_head_job.parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{arch}_release, master_head, {batch}/{total_batches}",
