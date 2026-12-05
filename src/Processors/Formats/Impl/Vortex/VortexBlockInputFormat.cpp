@@ -290,7 +290,8 @@ void VortexBlockInputFormat::exportBlock(const FFI_VortexColumnView & view, Deli
         piece.missing_values = BlockMissingValues(getPort().getHeader().columns());
         BlockMissingValues * missing_values_ptr = format_settings.defaults_for_omitted_fields ? &piece.missing_values : nullptr;
         piece.chunk = ArrowIPC::buildChunk(
-            getPort().getHeader(), piece_columns, length, format_settings, /* allow_missing_columns */ true, geo_columns, missing_values_ptr);
+            getPort().getHeader(), piece_columns, length, format_settings, /* allow_missing_columns */ true, geo_columns, missing_values_ptr,
+            requested_types, visibility_only_structs);
         piece.row_numbers = std::move(row_numbers);
     };
 
@@ -422,6 +423,7 @@ void VortexBlockInputFormat::closeReader()
             scan = nullptr;
         }
         scan_schema.reset();
+        visibility_only_structs.clear();
     }
     {
         std::lock_guard lock(delivery_mutex);
@@ -496,6 +498,8 @@ void VortexBlockInputFormat::prepareReader()
         auto geo_it = file_schema->custom_metadata.find("geo");
         geo_columns = parseGeoMetadataEncoding(geo_it != file_schema->custom_metadata.end() ? &geo_it->second : nullptr);
     }
+    /// With case-insensitive matching, header columns of different types can read one field. They are all taken
+    /// from the one decoded field, which is then decoded with the requirements of all of them, as in `Arrow`.
     const ArrowIPC::DictionaryRegistry no_dictionaries;
     requested_types = ArrowIPC::RecordBatchDecoder(*file_schema, format_settings, no_dictionaries).bindRequestedTypes(getPort().getHeader());
 
@@ -581,6 +585,8 @@ void VortexBlockInputFormat::prepareReader()
         new_scan_schema->fields.push_back(*it);
     }
     scan_schema = std::move(new_scan_schema);
+    visibility_only_structs = ArrowIPC::RecordBatchDecoder(*scan_schema, format_settings, no_dictionaries)
+        .collectVisibilityOnlyStructs(/*keep_top_level_fields=*/nullptr, &requested_types);
 
     char * error = nullptr;
     auto * new_scan = vortex_ffi_scan_create(reader, &options, &callbacks, &error);
@@ -679,7 +685,8 @@ Chunk VortexBlockInputFormat::readWithoutColumns()
     BlockMissingValues * block_missing_values_ptr = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
     ArrowIPC::RecordBatchDecoder::DecodedColumns no_columns;
     auto chunk = ArrowIPC::buildChunk(
-        getPort().getHeader(), no_columns, num_rows, format_settings, /* allow_missing_columns */ true, geo_columns, block_missing_values_ptr);
+        getPort().getHeader(), no_columns, num_rows, format_settings, /* allow_missing_columns */ true, geo_columns, block_missing_values_ptr,
+        requested_types, /* visibility_only_structs */ {});
 
     if (row_index_column)
         chunk.getChunkInfos().add(rowNumbersWithoutColumns(first_delivered, num_rows));

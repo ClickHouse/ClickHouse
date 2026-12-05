@@ -1,0 +1,28 @@
+a field named NULL
+(7,\'abcdefghijklmnop\')	7
+(0,\'\')	0
+(7,\'abcdefghijklmnop\')	7	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(0,\'\')	0	::
+6162:6364:6566:6768:696a:6b6c:6d6e:6f70	7	(7,\'abcdefghijklmnop\')
+::	0	(0,\'\')
+(7,\'abcdefghijklmnop\')	7	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(0,\'\')	0	::
+a field named NULL that reads raw bytes
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	706f:6e6d:6c6b:6a69:6867:6665:6463:6261
+(\'\',\'\')	::
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	706f:6e6d:6c6b:6a69:6867:6665:6463:6261	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(\'\',\'\')	::	::
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	706f:6e6d:6c6b:6a69:6867:6665:6463:6261	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(\'\',\'\')	::	::
+no field named null
+(7,\'abcdefghijklmnop\')	0
+(0,\'\')	0
+(7,\'abcdefghijklmnop\')	0	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(0,\'\')	0	::
+a nullable field of the struct keeps its own null map
+(\'abcdefghijklmnop\')	0
+(NULL)	1
+(NULL)	1
+(\'abcdefghijklmnop\')	0	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(NULL)	1	\N
+(NULL)	1	\N

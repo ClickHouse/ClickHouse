@@ -1,0 +1,18 @@
+max_block_size = 10
+a field named NULL
+(NULL,NULL)	\N	\N
+(NULL,NULL)	\N	\N
+(NULL,NULL)	\N	\N
+no such field
+(NULL)	\N	\N
+(NULL)	\N	\N
+(NULL)	\N	\N
+max_block_size = 1
+a field named NULL
+(NULL,NULL)	\N	\N
+(NULL,NULL)	\N	\N
+(NULL,NULL)	\N	\N
+no such field
+(NULL)	\N	\N
+(NULL)	\N	\N
+(NULL)	\N	\N

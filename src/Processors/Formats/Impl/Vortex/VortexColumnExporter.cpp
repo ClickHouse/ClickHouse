@@ -48,7 +48,7 @@ void checkWrittenType(const FFI_VortexColumnView & view, const DataTypePtr & typ
 struct ColumnExporter
 {
     const FormatSettings & settings;
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types;
+    const RequestedTypes & requested_types;
 
     ColumnPtr read(
         const FFI_VortexColumnView & view,
@@ -135,8 +135,8 @@ struct ColumnExporter
                 strings->getOffsets().resize(view.rows);
                 strings->getChars().resize(view.value_bytes);
                 write(strings->getChars(), strings->getOffsets());
-                const auto raw_hint = stripHint(hint);
-                if (raw_hint && rawByteWidth(WhichDataType(raw_hint)))
+                /// A leaf decoded for several requested columns keeps its bytes, as in `RecordBatchDecoder`.
+                if (const auto raw_hint = rawByteTarget(hint, path, &requested_types))
                     column = reinterpretStringLeaf(*strings, invisibleRows(), raw_hint);
                 if (!column)
                     column = std::move(strings);
@@ -164,7 +164,7 @@ struct ColumnExporter
             }
         }
 
-        if (null_map && wrapsInNullable(field, *column, hint, settings))
+        if (null_map && wrapsInNullable(field, *column, hint, path, &requested_types, settings))
             column = ColumnNullable::create(column, std::move(null_map));
         return column;
     }
@@ -176,7 +176,7 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
     const FFI_VortexColumnView & root,
     const ArrowIPC::ArrowSchema & schema,
     const FormatSettings & settings,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types)
+    const ArrowIPC::RequestedTypes & requested_types)
 {
     if (root.num_children != schema.fields.size())
         throw Exception(
