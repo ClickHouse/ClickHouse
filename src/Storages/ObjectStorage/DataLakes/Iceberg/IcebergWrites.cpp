@@ -46,10 +46,12 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/Decimal.h>
@@ -107,6 +109,7 @@ namespace Setting
     extern const SettingsUInt64 iceberg_insert_max_rows_in_data_file;
     extern const SettingsBool iceberg_insert_single_manifest_for_all_partitions;
     extern const SettingsUInt64 iceberg_insert_max_bytes_in_data_file;
+    extern const SettingsBool iceberg_insert_merge_manifests;
     extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
     extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
@@ -935,6 +938,24 @@ void IcebergWriteSession::writeManifest(Iceberg::Manifest manifest, const Poco::
     written_manifests.emplace_back(manifest);
 }
 
+void IcebergWriteSession::removeWrittenManifests()
+{
+    for (const auto & manifest : written_manifests)
+    {
+        const auto storage_path = persistent_table_components.path_resolver.resolve(manifest.path);
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(storage_path));
+            std::erase(manifest_entries_in_storage, storage_path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", storage_path));
+        }
+    }
+    written_manifests.clear();
+}
+
 namespace
 {
 
@@ -944,6 +965,12 @@ constexpr UInt64 DEFAULT_MANIFEST_TARGET_SIZE_BYTES = 8 << 20;
 /// Like the reference implementation's `MergeAppend`, an append merges the small data manifests of the parent snapshot
 /// into fewer ones, so the number of manifests a query has to read at startup does not grow with the number of inserts.
 /// The merged manifests list the same data files as EXISTING entries, so it is invisible to readers and needs no data reads.
+///
+/// This complements `Iceberg::mergeManifests`, which makes the new manifest of a partition take over the manifests of
+/// the same partition: that one keeps the number of manifests of a partition bounded, and this one bounds the number of
+/// small manifests of the table, whatever partitions, partition specs and schemas they have, e.g. when every insert writes
+/// to another partition. The manifests in `manifests_taken_over` are already merged that way and are left out.
+/// The `iceberg_insert_merge_manifests` setting disables both.
 ///
 /// The merge happens when the new manifest list would have more small data manifests than the table property
 /// `commit.manifest.min-count-to-merge`, or the `iceberg_manifest_min_count_to_compact` setting when the property is not set.
@@ -970,6 +997,9 @@ bool mergeManifestsOnAppend(
     Poco::JSON::Object::Ptr new_snapshot,
     Int64 parent_snapshot_id,
     size_t added_manifests_count,
+    /// The manifest list of the parent snapshot if the caller has read it, otherwise it is read here.
+    const ManifestFileCacheKeys * known_parent_manifests,
+    const std::unordered_set<String> & manifests_taken_over,
     LoggerPtr log,
     DataManifestsRewriter::Result & merged,
     std::unordered_set<String> & carried_forward_manifest_paths)
@@ -977,6 +1007,8 @@ bool mergeManifestsOnAppend(
     /// Format version 1 has no sequence numbers to preserve, and for format version 3 the row-lineage `first_row_id`
     /// of a rewritten manifest is not round-tripped yet.
     if (metadata->getValue<Int32>(Iceberg::f_format_version) != 2 || parent_snapshot_id < 0)
+        return false;
+    if (!context->getSettingsRef()[Setting::iceberg_insert_merge_manifests])
         return false;
 
     UInt64 min_count_to_merge = context->getSettingsRef()[Setting::iceberg_manifest_min_count_to_compact];
@@ -993,30 +1025,19 @@ bool mergeManifestsOnAppend(
             target_size_bytes = parseFromString<UInt64>(properties->getValue<String>(Iceberg::f_manifest_target_size_bytes));
     }
 
-    String parent_manifest_list_path;
-    auto snapshots = metadata->getArray(Iceberg::f_snapshots);
-    for (UInt32 i = 0; i < snapshots->size(); ++i)
-    {
-        auto snapshot = snapshots->getObject(i);
-        if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == parent_snapshot_id)
-        {
-            parent_manifest_list_path = snapshot->getValue<String>(Iceberg::f_manifest_list);
-            break;
-        }
-    }
-    if (parent_manifest_list_path.empty())
-        throw Exception(
-            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg metadata does not contain the current snapshot {}", parent_snapshot_id);
-
-    auto parent_manifests = getManifestList(
-        object_storage, persistent_table_components, context, IcebergPathFromMetadata::deserialize(parent_manifest_list_path), log);
+    ManifestFileCacheKeys read_parent_manifests;
+    if (!known_parent_manifests)
+        read_parent_manifests = getManifestList(
+            object_storage, persistent_table_components, context, getManifestListPath(metadata, parent_snapshot_id), log);
+    const ManifestFileCacheKeys & parent_manifests = known_parent_manifests ? *known_parent_manifests : read_parent_manifests;
 
     /// The number of entries that fit in a manifest of the target size, estimated from the existing data manifests.
     UInt64 data_manifests_bytes = 0;
     UInt64 data_manifests_entries = 0;
     for (const auto & manifest : parent_manifests)
     {
-        if (manifest.content_type == ManifestFileContentType::DATA && manifest.live_files_count > 0)
+        if (manifest.content_type == ManifestFileContentType::DATA && manifest.live_files_count > 0
+            && !manifests_taken_over.contains(manifest.manifest_file_path.serialize()))
         {
             data_manifests_bytes += manifest.manifest_file_byte_size;
             data_manifests_entries += static_cast<UInt64>(manifest.live_files_count);
@@ -1028,6 +1049,10 @@ bool mergeManifestsOnAppend(
     ManifestFileCacheKeys small_data_manifests;
     for (const auto & manifest : parent_manifests)
     {
+        /// Its files are listed by a manifest of the insert now.
+        if (manifests_taken_over.contains(manifest.manifest_file_path.serialize()))
+            continue;
+
         /// Delete manifests are carried forward unchanged, so the deleted rows do not reappear.
         if (manifest.content_type == ManifestFileContentType::DATA
             && static_cast<UInt64>(std::max<Int64>(0, manifest.live_files_count)) * 2 < max_entries_per_manifest)
@@ -1110,10 +1135,11 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         MetadataGenerator::SnapshotOperation::Append,
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
+    bool manifests_merged_from_parent = false;
 
-    /// The parent's data manifests merged by this attempt. They are built from the parent snapshot, so unlike the
-    /// manifests of the new data files they are written anew on every attempt.
-    DataManifestsRewriter::Result merged_manifests;
+    /// The manifests this attempt has rewritten the small data manifests of the parent snapshot into. They are built from
+    /// the parent snapshot, so they are written anew on every attempt.
+    DataManifestsRewriter::Result rewritten_parent_manifests;
 
     auto prepareRetryAfterMetadataConflict = [&]
     {
@@ -1131,18 +1157,34 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         };
 
         /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list, statistics
-        /// and the merged manifests of the parent.
+        /// and the manifests it has rewritten the small manifests of the parent snapshot into.
+        /// Manifests merged with manifests of the parent snapshot are removed too: the next attempt merges on top of another parent.
         /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
         best_effort_remove(storage_manifest_list_name);
-        for (const auto & merged_manifest_path : merged_manifests.paths)
-            best_effort_remove(resolver.resolve(merged_manifest_path));
+        for (const auto & rewritten_manifest_path : rewritten_parent_manifests.paths)
+            best_effort_remove(resolver.resolve(rewritten_manifest_path));
         if (statistics_file_path)
             best_effort_remove(*statistics_file_path);
+        if (manifests_merged_from_parent)
+            removeWrittenManifests();
     };
 
     try
     {
-        /// On a retry the manifests are reused and only the manifest list is written.
+        ManifestFileCacheKeys parent_manifests;
+        std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
+        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
+            merge_settings && parent_snapshot != -1 && written_manifests.empty())
+        {
+            parent_manifests = Iceberg::getManifestList(
+                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
+            compaction_searcher.emplace(
+                *merge_settings, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
+            for (const auto & manifest : parent_manifests)
+                compaction_searcher->addManifest(manifest);
+        }
+        /// The manifests of the parent snapshot that the manifests of the insert have taken over.
+        std::unordered_set<String> merged_manifests;
         if (written_manifests.empty())
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
@@ -1167,16 +1209,31 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     auto manifest = createManifest();
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
+                    if (compaction_searcher)
+                    {
+                        const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
+                            partition_key,
+                            [&](const ManifestFileCacheKey & candidate)
+                            {
+                                return Iceberg::readManifestIfMergeable(
+                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                            });
+                        Iceberg::mergeManifests(manifest, manifests_to_merge);
+                        for (const auto & merged_manifest : manifests_to_merge)
+                            merged_manifests.insert(merged_manifest.manifest.manifest_file_path.serialize());
+                        manifests_merged_from_parent |= !manifests_to_merge.empty();
+                    }
                     writeManifest(std::move(manifest), new_snapshot);
                 }
             }
         }
         {
-            /// The merged manifests are removed with the other files of the insert if it fails, and before a retry.
-            auto track_merged_manifests = [&]
+            /// The rewritten manifests are removed with the other files of the insert if it fails, and before a retry.
+            auto track_rewritten_manifests = [&]
             {
-                for (const auto & merged_manifest_path : merged_manifests.paths)
-                    manifest_entries_in_storage.push_back(resolver.resolve(merged_manifest_path));
+                for (const auto & rewritten_manifest_path : rewritten_parent_manifests.paths)
+                    manifest_entries_in_storage.push_back(resolver.resolve(rewritten_manifest_path));
             };
             std::unordered_set<String> carried_forward_manifest_paths;
             bool merge = false;
@@ -1193,25 +1250,29 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     new_snapshot,
                     parent_snapshot,
                     written_manifests.size(),
-                    log,
+                    /// On a retry that reuses the manifests of the insert, the list of the new parent has not been read.
+                    compaction_searcher ? &parent_manifests : nullptr,
                     merged_manifests,
+                    log,
+                    rewritten_parent_manifests,
                     carried_forward_manifest_paths);
             }
             catch (...)
             {
-                track_merged_manifests();
+                track_rewritten_manifests();
                 throw;
             }
-            track_merged_manifests();
+            track_rewritten_manifests();
 
             /// Each manifest keeps its partition spec, because after a conflict the default spec may differ from the one the
             /// manifests were written with.
             Iceberg::Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
             if (merge)
             {
-                /// The manifest list consists of the kept manifests of the parent, the merged ones, which list
-                /// existing files, and the manifests of the new data files, which list added files.
-                auto manifests = merged_manifests.manifests;
+                /// The manifest list consists of the kept manifests of the parent, the rewritten ones, which list
+                /// existing files, and the manifests of the insert, which list its data files and the files of the
+                /// manifests of the parent they have taken over.
+                auto manifests = rewritten_parent_manifests.manifests;
                 manifests.insert(manifests.end(), written_manifests.begin(), written_manifests.end());
 
                 /// Keep the `partitions` field null, as for any other manifest list of an unpartitioned table.
@@ -1232,7 +1293,16 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             {
                 for (const auto & manifest : written_manifests)
                     snapshot.addManifest(manifest);
-                snapshot.carryOverParentManifests();
+                if (compaction_searcher)
+                {
+                    std::unordered_set<String> carried_over;
+                    for (const auto & manifest : parent_manifests)
+                        if (!merged_manifests.contains(manifest.manifest_file_path.serialize()))
+                            carried_over.insert(manifest.manifest_file_path.serialize());
+                    snapshot.carryOverParentManifests(std::move(carried_over));
+                }
+                else
+                    snapshot.carryOverParentManifests();
             }
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);

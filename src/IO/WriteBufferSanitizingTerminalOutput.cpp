@@ -1,4 +1,6 @@
-#include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
+
+#include <IO/WriteBufferFromString.h>
 
 #include <algorithm>
 #include <array>
@@ -42,22 +44,13 @@ bool isContinuation(unsigned char byte)
     return (byte & 0xC0) == 0x80;
 }
 
-}
-
-WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_)
-    : BufferWithOwnMemory<WriteBuffer>(buffer_size)
-    , out(out_)
+/// Writes `text` to `out` with the controls made visible. A sequence that the text ends in the
+/// middle of is not written: the number of the bytes before it is returned, or the size of the
+/// text if it does not end that way.
+size_t writeSanitized(std::string_view text, WriteBuffer & out)
 {
-}
-
-WriteBufferSanitizingTerminalOutput::~WriteBufferSanitizingTerminalOutput()
-{
-    if (!finalized && !canceled)
-        cancel();
-}
-
-void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char * end)
-{
+    const char * const begin = text.data();
+    const char * const end = begin + text.size();
     const char * run_begin = begin;
     const auto flush_run = [&](const char * pos)
     {
@@ -89,11 +82,9 @@ void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char
 
         if (length != 0 && actual < length && pos + actual == end)
         {
-            /// The chunk ends in the middle of the sequence: it is judged once the rest arrives.
+            /// The text ends in the middle of the sequence: it can be judged only with the rest of it.
             flush_run(pos);
-            std::copy(pos, end, pending);
-            pending_size = end - pos;
-            return;
+            return pos - begin;
         }
 
         const bool is_c1_control = byte == 0xC2 && actual == 2 && static_cast<unsigned char>(pos[1]) <= 0x9F;
@@ -125,6 +116,46 @@ void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char
         pos += actual;
     }
     flush_run(end);
+    return text.size();
+}
+
+}
+
+String sanitizeTerminalOutput(std::string_view text)
+{
+    String result;
+    {
+        WriteBufferFromString out(result);
+        /// Nothing follows the text, so a sequence that it ends in the middle of is not UTF-8.
+        if (writeSanitized(text, out) != text.size())
+            out.write(replacement_character.data(), replacement_character.size());
+        out.finalize();
+    }
+    return result;
+}
+
+WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_)
+    : BufferWithOwnMemory<WriteBuffer>(buffer_size)
+    , out(out_)
+{
+}
+
+WriteBufferSanitizingTerminalOutput::~WriteBufferSanitizingTerminalOutput()
+{
+    if (!finalized && !canceled)
+        cancel();
+}
+
+void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char * end)
+{
+    const std::string_view chunk(begin, end - begin);
+    const size_t written = writeSanitized(chunk, out);
+    if (written != chunk.size())
+    {
+        /// The chunk ends in the middle of a sequence: it is judged once the rest arrives.
+        std::copy(begin + written, end, pending);
+        pending_size = chunk.size() - written;
+    }
 }
 
 void WriteBufferSanitizingTerminalOutput::nextImpl()
