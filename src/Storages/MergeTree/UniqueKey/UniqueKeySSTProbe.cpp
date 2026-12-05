@@ -394,7 +394,8 @@ SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & stora
     /// The measurement can undercount (a blocked tracker), so the weight is floored at the preloaded index and filter blocks.
     const auto properties = reader->getProperties();
     chassert(properties);
-    reader->memory_usage = std::max<size_t>(std::max<Int64>(open_tracker.get(), 0), properties->index_size + properties->filter_size);
+    const size_t measured = std::max<Int64>(open_tracker.get(), 0);
+    reader->memory_usage = std::max<size_t>(measured, properties->index_size + properties->filter_size);
 
     /// Not `makeServerOwned`: its scope would hide the open from the measurement.
     return SSTFileReaderPtr(
