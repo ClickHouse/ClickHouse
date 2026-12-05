@@ -16,11 +16,13 @@ namespace DB
 #define APPLY_FOR_FAILPOINTS(ONCE, REGULAR, PAUSEABLE_ONCE, PAUSEABLE) \
     ONCE(replicated_merge_tree_commit_zk_fail_after_op) \
     ONCE(replicated_queue_fail_next_entry) \
+    ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(grpc_server_fail_to_start_call) \
     ONCE(grpc_server_fail_to_rearm_accept) \
     ONCE(reverse_index_build_index_throw) \
     REGULAR(replicated_queue_unfail_entries) \
+    REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
@@ -203,6 +205,7 @@ namespace DB
     PAUSEABLE_ONCE(delta_lake_create_table_pause) \
     ONCE(delta_lake_write_cancel_in_commit_window) \
     ONCE(delta_lake_commit_fail_before_log_write) \
+    ONCE(delta_lake_write_throw_before_commit) \
     PAUSEABLE_ONCE(query_metric_log_pause_before_finish) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_final_multi) \
@@ -487,6 +490,7 @@ namespace DB
     REGULAR(wide_part_writer_fail_in_add_streams) \
     REGULAR(compact_part_writer_fail_in_add_streams) \
     ONCE(grace_hash_join_fail_in_delayed_block_read) \
+    ONCE(grace_hash_join_fail_in_bucket_load) \
     PAUSEABLE_ONCE(smt_clone_partition_pause_before_commit) \
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
@@ -570,7 +574,8 @@ namespace DB
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
-    PAUSEABLE_ONCE(external_distinct_suppression_run_prepared_pause) \
+    PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
+    REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
     ONCE(spilling_hash_join_halving_does_not_fit) \
     ONCE(stored_columns_index_throw_on_add) \
