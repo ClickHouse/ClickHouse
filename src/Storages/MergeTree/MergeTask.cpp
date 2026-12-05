@@ -329,8 +329,7 @@ static bool isColumnFilledFromFrozenDefault(
     if (part.getColumns().contains(name_in_part) && !conversions.isColumnDropped(name_in_part, share_nested_offsets))
         return false;
 
-    return tryGetFrozenColumnDefault(
-        part.getSerializationInfos(), &conversions, name_in_part, column_name, share_nested_offsets).has_value();
+    return tryGetFrozenColumnDefault(part.getSerializationInfos(), &conversions, name_in_part, share_nested_offsets).has_value();
 }
 
 static String getColumnNameInStorage(const String & column_name, const NameSet & storage_columns, const NameSet & virtual_columns)
@@ -837,9 +836,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             if (conversions->columnHasNewName(marker.name))
                 current_name = conversions->getColumnNewName(marker.name);
 
+            /// A drop of the current name, when the part knows the column under another name, is a drop of another
+            /// column (see `tryGetFrozenColumnDefault`).
             bool share_nested = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
-            if (conversions->isColumnDropped(marker.name, share_nested)
-                || conversions->isColumnDropped(current_name, share_nested))
+            if (conversions->isColumnDropped(marker.name, share_nested))
                 continue;
 
             auto [it, inserted] = missing_column_states.try_emplace(current_name);

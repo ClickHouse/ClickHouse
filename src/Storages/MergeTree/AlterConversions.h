@@ -213,13 +213,19 @@ using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
 ///
 /// The caller has established that the column is not read from the files of the part: the part does not store it, or
 /// a pending mutation drops what it stores. `name_in_part` is the name the part knows the column under (before the
-/// pending renames), `name_in_storage` is its current name. `alter_conversions` may be null.
+/// pending renames). `alter_conversions` may be null.
+///
+/// A pending `DROP COLUMN` or `CLEAR COLUMN` discards the default recorded in the part when it drops `name_in_part`:
+/// `AlterConversions` applies the commands in their order and records a drop under the name the part knows the
+/// dropped column by. A drop of the current name of the column, when the part knows the column under another name,
+/// is a drop of another column, which had the name before this one was renamed to it (`DROP COLUMN r, RENAME COLUMN
+/// m TO r`), and does not discard the default.
+///
 /// With `with_pending_freezes` unset, only a default recorded in the part is returned.
 std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefault(
     const SerializationInfoByName & serialization_infos,
     const AlterConversions * alter_conversions,
     const String & name_in_part,
-    const String & name_in_storage,
     bool share_nested_offsets,
     bool with_pending_freezes = true);
 

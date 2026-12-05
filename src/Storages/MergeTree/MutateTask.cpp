@@ -556,12 +556,7 @@ static SerializationInfoByName::MissingColumns getPendingFrozenDefaults(
 
     for (const auto & [name_in_part, frozen] : alter_conversions.getFrozenDefaults(share_nested_offsets))
     {
-        const auto & name_in_storage = alter_conversions.columnHasNewName(name_in_part)
-            ? alter_conversions.getColumnNewName(name_in_part)
-            : name_in_part;
-
-        const bool dropped = alter_conversions.isColumnDropped(name_in_part, share_nested_offsets)
-            || alter_conversions.isColumnDropped(name_in_storage, share_nested_offsets);
+        const bool dropped = alter_conversions.isColumnDropped(name_in_part, share_nested_offsets);
 
         /// The part provides the column: it stores it or it has recorded a default, which was frozen earlier.
         if (!dropped && (part->tryGetColumn(name_in_part) || serialization_infos.isMissingColumn(name_in_part)))
@@ -742,7 +737,7 @@ static NameSet collectIndicesRebuiltByMutation(
             if (auto part_column = part->tryGetColumn(command.column_name))
                 old_type = part_column->type;
             else if (const auto frozen = tryGetFrozenColumnDefault(
-                         serialization_infos, alter_conversions.get(), markerName(command.column_name), command.column_name,
+                         serialization_infos, alter_conversions.get(), markerName(command.column_name),
                          (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets]))
                 old_type = DataTypeFactory::instance().get(frozen->type_name);
 
@@ -972,6 +967,18 @@ static void splitAndModifyMutationCommands(
             || std::ranges::any_of(pending_frozen_defaults, [&](const auto & frozen) { return frozen.name == name_in_part; });
     };
 
+    /// Whether a `DROP COLUMN` or `CLEAR COLUMN` of a column that the part does not store discards a default recorded
+    /// in the part. The part records the default under the name of the command: a drop after a rename of the column
+    /// is not found here, and its default is discarded by `getColumnsForNewDataPart` all the same. The name is not
+    /// translated with the pending renames: a rename to the name of the command comes after the drop (`DROP COLUMN m,
+    /// RENAME COLUMN x TO m`) and gives the name to another column.
+    auto dropsRecordedDefault = [&](const MutationCommand & command)
+    {
+        const bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+        return part->getSerializationInfos().isMissingColumn(command.column_name)
+            && alter_conversions->isColumnDropped(command.column_name, share_nested);
+    };
+
     /// `a.b.x` can be a subcolumn of `a.b` even when a column `a` exists, so resolve by type, not by prefix.
     auto getColumnNameInStorage = [&](const String & name) -> std::optional<String>
     {
@@ -1152,8 +1159,7 @@ static void splitAndModifyMutationCommands(
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR must still update metadata and dependencies.
-                String marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                if (dropsRecordedDefault(command))
                 {
                     if (command.clear)
                     {
@@ -1461,8 +1467,7 @@ static void splitAndModifyMutationCommands(
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.
-                String marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                if (dropsRecordedDefault(command))
                 {
                     if (command.clear)
                         for_interpreter.push_back(command);
@@ -1674,15 +1679,15 @@ getColumnsForNewDataPart(
         }
     }
 
-    /// Resolve marker-only drops after the complete rename chain is known.
+    /// A drop of a column that the part does not store and records a default for (see `dropsRecordedDefault` in
+    /// `splitAndModifyMutationCommands`) removes the name from the new part, unless another column is renamed to the
+    /// name: such a rename comes after the drop (`DROP COLUMN m, RENAME COLUMN x TO m`), so the name is in use.
     for (const auto & command : all_commands)
     {
         if (command.type != MutationCommand::DROP_COLUMN || part_columns.has(command.column_name))
             continue;
 
-        auto it = renamed_columns_to_from.find(command.column_name);
-        const String & original_name = it != renamed_columns_to_from.end() ? it->second : command.column_name;
-        if (serialization_infos.isMissingColumn(original_name))
+        if (serialization_infos.isMissingColumn(command.column_name) && !renamed_columns_to_from.contains(command.column_name))
             removed_columns.insert(command.column_name);
     }
 
@@ -1831,15 +1836,23 @@ getColumnsForNewDataPart(
 
     /// Preserve markers for columns that remain absent after this mutation.
     {
+        /// What the pending drops and renames do to a recorded default is taken from `AlterConversions`, the same as
+        /// for a read of the source part. It applies the commands in their order: a drop discards the default of the
+        /// column that has the dropped name at that point, and a rename gives the default the new name. The names of
+        /// the commands alone do not tell it: in `DROP COLUMN m, RENAME COLUMN x TO m` the default of `m` is dropped
+        /// and the name is given to `x`, and in `DROP COLUMN r, RENAME COLUMN m TO r` the default of `m` is kept
+        /// under the name `r`, which a stored column had.
+        const bool share_nested_offsets = (*source_part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+
         SerializationInfoByName::MissingColumns new_missing;
         for (const auto & mc : serialization_infos.getMissingColumns())
         {
-            auto it = renamed_columns_from_to.find(mc.name);
-            auto new_name = it == renamed_columns_from_to.end() ? mc.name : it->second;
-
-            if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name))
+            if (alter_conversions.isColumnDropped(mc.name, share_nested_offsets))
                 continue;
-            if (updated_header.has(new_name))
+
+            const auto & new_name = alter_conversions.columnHasNewName(mc.name) ? alter_conversions.getColumnNewName(mc.name) : mc.name;
+
+            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
                 continue;
 
             auto entry = mc;
@@ -2009,6 +2022,16 @@ getColumnsForNewDataPart(
                         /// RENAME xxx TO zzz + RENAME yyy TO xxx).
                         auto renamed_from = renamed_columns_to_from.at(it->name);
                         auto maybe_name_and_type = source_columns.tryGetByName(renamed_from);
+
+                        /// The part does not store the renamed column and records a default for it, which takes the
+                        /// name (see the entries of `missing_columns` above). The column that had the name is renamed
+                        /// away or dropped, so the new part stores no column with this name.
+                        if (!maybe_name_and_type && serialization_infos.isMissingColumn(renamed_from))
+                        {
+                            it = storage_columns.erase(it);
+                            continue;
+                        }
+
                         if (!maybe_name_and_type)
                             throw Exception(
                                 ErrorCodes::LOGICAL_ERROR,

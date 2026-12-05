@@ -671,8 +671,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     {
         /// A subcolumn the frozen type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
         const auto frozen_default = tryGetFrozenColumnDefault(
-            infos, alter_conversions.get(), name_pair.first, required_column.getNameInStorage(), share_nested_offsets,
-            /*with_pending_freezes=*/ !is_projection_part);
+            infos, alter_conversions.get(), name_pair.first, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
 
         DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
         if (frozen_type && (name_pair.second.empty() || frozen_type->tryGetSubcolumnType(name_pair.second)))

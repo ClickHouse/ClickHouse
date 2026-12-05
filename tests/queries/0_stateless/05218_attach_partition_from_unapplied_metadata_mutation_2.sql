@@ -94,9 +94,10 @@ ALTER TABLE t_mvclone_nested_dst ATTACH PARTITION 1 FROM t_mvclone_nested_src;
 SELECT 'an independent dotted column survives its prefix being dropped', count(), sum(`n.a`[1])
 FROM t_mvclone_nested_dst;
 
--- ============ control: a marker that the dropped current name invalidates must not be refused ============
--- The drop of `b` invalidates the marker standing in for `a` as well, so the source falls back to the
--- re-declared `DEFAULT` and the destination, which has no carrier for `b` at all, reads the same value.
+-- ============ a marker renamed onto a dropped name still stands for its column and must be refused ============
+-- The drop of `b` is a drop of the column that had the name before the rename, which the part never stored, so
+-- the marker standing in for `a` follows the rename: the source reads the value it records and not the re-declared
+-- `DEFAULT`. The destination has no carrier for `b` at all, so a clone would read its `DEFAULT`.
 CREATE TABLE t_mvclone_mark2_src (id UInt64, a UInt32, p UInt8)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mvclone_mark2_src', '1')
 PARTITION BY p ORDER BY id
@@ -113,7 +114,7 @@ ALTER TABLE t_mvclone_mark2_src MODIFY COLUMN b UInt32 DEFAULT 555 SETTINGS free
 ALTER TABLE t_mvclone_mark2_src ATTACH PARTITION 1;
 SYSTEM STOP MERGES t_mvclone_mark2_src;
 
-SELECT 'src reads the default that the invalidated marker left', count(), sum(b) FROM t_mvclone_mark2_src;
+SELECT 'src reads the value that the renamed marker records', count(), sum(b) FROM t_mvclone_mark2_src;
 
 CREATE TABLE t_mvclone_mark2_dst (id UInt64, b UInt32 DEFAULT 555, p UInt8)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mvclone_mark2_dst', '1')
@@ -121,8 +122,9 @@ PARTITION BY p ORDER BY id
 SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns',
          ratio_of_defaults_for_sparse_serialization = 1.0;
 
-ALTER TABLE t_mvclone_mark2_dst ATTACH PARTITION 1 FROM t_mvclone_mark2_src;
-SELECT 'the clone reads that same default', count(), sum(b) FROM t_mvclone_mark2_dst;
+ALTER TABLE t_mvclone_mark2_dst ATTACH PARTITION 1 FROM t_mvclone_mark2_src; -- { serverError SUPPORT_IS_DISABLED }
+SELECT 'after refused ATTACH FROM: renamed marker dst parts', count() FROM system.parts
+WHERE database = currentDatabase() AND table = 't_mvclone_mark2_dst' AND active;
 
 -- ============ CLEAR COLUMN masks the part the same way and must be refused as well ============
 -- It is a `DROP_COLUMN` carrying `clear`, so the destination would read the values the source masks.

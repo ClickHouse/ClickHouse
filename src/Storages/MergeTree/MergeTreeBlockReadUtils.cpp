@@ -154,8 +154,7 @@ bool injectRequiredColumnsRecursively(
         }
         else if (column_in_storage->isSubcolumn()
             && isSubcolumnMissingFromFrozenType(
-                data_part_info_for_reader, alter_conversions, column_name_in_part, column_in_storage->getNameInStorage(),
-                column_in_storage->getSubcolumnName(), share_nested))
+                data_part_info_for_reader, alter_conversions, column_name_in_part, column_in_storage->getSubcolumnName(), share_nested))
         {
             /// Filled from the frozen default, the parent is converted and the subcolumn extracted from it; a frozen default is not a physical column.
             add_column(column_in_storage->getNameInStorage());
@@ -164,7 +163,7 @@ bool injectRequiredColumnsRecursively(
         }
         else if (tryGetFrozenColumnDefault(
             data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), column_name_in_part,
-            column_in_storage->getNameInStorage(), share_nested, /*with_pending_freezes=*/ !data_part_info_for_reader.isProjectionPart()))
+            share_nested, /*with_pending_freezes=*/ !data_part_info_for_reader.isProjectionPart()))
         {
             /// Filled from the frozen default (see `IMergeTreeReader::getColumnAndSerializationInPart`): the current
             /// default expression is not evaluated for the part, so the columns that it reads are not needed.
@@ -217,14 +216,13 @@ bool isSubcolumnMissingFromFrozenType(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const AlterConversionsPtr & alter_conversions,
     const String & name_in_part,
-    const String & name_in_storage,
     const String & subcolumn_name,
     bool share_nested_offsets)
 {
     if (subcolumn_name.empty())
         return false;
     const auto frozen = tryGetFrozenColumnDefault(
-        data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), name_in_part, name_in_storage, share_nested_offsets);
+        data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), name_in_part, share_nested_offsets);
     return frozen && !DataTypeFactory::instance().get(frozen->type_name)->tryGetSubcolumnType(subcolumn_name);
 }
 

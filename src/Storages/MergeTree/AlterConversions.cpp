@@ -235,14 +235,11 @@ std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefa
     const SerializationInfoByName & serialization_infos,
     const AlterConversions * alter_conversions,
     const String & name_in_part,
-    const String & name_in_storage,
     bool share_nested_offsets,
     bool with_pending_freezes)
 {
-    /// DROP/CLEAR invalidates both the physical and the current name; such a column does not take the default the part records.
-    const bool dropped = alter_conversions
-        && (alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)
-            || alter_conversions->isColumnDropped(name_in_storage, share_nested_offsets));
+    /// A column that a pending `DROP COLUMN` or `CLEAR COLUMN` drops does not take the default the part records.
+    const bool dropped = alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets);
 
     if (!dropped)
     {

@@ -1,0 +1,109 @@
+-- The column with a frozen default is dropped, a stored column takes its name
+0	Wide
+1	Compact
+1	41
+2	42
+3	43
+4	44
+1
+detached parts	0
+1	41
+2	42
+3	43
+4	44
+-- A stored column is renamed, the column with a frozen default takes its name
+1	41	5
+2	42	5
+3	43	5
+4	44	5
+5	45	6
+6	46	6
+1
+unfinished mutations	0
+detached parts	0
+1	41	5
+2	42	5
+3	43	5
+4	44	5
+5	45	6
+6	46	6
+1	41	5
+2	42	5
+3	43	5
+4	44	5
+5	45	6
+6	46	6
+-- A stored column is dropped, the column with a frozen default takes its name
+1	5
+2	5
+3	5
+4	5
+5	6
+6	6
+1
+unfinished mutations	0
+detached parts	0
+1	5
+2	5
+3	5
+4	5
+5	6
+6	6
+1	5
+2	5
+3	5
+4	5
+5	6
+6	6
+-- The same, read before the mutation is executed
+unfinished mutations	2
+1	5
+2	5
+3	5
+4	5
+1
+2
+3
+4
+unfinished mutations	0
+1	5
+2	5
+3	5
+4	5
+-- The same, the parts are merged before or after the mutation is executed
+1	5
+2	5
+1	5
+2	5
+1
+-- The column with a frozen default is renamed and dropped, a new column takes its first name
+1	41	9
+2	42	9
+3	43	9
+4	44	9
+1	41	9
+2	42	9
+3	43	9
+4	44	9
+1
+-- A drop of n drops the column n.a with a frozen default, n.a is added again before the mutation is executed
+1	New
+2	New
+3	New
+4	New
+1	New
+2	New
+3	New
+4	New
+-- The same commands over the columns that an insert has omitted
+1	11	21	0	0
+2	12	22	0	0
+3	13	23	0	0
+4	14	24	0	0
+1
+unfinished mutations	0
+detached parts	0
+1	11	21	0	0
+2	12	22	0	0
+3	13	23	0	0
+4	14	24	0	0

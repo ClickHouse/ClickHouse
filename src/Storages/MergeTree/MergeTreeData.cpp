@@ -13485,12 +13485,12 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
                     ? conversions.getColumnOldName(column_name)
                     : column_name;
 
+                /// A drop of the name the table has now, when the part knows the column under another name, is a
+                /// drop of another column (see `tryGetFrozenColumnDefault`).
                 bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
-                /// A marker is invalidated by a drop of the name the table has now as well.
-                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
 
                 bool stored_in_source = part_columns.contains(name_in_part) && !dropped_in_part;
-                bool recorded_in_source = serialization_infos.isMissingColumn(name_in_part) && !marker_dropped;
+                bool recorded_in_source = serialization_infos.isMissingColumn(name_in_part) && !dropped_in_part;
 
                 /// A default frozen by a pending command is not recorded in the part, so the clone would lose it.
                 if (!stored_in_source && !recorded_in_source && conversions.tryGetFrozenDefault(name_in_part, share_nested))
