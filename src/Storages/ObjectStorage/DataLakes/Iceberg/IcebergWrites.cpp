@@ -45,9 +45,11 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/Decimal.h>
@@ -326,37 +328,6 @@ static Columns withoutSortColumns(Columns columns, size_t num_columns)
     return columns;
 }
 
-/// ClickHouse orders floats and UUIDs differently from Iceberg, truncates `binary` by characters, not bytes, and
-/// truncates `int` in 64 bits, where Iceberg wraps around in 32.
-static bool isOrderedAsInIceberg(const String & transform, const String & type)
-{
-    if (transform == "icebergBucket" || transform == "icebergYear" || transform == "icebergMonth" || transform == "icebergDay"
-        || transform == "icebergHour")
-        return true;
-    if (transform != "identity" && transform != "icebergTruncate")
-        return false;
-    if (type == Iceberg::f_binary || type == Iceberg::f_int)
-        return transform == "identity";
-    return type == Iceberg::f_boolean || type == Iceberg::f_long || type == Iceberg::f_bigint
-        || type == Iceberg::f_date || type == Iceberg::f_time || type.starts_with("timestamp") || type == Iceberg::f_string
-        || type.starts_with("decimal(") || type.starts_with("fixed[");
-}
-
-static bool canTagSortOrder(const Poco::JSON::Object::Ptr & metadata, const Poco::JSON::Object::Ptr & schema)
-{
-    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
-    auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata);
-    for (UInt32 i = 0; i < sort_fields->size(); ++i)
-    {
-        auto field = sort_fields->getObject(i);
-        auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
-        auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
-        if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
-            return false;
-    }
-    return true;
-}
-
 IcebergWriteSession::IcebergWriteSession(
     ObjectStoragePtr object_storage_,
     StorageObjectStorageConfigurationPtr configuration_,
@@ -474,7 +445,7 @@ void IcebergWriteSession::readLatestMetadata()
 
     sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(metadata, sample_block->getNamesAndTypesList(), context, &sort_order_description);
     /// Files sorted by a key ClickHouse orders differently from Iceberg are sorted but not tagged.
-    if (!sort_description.column_names.empty() && canTagSortOrder(metadata, current_schema))
+    if (!sort_description.column_names.empty() && Iceberg::isDefaultSortOrderOrderedAsInIceberg(metadata, current_schema))
         data_file_sort_order_id = metadata->getValue<Int32>(Iceberg::f_default_sort_order_id);
 
     Block extended_block_for_sorting = *sample_block;
@@ -1011,6 +982,24 @@ void IcebergWriteSession::writeManifest(Iceberg::Manifest manifest, const Poco::
     written_manifests.emplace_back(manifest);
 }
 
+void IcebergWriteSession::removeWrittenManifests()
+{
+    for (const auto & manifest : written_manifests)
+    {
+        const auto storage_path = persistent_table_components.path_resolver.resolve(manifest.path);
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(storage_path));
+            std::erase(manifest_entries_in_storage, storage_path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", storage_path));
+        }
+    }
+    written_manifests.clear();
+}
+
 bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
 {
     const auto & resolver = persistent_table_components.path_resolver;
@@ -1054,6 +1043,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         MetadataGenerator::SnapshotOperation::Append,
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
+    bool manifests_merged_from_parent = false;
 
     auto prepareRetryAfterMetadataConflict = [&]
     {
@@ -1071,15 +1061,30 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         };
 
         /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list and statistics.
+        /// Manifests merged with manifests of the parent snapshot are removed too: the next attempt merges on top of another parent.
         /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
         best_effort_remove(storage_manifest_list_name);
         if (statistics_file_path)
             best_effort_remove(*statistics_file_path);
+        if (manifests_merged_from_parent)
+            removeWrittenManifests();
     };
 
     try
     {
-        /// On a retry the manifests are reused and only the manifest list is written.
+        ManifestFileCacheKeys parent_manifests;
+        std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
+        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
+            merge_settings && parent_snapshot != -1 && written_manifests.empty())
+        {
+            parent_manifests = Iceberg::getManifestList(
+                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
+            compaction_searcher.emplace(
+                *merge_settings, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
+            for (const auto & manifest : parent_manifests)
+                compaction_searcher->addManifest(manifest);
+        }
+        std::unordered_set<String> merged_manifests;
         if (written_manifests.empty())
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
@@ -1105,6 +1110,21 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     auto manifest = createManifest();
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
+                    if (compaction_searcher)
+                    {
+                        const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
+                            partition_key,
+                            [&](const ManifestFileCacheKey & candidate)
+                            {
+                                return Iceberg::readManifestIfMergeable(
+                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                            });
+                        Iceberg::mergeManifests(manifest, manifests_to_merge);
+                        for (const auto & merged_manifest : manifests_to_merge)
+                            merged_manifests.insert(merged_manifest.manifest.manifest_file_path.serialize());
+                        manifests_merged_from_parent |= !manifests_to_merge.empty();
+                    }
                     writeManifest(std::move(manifest), new_snapshot);
                 }
             }
@@ -1115,7 +1135,16 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             Iceberg::Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
             for (const auto & manifest : written_manifests)
                 snapshot.addManifest(manifest);
-            snapshot.carryOverParentManifests();
+            if (compaction_searcher)
+            {
+                std::unordered_set<String> carried_over;
+                for (const auto & manifest : parent_manifests)
+                    if (!merged_manifests.contains(manifest.manifest_file_path.serialize()))
+                        carried_over.insert(manifest.manifest_file_path.serialize());
+                snapshot.carryOverParentManifests(std::move(carried_over));
+            }
+            else
+                snapshot.carryOverParentManifests();
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }
