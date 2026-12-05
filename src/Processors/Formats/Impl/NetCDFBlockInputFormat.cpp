@@ -623,8 +623,10 @@ void NetCDFBlockInputFormat::initialize()
 {
     is_initialized = true;
 
-    /// The input buffer is always set; it is bound to a reference once, so that the checks of the
-    /// cast below do not make it look nullable.
+    /// The input buffer is always set. The explicit check tells the static analyzer so: otherwise it
+    /// derives a null input from a null result of the cast below.
+    if (!in)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The input buffer of the NetCDF format is not set");
     ReadBuffer & input = *in;
     auto * seekable = dynamic_cast<SeekableReadBuffer *>(&input);
     if (seekable && format_settings.seekable_read && isBufferWithFileSize(input) && seekable->checkIfActuallySeekable())
