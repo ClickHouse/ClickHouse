@@ -207,6 +207,9 @@ def test_conditions(started_cluster):
         "amount = 0", "amount < 1", "amount != 0", "name = ''", "name IN ('', 'one')", "name IS NULL", "name IS NOT NULL", "code = ''",
         "d = '1970-01-01'", "d < '2024-01-02'", "updated = '1970-01-01 00:00:00'", "updated < '2024-01-02 00:00:00'",
         "g = '00000000-0000-0000-0000-000000000000'", "flag = 0", "isNull(amount > 3)", "isNotNull(name = 'one')", "id = 3 AND amount = 0",
+        # Transact-SQL has no boolean type: a constant is not a condition there, and a condition is not a value.
+        "id > 2 AND true", "id < 2 OR false", "NOT (id > 2 OR false)", "id > 2 AND 1", "id < 2 OR 0", "id > 2 AND 2",
+        "id > 2 OR NULL", "id > 2 AND NULL", "(id > 2) = (id < 5)", "(id > 2) = 1", "id > 2 AND flag",
     ]
 
     table = mssql("'conditions'")
