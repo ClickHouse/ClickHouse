@@ -241,6 +241,9 @@ public:
     uint32_t replica_counter = 0;
     uint32_t shard_counter = 0;
     std::shared_ptr<SQLDatabase> db = nullptr;
+    /// By name, the table this one writes to: the `TO` table of a materialized view, or the target of a `Buffer`,
+    /// `Distributed`, `Remote` or `Alias` table
+    std::optional<String> target_table;
     std::optional<String> file_comp;
     std::optional<String> partition_strategy;
     std::optional<String> partition_columns_in_data_file;

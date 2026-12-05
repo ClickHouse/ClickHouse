@@ -694,6 +694,7 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
             const bool newdef = rg.nextSmallNumber() < 4;
 
             t.setName(cmvt->mutable_est(), false);
+            next.target_table = t.getBaseName(false);
             for (const auto & [key, val] : t.cols)
             {
                 if (allCols || val.canBeInserted())
@@ -4138,6 +4139,10 @@ void StatementGenerator::updateGeneratorFromSingleQuery(const SingleSQLQuery & s
                 chassert(!this->staged_tables[tkey].cols.empty());
                 this->tables[tkey] = std::move(this->staged_tables[tkey]);
             }
+            else if (this->staged_tables[tkey].target_table.has_value())
+            {
+                this->untracked_write_targets.insert(this->staged_tables[tkey].target_table.value());
+            }
         }
         dropTable(true, !success, tkey);
     }
@@ -4154,6 +4159,10 @@ void StatementGenerator::updateGeneratorFromSingleQuery(const SingleSQLQuery & s
             if (!this->staged_views[tkey].random_engine)
             {
                 this->views[tkey] = std::move(this->staged_views[tkey]);
+            }
+            else if (this->staged_views[tkey].target_table.has_value())
+            {
+                this->untracked_write_targets.insert(this->staged_views[tkey].target_table.value());
             }
         }
         this->staged_views.erase(tkey);

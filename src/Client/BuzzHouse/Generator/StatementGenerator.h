@@ -238,6 +238,9 @@ private:
     std::unordered_map<String, SQLTable> tables;
     std::unordered_map<String, SQLView> staged_views;
     std::unordered_map<String, SQLView> views;
+    /// By name, the targets of tables and views that were created but left out of the catalog, as their engine is random.
+    /// They keep writing to their target, and the generator does not know when they are dropped
+    std::unordered_set<String> untracked_write_targets;
     std::unordered_map<String, SQLDictionary> staged_dictionaries;
     std::unordered_map<String, SQLDictionary> dictionaries;
     std::unordered_map<String, SQLFunction> staged_functions;
@@ -1074,6 +1077,14 @@ public:
         /// Collapsing FINAL depends on the merge order of arbitrary signs, also behind an Alias
         return t.isAttached() && !t.hasEngine(TableEngineValues::CollapsingMergeTree, true)
             && !t.hasEngine(TableEngineValues::VersionedCollapsingMergeTree, true) && t.isDeterministic();
+    };
+    /// The table of a `Remote`, `Cluster` or `Overlay` database is on another server, which would run the write and the
+    /// read and write the rows of the read to its own `file`
+    const std::function<bool(const SQLTable &)> attached_tables_for_concurrent_write_oracle = [](const SQLTable & t)
+    {
+        return t.isAttached() && !t.hasEngine(TableEngineValues::CollapsingMergeTree, true)
+            && !t.hasEngine(TableEngineValues::VersionedCollapsingMergeTree, true) && t.isDeterministic() && t.isMergeTreeFamily()
+            && (!t.db || !t.db->isProxyDatabase());
     };
     const std::function<bool(const SQLTable &)> attached_tables_for_table_peer_oracle
         = [](const SQLTable & t) { return t.isAttached() && !t.isNotTruncableEngine() && t.isDeterministic(); };
