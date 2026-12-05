@@ -1,12 +1,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
 
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Common/Exception.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 
 
 namespace DB::ErrorCodes
@@ -98,45 +94,11 @@ namespace
             case StoreMethod::CONST_SCALAR:
             case StoreMethod::CONST_STRING:
             case StoreMethod::SINGLE_SCALAR:
-            {
-                expression.start_time = node_range.start_time;
-                expression.end_time = node_range.end_time;
-                expression.step = node_range.step;
-                return std::move(expression);
-            }
-
             case StoreMethod::SCALAR_GRID:
             case StoreMethod::VECTOR_GRID:
             {
-                /// For scalar grid:
-                /// SELECT arrayResize([], <count_of_time_steps>, values[1])) AS values
-                /// FROM <scalar_grid>
-                ///
-                /// For vector grid:
-                /// SELECT group,
-                ///        arrayResize([], <count_of_time_steps>, values[1])) AS values
-                /// FROM <vector_grid>
-                SelectQueryBuilder builder;
-
-                if (expression.store_method == StoreMethod::VECTOR_GRID)
-                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-                auto new_values = makeASTFunction(
-                    "arrayResize",
-                    make_intrusive<ASTLiteral>(Array{}),
-                    make_intrusive<ASTLiteral>(
-                        stepsInTimeSeriesRange(node_range.start_time, node_range.end_time, node_range.step)),
-                    makeASTFunction("arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u)));
-
-                new_values->setAlias(ColumnNames::Values);
-                builder.select_list.push_back(std::move(new_values));
-
-                auto & subqueries = context.subqueries;
-                subqueries.emplace_back(subqueries.size(), std::move(expression.select_query), SQLSubqueryType::TABLE);
-                builder.from_table = subqueries.back().name;
-
-                expression.select_query = builder.getSelectQuery();
-
+                /// The `Offset` node is in a step-invariant subtree, evaluated at its first step only and repeated by
+                /// `maybeRepeatNodeResult`, so its range is a single step too.
                 expression.start_time = node_range.start_time;
                 expression.end_time = node_range.end_time;
                 expression.step = node_range.step;

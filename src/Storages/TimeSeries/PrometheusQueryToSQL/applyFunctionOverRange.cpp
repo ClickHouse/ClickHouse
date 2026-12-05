@@ -4,7 +4,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
@@ -237,7 +236,6 @@ SQLQueryPiece applyFunctionOverRange(
 
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(argument, context);
 
-    const auto * fixed_at_node = getFixedAtModifier(argument);
     const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 
     /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
@@ -272,10 +270,6 @@ SQLQueryPiece applyFunctionOverRange(
         /// for Float64 and is cheap anyway: the aggregated grid is much smaller than the raw data.
         aggregate_values = makeASTFunction("CAST", std::move(aggregate_values), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
     }
-
-    if (fixed_at_node)
-        aggregate_values = repeatFixedAtResultOverGrid(
-            std::move(aggregate_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
 
     builder.select_list.push_back(std::move(aggregate_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);

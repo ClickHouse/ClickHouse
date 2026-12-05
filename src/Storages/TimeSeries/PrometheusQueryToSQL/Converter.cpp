@@ -15,6 +15,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/maybeRepeatNodeResult.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
 
 
@@ -23,7 +24,9 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context);
+
+    SQLQueryPiece visitNodeImpl(const Node * node, ConverterContext & context)
     {
         /// The checks in the parser don't make a tree safe to convert:
         /// a chain of unary operators takes more stack per operator here than in the parser.
@@ -117,6 +120,11 @@ namespace
         }
 
         UNREACHABLE();
+    }
+
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    {
+        return maybeRepeatNodeResult(node, visitNodeImpl(node, context), context);
     }
 }
 
