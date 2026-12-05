@@ -25,6 +25,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
@@ -33,6 +34,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 #include <roaring/roaring.hh>
@@ -41,6 +43,7 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB::Setting
@@ -202,27 +205,13 @@ public:
 
     void initScanState()
     {
-        if (filter.has_value() && enable_engine_predicate)
-        {
-            auto predicate = getEnginePredicate(filter.value(), engine_predicate_exception, getContext(), table_schema);
-            scan = KernelUtils::unwrapResult(
-                ::scan(
-                    kernel_snapshot_state->snapshot.get(),
-                    kernel_snapshot_state->engine.get(),
-                    predicate.get(),
-                    /* schema */nullptr),
-                "scan");
-        }
-        else
-        {
-            scan = KernelUtils::unwrapResult(
-                ::scan(
-                    kernel_snapshot_state->snapshot.get(),
-                    kernel_snapshot_state->engine.get(),
-                    /* predicate */nullptr,
-                    /* schema */nullptr),
-                "scan");
-        }
+        scan = createScan(
+            *kernel_snapshot_state,
+            filter.has_value() ? &filter.value() : nullptr,
+            enable_engine_predicate,
+            engine_predicate_exception,
+            getContext(),
+            table_schema);
 
         scan_data_iterator = KernelUtils::unwrapResult(
             ::scan_metadata_iter_init(kernel_snapshot_state->engine.get(), scan.get()),
@@ -982,6 +971,258 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     scan = KernelUtils::unwrapResult(
         ::scan(snapshot.get(), engine.get(), /* predicate */{}, /* engine_schema */nullptr),
         "scan");
+}
+
+TableSnapshot::KernelScan TableSnapshot::createScan(
+    const KernelSnapshotState & state,
+    const DB::ActionsDAG * filter,
+    bool enable_engine_predicate,
+    std::exception_ptr & engine_predicate_exception,
+    DB::ContextPtr context,
+    const DB::NamesAndTypesList & table_schema)
+{
+    if (filter && enable_engine_predicate)
+    {
+        auto predicate = getEnginePredicate(*filter, engine_predicate_exception, context, table_schema);
+        return KernelScan(KernelUtils::unwrapResult(
+            ::scan(state.snapshot.get(), state.engine.get(), predicate.get(), /* schema */nullptr),
+            "scan"));
+    }
+    return KernelScan(KernelUtils::unwrapResult(
+        ::scan(state.snapshot.get(), state.engine.get(), /* predicate */nullptr, /* schema */nullptr),
+        "scan"));
+}
+
+/// The parts of `SchemaInfo` a scan needs, with the names that the transforms of the data files use.
+struct TableSnapshot::ScanSchema
+{
+    ReadSchema read_schema;
+    /// The table schema with physical names.
+    TableSchema expression_schema;
+    /// With logical names, for `PartitionPruner`.
+    TableSchema table_schema;
+    DB::Names partition_columns;
+    DB::Names physical_partition_columns;
+    DB::NameToNameMap physical_names_map;
+};
+
+bool TableSnapshot::visitDataFileStatistics(
+    const DB::ActionsDAG * filter_dag, DB::ContextPtr context, const DataFileStatisticsVisitor & visitor)
+{
+    std::shared_ptr<KernelSnapshotState> state;
+    ScanSchema scan_schema;
+    DB::UInt128 credentials_fingerprint;
+    {
+        std::lock_guard lock(mutex);
+        initOrUpdateSchemaIfChanged();
+        state = getKernelSnapshotState();
+        credentials_fingerprint = kernel_state_credentials_fingerprint;
+
+        scan_schema.read_schema = schema->read_schema;
+        scan_schema.table_schema = schema->table_schema;
+        scan_schema.expression_schema = schema->table_schema;
+        scan_schema.partition_columns = schema->partition_columns;
+        scan_schema.physical_partition_columns = schema->partition_columns;
+        scan_schema.physical_names_map = schema->physical_names_map;
+    }
+
+    if (!scan_schema.physical_names_map.empty())
+    {
+        for (auto & [name, type] : scan_schema.expression_schema)
+            name = getPhysicalName(appendToLogicalPath({}, name), scan_schema.physical_names_map);
+        for (auto & name : scan_schema.physical_partition_columns)
+            name = getPhysicalName(appendToLogicalPath({}, name), scan_schema.physical_names_map);
+    }
+
+    size_t visited_files = 0;
+    try
+    {
+        return visitDataFileStatisticsImpl(*state, scan_schema, filter_dag, context, visitor, visited_files);
+    }
+    catch (const DB::Exception & e)
+    {
+        /// As in `Iterator`: a retry after visited files would visit them twice.
+        if (visited_files)
+            throw;
+        {
+            std::lock_guard lock(mutex);
+            if (!tryRefreshAfterStaleTokenError(e, credentials_fingerprint, "statistics scan"))
+                throw;
+        }
+        state = std::make_shared<KernelSnapshotState>(*helper, std::optional<size_t>(state->snapshot_version));
+    }
+    return visitDataFileStatisticsImpl(*state, scan_schema, filter_dag, context, visitor, visited_files);
+}
+
+namespace
+{
+
+/// A field of a struct array of the Arrow C data interface.
+struct ArrowField
+{
+    const ::ArrowArray * array = nullptr;
+    const ::ArrowSchema * schema = nullptr;
+
+    [[nodiscard]] bool hasFormat(std::string_view format) const { return schema->format && format == schema->format; }
+
+    /// `index` counts from the start of the buffers, so it includes the offsets of the array and of its parents.
+    [[nodiscard]] bool isNull(int64_t index) const
+    {
+        if (array->null_count == 0 || array->n_buffers < 1 || !array->buffers[0])
+            return false;
+        const auto * validity = static_cast<const uint8_t *>(array->buffers[0]);
+        return !((validity[index / 8] >> (index % 8)) & 1);
+    }
+};
+
+/// The field `name` of the struct `parent`, which has at least `rows` rows after its offset.
+ArrowField getArrowField(const ArrowField & parent, std::string_view name, int64_t rows)
+{
+    if (!parent.hasFormat("+s") || parent.schema->n_children != parent.array->n_children)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata is not an Arrow struct");
+
+    for (int64_t i = 0; i < parent.schema->n_children; ++i)
+    {
+        const ArrowField field{parent.array->children[i], parent.schema->children[i]};
+        if (!field.schema->name || name != field.schema->name)
+            continue;
+        if (field.array->length < rows)
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "The column {} of scan metadata is shorter than the batch", name);
+        return field;
+    }
+    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata has no column {}", name);
+}
+
+/// The value at `index` of a string array; nullopt for NULL.
+std::optional<std::string_view> getArrowString(const ArrowField & field, int64_t index)
+{
+    if (field.array->n_buffers != 3)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Unexpected layout of an Arrow string array in scan metadata");
+    if (field.isNull(index))
+        return std::nullopt;
+
+    const auto * data = static_cast<const char *>(field.array->buffers[2]);
+    if (field.hasFormat("u"))
+    {
+        const auto * offsets = static_cast<const int32_t *>(field.array->buffers[1]);
+        return std::string_view(data + offsets[index], static_cast<size_t>(offsets[index + 1] - offsets[index]));
+    }
+    if (field.hasFormat("U"))
+    {
+        const auto * offsets = static_cast<const int64_t *>(field.array->buffers[1]);
+        return std::string_view(data + offsets[index], static_cast<size_t>(offsets[index + 1] - offsets[index]));
+    }
+    throw DB::Exception(
+        DB::ErrorCodes::LOGICAL_ERROR, "Unexpected Arrow type {} of the stats of a scan file", field.schema->format ? field.schema->format : "");
+}
+
+}
+
+bool TableSnapshot::visitDataFileStatisticsImpl(
+    const KernelSnapshotState & state,
+    const ScanSchema & scan_schema,
+    const DB::ActionsDAG * filter_dag,
+    DB::ContextPtr context,
+    const DataFileStatisticsVisitor & visitor,
+    size_t & visited_files) const
+{
+    const auto & settings = context->getSettingsRef();
+
+    std::optional<PartitionPruner> pruner;
+    if (filter_dag)
+        pruner.emplace(
+            *filter_dag,
+            scan_schema.table_schema,
+            scan_schema.partition_columns,
+            scan_schema.physical_names_map,
+            DB::Context::getGlobalContextInstance(),
+            /* require_ready_sets */ true);
+
+    std::exception_ptr engine_predicate_exception;
+    auto scan = createScan(
+        state,
+        filter_dag,
+        settings[DB::Setting::delta_lake_enable_engine_predicate],
+        engine_predicate_exception,
+        context,
+        scan_schema.table_schema);
+    if (engine_predicate_exception && settings[DB::Setting::delta_lake_throw_on_engine_predicate_error])
+        std::rethrow_exception(engine_predicate_exception);
+
+    KernelScanMetadataIterator scan_metadata_iterator(KernelUtils::unwrapResult(
+        ::scan_metadata_iter_init(state.engine.get(), scan.get()),
+        "scan_metadata_iter_init"));
+
+    const auto query_status = context->getProcessListElement();
+    bool pruned_by_partition = false;
+    while (true)
+    {
+        /// The scan runs during planning, before any pipeline, so it checks `KILL QUERY` and the time limit itself.
+        if (query_status)
+            query_status->checkTimeLimit();
+
+        auto * scan_metadata = KernelUtils::unwrapResult(
+            ::scan_metadata_next_arrow(scan_metadata_iterator.get(), state.engine.get()),
+            "scan_metadata_next_arrow");
+        if (!scan_metadata)
+            break;
+        SCOPE_EXIT({ ::free_scan_metadata_arrow_result(scan_metadata); });
+
+        /// Read in place and released by `free_scan_metadata_arrow_result`.
+        const ArrowField batch{
+            reinterpret_cast<const ::ArrowArray *>(&scan_metadata->arrow_data.array),
+            reinterpret_cast<const ::ArrowSchema *>(&scan_metadata->arrow_data.schema)};
+        const int64_t num_rows = batch.array->length;
+        if (num_rows == 0)
+            continue;
+
+        /// A child of a struct has the rows of the struct after the offset of the struct, then its own offset.
+        const int64_t batch_offset = batch.array->offset;
+        const auto stats = getArrowField(batch, "stats", batch_offset + num_rows);
+        const auto deletion_vectors = getArrowField(batch, "deletionVector", batch_offset + num_rows);
+        const int64_t deletion_vectors_offset = batch_offset + deletion_vectors.array->offset;
+        const auto cardinalities = getArrowField(deletion_vectors, "cardinality", deletion_vectors_offset + num_rows);
+        if (!cardinalities.hasFormat("l") || cardinalities.array->n_buffers != 2)
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata has no cardinality of deletion vectors");
+
+        const auto & selection_vector = scan_metadata->selection_vector;
+        for (int64_t row = 0; row < num_rows; ++row)
+        {
+            if (static_cast<size_t>(row) >= selection_vector.len || !selection_vector.ptr[row])
+                continue;
+
+            DataFileStatistics file;
+            const auto transform = ::get_transform_for_row(static_cast<size_t>(row), scan_metadata->transforms);
+            if (transform.tag == decltype(transform)::Tag::Some)
+            {
+                KernelExpression transform_handle(transform.some._0);
+                if (!scan_schema.partition_columns.empty())
+                {
+                    const auto schema_transform = visitScanCallbackExpression(
+                        transform_handle.get(),
+                        scan_schema.read_schema,
+                        scan_schema.expression_schema,
+                        settings[DB::Setting::delta_lake_enable_expression_visitor_logging]);
+                    if (pruner && pruner->canBePruned(*schema_transform))
+                    {
+                        pruned_by_partition = true;
+                        continue;
+                    }
+                    file.partition_values = getConstValuesFromExpression(scan_schema.physical_partition_columns, *schema_transform);
+                }
+            }
+
+            file.stats = getArrowString(stats, batch_offset + stats.array->offset + row);
+            const int64_t cardinality_index = deletion_vectors_offset + cardinalities.array->offset + row;
+            if (!deletion_vectors.isNull(deletion_vectors_offset + row) && !cardinalities.isNull(cardinality_index))
+                file.deleted_rows = static_cast<const int64_t *>(cardinalities.array->buffers[1])[cardinality_index];
+
+            ++visited_files;
+            if (!visitor(file))
+                return pruned_by_partition;
+        }
+    }
+    return pruned_by_partition;
 }
 
 DB::ObjectIterator TableSnapshot::iterate(
