@@ -1,0 +1,67 @@
+TPC-H Q21 shape
+1	10
+1	10
+1	10
+1	10
+Inequality and a nullable key
+1	10
+3	30
+1	10
+3	30
+NOT EXISTS with OR in the condition
+2	20
+6	60
+\N	40
+2	20
+6	60
+\N	40
+EXISTS under OR
+1	10
+3	30
+6	60
+1	10
+3	30
+6	60
+EXISTS in SELECT
+1	10	1
+2	20	0
+3	30	1
+6	60	0
+\N	40	0
+1	10	1
+2	20	0
+3	30	1
+6	60	0
+\N	40	0
+Key over an expression
+1	10
+3	30
+1	10
+3	30
+Null-safe equality of floats
+1
+1
+Stateful function in a condition
+1
+1
+A condition guards a division
+0	1
+1	0
+0	1
+1	0
+A condition guards a division in a key
+0
+0
+Join algorithm without support of other conditions
+1
+1
+1
+Plan: one join, the outer table is read once
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (((Before GROUP BY + WHERE) + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.lineitem_06037)
+        Expression ((Right Pre Join Actions + (Create result for always true EXISTS expression + Change column names to column identifiers)))
+          ReadFromMergeTree (default.lineitem_06037)
