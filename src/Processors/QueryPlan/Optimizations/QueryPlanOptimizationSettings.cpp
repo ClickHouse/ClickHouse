@@ -132,6 +132,7 @@ namespace Setting
     extern const SettingsBoolAuto query_plan_join_swap_table;
     extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
     extern const SettingsDouble join_runtime_bloom_filter_max_ratio_of_set_bits;
+    extern const SettingsDouble query_plan_join_order_default_filter_selectivity;
     extern const SettingsDouble join_runtime_filter_pass_ratio_threshold_for_disabling;
     extern const SettingsJoinOrderAlgorithm query_plan_optimize_join_order_algorithm;
     extern const SettingsJoinOrderConflictDetector query_plan_optimize_join_order_conflict_detector;
@@ -316,6 +317,12 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "The value of the setting `query_plan_optimize_join_order_limit` is too large: {}, "
             "maximum allowed value is 64", query_plan_optimize_join_order_limit);
+    const Float64 default_filter_selectivity = from[Setting::query_plan_join_order_default_filter_selectivity];
+    /// The negated form also rejects NaN.
+    if (!(default_filter_selectivity >= 0 && default_filter_selectivity <= 1))
+        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+            "The value of the setting `query_plan_join_order_default_filter_selectivity` must be between 0 and 1, got {}",
+            default_filter_selectivity);
     query_plan_optimize_join_order_max_searched_plans = from[Setting::query_plan_optimize_join_order_max_searched_plans];
     query_plan_optimize_join_order_randomize = from[Setting::query_plan_optimize_join_order_randomize];
     if (query_plan_optimize_join_order_randomize == 1)
