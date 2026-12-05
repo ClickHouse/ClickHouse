@@ -89,16 +89,18 @@ ORDER BY (toMonday(d), toStartOfMonth(d32), toYear(d), toWeek(d), toStartOfInter
 DROP TABLE t_tz;
 
 SELECT 'Variant and Dynamic';
+SET allow_suspicious_variant_types = 1;
 CREATE TABLE t_tz (v Variant(DateTime, DateTime('UTC'))) ENGINE = MergeTree ORDER BY CAST(v AS Date) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime('Europe/Amsterdam'))) ENGINE = MergeTree ORDER BY toStartOfDay(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_tz (v Variant(DateTime('UTC'), Date)) ENGINE = MergeTree ORDER BY toStartOfDay(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime('Europe/Amsterdam'))) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(v) AS Nullable(DateTime('UTC'))) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), Date)) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(v) AS Nullable(DateTime('UTC'))) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tz (v Variant(DateTime, String)) ENGINE = MergeTree ORDER BY toString(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(d AS Date) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY toStartOfDay(d) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(d AS Nullable(Date)) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(d) AS Nullable(DateTime('UTC'))) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
 
 CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime64(3, 'UTC')), w Variant(DateTime('UTC'), String))
-ENGINE = MergeTree ORDER BY (CAST(v AS Date), toStartOfDay(v), CAST(w AS Date)) SETTINGS allow_nullable_key = 1;
+ENGINE = MergeTree ORDER BY (CAST(v AS Nullable(Date)), CAST(toStartOfDay(v) AS Nullable(DateTime('UTC'))), CAST(w AS Nullable(Date))) SETTINGS allow_nullable_key = 1;
 DROP TABLE t_tz;
+SET allow_suspicious_variant_types = 0;
 
 SELECT 'ALTER';
 CREATE TABLE t_tz (t DateTime, u DateTime('UTC')) ENGINE = MergeTree ORDER BY t;
