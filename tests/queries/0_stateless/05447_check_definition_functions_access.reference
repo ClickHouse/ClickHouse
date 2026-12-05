@@ -1,0 +1,62 @@
+ORDER BY
+ACCESS_DENIED
+PARTITION BY
+ACCESS_DENIED
+TTL
+ACCESS_DENIED
+CONSTRAINT
+ACCESS_DENIED
+Text index preprocessor
+ACCESS_DENIED
+Distributed sharding key
+ACCESS_DENIED
+Materialized view inner table
+ACCESS_DENIED
+AS src
+ACCESS_DENIED
+Constant folding
+ACCESS_DENIED
+ON CLUSTER
+ACCESS_DENIED
+ALTER ON CLUSTER ADD INDEX
+ACCESS_DENIED
+ALTER ON CLUSTER MODIFY TTL
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN
+ACCESS_DENIED
+ON CLUSTER TTL GROUP BY SET
+ACCESS_DENIED
+ALTER ON CLUSTER MODIFY TTL GROUP BY SET
+ACCESS_DENIED
+ALTER ON CLUSTER MODIFY QUERY
+ACCESS_DENIED
+ADD COLUMN IF NOT EXISTS on an existing column
+ACCESS_DENIED
+Distributed sharding key dictGet
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN dictGet
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN joinGet
+ACCESS_DENIED
+Dictionary name computed by an expression
+ACCESS_DENIED
+Unprivileged functions
+OK
+Unprivileged ALTER ON CLUSTER
+OK
+Replicated database CREATE
+ACCESS_DENIED
+Replicated database ALTER ADD COLUMN
+ACCESS_DENIED
+Replicated database unprivileged functions
+OK
+Stored definition replay
+OK
+With the privilege
+OK
+With the dictGet privilege
+OK
+joinGet with column grants
+ACCESS_DENIED
+joinGet with the privilege
+OK

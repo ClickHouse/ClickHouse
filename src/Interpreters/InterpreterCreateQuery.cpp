@@ -80,6 +80,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -2641,6 +2642,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         checkEngineSettingsAccess(create);
         checkDictionaryEngineAccess(create);
     }
+
+    /// After UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER` or the `Replicated` database.
+    /// A definition rebuilt from stored metadata was checked when it was created. `RESTORE` is not checked.
+    if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE && !getContext()->isRecoveryFromStoredMetadata())
+        checkDefinitionFunctionsAccess(create, getContext());
 
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
