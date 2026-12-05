@@ -76,6 +76,7 @@ namespace Setting
     extern const SettingsString trace_profile_events_list;
     extern const SettingsMilliseconds low_priority_query_wait_time_ms;
     extern const SettingsUInt64 reserve_memory;
+    extern const SettingsInt32 memory_eviction_score;
     extern const SettingsUInt64 min_bytes_to_spill;
     extern const SettingsMilliseconds workload_admission_timeout_ms;
 }
@@ -234,7 +235,8 @@ ProcessList::EntryPtr ProcessList::insert(
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
                 memory_reservation = std::make_unique<MemoryReservation>(
-                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
+                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline,
+                    settings[Setting::memory_eviction_score]);
             }
         }
     }
