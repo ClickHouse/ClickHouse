@@ -42,7 +42,7 @@ namespace
 /// this many rows finds equal rows.
 constexpr size_t sample_rows = 1024;
 
-/// The value sizes of `columns` when all of them have a fixed size, and their sum.
+/// The value sizes of `columns` when all of them have a size that the packed key layout supports, and their sum.
 std::optional<std::pair<Sizes, size_t>> fixedKeySizes(const ColumnRawPtrs & columns)
 {
     Sizes sizes;
@@ -51,24 +51,69 @@ std::optional<std::pair<Sizes, size_t>> fixedKeySizes(const ColumnRawPtrs & colu
     {
         if (!column->isFixedAndContiguous())
             return {};
-        sizes.push_back(column->sizeOfValueIfFixed());
-        total += sizes.back();
+        const size_t size = column->sizeOfValueIfFixed();
+        if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
+            return {};
+        sizes.push_back(size);
+        total += size;
     }
     return std::pair{std::move(sizes), total};
 }
 
+/// The rows of `selector` that go into the hash table, in ascending order.
+PODArray<UInt32> keptRows(const ScatteredBlock::Selector & selector, ConstNullMapPtr null_map, const JoinCommon::JoinMask & join_mask)
+{
+    PODArray<UInt32> rows;
+    rows.reserve(selector.size());
+    const auto keep = [&](size_t row)
+    {
+        if (!join_mask.isRowFiltered(row) && !(null_map && (*null_map)[row]))
+            rows.push_back(static_cast<UInt32>(row));
+    };
+    if (selector.isContinuousRange())
+    {
+        const auto [begin, end] = selector.getRange();
+        for (size_t row = begin; row < end; ++row)
+            keep(row);
+    }
+    else
+    {
+        for (const auto row : selector.getIndexes().getData())
+            keep(row);
+    }
+    return rows;
 }
 
+}
+
+/// Packed keys, laid out as `packFixedBatch` lays them out, so a key of one row equals the key of the same values from a
+/// whole block.
 template <typename Key>
 class EqualRowGroups::BlockKeys
 {
 public:
     BlockKeys(const ColumnRawPtrs & columns_, Sizes sizes_) : columns(columns_), sizes(std::move(sizes_)) {}
-    Key key(size_t row) { return packFixed<Key>(row, columns.size(), columns, sizes); }
+
+    Key key(size_t row) const { return packFixedLongestFirst<Key>(row, columns.size(), columns, sizes); }
+
+    /// The keys of the ascending `rows`, at the same positions.
+    std::span<const Key> keys(std::span<const UInt32> rows)
+    {
+        packFixedBatch(columns.size(), columns, sizes, block_keys);
+        /// Ascending rows of the block, as many as the block has, are all of its rows.
+        if (rows.size() == block_keys.size())
+            return block_keys;
+        row_keys.resize(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i)
+            row_keys[i] = block_keys[rows[i]];
+        return row_keys;
+    }
 
 private:
     const ColumnRawPtrs & columns;
     Sizes sizes;
+    PaddedPODArray<Key> block_keys;
+    PaddedPODArray<Key> row_keys;
 };
 
 template <>
@@ -76,6 +121,7 @@ class EqualRowGroups::BlockKeys<std::string_view>
 {
 public:
     explicit BlockKeys(const ColumnRawPtrs & columns_) : columns(columns_) {}
+
     /// Points into an arena of the block. A group copies the bytes of its first row to its own arena.
     std::string_view key(size_t row)
     {
@@ -86,9 +132,18 @@ public:
         return {begin, size};
     }
 
+    std::span<const std::string_view> keys(std::span<const UInt32> rows)
+    {
+        row_keys.resize(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i)
+            row_keys[i] = key(rows[i]);
+        return row_keys;
+    }
+
 private:
     const ColumnRawPtrs & columns;
     Arena arena;
+    PaddedPODArray<std::string_view> row_keys;
 };
 
 EqualRowGroups::AddedBlock EqualRowGroups::addBlock(
@@ -129,68 +184,67 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
     const JoinCommon::JoinMask & join_mask,
     PODArray<UInt64> & next_member)
 {
-    std::vector<Row<Key>> rows;
-    const auto add_row = [&](size_t row)
-    {
-        if (join_mask.isRowFiltered(row) || (null_map && (*null_map)[row]))
-            return;
-        const Key key = keys.key(row);
-        rows.push_back({key, typename Groups<Key>::Hash()(key), static_cast<UInt32>(row)});
-    };
-
     AddedBlock result;
     if (selector.size() > 4 * sample_rows)
     {
         /// A prefix of the block would not do: in sorted rows the first rows can all differ while most rows of the block have
         /// an equal row. A fixed seed, so a query groups the same blocks on every run.
         pcg64 random(selector.size());
-        rows.reserve(sample_rows);
+        std::vector<UInt32> sample;
+        std::vector<Key> sample_keys;
+        sample.reserve(sample_rows);
+        sample_keys.reserve(sample_rows);
         for (size_t i = 0; i < sample_rows; ++i)
-            add_row(selector[random() % selector.size()]);
-        if (!hasEqualRows(groups, rows, block_no, result.added_bytes))
+        {
+            const size_t row = selector[random() % selector.size()];
+            if (join_mask.isRowFiltered(row) || (null_map && (*null_map)[row]))
+                continue;
+            sample.push_back(static_cast<UInt32>(row));
+            sample_keys.push_back(keys.key(row));
+        }
+        if (!hasEqualRows(groups, std::span<const UInt32>(sample), std::span<const Key>(sample_keys), block_no, result.added_bytes))
             return result;
-        rows.clear();
     }
 
-    rows.reserve(selector.size());
-    for (const size_t row : selector)
-        add_row(row);
+    const PODArray<UInt32> rows = keptRows(selector, null_map, join_mask);
+    const std::span<const Key> row_keys = keys.keys(rows);
 
     /// Allocated before the rows start groups: a later block adds its rows to the groups through it.
     next_member.assign(block_rows, NO_MEMBER);
     result.added_bytes += next_member.allocated_bytes();
     auto insert_mask = ColumnUInt8::create(block_rows, static_cast<UInt8>(0));
-    if (addRows(groups, rows, block_no, next_member, insert_mask->getData(), result.added_bytes) != 0)
+    if (addRows(groups, rows, row_keys, block_no, next_member, insert_mask->getData(), result.added_bytes) != 0)
         result.insert_mask = std::move(insert_mask);
     return result;
 }
 
 template <typename Key>
-bool EqualRowGroups::hasEqualRows(Groups<Key> & groups, const std::vector<Row<Key>> & rows, UInt32 block_no, size_t & added_bytes)
+bool EqualRowGroups::hasEqualRows(
+    Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & added_bytes)
 {
     /// The sample can take a row twice.
     HashMapWithSavedHash<Key, UInt32> sampled_rows;
-    for (const auto & row : rows)
+    for (size_t i = 0; i < rows.size(); ++i)
     {
         typename HashMapWithSavedHash<Key, UInt32>::LookupResult sampled = nullptr;
         bool inserted = false;
-        sampled_rows.emplace(row.key, sampled, inserted, row.hash);
+        sampled_rows.emplace(keys[i], sampled, inserted);
         if (inserted)
-            sampled->getMapped() = row.row;
-        else if (sampled->getMapped() != row.row)
+            sampled->getMapped() = rows[i];
+        else if (sampled->getMapped() != rows[i])
             return true;
     }
 
     /// A row equal to a row of an earlier block. The rows of the sample are kept for the next blocks, which find equal rows
     /// this way when no block has equal rows of its own.
     bool found = false;
-    forEachShard(rows, [&](auto & shard, const Row<Key> & row)
+    forEachShard(keys, [&](auto & shard, size_t i, size_t hash)
     {
         typename Groups<Key>::Map::LookupResult group = nullptr;
         bool inserted = false;
-        emplace(shard, row, group, inserted);
+        emplace(shard, keys[i], hash, group, inserted);
         if (inserted)
-            group->getMapped() = {.first_row = RowRef(block_no, row.row).encode(), .next = nullptr};
+            group->getMapped() = {.first_row = RowRef(block_no, rows[i]).encode(), .next = nullptr};
         else
             found |= refWordBlockNo(group->getMapped().first_row) != block_no;
     }, groups, added_bytes);
@@ -200,29 +254,31 @@ bool EqualRowGroups::hasEqualRows(Groups<Key> & groups, const std::vector<Row<Ke
 template <typename Key>
 size_t EqualRowGroups::addRows(
     Groups<Key> & groups,
-    const std::vector<Row<Key>> & rows,
+    std::span<const UInt32> rows,
+    std::span<const Key> keys,
     UInt32 block_no,
     PODArray<UInt64> & next_member,
     IColumn::Filter & insert_flags,
     size_t & added_bytes)
 {
     size_t members = 0;
-    forEachShard(rows, [&](auto & shard, const Row<Key> & row)
+    forEachShard(keys, [&](auto & shard, size_t i, size_t hash)
     {
-        const UInt64 ref = RowRef(block_no, row.row).encode();
+        const UInt32 row = rows[i];
+        const UInt64 ref = RowRef(block_no, row).encode();
         typename Groups<Key>::Map::LookupResult group = nullptr;
         bool inserted = false;
-        emplace(shard, row, group, inserted);
+        emplace(shard, keys[i], hash, group, inserted);
         Group & mapped = group->getMapped();
         /// A row of a sample has no place in `next_member`, so an equal row of a grouped block starts the group instead.
         if (inserted || !mapped.next)
         {
-            mapped = {.first_row = ref, .next = &next_member[row.row]};
-            insert_flags[row.row] = 1;
+            mapped = {.first_row = ref, .next = &next_member[row]};
+            insert_flags[row] = 1;
             return;
         }
         /// Other build streams write to the `next_member` of the first row only under the lock of this shard.
-        next_member[row.row] = *mapped.next;
+        next_member[row] = *mapped.next;
         *mapped.next = ref;
         ++members;
     }, groups, added_bytes);
@@ -230,44 +286,54 @@ size_t EqualRowGroups::addRows(
 }
 
 template <typename Key, typename Func>
-void EqualRowGroups::forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes) const
+void EqualRowGroups::forEachShard(std::span<const Key> keys, Func && func, Groups<Key> & groups, size_t & added_bytes) const
 {
-    const auto for_rows_of_shard = [&](size_t shard_index, auto && for_each_row)
+    using Hash = typename Groups<Key>::Hash;
+    const auto for_shard = [&](size_t shard_index, auto && for_each_key)
     {
         auto & shard = groups.shards[shard_index];
         std::lock_guard lock(shard.mutex);
         const size_t bytes_before = shard.arena.allocatedBytes() + shard.groups.getBufferSizeInBytes();
-        for_each_row([&](const Row<Key> & row) { func(shard, row); });
+        for_each_key([&](size_t i, size_t hash) { func(shard, i, hash); });
         added_bytes += shard.arena.allocatedBytes() + shard.groups.getBufferSizeInBytes() - bytes_before;
     };
 
     if (num_shards == 1)
     {
-        for_rows_of_shard(0, [&](auto && call) { for (const auto & row : rows) call(row); });
+        for_shard(0, [&](auto && call)
+        {
+            for (size_t i = 0; i < keys.size(); ++i)
+                call(i, Hash()(keys[i]));
+        });
         return;
     }
 
-    std::array<std::vector<UInt32>, MAX_SHARDS> shard_rows;
-    for (size_t i = 0; i < rows.size(); ++i)
-        shard_rows[shardOf(rows[i].hash)].push_back(static_cast<UInt32>(i));
+    PODArray<size_t> hashes(keys.size());
+    std::array<PODArray<UInt32>, MAX_SHARDS> shard_keys;
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        hashes[i] = Hash()(keys[i]);
+        shard_keys[shardOf(hashes[i])].push_back(static_cast<UInt32>(i));
+    }
     for (size_t shard_index = 0; shard_index < num_shards; ++shard_index)
     {
-        if (!shard_rows[shard_index].empty())
-            for_rows_of_shard(shard_index, [&](auto && call) { for (const UInt32 i : shard_rows[shard_index]) call(rows[i]); });
+        if (!shard_keys[shard_index].empty())
+            for_shard(shard_index, [&](auto && call) { for (const UInt32 i : shard_keys[shard_index]) call(i, hashes[i]); });
     }
 }
 
 template <typename Key>
 void EqualRowGroups::emplace(
     typename Groups<Key>::Shard & shard,
-    const Row<Key> & row,
+    const Key & key,
+    size_t hash,
     typename Groups<Key>::Map::LookupResult & group,
     bool & inserted)
 {
     if constexpr (!Groups<Key>::packed)
-        shard.groups.emplace(ArenaKeyHolder{row.key, shard.arena}, group, inserted, row.hash);
+        shard.groups.emplace(ArenaKeyHolder{key, shard.arena}, group, inserted, hash);
     else
-        shard.groups.emplace(row.key, group, inserted, row.hash);
+        shard.groups.emplace(key, group, inserted, hash);
 }
 
 bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)

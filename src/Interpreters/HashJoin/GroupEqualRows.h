@@ -12,6 +12,7 @@
 #include <base/types.h>
 
 #include <array>
+#include <span>
 #include <atomic>
 #include <mutex>
 
@@ -93,14 +94,6 @@ private:
         std::array<Shard, MAX_SHARDS> shards;
     };
 
-    template <typename Key>
-    struct Row
-    {
-        Key key;
-        size_t hash;
-        UInt32 row;
-    };
-
     /// Computes the keys of the rows of a block for `Groups<Key>`.
     template <typename Key>
     class BlockKeys;
@@ -116,29 +109,33 @@ private:
         const JoinCommon::JoinMask & join_mask,
         PODArray<UInt64> & next_member);
 
-    /// Whether two rows of the sample `rows` are equal, or a row is equal to a row of an earlier block.
+    /// Whether two rows of the sample are equal, or a row is equal to a row of an earlier block. `keys[i]` is the key of
+    /// `rows[i]`.
     template <typename Key>
-    bool hasEqualRows(Groups<Key> & groups, const std::vector<Row<Key>> & rows, UInt32 block_no, size_t & added_bytes);
+    bool hasEqualRows(
+        Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & added_bytes);
 
-    /// Adds each row to the group of its bytes, or starts a group with it. Sets `insert_flags` of the rows that start a group.
+    /// Adds each row to the group of its key, or starts a group with it. Sets `insert_flags` of the rows that start a group.
     /// Returns how many rows joined a group.
     template <typename Key>
     size_t addRows(
         Groups<Key> & groups,
-        const std::vector<Row<Key>> & rows,
+        std::span<const UInt32> rows,
+        std::span<const Key> keys,
         UInt32 block_no,
         PODArray<UInt64> & next_member,
         IColumn::Filter & insert_flags,
         size_t & added_bytes);
 
-    /// Calls `func(shard, row)` for each row, under the lock of the shard of the row.
+    /// Calls `func(shard, i, hash)` for each position `i` of `keys`, under the lock of the shard of the key.
     template <typename Key, typename Func>
-    void forEachShard(const std::vector<Row<Key>> & rows, Func && func, Groups<Key> & groups, size_t & added_bytes) const;
+    void forEachShard(std::span<const Key> keys, Func && func, Groups<Key> & groups, size_t & added_bytes) const;
 
     template <typename Key>
     static void emplace(
         typename Groups<Key>::Shard & shard,
-        const Row<Key> & row,
+        const Key & key,
+        size_t hash,
         typename Groups<Key>::Map::LookupResult & group,
         bool & inserted);
 
