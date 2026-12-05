@@ -1264,6 +1264,8 @@ ClickHouse puts the query into `SELECT ... FROM (<query>) AS __subquery`, so it 
 
 An `INSERT` uses the bulk load of SQL Server (`INSERT BULK`, the mechanism of `bcp`). All the rows of one `INSERT` query are one statement for SQL Server, which inserts either all of them or none. The constraints are checked, the triggers are fired, and a `NULL` is inserted as `NULL`, like with an ordinary `INSERT`.
 
+The login needs the permissions that SQL Server requires for a bulk load with `bcp`: `INSERT` and `SELECT` on the table. `SELECT` is needed because ClickHouse asks SQL Server about the columns of the table before the load: about their types, and about which of them are identity, computed or `rowversion` columns. According to the documentation of SQL Server, a bulk load that sends the values of an identity column (the `keep_identity` setting) also needs the `ALTER` permission on the table.
+
 If the connection is lost after all the rows are sent and before SQL Server confirms the statement, the `INSERT` query fails with a network error, and ClickHouse does not know whether the rows are inserted. Repeating the query may then insert them the second time, unless a unique key of the table in SQL Server prevents it.
 
 A value is sent as a value of the SQL Server type that corresponds to its ClickHouse type, and SQL Server converts it to the type of the column of its table with its own rules, like in an ordinary `INSERT`. A number or a time with more digits than the column has is rounded. A number out of range, a string that is longer than the column, and a string that is not a number for a numeric column are errors.
