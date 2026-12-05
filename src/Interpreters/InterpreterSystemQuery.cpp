@@ -2170,9 +2170,13 @@ std::optional<String> InterpreterSystemQuery::getDetachedDatabaseFromKeeperPath(
         String replica_name = safeGetLiteralValue<String>(arguments[2], "Replicated");
 
         Macros::MacroExpansionInfo info;
+        info.expand_for_database = true;
+        info.table_id.database_name = unescapeForFileName(db_name);
+        info.table_id.uuid = create_ast->uuid;
         engine_zookeeper_path = getContext()->getMacros()->expand(engine_zookeeper_path, info);
 
         info.level = 0;
+        info.table_id.uuid = UUIDHelpers::Nil;
         shard_name = getContext()->getMacros()->expand(shard_name, info);
 
         info.level = 0;
