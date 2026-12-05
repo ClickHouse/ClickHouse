@@ -314,7 +314,12 @@ namespace
 
 #undef ROCKSDB_IO_NOT_SUPPORTED
 
-SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name, bool shared_across_queries)
+SSTFileReader::SSTFileReader(
+    const DataPartStoragePtr & storage,
+    const String & sst_file_name,
+    bool shared_across_queries,
+    const std::shared_ptr<rocksdb::Cache> & block_cache)
+    : reads_through_block_cache(block_cache != nullptr)
 {
     sst_env = rocksdb::NewCompositeEnv(std::make_shared<ReadBufferFileSystem>(storage, shared_across_queries));
 
@@ -324,7 +329,8 @@ SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & 
     rocksdb::BlockBasedTableOptions block_based;
     block_based.filter_policy.reset(
         rocksdb::NewBloomFilterPolicy(SSTIndexWriter::BLOOM_BITS_PER_KEY));
-    block_based.no_block_cache = true;
+    block_based.block_cache = block_cache;
+    block_based.no_block_cache = !block_cache;
     options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(block_based));
 
     auto reader = std::make_unique<rocksdb::SstFileReader>(options);
@@ -351,7 +357,17 @@ std::vector<rocksdb::Status> SSTFileReader::multiGet(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY SST MultiGet called with {} keys, cap is {}", keys.size(), PROBE_BATCH_SIZE);
 
-    auto statuses = index_reader->MultiGet(rocksdb::ReadOptions(), keys, &values_out);
+    /// With a block cache `MultiGet` allocates as the server: the blocks it reads in stay in the cache, and it frees the
+    /// rest before returning. Its results are the caller's, so they go into vectors sized outside the scope.
+    values_out.resize(keys.size());
+    std::vector<rocksdb::Status> statuses(keys.size());
+    {
+        std::optional<ServerOwnedMemoryScope> server_owned;
+        if (reads_through_block_cache)
+            server_owned.emplace();
+        const auto read_statuses = index_reader->MultiGet(rocksdb::ReadOptions(), keys, &values_out);
+        statuses.assign(read_statuses.begin(), read_statuses.end());
+    }
     if (statuses.size() != keys.size() || values_out.size() != keys.size())
         throw Exception(ErrorCodes::ROCKSDB_ERROR,
             "UNIQUE KEY SST MultiGet returned {} statuses / {} values for {} keys",
@@ -376,12 +392,14 @@ rocksdb::Status SSTFileReader::verifyChecksum() const
     return index_reader->VerifyChecksum();
 }
 
-SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name)
+SSTFileReaderPtr openSSTReaderFromStorage(
+    const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache)
 {
-    return std::make_shared<SSTFileReader>(storage, sst_file_name);
+    return std::make_shared<SSTFileReader>(storage, sst_file_name, /*shared_across_queries=*/false, block_cache);
 }
 
-SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name)
+SSTFileReaderPtr openCachedSSTReaderFromStorage(
+    const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache)
 {
     /// The open is charged to a tracker of its own under the server's instead of the query's, and that tracker
     /// measures what the reader keeps: the RocksDB env, options and table reader, and the index and filter blocks.
@@ -389,7 +407,7 @@ SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & stora
     SSTFileReader * reader = nullptr;
     {
         MemoryTrackerSwitcher charged_to_the_open(&open_tracker);
-        reader = new SSTFileReader(storage, sst_file_name, /*shared_across_queries=*/true);
+        reader = new SSTFileReader(storage, sst_file_name, /*shared_across_queries=*/true, block_cache);
     }
     /// The measurement can undercount (a blocked tracker), so the weight is floored at the preloaded index and filter blocks.
     const auto properties = reader->getProperties();

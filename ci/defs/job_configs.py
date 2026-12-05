@@ -531,11 +531,6 @@ class JobConfigs:
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
-            parameter=BuildTypes.AMD_BINARY,
-            provides=[ArtifactNames.CH_AMD_BINARY],
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-        ),
-        Job.ParamSet(
             parameter=BuildTypes.ARM_DEBUG,
             provides=[
                 ArtifactNames.CH_ARM_DEBUG,
@@ -567,22 +562,18 @@ class JobConfigs:
             provides=[ArtifactNames.CH_ARM_MSAN],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
-        Job.ParamSet(
-            parameter=BuildTypes.ARM_BINARY,
-            provides=[ArtifactNames.CH_ARM_BINARY],
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-        ),
     )
     # `clickhouse-examples` (the parser and storage memory profilers of the memory checks) is
-    # built by `arm_binary`, which links without ThinLTO: the ThinLTO backend of a second
-    # binary over the same 10-12k modules cost the `arm_release` build 140-220 CPU-minutes.
+    # built by `arm_debug`, which links without ThinLTO: the ThinLTO backend of a second binary
+    # over the same 10-12k modules would cost the `arm_release` build 140-220 CPU-minutes. The
+    # examples only need to run (they exercise server behavior), so a debug build serves them.
     # Only the workflows that run the memory checks (PR and MasterCI, which provides their
     # master baseline) take this list.
     build_jobs_with_examples = [
         job.set_command(f"{job.command} --build-examples").set_provides(
             ArtifactNames.CLICKHOUSE_EXAMPLES
         )
-        if f"({BuildTypes.ARM_BINARY})" in job.name
+        if f"({BuildTypes.ARM_DEBUG})" in job.name
         else job
         for job in build_jobs
     ]
@@ -1016,15 +1007,15 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
     )
-    # The non-sanitizer (`amd_binary`) stateless flaky check. Runs only in the
+    # The non-sanitizer (`amd_release`) stateless flaky check. Runs only in the
     # pull request workflow, alongside the sanitizer flaky checks above, so a
     # test that is only too slow or only flaky without a sanitizer is caught in
     # the PR. See `ci/workflows/pull_request.py`.
-    stateless_tests_flaky_amd_binary_jobs = common_ft_job_config.parametrize(
+    stateless_tests_flaky_amd_release_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, flaky check",
+            parameter="amd_release, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
     # The merge queue reruns the targeted selection (the changed tests and the tests
@@ -1032,9 +1023,9 @@ class JobConfigs:
     # the queue makes. See `ci/workflows/merge_queue.py`.
     stateless_tests_targeted_mq_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, targeted",
+            parameter="amd_release, targeted",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
     stateless_tests_targeted_pr_jobs = common_ft_job_config.parametrize(
@@ -1256,18 +1247,18 @@ class JobConfigs:
             for batch in range(1, total_batches + 1)
         ],
         Job.ParamSet(
-            parameter="arm_binary, parallel",
+            parameter="arm_release, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         # The sequential tests take about 48 minutes in total, so a single job ended about 25
         # minutes after the rest of `CORE_BLOCKING_JOB_NAMES` in `ci/workflows/pull_request.py`
         # and delayed every job gated by it. Two hash batches take about 24 minutes each.
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, sequential, {batch}/{total_batches}",
+                parameter=f"arm_release, sequential, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_SMALL,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (2,)
             for batch in range(1, total_batches + 1)
@@ -1275,24 +1266,18 @@ class JobConfigs:
     )
     # MasterCI-only: run the plain (non-sanitizer) full stateless suite against the
     # optimized release binary instead of the plain `binary` build that PRs use (the
-    # `arm_binary` jobs of `functional_tests_jobs`). On master we want to exercise the
-    # actual release binary (PGO/BOLT). These replace the `arm_binary` jobs in the
+    # `arm_release` jobs of `functional_tests_jobs`). On master we want to exercise the
+    # actual release binary (PGO/BOLT). These replace the `arm_release` jobs in the
     # master workflow (see `ci/workflows/master.py`); PR/backport/release keep using
-    # `functional_tests_jobs`. The `arm_binary` build itself stays - integration tests
-    # and Keeper stress need it. The arm runner labels mirror the `arm_binary` jobs;
+    # `functional_tests_jobs`. The `arm_release` build itself stays - integration tests
+    # and Keeper stress need it. The arm runner labels mirror the `arm_release` jobs;
     # the amd side has no plain full-suite job before this, so it mirrors `amd_debug`
     # and is split into 2 batches per parallel/sequential flavor.
+    # MasterCI-only `amd_release` full stateless suite. The `arm_release` plain jobs that used
+    # to live here moved to `functional_tests_jobs` (which pull requests and master now share
+    # since both run on the release build), so only the `amd_release` jobs, which pull requests
+    # do not run, remain master-only.
     functional_tests_master_release_jobs = common_ft_job_config.parametrize(
-        Job.ParamSet(
-            parameter="arm_release, parallel",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-            requires=[ArtifactNames.CH_ARM_RELEASE],
-        ),
-        Job.ParamSet(
-            parameter="arm_release, sequential",
-            runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_RELEASE],
-        ),
         *[
             Job.ParamSet(
                 parameter=f"amd_release, parallel, {batch}/{total_batches}",
@@ -1608,9 +1593,9 @@ class JobConfigs:
         ],
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, distributed plan, {batch}/{total_batches}",
+                parameter=f"arm_release, distributed plan, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_MEDIUM,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (4,)
             for batch in range(1, total_batches + 1)
@@ -1732,47 +1717,47 @@ class JobConfigs:
     # tests are too slow or problematic under coverage.
     functional_test_excluded_from_llvm_job = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary_excluded_from_llvm",
+            parameter="amd_release_excluded_from_llvm",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
 
     integration_test_excluded_from_llvm_job = (
         common_integration_test_job_config.parametrize(
             Job.ParamSet(
-                parameter="amd_binary_excluded_from_llvm",
+                parameter="amd_release_excluded_from_llvm",
                 runs_on=RunnerLabels.AMD_MEDIUM,
-                requires=[ArtifactNames.CH_AMD_BINARY],
+                requires=[ArtifactNames.CH_AMD_RELEASE],
             ),
         )
     )
 
     # Pull requests run the LLVM coverage jobs only with the `ci-coverage` or `ci-llvm-coverage`
-    # label. By default they run the same configurations on the `arm_binary` build instead, which
+    # label. By default they run the same configurations on the `arm_release` build instead, which
     # is several times faster than the coverage build and randomizes settings and runs `long`
     # tests, which the coverage runs do not. The plain coverage batches and `excluded_from_llvm`
     # need no replacement: the full
-    # `arm_binary, parallel`/`sequential` stateless jobs already run the whole suite. The parallel
+    # `arm_release, parallel`/`sequential` stateless jobs already run the whole suite. The parallel
     # jobs use the same runner shape as the coverage jobs (16 vCPU, 64 GiB): with 32 vCPU and the
     # same memory, the stateful data load and the doubled test concurrency exceed the memory limits.
     # The `ParallelReplicas` jobs use the `amd_debug` build instead: every second run they put the
     # whole suite through the automatic parallel replicas optimization (see `functional_tests.py`),
     # and only a debug build checks the invariants (`chassert`, abort on `LOGICAL_ERROR`) on the way.
-    functional_tests_arm_binary_coverage_replacement_pr_jobs = common_ft_job_config.parametrize(
+    functional_tests_arm_release_coverage_replacement_pr_jobs = common_ft_job_config.parametrize(
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, s3 storage, DBReplicated, parallel, {batch}/{total_batches}",
+                parameter=f"arm_release, s3 storage, DBReplicated, parallel, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_MEDIUM,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (2,)
             for batch in range(1, total_batches + 1)
         ],
         Job.ParamSet(
-            parameter="arm_binary, s3 storage, DBReplicated, sequential",
+            parameter="arm_release, s3 storage, DBReplicated, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
             parameter="amd_debug, ParallelReplicas, s3 storage, parallel",
@@ -1785,29 +1770,29 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
         Job.ParamSet(
-            parameter="arm_binary, AsyncInsert, s3 storage, parallel",
+            parameter="arm_release, AsyncInsert, s3 storage, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
-            parameter="arm_binary, AsyncInsert, s3 storage, sequential",
+            parameter="arm_release, AsyncInsert, s3 storage, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
     # The `ParallelReplicas` configuration with `parallel_replicas_plan_based` enabled. Not a coverage
     # replacement: no coverage job runs it, so `ci-coverage` does not skip it (`ci-llvm-coverage`
     # skips it like every other non-coverage job).
-    functional_tests_arm_binary_plan_based_parallel_replicas_jobs = common_ft_job_config.parametrize(
+    functional_tests_arm_release_plan_based_parallel_replicas_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="arm_binary, ParallelReplicas, plan-based, s3 storage, parallel",
+            parameter="arm_release, ParallelReplicas, plan-based, s3 storage, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
-            parameter="arm_binary, ParallelReplicas, plan-based, s3 storage, sequential",
+            parameter="arm_release, ParallelReplicas, plan-based, s3 storage, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
     # The tests of `ReplicatedMergeTree` on the experimental `SimpleReplicatedMergeTree` table engine: the server creates
@@ -1836,13 +1821,13 @@ class JobConfigs:
     # left to the targeted amd jobs, which select them by their per-module coverage;
     # `test_ytsaurus` gets that coverage from the per-test coverage run only, see
     # `PER_TEST_COVERAGE_KEEP_PREFIXES` in `integration_tests_configs.py`.
-    integration_test_arm_binary_coverage_replacement_pr_jobs = (
+    integration_test_arm_release_coverage_replacement_pr_jobs = (
         common_integration_test_job_config.parametrize(
             *[
                 Job.ParamSet(
-                    parameter=f"arm_binary, {batch}/{total_batches}",
+                    parameter=f"arm_release, {batch}/{total_batches}",
                     runs_on=RunnerLabels.ARM_MEDIUM,
-                    requires=[ArtifactNames.CH_ARM_BINARY],
+                    requires=[ArtifactNames.CH_ARM_RELEASE],
                 )
                 # With 4 batches a batch took about 93 minutes and was the last job of a third
                 # of the PR runs.
@@ -1864,9 +1849,9 @@ class JobConfigs:
     # build the queue makes. See `ci/workflows/merge_queue.py`.
     integration_test_targeted_mq_jobs = common_integration_test_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, targeted",
+            parameter="amd_release, targeted",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         )
     )
     # Keeper stress job config — shared by PR and nightly workflows.
@@ -1890,7 +1875,7 @@ class JobConfigs:
                 "./src/Coordination/",
             ],
         ),
-        requires=[ArtifactNames.CH_ARM_BINARY],
+        requires=[ArtifactNames.CH_ARM_RELEASE],
         result_name_for_cidb="Keeper Stress",
         timeout=24 * 3600,
         post_hooks=["python3 ./ci/jobs/scripts/ingest_keeper_metrics.py"],
@@ -2557,14 +2542,14 @@ class JobConfigs:
     # a `master` commit then changes, or `master` fixes an example the pull
     # request has just listed in `known_failures.txt`.
     #
-    # The merge queue builds only the plain `amd_binary` flavor, so this copy
+    # The merge queue builds only the plain `amd_release` flavor, so this copy
     # runs against that binary on an amd runner instead of the `arm_release`
     # build the pull request and master workflows use - the examples exercise
     # server behavior, which is the same either way. The run takes ~1.5 minutes
     # and reuses the build the queue already produces, so it finishes well
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
-        ArtifactNames.CH_AMD_BINARY, reset=True
+        ArtifactNames.CH_AMD_RELEASE, reset=True
     ).set_runs_on(RunnerLabels.FUNC_TESTER_AMD)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
@@ -2591,13 +2576,13 @@ class JobConfigs:
         name=JobNames.JEPSEN_KEEPER,
         runs_on=RunnerLabels.AMD_TINY,
         command="python3 ./ci/jobs/jepsen_check.py keeper",
-        requires=["Build (amd_binary)"],
+        requires=["Build (amd_release)"],
     )
     jepsen_server = Job.Config(
         name=JobNames.JEPSEN_SERVER,
         runs_on=RunnerLabels.AMD_TINY,
         command="python3 ./ci/jobs/jepsen_check.py server",
-        requires=["Build (amd_binary)"],
+        requires=["Build (amd_release)"],
     )
     libfuzzer_job = Job.Config(
         name=JobNames.LIBFUZZER_TEST,

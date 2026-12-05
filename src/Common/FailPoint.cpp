@@ -506,6 +506,7 @@ namespace DB
     REGULAR(wide_part_writer_fail_in_add_streams) \
     REGULAR(compact_part_writer_fail_in_add_streams) \
     ONCE(grace_hash_join_fail_in_delayed_block_read) \
+    ONCE(grace_hash_join_fail_in_bucket_load) \
     PAUSEABLE_ONCE(smt_clone_partition_pause_before_commit) \
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
