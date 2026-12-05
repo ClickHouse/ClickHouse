@@ -5025,7 +5025,7 @@ void ClientBase::initAIAgent()
             ai_saved_provider = std::move(saved_provider);
             ai_inferred_from_env = ai_result.inferred_from_env;
             ai_provider_name = ai_result.provider;
-            ai_unused_environment_key = ai_result.unused_environment_key;
+            ai_unused_environment_keys = ai_result.unused_environment_keys;
             ai_environment_variable = ai_result.environment_variable;
             ai_base_url = ai_result.base_url;
 
@@ -5238,10 +5238,10 @@ bool ClientBase::processAIChat(const String & text_)
         }
 
         static constexpr auto other_ways
-            = "The other ways are the `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` environment variable,\n"
-              "the `ai` section of the client configuration, and default credentials for the `aiGenerate` function\n"
-              "on the server (the `ai_function_text_default_credentials` setting; AI functions must not be disabled\n"
-              "there with the `allow_ai_functions` setting).";
+            = "The other ways are an environment variable with a credential (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,\n"
+              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`), the `ai` section of the client configuration,\n"
+              "and default credentials for the `aiGenerate` function on the server (the `ai_function_text_default_credentials`\n"
+              "setting; AI functions must not be disabled there with the `allow_ai_functions` setting).";
 
         /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
         /// configure, offer to set a provider up right here - once in a session, so that a user
@@ -7387,10 +7387,14 @@ bool ClientBase::checkAIProviderAcknowledgment()
         }
 
         String unused_key_note;
-        if (!ai_unused_environment_key.empty())
+        if (ai_unused_environment_keys.size() == 1)
             unused_key_note = fmt::format(
                 "\n({} is also set but is not used; to use it, set `ai.provider` in the client configuration.)",
-                ai_unused_environment_key);
+                ai_unused_environment_keys.front());
+        else if (!ai_unused_environment_keys.empty())
+            unused_key_note = fmt::format(
+                "\n({} are also set but are not used; to use one of them, set `ai.provider` in the client configuration.)",
+                fmt::join(ai_unused_environment_keys, " and "));
 
         /// A base URL of the environment or of the configuration sends the credential, and
         /// everything the agent sees, somewhere else than to the provider: say where.
@@ -7566,9 +7570,12 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
 
     /// The API of OpenAI does not say in which order it lists the models, and it lists everything
     /// the account can use, the models for images and speech included. The newest generation
-    /// first is what puts the ones to choose from at the top. Another provider or service is
+    /// first is what puts the ones to choose from at the top. The same goes for the Gemini API of
+    /// Google, which does not say the order of its list either. Another provider or service is
     /// taken at its word: its order may mean something.
-    if (ai_provider_origin != AIProviderOrigin::Server && ai_provider_name == "openai" && AIClientFactory::isOpenAIItself(ai_base_url))
+    if (ai_provider_origin != AIProviderOrigin::Server
+        && ((ai_provider_name == "openai" && AIClientFactory::isOpenAIItself(ai_base_url))
+            || (ai_provider_name == "google" && ai_base_url.empty())))
         AIProviderSetup::sortModelsByVersion(models);
 
     if (!name_part.empty())
