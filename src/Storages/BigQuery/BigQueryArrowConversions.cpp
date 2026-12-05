@@ -91,10 +91,8 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
         }
         case BigQueryField::Type::DateTime:
         {
-            /// The civil time is read as if it were in UTC, and becomes the point in time at which the clocks of
-            /// the time zone of the column show it, as the text of `tabledata.list` is parsed.
+            /// The value is the civil time read as if it were in UTC; it becomes the point in time the column's zone shows it.
             const auto & type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(declared_type));
-            /// A type without a time zone is parsed in the time zone of the query (`DataTypeDateTime64::doGetSerialization`).
             const auto & time_zone = type.hasExplicitTimeZone() ? type.getTimeZone() : DateLUT::instance();
             const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(type.getScale());
             const auto & civil = assert_cast<const ColumnDateTime64 &>(*values).getData();
@@ -237,7 +235,6 @@ DataTypePtr valueTypeOfField(const BigQueryField & field)
     return removeNullable(type);
 }
 
-/// The declared type of a value of the field: without the array of a REPEATED field and without `Nullable`.
 DataTypePtr declaredValueTypeOfField(const BigQueryField & field, const DataTypePtr & declared_type)
 {
     if (field.repeated)

@@ -362,9 +362,8 @@ private:
                 const Int64 seconds = ticks / 1'000'000 - (ticks % 1'000'000 < 0 ? 1 : 0);
                 if (seconds < MIN_DATETIME64_SECONDS || seconds > MAX_DATETIME64_SECONDS)
                     return {};
-                /// A `TIMESTAMP` is a point in time, written here in UTC. A `DATETIME` is the civil time in the time zone
-                /// of the column, the one a string constant is parsed in. Where the offset of the time zone changes, a
-                /// skipped or repeated local time is read as another one, and the literal would not select the same rows.
+                /// A `TIMESTAMP` is written in UTC, a `DATETIME` as the civil time in the column's time zone. Where that
+                /// zone's offset changes, local times are skipped or repeated, so the literal would not select the same rows.
                 const bool is_timestamp = column.field->type == BigQueryField::Type::Timestamp;
                 const auto & datetime_type = assert_cast<const DataTypeDateTime64 &>(*column.cmp_type);
                 const auto & time_zone = is_timestamp ? DateLUT::instance("UTC")
