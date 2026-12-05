@@ -75,6 +75,8 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SettingsChanges.h>
+#include <Storages/NamedCollectionsHelpers.h>
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
@@ -2295,8 +2297,37 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
 
         /// `RESTORE DATABASE` replays the definition from a backup as a `CREATE` query. Its settings were accepted when the
         /// database was created, maybe by an older version that accepted more of them, so they are not checked again.
-        const DatabaseDataLakeSettings database_settings
+        DatabaseDataLakeSettings database_settings
             = loadDatabaseDataLakeSettings(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
+
+        const ASTFunction * function_define = database_engine_define->engine;
+
+        ASTs engine_args;
+        if (function_define->arguments)
+            engine_args = function_define->arguments->children;
+
+        std::string url;
+        bool from_named_collection = false;
+
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, /* throw_unknown_collection */false))
+        {
+            from_named_collection = true;
+            url = named_collection->getOrDefault<String>("url", "");
+
+            SettingsChanges collection_changes;
+            for (const auto & key : named_collection->getKeys())
+            {
+                if (key == "url")
+                    continue;
+                collection_changes.emplace_back(key, named_collection->get<String>(key));
+            }
+            /// Named collection values are applied first, then the `SETTINGS` clause overrides them
+            /// (`loadDatabaseDataLakeSettings` was already called above).
+            /// To achieve the correct precedence we: apply collection, then re-apply `SETTINGS`.
+            auto settings_overrides = database_settings.allChanged();
+            database_settings.applyChanges(collection_changes);
+            database_settings.applyChanges(settings_overrides);
+        }
 
         std::string_view auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
         /// Validate `auth_header` on a fresh CREATE only (matches the `allow_experimental_database_*`
@@ -2329,20 +2360,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         ///  mock glue catalog in tests only.
         bool requires_arguments = catalog_type != DatabaseDataLakeCatalogType::GLUE;
 
-        const ASTFunction * function_define = database_engine_define->engine;
-
-        ASTs engine_args;
-        if (requires_arguments && !function_define->arguments)
-        {
+        if (requires_arguments && (!function_define->arguments || engine_args.empty()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
-
-        if (function_define->arguments)
-        {
-            engine_args = function_define->arguments->children;
-            if (requires_arguments && engine_args.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
 
         if (database_engine_name == "Iceberg"
             && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_REST
@@ -2354,12 +2373,17 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, or `onelake` catalog type only");
         }
 
-        for (auto & engine_arg : engine_args)
-            engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
+        if (!from_named_collection)
+        {
+            for (auto & engine_arg : engine_args)
+                engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
 
-        std::string url;
-        if (!engine_args.empty())
-            url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
+            if (!engine_args.empty())
+                url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
+        }
+
+        if (requires_arguments && url.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` requires URL as argument", database_engine_name);
 
         auto engine_for_tables = database_engine_define->clone();
         /// The clone is retained for the lifetime of the database, its SETTINGS may hold credentials, and no reader needs them.
@@ -2370,6 +2394,12 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
         }
+
+        /// When using a named collection, the cloned engine AST still contains
+        /// the named collection reference in its arguments. Clear them so that
+        /// per-table engine gets only the table endpoint filled by tryGetTableImpl.
+        if (from_named_collection)
+            engine_func->arguments->children.clear();
 
         switch (catalog_type)
         {
@@ -2575,6 +2605,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
     /// right now we assume it's a S3 url
     auto secret_arguments = s3DatabaseSecretArguments();
     secret_arguments.secret_settings = DataLake::settingsToHide();
+    /// `DataLakeCatalog(named_collection, catalog_credential = '...')`: the overrides of a named collection are masked like the same settings.
+    secret_arguments.settings_as_arguments = true;
     factory.registerDatabase("DataLakeCatalog", create_fn, std::move(secret_arguments), {
         .supports_arguments = true,
         .supports_settings = true,

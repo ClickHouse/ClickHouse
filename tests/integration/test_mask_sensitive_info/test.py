@@ -1,3 +1,5 @@
+from itertools import product
+import os
 import random
 import re
 import string
@@ -5,7 +7,7 @@ import uuid
 
 import pytest
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, with_default_target_node
 from helpers.test_tools import TSV
 from helpers.test_tools import assert_eq_with_retry
 
@@ -21,6 +23,17 @@ node = cluster.add_instance(
     # Disable `with_remote_database_disk` as `test_create_table` might access minIO and expect `DNS_ERROR`. However, minIO might be enabled when `with_remote_database_disk` is enabled;
     with_remote_database_disk=False,
 )
+node_unity = cluster.add_instance(
+    "node_unity",
+    main_configs=[
+        "configs/overrides.xml",
+    ],
+    user_configs=["configs/users.xml"],
+    with_azurite=True,
+    with_remote_database_disk=False,
+    image="clickhouse/integration-test-with-unity-catalog",
+    tag=os.environ.get("DOCKER_BASE_WITH_UNITY_CATALOG_TAG", "latest"),
+)
 base_search_query = "SELECT COUNT() FROM system.query_log WHERE query LIKE "
 
 # The probes print the searched string in their own log entries, so the server log checks skip
@@ -28,14 +41,15 @@ base_search_query = "SELECT COUNT() FROM system.query_log WHERE query LIKE "
 probe_query_id_prefix = "mask_sensitive_info_probe_"
 
 
-def server_log_contains(pattern):
+@with_default_target_node(node)
+def server_log_contains(pattern, target_node=None):
     # A multi-line log message (e.g. a plan dump) continues on lines without a timestamp or query id.
     command = (
         f"awk -v probe='] {{{probe_query_id_prefix}' "
         "'/^[0-9][0-9][0-9][0-9][.][0-9][0-9][.][0-9][0-9] / { skip = index($0, probe) > 0 } !skip' "
         f'/var/log/clickhouse-server/clickhouse-server.log | grep -a "{pattern}" || true'
     )
-    return len(node.exec_in_container(["bash", "-c", command])) > 0
+    return len(target_node.exec_in_container(["bash", "-c", command])) > 0
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -48,8 +62,9 @@ def started_cluster():
         cluster.shutdown()
 
 
-def check_logs(must_contain=[], must_not_contain=[]):
-    node.query("SYSTEM FLUSH LOGS")
+@with_default_target_node(node)
+def check_logs(must_contain=[], must_not_contain=[], target_node=None):
+    target_node.query("SYSTEM FLUSH LOGS")
 
     for str in must_contain:
         escaped_str = (
@@ -58,7 +73,7 @@ def check_logs(must_contain=[], must_not_contain=[]):
             .replace("]", "\\]")
             .replace("*", "\\*")
         )
-        assert server_log_contains(escaped_str)
+        assert server_log_contains(escaped_str, target_node=target_node)
 
     for str in must_not_contain:
         escaped_str = (
@@ -67,22 +82,23 @@ def check_logs(must_contain=[], must_not_contain=[]):
             .replace("]", "\\]")
             .replace("*", "\\*")
         )
-        assert not server_log_contains(escaped_str)
+        assert not server_log_contains(escaped_str, target_node=target_node)
 
     for str in must_contain:
         escaped_str = str.replace("'", "\\'")
-        assert system_query_log_contains_search_pattern(escaped_str)
+        assert system_query_log_contains_search_pattern(escaped_str, target_node=target_node)
 
     for str in must_not_contain:
         escaped_str = str.replace("'", "\\'")
-        assert not system_query_log_contains_search_pattern(escaped_str)
+        assert not system_query_log_contains_search_pattern(escaped_str, target_node=target_node)
 
 
 # Returns true if "system.query_log" has a query matching a specified pattern.
-def system_query_log_contains_search_pattern(search_pattern):
+@with_default_target_node(node)
+def system_query_log_contains_search_pattern(search_pattern, target_node=None):
     return (
         int(
-            node.query(
+            target_node.query(
                 f"{base_search_query}'%{search_pattern}%' AND query NOT LIKE '{base_search_query}%'",
                 # Moves the LIKE alone to PREWHERE, whose log lines print the searched string without the rest of the probe.
                 settings={"apply_string_filters_during_scan": 1},
@@ -494,6 +510,122 @@ def test_create_database():
     for database_name, query, error in test_cases:
         if not error:
             node.query(f"DROP DATABASE {database_name}")
+
+
+def test_create_database_datalake():
+    password = new_password()
+    password2 = new_password()
+
+    settings = {"allow_experimental_database_unity_catalog": "1"}
+
+    # Scenario A: Secrets as named collection key-value overrides.
+    # Create a named collection with non-secret base config.
+    node_unity.query(
+        "CREATE NAMED COLLECTION IF NOT EXISTS datalake_nc AS "
+        "url = 'http://localhost:12345', "
+        "catalog_type = 'unity', "
+        "warehouse = 'my_warehouse', "
+        "vended_credentials = false"
+    )
+
+    secret_keys = [
+        "catalog_credential",
+        "aws_secret_access_key",
+        "onelake_client_secret",
+        "dlf_access_key_secret",
+        "auth_header",
+    ]
+
+    # `auth_header` is validated as `Name: Value` on `CREATE`, so its secret value must have that shape.
+    secret_values = {key: password for key in secret_keys}
+    secret_values["auth_header"] = f"Authorization: {password}"
+
+    database_engines_a = [
+        f"DataLakeCatalog(datalake_nc, {key} = '{secret_values[key]}')"
+        for key in secret_keys
+    ]
+
+    def make_test_case_a(i):
+        database_name = f"datalake_db_a{i}"
+        database_engine = database_engines_a[i]
+        query = f"CREATE DATABASE {database_name} ENGINE = {database_engine}"
+        return database_name, query
+
+    test_cases_a = [make_test_case_a(i) for i in range(len(database_engines_a))]
+
+    for database_name, query in test_cases_a:
+        node_unity.query(query, settings=settings)
+
+    must_contain_a = [
+        f"CREATE DATABASE datalake_db_a{i} ENGINE = DataLakeCatalog(datalake_nc, {key} = '[HIDDEN]')"
+        for i, key in enumerate(secret_keys)
+    ]
+
+    check_logs(
+        must_contain=must_contain_a,
+        must_not_contain=[password],
+        target_node=node_unity,
+    )
+
+    for secret_key, toggle in product(enumerate(secret_keys), [0, 1]):
+        i, key = secret_key
+        secret = secret_values[key] if toggle else "[HIDDEN]"
+        assert (
+            node_unity.query(f"SHOW CREATE DATABASE datalake_db_a{i} {show_secrets}={toggle}")
+            == f"CREATE DATABASE datalake_db_a{i}\\n"
+            f"ENGINE = DataLakeCatalog(datalake_nc, {key} = \\'{secret}\\')\n"
+        )
+
+        assert (
+            node_unity.query(
+                f"SELECT engine_full FROM system.databases WHERE name = 'datalake_db_a{i}' "
+                f"{show_secrets}={toggle}"
+            )
+            == f"DataLakeCatalog(datalake_nc, {key} = \\'{secret}\\')\n"
+        )
+
+    for database_name, query in test_cases_a:
+        node_unity.query(f"DROP DATABASE IF EXISTS {database_name}")
+
+    # Scenario B: Secrets stored inside the named collection.
+    node_unity.query(
+        f"CREATE NAMED COLLECTION IF NOT EXISTS datalake_nc_secrets AS "
+        f"url = 'http://localhost:12345', "
+        f"catalog_type = 'unity', "
+        f"warehouse = 'my_warehouse', "
+        f"vended_credentials = false, "
+        f"catalog_credential = '{password2}'"
+    )
+
+    node_unity.query(
+        "CREATE DATABASE datalake_db_b0 ENGINE = DataLakeCatalog(datalake_nc_secrets)",
+        settings=settings,
+    )
+
+    check_logs(
+        must_contain=[
+            "CREATE NAMED COLLECTION",
+        ],
+        must_not_contain=[password2],
+        target_node=node_unity,
+    )
+
+    for toggle in [0, 1]:
+        assert (
+            node_unity.query(f"SHOW CREATE DATABASE datalake_db_b0 {show_secrets}={toggle}")
+            == "CREATE DATABASE datalake_db_b0\\nENGINE = DataLakeCatalog(datalake_nc_secrets)\n"
+        )
+        assert (
+            node_unity.query(
+                f"SELECT engine_full FROM system.databases WHERE name = 'datalake_db_b0' "
+                f"{show_secrets}={toggle}"
+            )
+            == "DataLakeCatalog(datalake_nc_secrets)\n"
+        )
+
+    node_unity.query("DROP DATABASE IF EXISTS datalake_db_b0")
+    node_unity.query("DROP NAMED COLLECTION IF EXISTS datalake_nc")
+    node_unity.query("DROP NAMED COLLECTION IF EXISTS datalake_nc_secrets")
 
 
 def test_table_functions():
@@ -1303,4 +1435,4 @@ def test_query_masking_rule_with_ddl():
     assert "sensetive_data" in node.query(
         f"SELECT create_table_query FROM system.tables WHERE table='{table_name}' {show_secrets}"
     )
-    node.query("DROP TABLE IF EXISTS test_table")
+    node.query(f"DROP TABLE IF EXISTS {table_name}")
