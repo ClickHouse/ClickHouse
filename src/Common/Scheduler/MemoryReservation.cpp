@@ -248,13 +248,13 @@ bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, R
     return true;
 }
 
-void MemoryReservation::releaseGrowth(ResourceCost bytes)
+void MemoryReservation::releaseGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes)
 {
     std::lock_guard growth_lock(growth_mutex);
     std::lock_guard lock(mutex);
     growth_bytes -= bytes;
-    if (growth_bytes == 0)
-        growth_floor = 0;
+    /// The growth still held allocates at most `growth_bytes` more than the query holds now.
+    growth_floor = growth_bytes ? std::min(growth_floor, std::max(memory_tracker->get(), reserved_size) + growth_bytes) : 0;
 }
 
 size_t MemoryReservation::getHardLimitRoom(Int64 current_query_bytes) const

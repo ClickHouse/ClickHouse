@@ -81,7 +81,7 @@ public:
     /// false if a workload limit has no room. The query holds the bytes until `releaseGrowth`, and allocating them meanwhile does
     /// not ask the scheduler again.
     [[nodiscard]] bool tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
-    void releaseGrowth(ResourceCost bytes);
+    void releaseGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
 
     /// The workload's hard `max_memory` limit minus `current_query_bytes`. Other queries of the workload are not subtracted.
     [[nodiscard]] size_t getHardLimitRoom(Int64 current_query_bytes) const;

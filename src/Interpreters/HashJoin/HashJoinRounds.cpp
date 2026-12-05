@@ -1057,7 +1057,8 @@ void HashJoin::endRound(Round & round)
     if (std::exchange(round.closed, true))
         return;
     if (round.reserved_growth)
-        round.query_status->getMemoryReservation()->releaseGrowth(static_cast<ResourceCost>(std::exchange(round.reserved_growth, 0)));
+        round.query_status->getMemoryReservation()->releaseGrowth(
+            round.query_status->getMemoryTracker(), static_cast<ResourceCost>(std::exchange(round.reserved_growth, 0)));
     two_phase->rounds_completed.fetch_add(1, std::memory_order_release);
     ProfileEvents::increment(ProfileEvents::HashJoinRoundMicroseconds, round.watch.elapsedMicroseconds());
 }

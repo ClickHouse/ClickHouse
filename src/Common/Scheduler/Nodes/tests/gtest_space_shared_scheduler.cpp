@@ -468,6 +468,35 @@ TEST(SchedulerSpaceShared, ReservationWithMemoryTracker)
 }
 
 
+/// Two joins of one query reserve the growth of their rounds on the same reservation. The first round ends having allocated
+/// nothing, so the query holds only the second round's growth, and a third round fits under the limit.
+TEST(SchedulerSpaceShared, ReleasedGrowthLeavesTheFloor)
+{
+    SpaceSharedTest t;
+
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ResourceLink link;
+    link.allocation_queue = queue;
+
+    MemoryTracker tracker;
+    {
+        MemoryReservation reservation(link, "growth", 1000, 1);
+        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 4000);
+        /// 1000 reserved and 4000 still held: 6000 more is over the limit, 4000 is not.
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 6000));
+        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 4000);
+        reservation.releaseGrowth(&tracker, 4000);
+    }
+}
+
+
 /// Regression test: an increase issued while a decrease is still in flight must be sized against
 /// the post-decrease allocation. It used to be sized against the current allocation, so the
 /// approved total ended short by exactly the in-flight decrease and the sync waited forever.
