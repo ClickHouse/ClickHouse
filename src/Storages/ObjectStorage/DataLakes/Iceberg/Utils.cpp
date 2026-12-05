@@ -2,6 +2,7 @@
 #include <charconv>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <config.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -1193,7 +1194,8 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     LoggerPtr log,
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
-    bool validate)
+    bool validate,
+    const std::optional<String> & current_etag)
 {
     auto read_fn = [&]()
     {
@@ -1220,13 +1222,18 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
             validateTableMetadata(metadata, metadata_file_path);
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
+    const auto key = IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path);
+    if (current_etag)
+        metadata_cache->removeTableMetadataIfEtagDiffers(key, *current_etag);
     return metadata_cache->getOrSetTableMetadataCell(
-        IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
+        key,
         [&]()
         {
             auto metadata_json_str = read_fn();
-            return std::make_shared<IcebergMetadataFilesCacheCell>(
+            auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
                 parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
+            cell->etag = current_etag.value_or("");
+            return cell;
         },
         validate_fn);
 }
@@ -1239,10 +1246,12 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
     LoggerPtr log,
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
-    bool validate)
+    bool validate,
+    const std::optional<String> & current_etag)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate, current_etag)
+        ->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1252,10 +1261,11 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     const ContextPtr & local_context,
     LoggerPtr log,
     CompressionMethod compression_method,
-    const std::optional<String> & table_uuid)
+    const std::optional<String> & table_uuid,
+    const std::optional<String> & current_etag)
 {
     return getMetadataJSONObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true, current_etag);
 }
 
 IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
@@ -1268,7 +1278,7 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true, std::nullopt);
 }
 
 /// Returns type and required
@@ -2073,6 +2083,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
         std::vector<String> metadata_files;
         String listed_prefix;
+        /// The strong `etag` of each listed file, empty if the storage has none.
+        std::unordered_map<String, String> etag_by_path;
         {
             PrefixListing listing;
             Stopwatch listing_watch;
@@ -2094,6 +2106,10 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                         attempt + 1,
                         MAX_LIST_RETRIES);
             }
+            if (need_all_metadata_files_parsing)
+                for (const auto & entry : listing.entries)
+                    if (entry->metadata && entry->metadata->isEtagUsableAsCacheKey())
+                        etag_by_path[entry->relative_path] = entry->metadata->etag;
             metadata_files = std::move(listing.matched);
             listed_prefix = std::move(listing.listed_prefix);
             if (metadata_files.empty())
@@ -2236,8 +2252,12 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             if (need_all_metadata_files_parsing)
             {
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
+                /// A table recreated at the same path reuses the names of the files cached for the previous
+                /// one, so a cached file is used only while it keeps the `etag` it was read with.
+                auto etag_it = etag_by_path.find(path);
                 auto metadata_file_object = getMetadataJSONObjectImpl(
-                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
+                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid,
+                    /* validate = */ false, etag_it == etag_by_path.end() ? String{} : etag_it->second);
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
                 {
                     if (metadata_file_object->has(Iceberg::f_table_uuid))

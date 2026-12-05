@@ -314,10 +314,47 @@ void IcebergMetadata::setExplicitMetadataFilePath(const String & path)
     explicit_metadata_file_path.set(std::make_unique<const String>(path));
 }
 
-void IcebergMetadata::update(const ContextPtr &)
+bool IcebergMetadata::update(const ContextPtr & context)
 {
+    {
+        std::lock_guard lock(cached_latest_metadata_mutex);
+        cached_latest_metadata.reset();
+    }
+
+    /// The metadata cache keys the content of a metadata.json by the table UUID and the file path, and a
+    /// table dropped and recreated at the same path restarts the numbering of its metadata files. So the
+    /// cached content of the latest file is used only while the file keeps the strong `etag` it was read
+    /// with. A storage without strong etags cannot tell a rewritten file apart, so there the latest file
+    /// is read again on every update. No lock is held while the storage is accessed.
+    const auto latest_metadata = fetchLatestMetadata(context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
+    const auto object_metadata = object_storage->getObjectMetadata(latest_metadata.path, /* with_tags */ false);
+    const auto metadata_object = getMetadataJSONObject(
+        latest_metadata.path,
+        object_storage,
+        persistent_components.metadata_cache,
+        context,
+        log,
+        latest_metadata.compression_method,
+        persistent_components.table_uuid,
+        object_metadata.isEtagUsableAsCacheKey() ? object_metadata.etag : String{});
+
+    std::optional<String> file_table_uuid;
+    if (metadata_object->has(Iceberg::f_table_uuid))
+        file_table_uuid = normalizeUuid(metadata_object->getValue<String>(Iceberg::f_table_uuid));
+    if (file_table_uuid != persistent_components.table_uuid)
+    {
+        LOG_INFO(
+            log,
+            "Metadata file {} belongs to table UUID {}, not {}: the table was replaced, its metadata will be loaded anew",
+            latest_metadata.path,
+            file_table_uuid.value_or("<none>"),
+            persistent_components.table_uuid.value_or("<none>"));
+        return false;
+    }
+
     std::lock_guard lock(cached_latest_metadata_mutex);
-    cached_latest_metadata.reset();
+    cached_latest_metadata = latest_metadata;
+    return true;
 }
 
 Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(

@@ -42,7 +42,7 @@ public:
 
     bool supportsWrites() const override { return true; }
 
-    void update(const ContextPtr & context) override;
+    bool update(const ContextPtr & context) override;
 
     NamesAndTypesList getTableSchema(ContextPtr local_context) const override;
 

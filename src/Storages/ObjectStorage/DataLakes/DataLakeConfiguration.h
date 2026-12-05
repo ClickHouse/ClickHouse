@@ -60,6 +60,7 @@ namespace ErrorCodes
 namespace DataLakeStorageSetting
 {
     extern const DataLakeStorageSettingsDatabaseDataLakeCatalogType storage_catalog_type;
+    extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
     extern const DataLakeStorageSettingsString object_storage_endpoint;
     extern const DataLakeStorageSettingsString storage_aws_access_key_id;
     extern const DataLakeStorageSettingsSecretString storage_aws_secret_access_key;
@@ -149,8 +150,18 @@ public:
 
     void setExplicitMetadataFilePath(const String & path) override
     {
-        if (auto metadata = tryGetMetadata())
-            metadata->setExplicitMetadataFilePath(path);
+        /// Store the path in the settings (copy-on-write, readers hold their own snapshot), so that
+        /// metadata recreated later by `update` or lazy initialization reads the catalog pointer
+        /// from the start instead of the original, possibly deleted, metadata file.
+        {
+            std::lock_guard lock(settings_mutex);
+            auto updated = std::make_shared<DataLakeStorageSettings>(*settings);
+            (*updated)[DataLakeStorageSetting::iceberg_metadata_file_path] = path;
+            settings = std::move(updated);
+        }
+        std::lock_guard lock(metadata_mutex);
+        if (current_metadata)
+            current_metadata->setExplicitMetadataFilePath(path);
     }
 
     std::string getEngineName() const override { return DataLakeMetadata::name + BaseStorageConfiguration::getEngineName(); }
@@ -170,8 +181,8 @@ public:
         assertLocalPathCorrect(object_storage, local_context);
         if (auto metadata = tryGetMetadata(); metadata && metadata->supportsUpdate())
         {
-            metadata->update(local_context);
-            return;
+            if (metadata->update(local_context))
+                return;
         }
         auto fresh = DataLakeMetadata::create(object_storage, weak_from_this(), local_context);
         /// Destroyed after the lock is released: ~IcebergMetadata waits for its background

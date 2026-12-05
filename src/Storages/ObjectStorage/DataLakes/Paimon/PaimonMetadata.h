@@ -77,7 +77,7 @@ public:
     bool supportsUpdate() const override { return true; }
 
     /// Update state using COW pattern, non-blocking for reads
-    void update(const ContextPtr & local_context) override;
+    bool update(const ContextPtr & local_context) override;
 
     /// Extract state from storage_metadata for snapshot isolation
     /// For incremental read mode, this returns only new data since last committed snapshot

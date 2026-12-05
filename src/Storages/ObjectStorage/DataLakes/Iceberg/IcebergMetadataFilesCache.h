@@ -82,6 +82,8 @@ struct IcebergMetadataFilesCacheCell : private boost::noncopyable
     size_t memory_bytes;
     /// Set once the parsed metadata.json has passed the check of getOrSetTableMetadata's `validate_fn`.
     std::once_flag table_metadata_validated;
+    /// The strong `etag` the metadata.json had when it was read, empty if unknown.
+    String etag;
 
     IcebergMetadataFilesCacheCell(Poco::JSON::Object::Ptr metadata_json_object, size_t metadata_json_str_size)
         : cached_element(std::move(metadata_json_object))
@@ -176,6 +178,14 @@ public:
         const String & data_path, LoadFunc && load_fn, const std::function<void(const Poco::JSON::Object &)> & validate_fn = {})
     {
         return getOrSetTableMetadataCell(data_path, std::forward<LoadFunc>(load_fn), validate_fn)->getMetadataObject();
+    }
+
+    /// Drops the metadata.json cached under `key` unless it was read when the file had `etag`. An empty
+    /// `etag` means the storage has no strong one, so the cached content cannot be checked and is dropped.
+    void removeTableMetadataIfEtagDiffers(const String & key, const String & etag)
+    {
+        Base::removeIfMatches(
+            key, [&](const std::shared_ptr<IcebergMetadataFilesCacheCell> & cell) { return etag.empty() || cell->etag != etag; });
     }
 
     template <typename LoadFunc>

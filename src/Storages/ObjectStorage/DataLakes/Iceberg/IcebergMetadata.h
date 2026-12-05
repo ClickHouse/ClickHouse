@@ -116,7 +116,7 @@ public:
 
     bool supportsUpdate() const override { return true; }
 
-    void update(const ContextPtr & context) override;
+    bool update(const ContextPtr & context) override;
 
     void setExplicitMetadataFilePath(const String & path) override;
 
