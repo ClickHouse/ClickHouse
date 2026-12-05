@@ -114,6 +114,7 @@ namespace Setting
     extern const SettingsBool query_plan_remove_redundant_sorting;
     extern const SettingsBool query_plan_use_shuffle_for_order_by_rand;
     extern const SettingsBool query_plan_remove_unused_columns;
+    extern const SettingsBool query_plan_remove_unused_subcolumns;
     extern const SettingsBool query_plan_remove_unused_joins;
     extern const SettingsBool query_plan_reuse_storage_ordering_for_window_functions;
     extern const SettingsBool query_plan_split_filter;
@@ -341,6 +342,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
         : std::make_optional(from[Setting::query_plan_join_swap_table].base);
     use_join_disjunctions_push_down = from[Setting::query_plan_enable_optimizations] && from[Setting::use_join_disjunctions_push_down];
     remove_unused_columns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_columns];
+    remove_unused_subcolumns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_subcolumns];
 
     optimize_prewhere = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_move_to_prewhere];
     optimize_prewhere_after_pushdown = optimize_prewhere && from[Setting::optimize_prewhere_after_pushdown];
