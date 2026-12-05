@@ -268,6 +268,11 @@ ManualSpan::ManualSpan(std::string_view operation_name, SpanKind kind)
 
 void ManualSpan::finish() noexcept
 {
+    emit(std::chrono::system_clock::now());
+}
+
+void ManualSpan::emit(std::chrono::system_clock::time_point finish_time) noexcept
+{
     if (!span.isTraceEnabled())
         return;
 
@@ -276,8 +281,7 @@ void ManualSpan::finish() noexcept
         /// The log might be disabled or already shut down, check it before use.
         if (auto log = span_log_table.lock())
         {
-            span.finish_time_us
-                = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            span.finish_time_us = std::chrono::duration_cast<std::chrono::microseconds>(finish_time.time_since_epoch()).count();
             log->add([&](OpenTelemetrySpanLogElement & element)
             {
                 element.span = span;
@@ -301,6 +305,15 @@ void ManualSpan::finish(SpanStatus status, String status_message) noexcept
     span.status_code = status;
     span.status_message = std::move(status_message);
     finish();
+}
+
+void ManualSpan::finish(SpanStatus status, std::chrono::system_clock::time_point finish_time) noexcept
+{
+    if (!span.isTraceEnabled())
+        return;
+
+    span.status_code = status;
+    emit(finish_time);
 }
 
 ManualSpan::~ManualSpan()
