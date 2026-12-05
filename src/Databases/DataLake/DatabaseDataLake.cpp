@@ -335,6 +335,7 @@ DatabaseDataLake::DatabaseDataLake(
     UUID uuid,
     bool allow_server_credentials_in_user_queries_,
     bool is_loading_from_existing_metadata_,
+    LoadingStrictnessLevel table_definition_mode_,
     bool is_fresh_definition,
     bool defer_catalog_initialization)
     : IDatabase(database_name_)
@@ -345,6 +346,7 @@ DatabaseDataLake::DatabaseDataLake(
     , log(getLogger("DatabaseDataLake(" + database_name_ + ")"))
     , allow_server_credentials_in_user_queries(allow_server_credentials_in_user_queries_)
     , is_loading_from_existing_metadata(is_loading_from_existing_metadata_)
+    , table_definition_mode(table_definition_mode_)
     , db_uuid(uuid)
 {
     validateSettings(is_fresh_definition);
@@ -582,6 +584,7 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
                 Context::getGlobalContextInstance(),
                 catalog_parameters,
                 table_engine_definition,
+                table_definition_mode,
                 allow_server_credentials_in_user_queries);
             break;
 #else
@@ -1276,6 +1279,44 @@ static std::optional<DatabaseDataLakeStorageType> getIcebergEngineStorageType(co
     return std::nullopt;
 }
 
+void DatabaseDataLake::checkInheritedEngineArguments(
+    const DatabaseDataLakeSettings & settings,
+    const DataLake::ICatalog & catalog,
+    const DataLake::TableMetadata & new_table_metadata,
+    ContextPtr context_) const
+{
+    /// The same arguments and configuration as `tryGetTableImpl` uses to load the table once it is created. The table has
+    /// no credentials from the catalog yet, so the check is `lightweight`: credentials do not change how the format
+    /// and compression arguments are parsed.
+    auto table_engine_args = buildTableEngineArgs(settings, catalog, new_table_metadata, /* lightweight */ true);
+
+    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
+    storage_settings->loadFromSettingsChanges(settings.allChanged());
+    const auto configuration = getConfiguration(table_engine_args.storage_type, storage_settings, DataLake::DataLakeTableFormat::ICEBERG);
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    /// A table on a native GCS disk takes none of these arguments: `tryGetTableImpl` passes it only its path on the disk.
+    if (configuration->getType() == ObjectStorageType::GCS)
+        return;
+#endif
+
+    ContextMutablePtr context_copy = Context::createCopy(context_);
+    Settings settings_copy = context_copy->getSettingsCopy();
+    settings_copy[Setting::use_hive_partitioning] = false;
+    settings_copy[Setting::iceberg_list_only_v_prefixed_metadata_files] = false;
+    context_copy->setSettings(settings_copy);
+
+    applyCatalogSpecificConfiguration(*configuration);
+
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        table_engine_args.args,
+        context_copy,
+        /* with_table_structure */ false,
+        /* table_id */ nullptr,
+        LoadingStrictnessLevel::CREATE);
+}
+
 StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr context_, const ASTCreateQuery & create, const ColumnsDescription & columns) const
 {
     /// Views and dictionaries have no table engine.
@@ -1283,13 +1324,37 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         return nullptr;
     const auto & engine = *create.storage->engine;
 
-    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
-    if (engine.arguments && !engine.arguments->children.empty())
-        return nullptr;
-
     const auto engine_storage_type = getIcebergEngineStorageType(engine.name);
     if (!engine_storage_type)
         return nullptr;
+
+    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
+    if (engine.arguments && !engine.arguments->children.empty())
+    {
+        /// The storage factory publishes the table in the catalog, but this database reads it back with the engine
+        /// arguments inherited from the database definition, not with the ones given here. Validate them first,
+        /// so that a rejected database definition does not get a table that it can neither read nor drop.
+        if (table_definition_mode == LoadingStrictnessLevel::CREATE)
+        {
+            const auto settings_version = database_settings.get();
+            const DatabaseDataLakeSettings & settings = *settings_version;
+            const auto catalog = getCatalog();
+
+            /// The arguments are parsed according to the storage type, the value of the location does not matter.
+            /// Take the location the catalog would assign, if it is on the same storage as the table engine writes to.
+            /// Otherwise the arguments are validated when the created table is loaded.
+            const auto new_table_metadata = tryGetNewTableMetadata(settings, *catalog, create.getTable());
+            if (new_table_metadata)
+            {
+                auto storage_type = catalog->getStorageType();
+                if (!storage_type)
+                    storage_type = DataLake::tryParseStorageTypeFromString(new_table_metadata->getLocation());
+                if (storage_type == engine_storage_type)
+                    checkInheritedEngineArguments(settings, *catalog, *new_table_metadata, context_);
+            }
+        }
+        return nullptr;
+    }
 
     auto catalog = getCatalog();
     if (!catalog->writesInitialMetadata())
@@ -1320,24 +1385,35 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
+    /// The engine arguments that the table inherits from a database definition supplied in this server run are
+    /// validated as a fresh definition (see `table_definition_mode`). Check them before the catalog creates the table,
+    /// because the catalog publishes the table at once, and a failed `CREATE TABLE` cannot safely remove it afterwards:
+    /// another client of the catalog may already use it. Parsing the arguments needs the location of the table.
+    const bool check_inherited_engine_arguments = table_definition_mode == LoadingStrictnessLevel::CREATE;
+
     /// Verify the engine and catalog have the same storage type. Without a catalog-wide location, the namespace location tells it.
-    if (const auto catalog_storage_type = catalog->getStorageType())
-    {
+    std::optional<DataLake::TableMetadata> new_table_metadata;
+    const auto catalog_storage_type = catalog->getStorageType();
+    if (catalog_storage_type)
         checkStorageTypeMatchesEngine(name, *engine_storage_type, *catalog_storage_type);
-    }
-    else
+
+    if (!catalog_storage_type || check_inherited_engine_arguments)
     {
-        auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
-        if (!table_metadata && catalog->assignsLocationToNewNamespaces())
+        new_table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
+        if (!new_table_metadata && catalog->assignsLocationToNewNamespaces())
         {
             /// The namespace location appears only once the namespace exists.
             catalog->createNamespaceIfNotExists(namespace_name);
-            table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
+            new_table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
         }
 
-        if (table_metadata)
-            checkStorageTypeMatchesEngine(name, *engine_storage_type, table_metadata->getStorageType());
+        if (new_table_metadata && !catalog_storage_type)
+            checkStorageTypeMatchesEngine(name, *engine_storage_type, new_table_metadata->getStorageType());
     }
+
+    /// If the catalog assigns the location only on creation, the arguments are validated when the created table is loaded.
+    if (check_inherited_engine_arguments && new_table_metadata)
+        checkInheritedEngineArguments(settings, *catalog, *new_table_metadata, context_);
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
@@ -1381,6 +1457,7 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
     LOG_DEBUG(log, "Created table {} in the catalog of database {}", name, backQuoteIfNeed(getDatabaseName()));
 
     auto storage = tryGetTableImpl(name, context_, /* lightweight */ false, /* ignore_if_not_iceberg */ false);
+
     if (!storage)
         throw Exception(
             ErrorCodes::DATALAKE_DATABASE_ERROR,
@@ -1589,7 +1666,16 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     /// with_table_structure = false: because there will be
     /// no table structure in table definition AST.
-    StorageObjectStorageConfiguration::initialize(*configuration, args, context_copy, /* with_table_structure */false);
+    /// `table_definition_mode`: the engine arguments come verbatim from the `CREATE DATABASE` query, so they
+    /// are validated as a fresh definition only when the user supplied the database definition in this server
+    /// run; a database replayed from persisted metadata or a backup is a compatibility path.
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args,
+        context_copy,
+        /* with_table_structure */ false,
+        /* table_id */ nullptr,
+        table_definition_mode);
 
 #if USE_HDFS
     if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))
@@ -2560,6 +2646,14 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             args.uuid,
             allow_server_credentials_in_user_queries,
             is_loading_from_existing_metadata,
+            /// A user `CREATE DATABASE` and a full-definition `ATTACH DATABASE ... ENGINE = ...` supply a fresh
+            /// table engine definition; server startup, a short `ATTACH DATABASE db`, `RESTORE DATABASE` and a replay
+            /// marked with `isRecoveryFromStoredMetadata` replay an accepted one. `args.internal` is not used here: it
+            /// is also set for user statements run by `PARALLEL WITH` or `EXECUTE AS`.
+            /*table_definition_mode=*/(args.create_query.attach_short_syntax || args.is_metadata_replay || args.is_restore_from_backup
+                                       || is_recovery_from_stored_metadata)
+                ? LoadingStrictnessLevel::ATTACH
+                : LoadingStrictnessLevel::CREATE,
             !is_stored_definition,
             /// Keyed on the mode and the restore and recovery flags, not `internal`: a user `CREATE` wrapped in
             /// `PARALLEL WITH` or `EXECUTE AS` runs as an internal query and must still build the catalog eagerly.

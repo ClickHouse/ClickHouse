@@ -1,0 +1,32 @@
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+0
+0
+0
+0
+0
+0
+0
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+0
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+not supported by data lake engines
+BAD_ARGUMENTS
+0
+not supported by data lake engines
+0
+not supported by data lake engines
+0
+3	6
+3	6
+attach	3	6
+attach	0
+reload	3	6
+reload	0
+restore	3	6
+restore	0
+restore on cluster	3	6
+restore on cluster	0

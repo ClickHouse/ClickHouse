@@ -96,17 +96,17 @@ public:
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
 
-    /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
-    /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
-    /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
-    /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
-    /// accepted by.
     /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
+    /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
+    /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
+    /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
+    /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
+    /// accepted by. `mode` is passed on to `ITableFunction::setLoadingStrictnessLevel`.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, LoadingStrictnessLevel mode);
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
