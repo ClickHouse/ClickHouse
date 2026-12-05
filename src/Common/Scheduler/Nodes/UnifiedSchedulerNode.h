@@ -400,7 +400,7 @@ private:
             }
             else if (settings.hasSemaphore() && new_settings.hasSemaphore()) // Update semaphore
             {
-                static_cast<SemaphoreConstraint&>(*semaphore).updateConstraints(semaphore, new_settings.getSemaphoreMaxRequests(), new_settings.getSemaphoreMaxCost());
+                static_cast<SemaphoreConstraint&>(*semaphore).updateConstraints(new_settings.getSemaphoreMaxRequests(), new_settings.getSemaphoreMaxCost());
                 node = semaphore;
             }
 
@@ -557,8 +557,9 @@ protected: // Hide all the ISchedulerNode interface methods as an implementation
     {
         if (immediate_child.get() == child)
         {
-            immediate_child->setParent(nullptr); // detach first: cancels pending activations and waits for any in-progress activateChild
-            child_active = false; // deactivate (safe: no concurrent activateChild after cancelActivation)
+            // Keep `child_active`: the parent still counts this node active until it dequeues from it.
+            // Resetting it would make the next activation reach the parent twice.
+            immediate_child->setParent(nullptr); // detach: cancels pending activations and waits for any in-progress activateChild
             immediate_child.reset();
         }
     }
