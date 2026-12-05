@@ -2,7 +2,8 @@
 # Tags: no-fasttest
 # no-fasttest: needs the XGBoost contrib, which is not built in the fast test.
 
-# Dropping an XGBoost dictionary stops its training, also after the query that started the loading has returned.
+# A forced reload stops the training it replaces, and dropping an XGBoost dictionary stops its training, also after the
+# queries that started the loadings have returned.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,32 +17,50 @@ $CLICKHOUSE_CLIENT --enable_xgboost 1 -q "
     SETTINGS(dictionary_lazy_load = 1);
 "
 
-# The loading runs in the thread group of this query, so `system.stack_trace` shows its thread with this query id.
-query_id="${CLICKHOUSE_DATABASE}_reload"
-$CLICKHOUSE_CLIENT --query_id "$query_id" --max_execution_time 0 -q "SYSTEM RELOAD DICTIONARY model" >/dev/null 2>&1 &
-training_threads="SELECT count() FROM system.stack_trace WHERE thread_name = 'ExternalLoader' AND query_id = '$query_id'"
+# A loading runs in the thread group of the query that started it, so `system.stack_trace` shows its thread with that query id.
+function training_threads()
+{
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.stack_trace WHERE thread_name = 'ExternalLoader' AND query_id = '$1'"
+}
 
-started=0
-for _ in {1..600}; do
-    [ "$($CLICKHOUSE_CLIENT -q "$training_threads")" -gt 0 ] && { started=1; break; }
-    sleep 0.1
-done
-echo "$started"
+function wait_started()
+{
+    for _ in {1..600}; do
+        [ "$(training_threads "$1")" -gt 0 ] && { echo 1; return; }
+        sleep 0.1
+    done
+    echo 0
+}
+
+# A capture can miss a thread, so a training counts as stopped after three empty captures in a row.
+function wait_stopped()
+{
+    local empty=0
+    for _ in {1..600}; do
+        if [ "$(training_threads "$1")" = 0 ]; then
+            empty=$((empty + 1))
+            [ "$empty" -ge 3 ] && { echo 1; return; }
+        else
+            empty=0
+        fi
+        sleep 0.1
+    done
+    echo 0
+}
+
+first="${CLICKHOUSE_DATABASE}_reload_1"
+second="${CLICKHOUSE_DATABASE}_reload_2"
+
+$CLICKHOUSE_CLIENT --query_id "$first" --max_execution_time 0 -q "SYSTEM RELOAD DICTIONARY model" >/dev/null 2>&1 &
+wait_started "$first"
+
+# The second reload replaces the running loading: the first training stops and the second one keeps running.
+$CLICKHOUSE_CLIENT --query_id "$second" --max_execution_time 0 -q "SYSTEM RELOAD DICTIONARY model" >/dev/null 2>&1 &
+wait_stopped "$first"
+wait_started "$second"
 
 $CLICKHOUSE_CLIENT -q "DROP DICTIONARY model"
 wait
-
-# A capture can miss a thread, so the training counts as stopped after three empty captures in a row.
-empty=0
-for _ in {1..600}; do
-    if [ "$($CLICKHOUSE_CLIENT -q "$training_threads")" = 0 ]; then
-        empty=$((empty + 1))
-        [ "$empty" -ge 3 ] && break
-    else
-        empty=0
-    fi
-    sleep 0.1
-done
-[ "$empty" -ge 3 ] && echo 1 || echo 0
+wait_stopped "$second"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE training"
