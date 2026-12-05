@@ -958,7 +958,10 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
 
         auto * constant_node = (*node_to_replace)->as<ConstantNode>();
 
+        /// Only integer literals are positions. A `Bool` constant also materializes as a `UInt64` `Field`.
         if (!constant_node
+            || !isNativeInteger(constant_node->getResultType())
+            || isBool(constant_node->getResultType())
             || (constant_node->getValue().getType() != Field::Types::UInt64
                 && constant_node->getValue().getType() != Field::Types::Int64))
             continue;
@@ -4806,12 +4809,11 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
     {
         for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
         {
-            /// `nullable_group_by_keys` is keyed by query-tree structure
-            /// (`ColumnNode::isEqualImpl` compares column name and type only,
-            /// ignoring source identity), so a same-shaped key in an
-            /// intermediate ancestor scope can match a correlated column whose
+            /// `nullable_group_by_keys` compares the column sources by identity
+            /// (see `IQueryTreeNode::isEqualLocal`), so a same-shaped key in an
+            /// intermediate ancestor scope does not match a correlated column whose
             /// real source lives further out. For correlated columns we
-            /// therefore consult `nullable_group_by_keys` only at the scope
+            /// still consult `nullable_group_by_keys` only at the scope
             /// that owns the column source: that is the only scope whose
             /// `group_by_use_nulls` actually applied to this column.
             const bool at_source_scope = is_correlated_column_node && correlated_column_source
@@ -5148,7 +5150,7 @@ bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
   */
 bool convertNestedGroupByKeysToNullable(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context)
 {
     /// The identifier resolve cache can make several references one node: change it in place only through its own copy.
@@ -5259,7 +5261,7 @@ bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNod
   */
 const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A constant key is not restored: a constant has a value of its own type, whichever it is.
     auto node_type = node->getNodeType();
@@ -5282,7 +5284,7 @@ const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
 /// Whether there is a GROUP BY key converted to Nullable inside the given expression.
 bool hasNullableGroupByKeys(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A node can be used in several places of the expression.
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
@@ -5419,7 +5421,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state);
 
@@ -5429,7 +5431,7 @@ bool restoreNullableGroupByKeysImpl(
   */
 bool restoreNullableGroupByKeys(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
@@ -5456,7 +5458,7 @@ bool restoreNullableGroupByKeys(
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
