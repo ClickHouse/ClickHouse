@@ -29,26 +29,19 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 namespace
 {
 
-bool isValidStemWordType(const IDataType & type)
-{
-    if (isStringOrFixedString(type))
-        return true;
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
-    {
-        const IDataType & nested = *array_type->getNestedType();
-        if (isStringOrFixedString(nested))
-            return true;
-        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&nested))
-            return isStringOrFixedString(*nullable_type->getNestedType());
-    }
-    return false;
-}
-
+/// Snowball keeps the length, the capacity and all offsets of a word as `int`, without overflow checks:
+/// it takes the input length as `int`, adds a small constant to it when it allocates its buffer,
+/// and a stemmer can make the word longer than the input (for example, the Serbian one transliterates
+/// Cyrillic to Latin, which turns some two-byte letters into three bytes).
+/// So a word has to be much shorter than `INT_MAX` bytes. This limit leaves a lot of headroom for the growth
+/// and is far above the length of any real word.
+constexpr size_t max_word_size = 64 * 1024 * 1024;
 
 /// RAII wrapper around sb_stemmer. Constructed from a language code; throws
 /// ILLEGAL_TYPE_OF_ARGUMENT in the constructor if the language is unsupported.
@@ -72,11 +65,20 @@ public:
 
     /// Stem a single word given as a byte range. Returns a string_view over the
     /// stemmer's internal buffer (valid until the next call to stem).
-    /// Throws BAD_ARGUMENTS if the input contains whitespace, or
+    /// Throws TOO_LARGE_STRING_SIZE if the input is longer than max_word_size,
+    /// BAD_ARGUMENTS if the input contains whitespace, or
     /// CANNOT_ALLOCATE_MEMORY if the stemmer runs out of memory.
     /// Note: the input must be lowercase; passing uppercase characters produces undefined results.
     std::string_view stem(std::string_view word)
     {
+        /// This also makes the conversion of the length to `int` below lossless.
+        if (word.size() > max_word_size)
+            throw Exception(
+                ErrorCodes::TOO_LARGE_STRING_SIZE,
+                "Too long word for function stem: {} bytes, the maximum is {} bytes",
+                word.size(),
+                max_word_size);
+
         if (std::any_of(word.begin(), word.end(), isWhitespaceASCII))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -99,10 +101,11 @@ public:
     /// Rows where null_map[i] != 0 are skipped and emitted as empty strings.
     /// For FixedString, getDataAt returns the value with null-byte padding; trimRight removes it.
     /// For String, trailing zero bytes are valid data and must not be trimmed.
-    /// Snowball stemming never lengthens a word, so upper_bound bytes is a safe pre-allocation.
     MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, const NullMap * null_map = nullptr)
     {
-        size_t upper_bound;
+        /// upper_bound is only an initial estimate: some stemmers lengthen a word (e.g. Turkish maps
+        /// the ASCII 'i' to the 2-byte 'ı'), so the loop grows res_data when the output overflows it.
+        size_t upper_bound = 0;
         const bool is_fixed_string = checkAndGetColumn<ColumnFixedString>(&col) != nullptr;
         if (const auto * col_str = checkAndGetColumn<ColumnString>(&col))
             upper_bound = col_str->getChars().size();
@@ -131,7 +134,10 @@ public:
             if (is_fixed_string)
                 trimRight(word, '\0');
             std::string_view stemmed = stem(word);
-            chassert(data_size + stemmed.size() <= res_data.size());
+
+            /// Stemming can lengthen the word, grow the output buffer.
+            if (data_size + stemmed.size() > res_data.size())
+                res_data.resize(data_size + stemmed.size());
 
             memcpy(res_data.data() + data_size, stemmed.data(), stemmed.size());
             data_size += stemmed.size();
@@ -153,39 +159,21 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionStem>(); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors args{
-            {"word", &isValidStemWordType, nullptr, "String, FixedString, Array(String), Array(FixedString), Array(Nullable(String)), or Array(Nullable(FixedString))"},
-            {"language", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
-        };
-        validateFunctionArguments(*this, arguments, args);
-
-        const IDataType & arg0 = *arguments[0].type;
-
-        if (isStringOrFixedString(arg0))
-            return std::make_shared<DataTypeString>();
-
-        const auto & array_type = assert_cast<const DataTypeArray &>(arg0);
-        const IDataType & nested = *array_type.getNestedType();
-
-        if (isStringOrFixedString(nested))
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-
-        /// Array(Nullable(String/FixedString))
-        const auto & nullable_type = assert_cast<const DataTypeNullable &>(nested);
-        chassert(isStringOrFixedString(*nullable_type.getNestedType()));
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+        return
+            "(StringOrFixedString, const String) -> String"
+            " OR (Array(StringOrFixedString), const String) -> Array(String)"
+            " OR (Array(Nullable(StringOrFixedString)), const String) -> Array(Nullable(String))";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnConst * language_col = checkAndGetColumn<ColumnConst>(arguments[1].column.get());
         chassert(language_col);
@@ -227,8 +215,10 @@ REGISTER_FUNCTION(Stem)
 Performs stemming on a word or an array of words using the Snowball algorithms.
 Each input string must be a single, lowercase word — strings containing whitespace cause an exception.
 Passing uppercase characters produces undefined results.
+Words longer than 64 MiB cause an exception.
 Returns String for scalar inputs (including FixedString) and Array(String) for array inputs.
 Nullable and LowCardinality variants of String and FixedString are supported.
+The list of supported language identifiers is available in [system.stemmers](/reference/system-tables/stemmers).
 )";
     FunctionDocumentation::Syntax syntax = "stem(word, language)";
     FunctionDocumentation::Arguments arguments = {
@@ -239,7 +229,8 @@ Nullable and LowCardinality variants of String and FixedString are supported.
          "Array(Nullable(String)), or Array(Nullable(FixedString)).",
          {"String", "FixedString", "Array(String)", "Array(FixedString)"}},
         {"language",
-         "Language whose stemming rules will be applied. Use the two-letter ISO 639-1 code (e.g. 'en', 'de', 'fr'), see https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes.",
+         "Language whose stemming rules will be applied. The canonical identifiers are listed in [system.stemmers](/reference/system-tables/stemmers) (e.g. 'english', 'german', 'porter'). "
+         "Snowball also accepts 2- or 3-letter ISO 639 codes (e.g. 'en', 'eng') as aliases where defined, but coverage varies by language — prefer the names from `system.stemmers` for portability.",
          {"String"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {

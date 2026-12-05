@@ -24,7 +24,7 @@ template <typename T>
 requires std::is_integral_v<T>
 T loadFromWasmMemory(const uint8_t * src)
 {
-    T value;
+    T value{};
     std::memcpy(&value, src, sizeof(T));
     if constexpr (std::endian::native == std::endian::big)
         value = std::byteswap(value);
@@ -89,10 +89,10 @@ public:
     {
     }
 
-    std::string_view getModuleName() const { return module_name; }
-    std::string_view getName() const { return function_name; }
-    const std::vector<WasmValKind> & getArgumentTypes() const { return argument_types; }
-    std::optional<WasmValKind> getReturnType() const { return return_type; }
+    [[nodiscard]] std::string_view getModuleName() const { return module_name; }
+    [[nodiscard]] std::string_view getName() const { return function_name; }
+    [[nodiscard]] const std::vector<WasmValKind> & getArgumentTypes() const { return argument_types; }
+    [[nodiscard]] std::optional<WasmValKind> getReturnType() const { return return_type; }
 
 private:
     std::string module_name;

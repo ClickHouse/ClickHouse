@@ -2,6 +2,8 @@
 #include <AggregateFunctions/AggregateFunctionMLMethod.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnVector.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorConvertToNumber.h>
@@ -16,6 +18,7 @@ struct Settings;
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
@@ -99,10 +102,56 @@ namespace
             argument_types,
             parameters);
     }
+
+    /// Adds `weight * column[offset + row_num]` to `results[row_num]` for each row of `results`. Dispatches on the type of
+    /// the column once per block: the virtual `getFloat64` would be an indirect call for each value.
+    template <typename T, typename... Ts>
+    void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        if (const auto * typed_column = typeid_cast<const ColumnVector<T> *>(&column))
+        {
+            const auto & data = typed_column->getData();
+            for (size_t row_num = 0; row_num < results.size(); ++row_num)
+                results[row_num] += weight * static_cast<Float64>(data[offset + row_num]);
+        }
+        else if constexpr (sizeof...(Ts) > 0)
+        {
+            addWeightedColumn<Ts...>(results, column, weight, offset);
+        }
+        else if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
+        {
+            const Float64 value = const_column->getFloat64(0);
+            for (Float64 & result : results)
+                result += weight * value;
+        }
+        else
+        {
+            for (size_t row_num = 0; row_num < results.size(); ++row_num)
+                results[row_num] += weight * column.getFloat64(offset + row_num);
+        }
+    }
+
+    void addWeightedColumnOfAnyType(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        addWeightedColumn<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>(results, column, weight, offset);
+    }
+
+    ALWAYS_INLINE void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        /// With a nonconstant model column, `ColumnAggregateFunction::predictValues` predicts row by row, and one value
+        /// is cheaper to read with `getFloat64` (inline, without a call) than to dispatch on the type for.
+        if (results.size() == 1)
+            results[0] += weight * column.getFloat64(offset);
+        else
+            addWeightedColumnOfAnyType(results, column, weight, offset);
+    }
 }
 
+void registerAggregateFunctionMLMethod(AggregateFunctionFactory & factory);
 void registerAggregateFunctionMLMethod(AggregateFunctionFactory & factory)
 {
+    AggregateFunctionProperties properties = {.is_order_dependent = true};
+
     // stochasticLinearRegression documentation
     FunctionDocumentation::Description description_linear = R"(
 This function implements stochastic linear regression.
@@ -128,10 +177,14 @@ For fitting a query like this can be used:
 ```sql
 CREATE TABLE IF NOT EXISTS train_data
 (
-    param1 Float64,
-    param2 Float64,
-    target Float64
+    target Float64,
+    x1 Float64,
+    x2 Float64
 ) ENGINE = Memory;
+
+INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
+
+DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
@@ -148,6 +201,14 @@ Note that the column with target value (which we would like to learn to predict)
 After saving a state into the table, we may use it multiple times for prediction or even merge with other states and create new, even better models.
 
 ```sql
+CREATE TABLE IF NOT EXISTS test_data
+(
+    x1 Float64,
+    x2 Float64
+) ENGINE = Memory;
+
+INSERT INTO test_data VALUES (10, 0), (20, 0);
+
 WITH (SELECT state FROM your_model) AS model SELECT
 evalMLMethod(model, x1, x2) FROM test_data
 ```
@@ -171,7 +232,7 @@ This query will return a new `AggregateFunctionState` object.
 2. You may fetch weights of the created model for its own purposes without saving the model if no `-State` combinator is used.
 
 ```sql
-SELECT stochasticLinearRegression(0.01)(target, param1, param2)
+SELECT stochasticLinearRegression(0.01)(target, x1, x2)
 FROM train_data
 ```
 
@@ -192,38 +253,75 @@ So in the example above the query will return a column with 3 values.
     {
         "Training a model",
         R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
+
+DROP TABLE IF EXISTS your_model;
+
 CREATE TABLE your_model
 ENGINE = Memory
 AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
-AS state FROM train_data
+AS state FROM train_data;
+
+SELECT count() FROM your_model
         )",
-        "Saves trained model state to table"
+        "1"
     },
     {
         "Making predictions",
          R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
+
+DROP TABLE IF EXISTS your_model;
+
+CREATE TABLE your_model
+ENGINE = Memory
+AS SELECT
+stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
+AS state FROM train_data;
+
+DROP TABLE IF EXISTS test_data;
+
+CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO test_data VALUES (10, 0), (20, 0);
+
 WITH (SELECT state FROM your_model) AS model SELECT
-evalMLMethod(model, x1, x2) FROM test_data
+evalMLMethod(model, x1, x2) > 0 FROM test_data
         )",
-        "Returns predicted values for test data"
+        R"(
+1
+1
+        )"
     },
     {
         "Getting model weights",
-        "SELECT stochasticLinearRegression(0.01)(target, x1, x2) FROM train_data",
-        "Returns model weights without saving state"
+        R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
+
+SELECT length(stochasticLinearRegression(0.01)(target, x1, x2)) FROM train_data
+        )",
+        "3"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_linear = {20, 1};
     FunctionDocumentation::Category category_linear = FunctionDocumentation::Category::MachineLearning;
     FunctionDocumentation documentation_linear = {description_linear, syntax_linear, arguments_linear, {}, returned_value_linear, examples_linear, introduced_in_linear, category_linear};
 
-    factory.registerFunction("stochasticLinearRegression", {createAggregateFunctionMLMethod<FuncLinearRegression>, documentation_linear, {}});
+    factory.registerFunction("stochasticLinearRegression", {createAggregateFunctionMLMethod<FuncLinearRegression>, documentation_linear, properties});
 
     // stochasticLogisticRegression documentation
     FunctionDocumentation::Description description_logistic = R"(
 This function implements stochastic logistic regression.
-It can be used for binary classification problem, supports the same custom parameters as [`stochasticLinearRegression`](/sql-reference/aggregate-functions/reference/stochasticlinearregression) and works the same way.
+It can be used for binary classification problem, supports the same custom parameters as [`stochasticLinearRegression`](/reference/functions/aggregate-functions/stochasticLinearRegression) and works the same way.
 
 **Usage**
 
@@ -236,13 +334,17 @@ For fitting a query like this can be used:
 ```sql
 CREATE TABLE IF NOT EXISTS train_data
 (
-    param1 Float64,
-    param2 Float64,
-    target Float64
+    target Float64,
+    x1 Float64,
+    x2 Float64
 ) ENGINE = Memory;
 
+INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
+
+DROP TABLE IF EXISTS your_model;
+
 CREATE TABLE your_model ENGINE = Memory AS SELECT
-stochasticLogisticRegression(0.1, 0.0, 5, 'SGD')(target, x1, x2)
+stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
 AS state FROM train_data;
 ```
 
@@ -258,8 +360,16 @@ Predicted labels have to be in [-1, 1].
 Using saved state we can predict the probability of an object having label `1`.
 
 ```sql
+CREATE TABLE IF NOT EXISTS test_data
+(
+    x1 Float64,
+    x2 Float64
+) ENGINE = Memory;
+
+INSERT INTO test_data VALUES (1, 1), (9, 9);
+
 WITH (SELECT state FROM your_model) AS model SELECT
-evalMLMethod(model, param1, param2) FROM test_data
+evalMLMethod(model, x1, x2) FROM test_data
 ```
 
 The query will return a column of probabilities.
@@ -270,7 +380,7 @@ We can also set a bound of probability, which assigns elements to different labe
 ```sql
 SELECT result < 1.1 AND result > 0.5 FROM
 (WITH (SELECT state FROM your_model) AS model SELECT
-evalMLMethod(model, param1, param2) AS result FROM test_data)
+evalMLMethod(model, x1, x2) AS result FROM test_data)
 ```
 
 Then the result will be labels.
@@ -291,41 +401,94 @@ Then the result will be labels.
     {
         "Training a model",
         R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
+
+DROP TABLE IF EXISTS your_model;
+
 CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
 stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data
+AS state FROM train_data;
+
+SELECT count() FROM your_model
         )",
-        "Saves trained model state to table"
+        "1"
     },
     {
         "Making predictions",
         R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
+
+DROP TABLE IF EXISTS your_model;
+
+CREATE TABLE your_model
+ENGINE = MergeTree
+ORDER BY tuple()
+AS SELECT
+stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
+AS state FROM train_data;
+
+DROP TABLE IF EXISTS test_data;
+
+CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO test_data VALUES (1, 1), (9, 9);
+
 WITH (SELECT state FROM your_model) AS model
 SELECT
-evalMLMethod(model, x1, x2)
+evalMLMethod(model, x1, x2) BETWEEN 0 AND 1
 FROM test_data
         )",
-        "Returns probability values for test data"
+        R"(
+1
+1
+        )"
     },
     {
         "Classification with threshold",
         R"(
+DROP TABLE IF EXISTS train_data;
+
+CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
+
+DROP TABLE IF EXISTS your_model;
+
+CREATE TABLE your_model
+ENGINE = MergeTree
+ORDER BY tuple()
+AS SELECT
+stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
+AS state FROM train_data;
+
+DROP TABLE IF EXISTS test_data;
+
+CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
+INSERT INTO test_data VALUES (1, 1), (9, 9);
+
 SELECT result < 1.1 AND result > 0.5
 FROM (
 WITH (SELECT state FROM your_model) AS model SELECT
 evalMLMethod(model, x1, x2) AS result FROM test_data)
         )",
-        "Returns binary classification labels using probability threshold"
+        R"(
+0
+0
+        )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_logistic = {20, 1};
     FunctionDocumentation::Category category_logistic = FunctionDocumentation::Category::MachineLearning;
     FunctionDocumentation documentation_logistic = {description_logistic, syntax_logistic, arguments_logistic, {}, returned_value_logistic, examples_logistic, introduced_in_logistic, category_logistic};
 
-    factory.registerFunction("stochasticLogisticRegression", {createAggregateFunctionMLMethod<FuncLogisticRegression>, documentation_logistic, {}});
+    factory.registerFunction("stochasticLogisticRegression", {createAggregateFunctionMLMethod<FuncLogisticRegression>, documentation_logistic, properties});
 }
 
 LinearModelData::LinearModelData(
@@ -387,14 +550,32 @@ void LinearModelData::returnWeights(IColumn & to) const
     val_to.push_back(bias);
 }
 
-void LinearModelData::read(ReadBuffer & buf)
+void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 {
     readBinary(bias, buf);
-    readBinary(weights, buf);
+    readVectorBinary(weights, buf, expected_param_num);
     readBinary(iter_num, buf);
-    readBinary(gradient_batch, buf);
+    readVectorBinary(gradient_batch, buf, expected_param_num + 1);
     readBinary(batch_size, buf);
-    weights_updater->read(buf);
+
+    if (weights.size() != expected_param_num)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Malformed state of a machine learning aggregate function: it has {} weights, "
+            "while the type declares {} features",
+            weights.size(), expected_param_num);
+
+    /// The gradient holds one value per weight plus one for the bias. The weights updaters rely on
+    /// that, so a state where the two disagree would make them read past the end of the gradient.
+    if (gradient_batch.size() != weights.size() + 1)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Malformed state of a machine learning aggregate function: it has {} weights and a gradient of {} values",
+            weights.size(), gradient_batch.size());
+
+    /// The updaters keep their own vectors of the gradient size and index them by the weight
+    /// number as well, so they check the deserialized vectors against the same size.
+    weights_updater->read(buf, weights.size() + 1);
 }
 
 void LinearModelData::write(WriteBuffer & buf) const
@@ -446,6 +627,22 @@ void LinearModelData::add(const IColumn ** columns, size_t row_num)
     }
 }
 
+namespace
+{
+    /// The updater vectors hold one value per weight plus one for the bias, like the gradient.
+    /// An empty vector is also valid: versions before 23.2 serialized the vectors empty until
+    /// the first update, and the updaters treat an empty vector as "no accumulated data".
+    void checkUpdaterVectorSize(size_t size, UInt64 expected_size)
+    {
+        if (size != 0 && size != expected_size)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Malformed state of a machine learning aggregate function: the weights updater holds "
+                "a vector of {} values, while {} are expected",
+                size, expected_size);
+    }
+}
+
 /// Weights updaters
 
 void Adam::write(WriteBuffer & buf) const
@@ -454,10 +651,20 @@ void Adam::write(WriteBuffer & buf) const
     writeBinary(average_squared_gradient, buf);
 }
 
-void Adam::read(ReadBuffer & buf)
+void Adam::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readBinary(average_gradient, buf);
-    readBinary(average_squared_gradient, buf);
+    readVectorBinary(average_gradient, buf, expected_size);
+    readVectorBinary(average_squared_gradient, buf, expected_size);
+    checkUpdaterVectorSize(average_gradient.size(), expected_size);
+    checkUpdaterVectorSize(average_squared_gradient.size(), expected_size);
+
+    /// The two vectors are read and written together, so they must agree with each other as well.
+    if (average_gradient.size() != average_squared_gradient.size())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Malformed state of a machine learning aggregate function: the weights updater holds "
+            "an average gradient of {} values and an average squared gradient of {} values",
+            average_gradient.size(), average_squared_gradient.size());
 }
 
 void Adam::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
@@ -523,9 +730,10 @@ void Adam::addToBatch(
     gradient_computer.compute(batch_gradient, weights, bias, l2_reg_coef, target, columns, row_num);
 }
 
-void Nesterov::read(ReadBuffer & buf)
+void Nesterov::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readBinary(accumulated_gradient, buf);
+    readVectorBinary(accumulated_gradient, buf, expected_size);
+    checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Nesterov::write(WriteBuffer & buf) const
@@ -536,6 +744,10 @@ void Nesterov::write(WriteBuffer & buf) const
 void Nesterov::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
 {
     const auto & nesterov_rhs = static_cast<const Nesterov &>(rhs);
+
+    if (nesterov_rhs.accumulated_gradient.empty())
+        return;
+
     accumulated_gradient.resize(nesterov_rhs.accumulated_gradient.size(), Float64{0.0});
 
     for (size_t i = 0; i < accumulated_gradient.size(); ++i)
@@ -585,9 +797,10 @@ void Nesterov::addToBatch(
     gradient_computer.compute(batch_gradient, shifted_weights, shifted_bias, l2_reg_coef, target, columns, row_num);
 }
 
-void Momentum::read(ReadBuffer & buf)
+void Momentum::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readBinary(accumulated_gradient, buf);
+    readVectorBinary(accumulated_gradient, buf, expected_size);
+    checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Momentum::write(WriteBuffer & buf) const
@@ -598,6 +811,11 @@ void Momentum::write(WriteBuffer & buf) const
 void Momentum::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
 {
     const auto & momentum_rhs = static_cast<const Momentum &>(rhs);
+
+    if (momentum_rhs.accumulated_gradient.empty())
+        return;
+
+    accumulated_gradient.resize(momentum_rhs.accumulated_gradient.size(), Float64{0.0});
     for (size_t i = 0; i < accumulated_gradient.size(); ++i)
     {
         accumulated_gradient[i] = accumulated_gradient[i] * frac + momentum_rhs.accumulated_gradient[i] * rhs_frac;
@@ -656,6 +874,9 @@ void LogisticRegression::predict(
     Float64 bias,
     ContextPtr /*context*/) const
 {
+    if (weights.size() + 1 != arguments.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "In predict function number of arguments differs from the size of weights vector");
+
     size_t rows_num = arguments.front().column->size();
 
     if (offset > rows_num || offset + limit > rows_num)
@@ -672,10 +893,7 @@ void LogisticRegression::predict(
         if (!isNativeNumber(cur_col.type))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prediction arguments must have numeric type");
 
-        const auto & features_column = cur_col.column;
-
-        for (size_t row_num = 0; row_num < limit; ++row_num)
-            results[row_num] += weights[i - 1] * features_column->getFloat64(offset + row_num);
+        addWeightedColumn(results, *cur_col.column, weights[i - 1], offset);
     }
 
     container.reserve(container.size() + limit);
@@ -726,7 +944,7 @@ void LinearRegression::predict(
 {
     if (weights.size() + 1 != arguments.size())
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "In predict function number of arguments differs from the size of weights vector");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "In predict function number of arguments differs from the size of weights vector");
     }
 
     size_t rows_num = arguments.front().column->size();
@@ -750,8 +968,7 @@ void LinearRegression::predict(
         if (!features_column)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpectedly cannot dynamically cast features column {}", i);
 
-        for (size_t row_num = 0; row_num < limit; ++row_num)
-            results[row_num] += weights[i - 1] * features_column->getFloat64(row_num + offset);
+        addWeightedColumn(results, *features_column, weights[i - 1], offset);
     }
 
     container.reserve(container.size() + limit);

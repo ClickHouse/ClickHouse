@@ -2,54 +2,71 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionVariantAdaptor.h>
+#include <Functions/TypeMismatchStrictness.h>
+#include <Functions/castNestedResult.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVariant.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 namespace DB
 {
-
-namespace Setting
-{
-extern const SettingsBool variant_throw_on_type_mismatch;
-}
 
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-extern const int TYPE_MISMATCH;
-extern const int CANNOT_CONVERT_TYPE;
 extern const int NO_COMMON_TYPE;
+extern const int TIMEOUT_EXCEEDED;
+}
+
+/// `checkTimeLimit` throws for `KILL QUERY` and the 'throw' overflow mode and returns false under
+/// 'break'; a partially resolved alternative list is a wrong result type rather than a smaller one, so
+/// the false return becomes a throw too.
+static void checkQueryTimeLimit(const QueryStatusPtr & process_list_element, const String & function_name)
+{
+    if (process_list_element && !process_list_element->checkTimeLimit())
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", function_name);
+}
+
+/// Resolved from the executing thread rather than captured: an adaptor instance can be reused by a
+/// later query.
+static QueryStatusPtr tryGetProcessListElement()
+{
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        return query_context->getProcessListElementSafe();
+    return {};
 }
 
 ExecutableFunctionVariantAdaptor::ExecutableFunctionVariantAdaptor(
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_,
-    size_t variant_argument_index_)
+    size_t variant_argument_index_,
+    ColumnsWithTypeAndName build_arguments_)
     : function_overload_resolver(std::move(function_overload_resolver_))
     , variant_argument_index(variant_argument_index_)
+    , build_arguments(std::move(build_arguments_))
+    , throw_on_type_mismatch(shouldThrowOnVariantTypeMismatch())
 {
-    if (CurrentThread::isInitialized())
-    {
-        if (auto query_context = CurrentThread::tryGetQueryContext())
-            throw_on_type_mismatch = query_context->getSettingsRef()[Setting::variant_throw_on_type_mismatch];
-    }
 }
 
-/// Strip LowCardinality wrapper from nested function result if present.
-/// This is needed because the FunctionBaseVariantAdaptor constructor computes result types
-/// using nullptr columns (treated as non-const by getReturnType), while executeImpl uses
-/// actual ColumnConst (from scatter/filter of constant arguments). The difference in const-ness
-/// changes the LowCardinality heuristic in getReturnType, potentially wrapping the result
-/// in LowCardinality during execution but not during type computation.
+/// Both the base's constructor and executeImpl build the nested function from these, so they agree on its result type.
+static ColumnsWithTypeAndName argumentsForAlternative(
+    const ColumnsWithTypeAndName & arguments, size_t variant_argument_index, const DataTypePtr & alternative)
+{
+    ColumnsWithTypeAndName result = arguments;
+    result[variant_argument_index].type = alternative;
+    result[variant_argument_index].column = nullptr;
+    return result;
+}
+
+/// The base's constructor strips LowCardinality from each alternative's result type, so the nested result is stripped too.
 static void removeLowCardinalityFromResult(DataTypePtr & result_type, ColumnPtr & result_column)
 {
     if (typeid_cast<const DataTypeLowCardinality *>(result_type.get()))
@@ -57,6 +74,16 @@ static void removeLowCardinalityFromResult(DataTypePtr & result_type, ColumnPtr 
         result_type = removeLowCardinality(result_type);
         result_column = result_column->convertToFullColumnIfLowCardinality();
     }
+}
+
+/// Expand a function result back to pre-filter size. The nested function may return an input column
+/// unchanged (e.g. concat of one String arg), so `column` can alias the input variant subcolumn;
+/// mutate() clones it when shared, unlike assumeMutable() which would expand it in place.
+static ColumnPtr expandColumnByFilter(ColumnPtr column, const PaddedPODArray<UInt8> & filter)
+{
+    auto mutable_column = IColumn::mutate(std::move(column));
+    mutable_column->expand(filter, false);
+    return mutable_column;
 }
 
 ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
@@ -70,10 +97,11 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
     const auto & variant_type = assert_cast<const DataTypeVariant &>(*arguments[variant_argument_index].type);
     const auto & variant_types = variant_type.getVariants();
 
-    /// Helper: build function base for the given arguments, respecting throw_on_type_mismatch.
+    /// Helper: build function base for the given alternative, respecting throw_on_type_mismatch.
     /// Returns nullptr if the type is incompatible and throwing is disabled; otherwise throws.
-    auto try_build = [&](const ColumnsWithTypeAndName & args) -> FunctionBasePtr
+    auto try_build = [&](const DataTypePtr & alternative) -> FunctionBasePtr
     {
+        const auto args = argumentsForAlternative(build_arguments, variant_argument_index, alternative);
         if (throw_on_type_mismatch)
             return function_overload_resolver->build(args);
 
@@ -83,8 +111,34 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
         catch (const Exception & e)
         {
-            if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
+            if (!isTypeMismatchError(e.code()))
+                throw;
+            return nullptr;
+        }
+    };
+
+    /// Helper: execute function, respecting throw_on_type_mismatch.
+    /// Some functions (e.g. comparisons) pass build() but throw during execute()
+    /// because executeGeneric calls getLeastSupertype which can throw NO_COMMON_TYPE.
+    /// Returns nullptr if execution fails with a type-related error and throwing is disabled.
+    auto try_execute = [&](const FunctionBasePtr & func_base, const ColumnsWithTypeAndName & args,
+                           const DataTypePtr & res_type, size_t rows, bool is_dry_run) -> ColumnPtr
+    {
+        if (throw_on_type_mismatch)
+            return func_base->execute(args, res_type, rows, is_dry_run);
+
+        try
+        {
+            return func_base->execute(args, res_type, rows, is_dry_run);
+        }
+        catch (const Exception & e)
+        {
+            /// Only suppress NO_COMMON_TYPE, which is what getLeastSupertype throws when the
+            /// alternative type is incompatible with the other argument (e.g. comparison functions
+            /// calling executeGeneric). All other errors (including ILLEGAL_TYPE_OF_ARGUMENT) are
+            /// value-dependent and must propagate — for example, geoToS2 throws ILLEGAL_TYPE_OF_ARGUMENT
+            /// for NaN coordinates after build() has already succeeded for a Float64 alternative.
+            if (e.code() != ErrorCodes::NO_COMMON_TYPE)
                 throw;
             return nullptr;
         }
@@ -126,7 +180,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
 
         /// Execute function on new arguments.
-        auto func_base = try_build(new_arguments);
+        auto func_base = try_build(variant_types[global_discr]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — return NULLs for all rows.
@@ -135,12 +189,19 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
             return res;
         }
         DataTypePtr nested_result_type = func_base->getResultType();
-        ColumnPtr nested_result = func_base->execute(new_arguments, nested_result_type, variant_column.size(), dry_run);
+        ColumnPtr nested_result = try_execute(func_base, new_arguments, nested_result_type, variant_column.size(), dry_run);
+        if (!nested_result)
+        {
+            /// execute() failed with a type-related error and throw_on_type_mismatch is false — return NULLs for all rows.
+            auto res = result_type->createColumn();
+            res->insertManyDefaults(variant_column.size());
+            return res;
+        }
         removeLowCardinalityFromResult(nested_result_type, nested_result);
 
         /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
         /// Nothing can appear when the function is executed on an empty type (e.g. arrayElement on Array(Nothing)).
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(variant_column.size());
@@ -154,29 +215,10 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         {
             /// If return types are not the same, they must be convertible to each other (like FixedString/String).
             if (!removeNullable(result_type)->equals(*removeNullable(nested_result_type)))
-            {
-                try
-                {
-                    return castColumn(
-                        ColumnWithTypeAndName{makeNullableSafe(nested_result), makeNullableSafe(nested_result_type), ""}, result_type);
-                }
-                catch (const Exception & e)
-                {
-                    /// Only wrap type-conversion errors as LOGICAL_ERROR.
-                    /// Other exceptions (e.g. MEMORY_LIMIT_EXCEEDED) should propagate as-is.
-                    if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                        && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                        throw;
-
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                        getName(),
-                        removeNullable(result_type)->getName(),
-                        removeNullable(nested_result_type)->getName(),
-                        e.message());
-                }
-            }
+                return castNestedResult(
+                    ColumnWithTypeAndName{makeNullableSafe(nested_result), makeNullableSafe(nested_result_type), ""},
+                    result_type,
+                    getName());
 
             return makeNullableSafe(nested_result);
         }
@@ -184,24 +226,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         /// Result is Variant - use castColumn to handle the conversion.
         /// If nested result type is one of the variant types or a Variant type with a subset of resulting variants,
         /// castColumn will handle it correctly.
-        try
-        {
-            return castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                throw;
-
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                getName(),
-                nested_result_type->getName(),
-                result_type->getName(),
-                e.message());
-        }
+        return castNestedResult(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type, getName());
     }
 
     /// Second, check if this Variant column contains only 1 variant and NULLs.
@@ -244,7 +269,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
 
         /// Execute function on new arguments.
-        auto func_base = try_build(new_arguments);
+        auto func_base = try_build(variant_types[global_discr]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — return NULLs for all rows.
@@ -253,12 +278,19 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
             return res;
         }
         DataTypePtr nested_result_type = func_base->getResultType();
-        ColumnPtr nested_result = func_base->execute(new_arguments, nested_result_type, new_arguments[0].column->size(), dry_run)
-                            ->convertToFullColumnIfConst();
+        ColumnPtr nested_result = try_execute(func_base, new_arguments, nested_result_type, new_arguments[0].column->size(), dry_run);
+        if (!nested_result)
+        {
+            /// execute() failed with a type-related error and throw_on_type_mismatch is false — return NULLs for all rows.
+            auto res = result_type->createColumn();
+            res->insertManyDefaults(variant_column.size());
+            return res;
+        }
+        nested_result = nested_result->convertToFullColumnIfConst();
         removeLowCardinalityFromResult(nested_result_type, nested_result);
 
         /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(variant_column.size());
@@ -271,7 +303,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         if (!isVariant(result_type))
         {
             /// Expand filtered result. If it's already Nullable, it will be filled with NULLs.
-            nested_result->assumeMutable()->expand(filter, false);
+            nested_result = expandColumnByFilter(std::move(nested_result), filter);
             /// If result wasn't Nullable, create null-mask from filter and make it Nullable.
             if (!nested_result_type->isNullable() && nested_result_type->canBeInsideNullable())
             {
@@ -285,26 +317,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
 
             /// If return types are not the same, they must be convertible to each other (like FixedString/String).
             if (!result_type->equals(*nested_result_type))
-            {
-                try
-                {
-                    return castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
-                }
-                catch (const Exception & e)
-                {
-                    if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                        && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                        throw;
-
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                        getName(),
-                        result_type->getName(),
-                        nested_result_type->getName(),
-                        e.message());
-                }
-            }
+                return castNestedResult(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type, getName());
 
             return nested_result;
         }
@@ -313,52 +326,17 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         /// The nested Variant may have a subset of types compared to the result Variant
         if (isVariant(nested_result_type))
         {
-            nested_result->assumeMutable()->expand(filter, false);
+            nested_result = expandColumnByFilter(std::move(nested_result), filter);
             /// Cast to result type (handles case where nested Variant is a subset)
-            try
-            {
-                return castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
-            }
-            catch (const Exception & e)
-            {
-                if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                    && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                    throw;
-
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                    getName(),
-                    nested_result_type->getName(),
-                    result_type->getName(),
-                    e.message());
-            }
+            return castNestedResult(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type, getName());
         }
 
         /// If the result of nested function is not Variant, cast it to result Variant type and expand
         /// This handles both regular types and Nullable types automatically
-        ColumnPtr result;
-        try
-        {
-            result = castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                throw;
-
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                getName(),
-                nested_result_type->getName(),
-                result_type->getName(),
-                e.message());
-        }
+        ColumnPtr result = castNestedResult(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type, getName());
 
         /// Expand to match the original column size (filling filtered-out rows with NULLs)
-        result->assumeMutable()->expand(filter, false);
+        result = expandColumnByFilter(std::move(result), filter);
         return result;
     }
 
@@ -432,13 +410,18 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
     /// Index num_variants is allocated for rows with NULL values, it doesn't have any result,
     /// we will insert NULL values in these rows.
 
+    const auto process_list_element = tryGetProcessListElement();
+    const auto function_name = getName();
+
     for (size_t i = 0; i < num_variants; ++i)
     {
         /// Skip variants that don't exist in the data.
         if (!variants[i].column)
             continue;
 
-        auto func_base = try_build(variants_arguments[i]);
+        checkQueryTimeLimit(process_list_element, function_name);
+
+        auto func_base = try_build(variant_types[i]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — treat as NULL result.
@@ -447,14 +430,20 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
         auto nested_result_type = func_base->getResultType();
         auto nested_result
-            = func_base->execute(variants_arguments[i], nested_result_type, variants_arguments[i][0].column->size(), dry_run)
-                  ->convertToFullColumnIfConst();
+            = try_execute(func_base, variants_arguments[i], nested_result_type, variants_arguments[i][0].column->size(), dry_run);
+        if (!nested_result)
+        {
+            /// execute() failed with a type-related error and throw_on_type_mismatch is false — treat as NULL result.
+            variants_results[i] = nullptr;
+            continue;
+        }
+        nested_result = nested_result->convertToFullColumnIfConst();
         removeLowCardinalityFromResult(nested_result_type, nested_result);
 
         variants_result_types[i] = nested_result_type;
 
         /// Set nullptr in case of only NULL or Nothing values, we will insert NULL for rows of this selector.
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             variants_results[i] = nullptr;
         }
@@ -465,31 +454,12 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         {
             /// If return types are not the same, they must be convertible to each other (like FixedString/String).
             if (!removeNullable(result_type)->equals(*removeNullable(nested_result_type)))
-            {
-                try
-                {
-                    variants_results[i] = castColumn(
-                        ColumnWithTypeAndName{makeNullableSafe(nested_result), makeNullableSafe(nested_result_type), ""}, result_type);
-                }
-                catch (const Exception & e)
-                {
-                    if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                        && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                        throw;
-
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                        getName(),
-                        result_type->getName(),
-                        nested_result_type->getName(),
-                        e.message());
-                }
-            }
+                variants_results[i] = castNestedResult(
+                    ColumnWithTypeAndName{makeNullableSafe(nested_result), makeNullableSafe(nested_result_type), ""},
+                    result_type,
+                    getName());
             else
-            {
                 variants_results[i] = makeNullableSafe(nested_result);
-            }
         }
         /// Result is Variant - keep the individual result columns, we'll build Variant manually
         else
@@ -627,24 +597,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         const auto & variant_result_type = variants_result_types[i];
 
         /// Cast this result to the final Variant type
-        try
-        {
-            casted_results[i] = castColumn(ColumnWithTypeAndName{variants_results[i], variant_result_type, ""}, result_type);
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
-                throw;
-
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Cannot convert nested result of function {} with type {} to the expected result type {}: {}",
-                getName(),
-                variant_result_type->getName(),
-                result_type->getName(),
-                e.message());
-        }
+        casted_results[i] = castNestedResult(ColumnWithTypeAndName{variants_results[i], variant_result_type, ""}, result_type, getName());
     }
 
     /// Build result column row by row using selector and casted results
@@ -676,27 +629,22 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeDryRunImpl(
 
 FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_,
-    ColumnsWithTypeAndName arguments_with_type_)
+    ColumnsWithTypeAndName arguments_with_type_,
+    size_t variant_argument_index_)
     : function_overload_resolver(std::move(function_overload_resolver_))
+    , variant_argument_index(variant_argument_index_)
 {
     arguments.reserve(arguments_with_type_.size());
     for (const auto & arg : arguments_with_type_)
         arguments.push_back(arg.type);
 
-    std::optional<size_t> first_variant_index;
-    for (size_t i = 0; i != arguments.size(); ++i)
-    {
-        if (isVariant(arguments[i]))
-        {
-            first_variant_index = i;
-            break;
-        }
-    }
-
-    if (!first_variant_index.has_value())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "No variant argument found for {}", function_overload_resolver->getName());
-
-    variant_argument_index = *first_variant_index;
+    if (variant_argument_index >= arguments.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Variant argument index {} is out of range for {} with {} arguments",
+            variant_argument_index,
+            function_overload_resolver->getName(),
+            arguments.size());
 
     /// Get the Variant argument type and its alternatives.
     const auto * variant_type = typeid_cast<const DataTypeVariant *>(arguments[variant_argument_index].get());
@@ -705,18 +653,21 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
 
     const auto & variant_alternatives = variant_type->getVariants();
 
+    build_arguments = std::move(arguments_with_type_);
+    build_arguments[variant_argument_index].column = nullptr;
+
     /// For each alternative in the Variant, build the function and get the actual result type.
     DataTypes result_types;
     result_types.reserve(variant_alternatives.size());
 
+    const auto process_list_element = tryGetProcessListElement();
+    const auto function_name = function_overload_resolver->getName();
+
     for (const auto & alternative : variant_alternatives)
     {
-        /// Create arguments with this alternative instead of the Variant.
-        /// Preserve original columns (especially ColumnConst) for non-Variant arguments.
-        ColumnsWithTypeAndName alt_columns_with_type = arguments_with_type_;
-        alt_columns_with_type[variant_argument_index].type = alternative;
-        /// Important: don't pass the original ColumnVariant with a non-Variant type
-        alt_columns_with_type[variant_argument_index].column = nullptr;
+        checkQueryTimeLimit(process_list_element, function_name);
+
+        const auto alt_columns_with_type = argumentsForAlternative(build_arguments, variant_argument_index, alternative);
 
         /// Get the return type for this alternative.
         /// Wrap in try-catch to handle incompatible type combinations gracefully.
@@ -733,8 +684,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
             /// If this combination of types is incompatible (e.g., Array(UInt32) vs UInt64),
             /// skip this alternative and treat it as if it doesn't participate in the result type.
             /// Only catch type-related errors - re-throw everything else.
-            if (e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT && e.code() != ErrorCodes::TYPE_MISMATCH
-                && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE && e.code() != ErrorCodes::NO_COMMON_TYPE)
+            if (!isTypeMismatchError(e.code()))
                 throw;
             /// Otherwise, skip this alternative
         }
@@ -747,14 +697,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
     /// returns NULL rows (consistent with the per-row mismatch behaviour).
     if (result_types.empty())
     {
-        bool throw_on_mismatch = true;
-        if (CurrentThread::isInitialized())
-        {
-            if (auto query_context = CurrentThread::tryGetQueryContext())
-                throw_on_mismatch = query_context->getSettingsRef()[Setting::variant_throw_on_type_mismatch];
-        }
-
-        if (!throw_on_mismatch)
+        if (!shouldThrowOnVariantTypeMismatch())
         {
             return_type = makeNullable(std::make_shared<DataTypeNothing>());
             return;

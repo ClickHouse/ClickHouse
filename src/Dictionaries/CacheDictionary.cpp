@@ -4,9 +4,11 @@
 #include <base/chrono_io.h>
 
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProfiledLocks.h>
+#include <base/sleep.h>
 
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
@@ -41,6 +43,11 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
+namespace FailPoints
+{
+    extern const char cache_dictionary_update_sleep[];
+}
+
 template <DictionaryKeyType dictionary_key_type>
 CacheDictionary<dictionary_key_type>::CacheDictionary(
     const StorageID & dict_id_,
@@ -70,6 +77,12 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
 
 template <DictionaryKeyType dictionary_key_type>
 CacheDictionary<dictionary_key_type>::~CacheDictionary()
+{
+    update_queue.stopAndWait();
+}
+
+template <DictionaryKeyType dictionary_key_type>
+void CacheDictionary<dictionary_key_type>::shutdown() const
 {
     update_queue.stopAndWait();
 }
@@ -123,7 +136,7 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getColumn(
         DefaultOrFilter default_or_filter) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
-    assert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
+    chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
 
     if (is_short_circuit)
     {
@@ -159,7 +172,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
     */
 
     bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
-    assert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
+    chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);
@@ -371,7 +384,7 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getHierarchy(
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
-        size_t keys_found;
+        size_t keys_found = 0;
         auto result = getKeysHierarchyDefaultImplementation(this, key_column, key_type, keys_found);
         query_count.fetch_add(key_column->size(), std::memory_order_relaxed);
         found_count.fetch_add(keys_found, std::memory_order_relaxed);
@@ -388,7 +401,7 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
-        size_t keys_found;
+        size_t keys_found = 0;
         auto result = getKeysIsInHierarchyDefaultImplementation(this, key_column, in_key_column, key_type, keys_found);
         query_count.fetch_add(key_column->size(), std::memory_order_relaxed);
         found_count.fetch_add(keys_found, std::memory_order_relaxed);
@@ -630,6 +643,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
     {
         try
         {
+            fiu_do_on(FailPoints::cache_dictionary_update_sleep, { sleepForSeconds(5); });
+
             auto current_source_ptr = getSourceAndUpdateIfNeeded();
 
             Stopwatch watch;

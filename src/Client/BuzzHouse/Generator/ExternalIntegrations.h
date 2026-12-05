@@ -8,23 +8,12 @@
 #include <Client/BuzzHouse/Utils/BackgroundWorker.h>
 
 #if USE_MYSQL
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
+#include <mysqlxx/Connection.h>
 #endif
 
 #if USE_MONGODB
-#include <bsoncxx/builder/stream/array.hpp>
-#include <bsoncxx/builder/stream/document.hpp>
-#include <bsoncxx/json.hpp>
-#include <bsoncxx/types.hpp>
-#include <mongocxx/client.hpp>
-#include <mongocxx/collection.hpp>
-#include <mongocxx/database.hpp>
-#include <mongocxx/exception/exception.hpp>
-#include <mongocxx/instance.hpp>
+#include <Core/MongoDB/BSON.h>
+#include <Core/MongoDB/Client.h>
 #endif
 
 #if USE_LIBPQXX
@@ -57,7 +46,8 @@ public:
 
     virtual void setTableEngineDetails(RandomGenerator &, const SQLTable &, TableEngine *) { }
 
-    virtual bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) { return false; }
+    /// Most integrations need nothing besides the engine arguments
+    virtual bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) { return true; }
 
     virtual bool performExternalCommand(uint64_t, bool, const String &, const String &, const String &) { return false; }
 
@@ -82,7 +72,10 @@ public:
 
     virtual String getSQLQuotedTableName(std::shared_ptr<SQLDatabase>, const String &) { return String(); }
 
+    /// Backquoted identifier; only ClickHouse treats `\` as an escape inside it
     virtual String quoteIdentifier(const String & name) const;
+
+    virtual bool isClickHousePeer() const { return false; }
 
     virtual String columnTypeAsString(RandomGenerator &, bool, SQLType *) const { return String(); }
 
@@ -95,6 +88,10 @@ public:
     bool performCreatePeerTable(RandomGenerator &, bool, SQLTable &, const CreateTable *, std::vector<ColumnPathChain> &);
 
     virtual String truncateStatement() { return String(); }
+
+    /// Trailing keywords after the table name. `SYNC` is ClickHouse-only syntax, so it is
+    /// appended only by the ClickHouse peer; MySQL/PostgreSQL/SQLite leave this empty.
+    virtual String truncateSuffix() { return String(); }
 
     bool truncatePeerTableOnRemote(const SQLTable &);
 
@@ -110,14 +107,13 @@ class MySQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_MYSQL && USE_MYSQL
 private:
-    static void closeMySQLConnection(MYSQL * mysql);
-    using MySQLUniqueKeyPtr = std::unique_ptr<MYSQL, decltype(&closeMySQLConnection)>;
+    using MySQLConnectionPtr = std::unique_ptr<mysqlxx::Connection>;
 
     const bool is_clickhouse;
-    MySQLUniqueKeyPtr mysql_connection;
+    MySQLConnectionPtr mysql_connection;
 
 public:
-    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLUniqueKeyPtr mcon)
+    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLConnectionPtr mcon)
         : ClickHouseIntegratedDatabase(fcc, scc)
         , is_clickhouse(is_click)
         , mysql_connection(std::move(mcon))
@@ -131,7 +127,11 @@ public:
 
     String getSQLQuotedTableName(std::shared_ptr<SQLDatabase> db, const String &) override;
 
+    bool isClickHousePeer() const override { return is_clickhouse; }
+
     String truncateStatement() override;
+
+    String truncateSuffix() override;
 
     bool optimizeTableForOracle(PeerTableDatabase pt, const SQLTable & t) override;
 
@@ -154,15 +154,13 @@ class PostgreSQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_LIBPQXX && USE_LIBPQXX
 private:
-    static void closePostgreSQLConnection(pqxx::connection * psql);
-    using PostgreSQLUniqueKeyPtr = std::unique_ptr<pqxx::connection, decltype(&closePostgreSQLConnection)>;
+    /// No custom deleter: unlike sqlite3*, the destructor closes safely.
+    std::unique_ptr<pqxx::connection> postgres_connection;
 
-    PostgreSQLUniqueKeyPtr postgres_connection;
-
-    int sqlstateToInt(const String & sqlstate);
+    int sqlstateToInt(std::string_view sqlstate);
 
 public:
-    PostgreSQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, PostgreSQLUniqueKeyPtr pcon)
+    PostgreSQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, std::unique_ptr<pqxx::connection> pcon)
         : ClickHouseIntegratedDatabase(fcc, scc)
         , postgres_connection(std::move(pcon))
     {
@@ -248,8 +246,6 @@ public:
 
     void setTableEngineDetails(RandomGenerator & rg, const SQLTable &, TableEngine * te) override;
 
-    bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) override;
-
     ~RedisIntegration() override = default;
 };
 
@@ -259,22 +255,21 @@ class MongoDBIntegration : public ClickHouseIntegration
 private:
     std::ofstream out_file;
     std::vector<char> binary_data;
-    std::vector<bsoncxx::document::value> documents;
-    mongocxx::client client;
-    mongocxx::database database;
+    std::vector<DB::BSON::Document> documents;
+    std::unique_ptr<DB::MongoDB::Client> client;
 
-    template <typename T>
-    void documentAppendBottomType(RandomGenerator & rg, const String & cname, T & output, SQLType * tp);
+    /// Appends a value to a document (with the name of the element) or to an array (without it).
+    template <typename T, typename... Name>
+    void documentAppendBottomType(RandomGenerator & rg, T & output, SQLType * tp, Name &&... name);
 
-    void documentAppendArray(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, ArrayType * at);
-    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, SQLType * tp);
+    void documentAppendArray(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, ArrayType * at);
+    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, SQLType * tp);
 
 public:
-    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, mongocxx::client & mcon, mongocxx::database & db)
+    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, std::unique_ptr<DB::MongoDB::Client> client_)
         : ClickHouseIntegration(fcc, scc)
         , out_file(std::ofstream(scc.query_log_file, std::ios::out | std::ios::trunc))
-        , client(std::move(mcon))
-        , database(std::move(db))
+        , client(std::move(client_))
     {
     }
 
@@ -298,10 +293,11 @@ public:
 #endif
 };
 
-class MinIOIntegration : public ClickHouseIntegration
+/// Object storages (MinIO, Azurite) reached through the server's named collection
+class NamedCollectionIntegration : public ClickHouseIntegration
 {
 public:
-    explicit MinIOIntegration(FuzzConfig & fcc, const ServerCredentials & ssc)
+    explicit NamedCollectionIntegration(FuzzConfig & fcc, const ServerCredentials & ssc)
         : ClickHouseIntegration(fcc, ssc)
     {
     }
@@ -310,27 +306,11 @@ public:
 
     void setBackupDetails(const String &, BackupOut *);
 
-    bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) override;
-
-    ~MinIOIntegration() override = default;
+    ~NamedCollectionIntegration() override = default;
 };
 
-class AzuriteIntegration : public ClickHouseIntegration
-{
-public:
-    explicit AzuriteIntegration(FuzzConfig & fcc, const ServerCredentials & ssc)
-        : ClickHouseIntegration(fcc, ssc)
-    {
-    }
-
-    void setTableEngineDetails(RandomGenerator &, const SQLTable &, TableEngine *) override;
-
-    void setBackupDetails(const String &, BackupOut *);
-
-    bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) override;
-
-    ~AzuriteIntegration() override = default;
-};
+using MinIOIntegration = NamedCollectionIntegration;
+using AzuriteIntegration = NamedCollectionIntegration;
 
 class HTTPIntegration : public ClickHouseIntegration
 {
@@ -341,8 +321,6 @@ public:
     }
 
     void setTableEngineDetails(RandomGenerator &, const SQLTable &, TableEngine *) override;
-
-    bool performTableIntegration(RandomGenerator &, SQLTable &, bool, std::vector<ColumnPathChain> &) override;
 
     ~HTTPIntegration() override = default;
 };
@@ -399,6 +377,8 @@ private:
     std::filesystem::path getDatabaseDataDir(PeerTableDatabase pt, bool server) const;
 
     ClickHouseIntegratedDatabase * getPeerPtr(PeerTableDatabase pt) const;
+
+    ClickHouseIntegration * getIntegrationPtr(IntegrationCall ic) const;
 
 public:
     bool getRequiresExternalCallCheck() const { return requires_external_call_check > 0; }

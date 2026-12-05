@@ -44,7 +44,7 @@ struct QueryMetricLogElement
 
 struct QueryMetricLogStatusInfo
 {
-    UInt64 interval_milliseconds;
+    UInt64 interval_milliseconds{};
     std::chrono::system_clock::time_point last_collect_time;
     std::chrono::system_clock::time_point next_collect_time;
     std::vector<ProfileEvents::Count> last_profile_events = std::vector<ProfileEvents::Count>(ProfileEvents::end());
@@ -64,7 +64,7 @@ public:
     UInt64 thread_id TSA_GUARDED_BY(getMutex()) = CurrentThread::get().thread_id;
 
     /// Return a reference to the mutex, used for Thread Sanitizer annotations.
-    Mutex & getMutex() const TSA_RETURN_CAPABILITY(mutex)
+    [[nodiscard]] Mutex & getMutex() const TSA_RETURN_CAPABILITY(mutex)
     {
         if (!mutex)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Mutex cannot be NULL");

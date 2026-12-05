@@ -12,7 +12,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
     DefaultOrFilter default_or_filter) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
-    assert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
+    chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
     {
@@ -53,41 +53,40 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
 
         auto column = ColumnProvider::getColumn(dictionary_attribute, keys_size);
 
+        /// The type of the attribute is checked here and not in the loops over the keys, see the declaration of the loops.
+        const auto & attribute_container = std::get<AttributeContainerType<ValueType>>(attribute.container);
+
         if (is_short_circuit)
         {
             IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
 
-            if constexpr (std::is_same_v<ValueType, Array>)
-            {
-                auto * out = column.get();
+            PaddedPODArray<UInt64> value_indexes;
+            const size_t keys_found = findValueIndexes(modified_key_columns, value_indexes);
 
-                getItemsShortCircuitImpl<ValueType, false>(
-                    attribute, modified_key_columns, [&](size_t, const Array & value, bool) { out->insert(value); }, default_mask);
-            }
-            else if constexpr (std::is_same_v<ValueType, Map>)
-            {
-                auto * out = column.get();
-
-                getItemsShortCircuitImpl<ValueType, false>(
-                    attribute, modified_key_columns, [&](size_t, const Map & value, bool) { out->insert(value); }, default_mask);
-            }
-            else if constexpr (std::is_same_v<ValueType, Object>)
+            if constexpr (is_column_attribute_value<ValueType>)
             {
                 auto * out = column.get();
 
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
-                        [&](size_t row, const Object & value, bool is_null)
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
+                        [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
-                            out->insert(value);
+                            value.insertInto(*out);
                         },
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, modified_key_columns, [&](size_t, const Object & value, bool) { out->insert(value); }, default_mask);
+                        attribute,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
+                        [&](size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
+                        default_mask);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
             {
@@ -96,7 +95,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t row, std::string_view value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
@@ -106,7 +107,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
                         default_mask);
             }
@@ -117,7 +120,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t row, const auto value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
@@ -126,7 +131,12 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, modified_key_columns, [&](size_t row, const auto value, bool) { out[row] = value; }, default_mask);
+                        attribute,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
+                        [&](size_t row, const auto value, bool) { out[row] = value; },
+                        default_mask);
             }
         }
         else
@@ -136,54 +146,32 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
             DictionaryDefaultValueExtractor<AttributeType> default_value_extractor(
             dictionary_attribute.null_value, default_values_column);
 
-            if constexpr (std::is_same_v<ValueType, Array>)
-            {
-                auto * out = column.get();
+            PaddedPODArray<UInt64> value_indexes;
+            const size_t keys_found = findValueIndexes(modified_key_columns, value_indexes);
 
-                getItemsImpl<ValueType, false>(
-                    attribute,
-                    modified_key_columns,
-                    [&](size_t, const Array & value, bool)
-                    {
-                        out->insert(value);
-                    },
-                    default_value_extractor);
-            }
-            else if constexpr (std::is_same_v<ValueType, Map>)
-            {
-                auto * out = column.get();
-
-                getItemsImpl<ValueType, false>(
-                    attribute,
-                    modified_key_columns,
-                    [&](size_t, const Map & value, bool)
-                    {
-                        out->insert(value);
-                    },
-                    default_value_extractor);
-            }
-            else if constexpr (std::is_same_v<ValueType, Object>)
+            if constexpr (is_column_attribute_value<ValueType>)
             {
                 auto * out = column.get();
 
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
-                        [&](size_t row, const Object & value, bool is_null)
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
+                        [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
-                            out->insert(value);
+                            value.insertInto(*out);
                         },
                         default_value_extractor);
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
-                        modified_key_columns,
-                        [&](size_t, const Object & value, bool)
-                        {
-                            out->insert(value);
-                        },
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
+                        [&](size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
                         default_value_extractor);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
@@ -193,7 +181,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t row, std::string_view value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
@@ -203,7 +193,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t, std::string_view value, bool)
                         {
                             out->insertData(value.data(), value.size());
@@ -217,7 +209,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t row, const auto value, bool is_null)
                         {
                             (*vec_null_map_to)[row] = is_null;
@@ -227,7 +221,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumn(
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
-                        modified_key_columns,
+                        attribute_container,
+                        value_indexes,
+                        keys_found,
                         [&](size_t row, const auto value, bool)
                         {
                             out[row] = value;

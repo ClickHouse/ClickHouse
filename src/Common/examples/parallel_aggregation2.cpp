@@ -9,8 +9,6 @@
 
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
-//#include <Common/HashTable/HashTableWithSmallLocks.h>
-//#include <Common/HashTable/HashTableMerge.h>
 
 #include <IO/ReadBufferFromFile.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -18,6 +16,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/CurrentMetrics.h>
+#include <Examples/clickhouse_examples.h>
 
 
 namespace CurrentMetrics
@@ -60,7 +59,7 @@ struct AggregateIndependent
                 for (auto it = begin; it != end; ++it)
                 {
                     typename Map::LookupResult place;
-                    bool inserted;
+                    bool inserted = {};
                     map.emplace(*it, place, inserted);
 
                     if (inserted)
@@ -101,15 +100,15 @@ struct AggregateIndependentWithSequentialKeysOptimization
                 {
                     if (it != begin && *it == prev_key)
                     {
-                        assert(place != nullptr);
+                        chassert(place != nullptr);
                         updater(place->getMapped()); // NOLINT
                         continue;
                     }
                     prev_key = *it;
 
-                    bool inserted;
+                    bool inserted = {};
                     map.emplace(*it, place, inserted);
-                    assert(place != nullptr);
+                    chassert(place != nullptr);
 
                     if (inserted)
                         creator(place->getMapped());
@@ -191,7 +190,7 @@ struct MergeParallelForTwoLevelTable
                 for (size_t i = 0; i < num_maps; ++i)
                     section[i] = &source_maps[i]->impls[bucket];
 
-                typename Map::Impl * res;
+                typename Map::Impl * res = nullptr;
                 ImplMerge::execute(section.data(), num_maps, res, merger, pool);
             });
 
@@ -238,7 +237,7 @@ struct Work
         for (size_t i = 0; i < num_maps; ++i)
             intermediate_results_ptrs[i] = intermediate_results[i].get();
 
-        Map * result_map;
+        Map * result_map = nullptr;
         Merge::execute(intermediate_results_ptrs.data(), num_maps, result_map, std::forward<Merger>(merger), pool);
 
         watch.stop();

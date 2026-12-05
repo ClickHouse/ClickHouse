@@ -69,15 +69,18 @@ public:
         count += weight;
     }
 
-    Float64 get(Float64 quantile) const
+    [[nodiscard]] Float64 get(Float64 quantile) const
     {
         if (quantile < 0 || quantile > 1 || count == 0)
         {
             return std::numeric_limits<Float64>::quiet_NaN(); // Return NaN if the conditions are not met
         }
 
-        Float64 rank = quantile * (count - 1);
-        Float64 quantile_value;
+        /// The count can be below 1 in states written by earlier versions: their remapped bins are fractional, and
+        /// do not add up exactly or lost a part of the count. A negative rank would select the negative store,
+        /// even an empty one
+        Float64 rank = quantile * std::max(count - 1, 0.0);
+        Float64 quantile_value = 0;
         if (rank < negative_store->count)
         {
             Float64 reversed_rank = negative_store->count - rank - 1;
@@ -96,9 +99,9 @@ public:
         return quantile_value;
     }
 
-    Float64 getGamma() const { return mapping->getGamma(); }
+    [[nodiscard]] Float64 getGamma() const { return mapping->getGamma(); }
 
-    Float64 getCount() const { return count; }
+    [[nodiscard]] Float64 getCount() const { return count; }
 
     void copy(const DDSketchDenseLogarithmic & other)
     {
@@ -179,20 +182,23 @@ public:
         }
         mapping->deserialize(buf);
 
+        /// reject bins with impossible keys now, otherwise they only blow up later during a merge
+        const auto [min_valid_key, max_valid_key] = mapping->validKeyRange();
+
         // Read the positive and negative stores
         readBinary(flag, buf);
         if (flag != enc.FlagTypePositiveStore)
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for positive store");
         }
-        store->deserialize(buf);
+        store->deserialize(buf, min_valid_key, max_valid_key);
 
         readBinary(flag, buf);
         if (flag != enc.FlagTypeNegativeStore)
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for negative store");
         }
-        negative_store->deserialize(buf);
+        negative_store->deserialize(buf, min_valid_key, max_valid_key);
 
         // Read the zero count
         readBinary(flag, buf);
@@ -220,14 +226,26 @@ private:
     DDSketchEncoding enc;
 
 
-    DDSketchDenseLogarithmic changeMapping(Float64 new_gamma) const
+    /// Only remaps onto a coarser mapping (`merge` remaps the finer sketch), so an old bin overlaps at most two new bins
+    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(Float64 new_gamma) const
     {
         auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>((new_gamma - 1) / (new_gamma + 1));
 
         auto new_positive_store = std::make_unique<DDSketchDenseStore>();
         auto new_negative_store = std::make_unique<DDSketchDenseStore>();
 
-        auto remap_store = [this, &new_mapping](DDSketchDenseStore & old_store, std::unique_ptr<DDSketchDenseStore> & target_store)
+        /// Pieces below this share of an old bin are rounding slivers at coinciding bin boundaries: `lowerBound` is off by
+        /// up to ~2e-13 relative (`exp` of an argument up to ~709), and an old bin is `gamma - 1` wide relative to its lower
+        /// bound. Skip them, otherwise `keyAtRank` can return the neighbouring bin. The cap is not reached for the accepted
+        /// relative accuracies (above 1e-6)
+        const Float64 min_remap_proportion = std::min(1e-9 / (mapping->getGamma() - 1), 0.25);
+
+        /// The highest old bins can end above the highest new bin, and a key above it would make the state unreadable.
+        /// Their pieces above it go to the last kept piece, as the values below the lowest new bin go one bin up in `key`
+        const int max_new_key = static_cast<int>(new_mapping->validKeyRange().second);
+
+        auto remap_store = [this, &new_mapping, min_remap_proportion, max_new_key](
+                               DDSketchDenseStore & old_store, std::unique_ptr<DDSketchDenseStore> & target_store)
         {
             for (int i = 0; i < old_store.length(); ++i)
             {
@@ -239,16 +257,31 @@ private:
 
                 Float64 in_lower_bound = this->mapping->lowerBound(old_index);
                 Float64 in_upper_bound = this->mapping->lowerBound(old_index + 1);
-                Float64 in_size = in_upper_bound - in_lower_bound;
 
-                if (!std::isfinite(in_lower_bound) || !std::isfinite(in_upper_bound) || in_size <= 0)
+                /// The lowest and highest old bins can start outside the range of the coarser mapping
+                int new_index = new_mapping->key(std::clamp(in_lower_bound, new_mapping->getMinPossible(), new_mapping->getMaxPossible()));
+
+                /// `exp` overflows for the upper bound of the highest old bin with some gammas, and bins of a gamma very close to 1
+                /// can have no width in floating point. There is nothing to split by, so the whole bin goes where `key` puts it
+                if (!std::isfinite(in_upper_bound) || !(in_upper_bound > in_lower_bound))
+                {
+                    target_store->add(new_index, old_bin_count);
                     continue;
-
-                int new_index = new_mapping->key(in_lower_bound);
+                }
+                Float64 in_size = in_upper_bound - in_lower_bound;
                 // Distribute counts to new bins
                 static constexpr int max_remap_iterations = 100000;
+                /// The pieces are rounded to whole counts, and the last kept piece gets the rest of the count, including
+                /// skipped slivers. So the bins stay whole and add up exactly, in any order, however many times the sketch
+                /// is remapped. Fractional pieces accumulate rounding errors: after a few remaps the count of a single
+                /// value is slightly below 1 and `get` computes a negative rank, or a sum of bins is slightly above
+                /// a whole rank and `keyAtRank` stops one value too early
+                Float64 remaining_count = old_bin_count;
+                /// An old bin below the lowest new bin overlaps none, it goes where `key` puts its values
+                int last_index = new_index;
+                Float64 last_count = 0;
                 int iterations = 0;
-                for (; new_mapping->lowerBound(new_index) < in_upper_bound; ++new_index)
+                for (; new_index <= max_new_key && new_mapping->lowerBound(new_index) < in_upper_bound; ++new_index)
                 {
                     if (++iterations > max_remap_iterations)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Too many iterations in DDSketch changeMapping");
@@ -259,8 +292,19 @@ private:
                     Float64 higher_intersection_bound = std::min(out_upper_bound, in_upper_bound);
                     Float64 intersection_size = higher_intersection_bound - lower_intersection_bound;
                     Float64 proportion = intersection_size / in_size;
-                    target_store->add(new_index, proportion * old_bin_count);
+                    if (proportion < min_remap_proportion)
+                        continue;
+                    /// A piece that rounds to zero is not added: it would extend the key range of the store with an empty bin
+                    if (last_count > 0)
+                    {
+                        target_store->add(last_index, last_count);
+                        remaining_count -= last_count;
+                    }
+                    last_index = new_index;
+                    last_count = std::min(std::round(proportion * old_bin_count), remaining_count);
                 }
+                if (remaining_count > 0)
+                    target_store->add(last_index, remaining_count);
             }
         };
 

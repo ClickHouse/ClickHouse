@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemZeros.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <Processors/ISource.h>
@@ -39,6 +40,9 @@ public:
     }
 
     String getName() const override { return "Zeros"; }
+
+    /// A limit of 0 reads the table without a size, which only a consumer that stops reading ends.
+    bool isUnboundedSource() const override { return limit == 0; }
 
 protected:
     Chunk generate() override
@@ -127,9 +131,9 @@ Pipe StorageSystemZeros::read(
 
     if (!multithreaded)
         num_streams = 1;
-    else if (query_limit && num_streams * max_block_size > query_limit)
+    else if (query_limit)
         /// We want to avoid spawning more streams than necessary
-        num_streams = std::min(num_streams, static_cast<size_t>(((query_limit + max_block_size - 1) / max_block_size)));
+        num_streams = std::min(num_streams, static_cast<size_t>(query_limit / max_block_size + (query_limit % max_block_size != 0)));
 
     ZerosStatePtr state = std::make_shared<ZerosState>(query_limit);
 
@@ -144,3 +148,6 @@ Pipe StorageSystemZeros::read(
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemZeros) }
