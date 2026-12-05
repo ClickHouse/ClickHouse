@@ -458,7 +458,6 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.ARM_DARWIN,
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
     )
     # The clang-tidy build does not link anything, so its object files are split
