@@ -45,6 +45,8 @@ namespace ProfileEvents
 namespace DB
 {
 
+class IvfMergeObserver;
+
 class MergeTask;
 using MergeTaskPtr = std::shared_ptr<MergeTask>;
 class RowsSourcesTemporaryFile;
@@ -227,6 +229,8 @@ private:
         ProjectionDescriptionRawPtr projection{nullptr};
         /// This will be either nullptr or new_data_part, so raw pointer is ok.
         IMergeTreeDataPart * parent_part{nullptr};
+        /// Reports the clusters of a table organized by IVF which exceed its target size (see IvfMergeObserver).
+        std::shared_ptr<IvfMergeObserver> ivf_merge_observer;
         MergedPartOffsetsPtr merged_part_offsets;
         ContextPtr context{nullptr};
         time_t time_of_merge{0};

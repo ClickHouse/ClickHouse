@@ -1,0 +1,22 @@
+Hidden objects
+_ivf_centroids_dict_<uuid>	Dictionary		
+_ivf_quantizer_<uuid>	MergeTree	level	level, cityHash64(cid)
+Centroids table
+level	UInt8
+cid	UInt64
+cid_end	UInt64
+parent	UInt64
+vec	Array(Float32)
+active	Bool
+generation	UInt32
+generation_size	UInt32
+split_from	UInt64
+created_at	DateTime
+Centroids dictionary
+['cid']	['UInt64']	['vec']	['Array(Float32)']
+Objects keep their names after RENAME
+2
+Objects are dropped with the table
+0
+Other tables have no hidden objects
+0

@@ -14,6 +14,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/StorageTableFunction.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/StorageTimeSeries.h>
@@ -409,6 +411,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             context_->onQueryExecutionStarted();
             table->flushAndShutdown(true);
 
+            /// IVF tables own hidden objects. The organization is found in the stored CREATE query, which neither loads a deferred
+            /// table (e.g. a table function or a lazily loaded table) nor resolves other tables (e.g. the target of an alias).
+            bool has_ivf_organization = false;
+            if (auto create_query = database->tryGetCreateTableQuery(table_id.table_name, context_))
+                if (const auto * create = create_query->as<ASTCreateQuery>())
+                    has_ivf_organization = hasIvfOrganization(*create);
+
             TableExclusiveLockHolder table_lock;
             if (database->getUUID() == UUIDHelpers::Nil)
                 table_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -421,6 +430,10 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// to avoid reading old data if new table with the same name is created
             if (database->getUUID() == UUIDHelpers::Nil)
                 context_->clearMMappedFileCache();
+
+            /// Drop the hidden objects owned by the IVF organization of the table (the centroids table and dictionary).
+            if (has_ivf_organization)
+                dropIvfInnerObjects(table_id, context_);
         }
 
         db = database;
@@ -806,6 +819,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
             /// Skip tables that don't support truncation (e.g. views).
             if (!table_ptr->supportsTruncate())
+                continue;
+
+            /// The centroids of a ClusteredVectorMergeTree table are not data: they are dropped with the table, but not truncated.
+            if (isIvfInnerObject(table_ptr->getStorageID()))
                 continue;
 
             const auto & storage_id = table_ptr->getStorageID();

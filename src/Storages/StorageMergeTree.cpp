@@ -1,4 +1,5 @@
 #include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/StorageProxy.h>
 
 #include <optional>
@@ -252,6 +253,7 @@ StorageMergeTree::StorageMergeTree(
           std::move(storage_settings_),
           false, /// require_part_metadata
           mode)
+    , vector_search(metadata_.hasOrganization())
     , writer(*this)
     , merger_mutator(*this)
     , cleanup_thread(*this)
@@ -629,6 +631,10 @@ void StorageMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+    /// As at CREATE TABLE, a reference to the table itself in assignCentroid(..., 'table') becomes the name of the centroids
+    /// dictionary of its IVF organization, which stays valid after RENAME and EXCHANGE.
+    if (new_metadata.hasOrganization())
+        rewriteIvfSelfReferences(table_id, new_metadata.columns);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
@@ -4948,6 +4954,10 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "BACKUP is not supported for UNIQUE KEY tables yet: a restored part is renamed, and "
             "the delete bitmaps held for it are filed under its old name.");
+
+    /// The centroids of a table organized by IVF are in its hidden objects, which a backup of the table does not contain.
+    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BACKUP is not supported for ClusteredVectorMergeTree tables");
 
     DataPartsVector data_parts;
     if (partitions)

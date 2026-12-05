@@ -1,0 +1,36 @@
+Experimental setting
+Engine syntax
+Invalid positional arguments
+Invalid named arguments
+Invalid columns
+Only Atomic databases
+No CREATE OR REPLACE, REPLACE or CREATE ... AS SELECT
+No CREATE TABLE ... AS or CLONE AS
+The engine adds the cluster id column and puts it first in the keys
+id	UInt64		0	0	0
+vec	Array(Float32)		0	0	0
+cid	UInt64	MATERIALIZED	1	1	1
+cid	cid
+cid, tenant, id	cid, tenant
+cluster, cid, id
+A descending sorting key
+cid, id
+1
+Samples table must exist
+Samples table must have the vector column
+Clustering function must accept the parameters and return the centroids
+Samples table must have at least k rows
+Valid declaration
+CREATE TABLE default.tab (`id` UInt64, `vec` Array(BFloat16), `cid` UInt64 MATERIALIZED __ivfAssign(vec, \'default.<centroids dictionary>\'), CONSTRAINT _ivf_dimensions CHECK length(vec) = 2) ENGINE = ClusteredVectorMergeTree(vec, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY (cid, id)
+ClusteredVectorMergeTree
+Insert and merge
+20000	11
+3	2338
+9	909
+0	[0,0]
+The vector and cluster id columns can not be dropped, renamed or changed to unsupported types
+CREATE TABLE default.tab (`id` UInt64, `vec` Array(BFloat16), `cid` UInt64 MATERIALIZED __ivfAssign(vec, \'default.<centroids dictionary>\'), `extra` String, CONSTRAINT _ivf_dimensions CHECK length(vec) = 2) ENGINE = ClusteredVectorMergeTree(vec, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY (cid, id)
+Table stays usable after the samples table is dropped
+20000
+Previously created tables are attached without the experimental setting
+20000
