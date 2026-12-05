@@ -142,9 +142,7 @@ public:
         if (header.correlation_id != pending.correlation_id)
             Protocol::throwProtocol(
                 fmt::format("Correlation id mismatch: expected {}, got {}", pending.correlation_id, header.correlation_id));
-        auto response = Req::Response::decode(r, pending.api_version);
-        if (!r.empty())
-            Protocol::throwProtocol("Trailing bytes after response body");
+        auto response = decodeResponse<Req>(r, pending.api_version);
         poisoned = false;
         --outstanding;
         return response;
@@ -171,10 +169,7 @@ public:
             deadline);
         Protocol::Reader r(payload);
         Protocol::ResponseHeader::decode(r, Req::responseHeaderFlexible(version));
-        auto response = Req::Response::decode(r, version);
-        if (!r.empty())
-            Protocol::throwProtocol("Trailing bytes after response body");
-        return response;
+        return decodeResponse<Req>(r, version);
     }
 
     /// For waiting on several connections at once, see `Net::waitAnyReadable`.
@@ -193,6 +188,29 @@ public:
 
 private:
     Int32 takeCorrelationId() { return std::exchange(next_correlation_id, Protocol::nextCorrelationId(next_correlation_id)); }
+
+    /// Reads the body of a response. A body that is not one of the protocol is refused, and the error says
+    /// which request the response answers and which broker has sent it: `Unexpected null ARRAY` alone does
+    /// not tell where to look, and the one who reads it has the log of a table with many brokers.
+    template <typename Req>
+    typename Req::Response decodeResponse(Protocol::Reader & r, Int16 version) const
+    {
+        try
+        {
+            auto response = Req::Response::decode(r, version);
+            if (!r.empty())
+                Protocol::throwProtocol("Trailing bytes after response body");
+            return response;
+        }
+        catch (Exception & e)
+        {
+            if (e.getKind() == ErrorKind::Protocol)
+                e.addMessage(
+                    "while reading the response to {} v{} of the broker {}:{}",
+                    Protocol::apiKeyName(Req::api_key), version, host, port);
+            throw;
+        }
+    }
 
     template <typename FillBody>
     std::string_view roundTrip(Int16 api_key, Int16 api_version, bool flexible, FillBody && fill, const Net::Deadline & deadline)

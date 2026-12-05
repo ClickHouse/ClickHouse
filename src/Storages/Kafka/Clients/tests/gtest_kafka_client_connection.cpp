@@ -164,6 +164,62 @@ TEST(KafkaClientConnection, CallClampsTheVersionAndRoundTripsAMetadataRequest)
     EXPECT_EQ(got, request);
 }
 
+/// A response that is not one of the protocol is refused, and the error tells which request the response
+/// answers and which broker has sent it: the text of the refusal alone does not tell where to look.
+TEST(KafkaClientConnection, AProtocolErrorOfAResponseNamesTheRequestAndTheBroker)
+{
+    /// The brokers of the response are null, and the field is not nullable.
+    const auto refused = [](Int32 correlation_id)
+    {
+        return frameResponse(correlation_id, true, [](Writer & w)
+        {
+            w.writeInt32(0);
+            w.writeUnsignedVarint(0);
+        });
+    };
+    const String expected
+        = "Unexpected null COMPACT_ARRAY: while reading the response to Metadata v12 of the broker broker-7:9093";
+    const auto message_of = [](const std::function<void()> & read) -> String
+    {
+        try
+        {
+            read();
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+            return e.message();
+        }
+        ADD_FAILURE() << "expected throw";
+        return {};
+    };
+
+    /// A request that waits for its response,
+    {
+        Rig rig;
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker-7", 9093, forever);
+        rig.transport->script(refused(2));
+        EXPECT_EQ(
+            message_of([&] { [[maybe_unused]] const auto response = rig.connection.call(MetadataRequest{}, forever); }),
+            expected);
+    }
+    /// and a response that is read apart from its request.
+    {
+        Rig rig;
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker-7", 9093, forever);
+        const auto pending = rig.connection.sendRequest(MetadataRequest{}, forever);
+        rig.transport->script(refused(2));
+        EXPECT_EQ(
+            message_of([&]
+            {
+                [[maybe_unused]] const auto response = rig.connection.receiveResponse<MetadataRequest>(pending, forever);
+            }),
+            expected);
+    }
+}
+
 TEST(KafkaClientConnection, ResponsesFragmentedIntoSingleBytesStillParse)
 {
     Rig rig;
