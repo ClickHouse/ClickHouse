@@ -3397,6 +3397,19 @@ bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t 
     return true;
 }
 
+void ReadFromMerge::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
+{
+    if (common_processed_stage != QueryProcessingStage::FetchColumns)
+        throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+            "PREWHERE cannot be moved to the tables of {}, because they process the query themselves",
+            storage_merge->getStorageID().getNameForLogs());
+
+    /// The tables are read with the `PREWHERE` of this step, see `createChildrenPlans`.
+    SourceStepWithFilter::updatePrewhereInfo(prewhere_info_value);
+    common_header = output_header;
+    resetChildPlans();
+}
+
 void ReadFromMerge::setPreferMultipleStreams()
 {
     filterTablesAndCreateChildrenPlans();
@@ -3765,13 +3778,11 @@ void registerStorageMerge(StorageFactory & factory)
         /// With an explicit column list, `CREATE` (or a full-definition `ATTACH`, which is CREATE-like user input)
         /// does not need schema inference and would not read the source tables, so the unusable table definition
         /// would be stored; deny it right away, the same way as reading does, see `DatabaseNameOrRegexp::getDatabaseIterator`.
-        /// Only fresh user-supplied definitions are denied. Loads of previously stored metadata (server startup,
-        /// short-syntax `ATTACH`) and replays of definitions that already exist elsewhere (`SECONDARY_CREATE`:
-        /// replicated-database DDL replay, backup `RESTORE`) stay loadable, so a table created before this check
-        /// existed can still be restored or materialized on a new replica. Reading from such a table is denied
-        /// anyway, so unlike `StorageDistributed` there is nothing a restoring user could reach through it.
-        bool fresh_user_definition = args.mode == LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        /// Only fresh user-supplied definitions (including a backup `RESTORE`) are denied. Loads of previously stored
+        /// metadata (server startup, short-syntax `ATTACH`) and replays of definitions that already exist elsewhere
+        /// (`SECONDARY_CREATE`: replicated-database DDL replay) stay loadable, so a table created before this check
+        /// existed can still be materialized on a new replica. Reading from such a table is denied anyway.
+        bool fresh_user_definition = isFreshDefinition(args.mode);
         if (!is_regexp && source_database_name_or_regexp == DatabaseCatalog::TEMPORARY_DATABASE
             && fresh_user_definition)
             throw Exception(

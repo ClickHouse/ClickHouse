@@ -18,6 +18,7 @@
 #include <Common/AsyncLoader.h>
 #include <Common/PoolId.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Macros.h>
 #include <Common/EventNotifier.h>
 #include <Common/FailPoint.h>
@@ -63,6 +64,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -171,7 +173,6 @@
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Storages/MaterializedView/RefreshSet.h>
-#include <Interpreters/SynonymsExtensions.h>
 #include <Interpreters/Lemmatizers.h>
 #include <Interpreters/ClusterDiscovery.h>
 #include <Interpreters/TransactionManager.h>
@@ -307,6 +308,8 @@ namespace CurrentMetrics
     extern const Metric UniqueKeyIndexCacheEntries;
     extern const Metric DeleteBitmapCacheBytes;
     extern const Metric DeleteBitmapCacheEntries;
+    extern const Metric UniqueKeySSTReaderCacheBytes;
+    extern const Metric UniqueKeySSTReaderCacheEntries;
     extern const Metric UncompressedCacheBytes;
     extern const Metric UncompressedCacheCells;
     extern const Metric ColumnsCacheBytes;
@@ -740,9 +743,6 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::unique_ptr<WasmModuleManager> wasm_module_manager;
 
 #if USE_NLP
-    mutable OnceFlag synonyms_extensions_initialized;
-    mutable std::optional<SynonymsExtensions> synonyms_extensions;
-
     mutable OnceFlag lemmatizers_initialized;
     mutable std::optional<Lemmatizers> lemmatizers;
 #endif
@@ -778,6 +778,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable MarkCachePtr mark_cache TSA_GUARDED_BY(mutex);                            /// Cache of marks in compressed files.
     mutable UniqueKeyIndexCachePtr unique_key_index_cache TSA_GUARDED_BY(mutex);               /// RocksDB-compatible block cache over CacheBase for the UNIQUE KEY index (nullptr when RocksDB unavailable or disabled).
     mutable DeleteBitmapCachePtr delete_bitmap_cache TSA_GUARDED_BY(mutex);           /// UNIQUE KEY per-part delete-bitmap cache.
+    mutable UniqueKeySSTReaderCachePtr unique_key_sst_reader_cache TSA_GUARDED_BY(mutex);     /// Cache of opened UNIQUE KEY SST readers (nullptr when RocksDB unavailable or disabled).
     mutable PrimaryIndexCachePtr primary_index_cache TSA_GUARDED_BY(mutex);
     mutable StatisticsCachePtr statistics_cache TSA_GUARDED_BY(mutex);              /// Cache of column statistics of data parts.
     mutable SystemAllocatedMemoryHolderPtr untracked_memory_holder TSA_GUARDED_BY(mutex);
@@ -1302,6 +1303,9 @@ struct ContextSharedPart : boost::noncopyable
 
         stopIntrospectionServers();
 
+        /// Not earlier: storages (the final flush of `Buffer`) and introspection queries may still use dictionaries.
+        SHUTDOWN(log, "dictionaries background threads", external_dictionaries_loader, shutdownDictionaries());
+
         FileCacheFactory::instance().clear();
 
         NamedCollectionFactory::instance().shutdown();
@@ -1740,6 +1744,7 @@ ContextData::ContextData(const ContextData &o) :
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),
+    allow_expressions_in_input_data(o.allow_expressions_in_input_data),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
     is_metadata_query(o.is_metadata_query),
@@ -3435,6 +3440,12 @@ std::shared_ptr<ContextTimeSeriesTagsCollector> Context::getTimeSeriesTagsCollec
 std::shared_ptr<const ContextTimeSeriesTagsCollector> Context::getTimeSeriesTagsCollector() const
 {
     return const_cast<Context *>(this)->getTimeSeriesTagsCollector();
+}
+
+bool Context::hasTimeSeriesTagsCollector() const
+{
+    SharedLockGuard lock(mutex);
+    return time_series_tags_collector != nullptr;
 }
 
 
@@ -5297,15 +5308,6 @@ WasmModuleManager & Context::getWasmModuleManager() const
 
 #if USE_NLP
 
-SynonymsExtensions & Context::getSynonymsExtensions() const
-{
-    callOnce(shared->synonyms_extensions_initialized, [&] {
-        shared->synonyms_extensions.emplace(getConfigRef());
-    });
-
-    return *shared->synonyms_extensions;
-}
-
 Lemmatizers & Context::getLemmatizers() const
 {
     callOnce(shared->lemmatizers_initialized, [&] {
@@ -5807,6 +5809,90 @@ void Context::clearDeleteBitmapCache() const
     DeleteBitmapCachePtr cache = getDeleteBitmapCache();
     if (cache)
         cache->clear();
+}
+
+void Context::setUniqueKeySSTReaderCache(
+    [[maybe_unused]] const String & cache_policy,
+    [[maybe_unused]] size_t max_cache_size_in_bytes,
+    [[maybe_unused]] double size_ratio)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->unique_key_sst_reader_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY SST reader cache has been already created.");
+
+#if USE_ROCKSDB
+    if (max_cache_size_in_bytes == 0)
+        return; /// Explicit opt-out — callers get nullptr from getUniqueKeySSTReaderCache.
+
+    /// A reload to size 0 lets the last query that holds the cache destroy it, so it is the server's memory.
+    shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
+        cache_policy,
+        CurrentMetrics::UniqueKeySSTReaderCacheBytes,
+        CurrentMetrics::UniqueKeySSTReaderCacheEntries,
+        max_cache_size_in_bytes,
+        size_ratio);
+#endif
+    /// !USE_ROCKSDB: never registered; accept the call so startup works (as setUniqueKeyIndexCache).
+}
+
+void Context::updateUniqueKeySSTReaderCacheConfiguration(
+    [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
+    [[maybe_unused]] size_t max_cache_size)
+{
+    /// Declared before the lock, so a disabled cache frees its readers after the unlock.
+    UniqueKeySSTReaderCachePtr disabled_cache;
+    std::lock_guard lock(shared->mutex);
+
+#if USE_ROCKSDB
+    size_t size = config.getUInt64("unique_key_sst_reader_cache_size_bytes", 1ULL << 30);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+
+    if (!shared->unique_key_sst_reader_cache)
+    {
+        if (size == 0)
+            return; /// Stay disabled until reload requests a non-zero size.
+        /// Enable on the first reload with a non-zero size, so a startup `size = 0` is reversible.
+        shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
+            config.getString("unique_key_sst_reader_cache_policy", "SLRU"),
+            CurrentMetrics::UniqueKeySSTReaderCacheBytes,
+            CurrentMetrics::UniqueKeySSTReaderCacheEntries,
+            size,
+            config.getDouble("unique_key_sst_reader_cache_size_ratio", 0.5));
+        LOG_INFO(shared->log, "Enabled UNIQUE KEY SST reader cache at {} via reload-config", formatReadableSizeWithBinarySuffix(size));
+        return;
+    }
+
+    if (size == 0)
+    {
+        /// As startup with size 0: probes open readers directly instead of missing in an empty cache.
+        disabled_cache = std::move(shared->unique_key_sst_reader_cache);
+        LOG_INFO(shared->log, "Disabled UNIQUE KEY SST reader cache via reload-config");
+        return;
+    }
+
+    shared->unique_key_sst_reader_cache->setMaxSizeInBytes(size);
+    LOG_DEBUG(shared->log, "UNIQUE KEY SST reader cache size set to {}", formatReadableSizeWithBinarySuffix(size));
+#endif
+}
+
+UniqueKeySSTReaderCachePtr Context::getUniqueKeySSTReaderCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->unique_key_sst_reader_cache;
+}
+
+void Context::clearUniqueKeySSTReaderCache() const
+{
+#if USE_ROCKSDB
+    UniqueKeySSTReaderCachePtr cache = getUniqueKeySSTReaderCache();
+    if (cache)
+        cache->clear();
+#endif
 }
 
 ThreadPool & Context::getLoadMarksThreadpool() const
