@@ -95,6 +95,23 @@ private:
 
 using FileSegmentMetadataPtr = std::shared_ptr<FileSegmentMetadata>;
 
+/// The file of a file segment, captured so that it can be deleted without the key lock.
+class FileSegmentFile
+{
+public:
+    FileSegmentFile(std::string path_, const FileSegment & file_segment);
+
+    /// Deletes the file and drops its `OpenedFileCache` entries. Does not throw: a failure is logged.
+    void remove(bool can_be_broken, const LoggerPtr & log) const;
+
+private:
+    void removeImpl(bool can_be_broken, const LoggerPtr & log) const;
+
+    std::string path;
+    int flags_for_local_read;
+    bool has_downloaded_data;
+};
+
 
 struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
                      private boost::noncopyable,
@@ -142,6 +159,9 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// When `size` is set, the size is encoded into the file name (`<offset>_<size>`),
     /// which lets startup metadata loading avoid a `stat` per file.
     std::string getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const;
+
+    /// `key_path` is the result of `getPath`, passed in to build it once for many file segments.
+    FileSegmentFile getFileSegmentFile(const FileSegment & file_segment, const std::string & key_path) const;
 
     bool checkAccess(const UserID & user_id_) const;
 
@@ -433,6 +453,9 @@ struct LockedKey : private boost::noncopyable
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
 
+    /// Removes a file segment whose file its evictor has deleted already.
+    void detachAndEraseFileSegment(const FileSegment & file_segment);
+
     bool addToDownloadQueue(size_t offset, const FileSegmentGuard::Lock &);
 
     [[nodiscard]] bool isLastOwnerOfFileSegment(size_t offset) const;
@@ -453,6 +476,8 @@ private:
         const FileSegmentGuard::Lock &,
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
+
+    void detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock &);
 
     const std::shared_ptr<KeyMetadata> key_metadata;
     KeyGuard::Lock lock; /// `lock` must be destructed before `key_metadata`.
