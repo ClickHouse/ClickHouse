@@ -211,14 +211,24 @@ def compare_listings(name, reference, varied, report):
 
 
 def compare():
+    """Returns the results for the binaries, the files for the report of the job, and the summary of the differences.
+
+    The results and the files are for the job itself, not for a row inside it: the report of the workflow shows only the
+    failed rows that have no rows inside, and the files of the job.
+    """
     compare_dir = f"{WORK_DIR}/compare"
     shutil.rmtree(compare_dir, ignore_errors=True)
     os.makedirs(compare_dir)
-    for variant, path in ARCHIVES.items():
+    for path in ARCHIVES.values():
         if not Shell.check(f"tar -C {compare_dir} -xf {path}", verbose=True):
-            return Result(name="Extract the fingerprints", status=Result.Status.ERROR, info=f"Cannot extract {path}")
+            error = Result(name="Extract the fingerprints", status=Result.Status.ERROR, info=f"Cannot extract {path}")
+            return [error], [], ""
     reference_dir, varied_dir = f"{compare_dir}/reference", f"{compare_dir}/varied"
-    environments = [f"{reference_dir}/environment.txt", f"{varied_dir}/environment.txt"]
+    # The files of a report are uploaded by their names, and the files of the two builds have the same names.
+    files = []
+    for variant in ARCHIVES:
+        files.append(f"{compare_dir}/environment_{variant}.txt")
+        shutil.copyfile(f"{compare_dir}/{variant}/environment.txt", files[-1])
 
     results = []
     reference_hashes = dict(reversed(line.split("  ", 1)) for line in read_lines(f"{reference_dir}/binaries.sha256"))
@@ -234,13 +244,12 @@ def compare():
         )
 
     if all(result.is_ok() for result in results):
-        return Result(name="Compare", status=Result.Status.OK, results=results, files=environments)
+        return results, files, ""
 
     # What differs, to find the cause.
-    files = list(environments)
     summary = []
     for name in ("sections.txt", "objects.sha256", "generated.sha256"):
-        report = f"{compare_dir}/differences_{name}.txt"
+        report = f"{compare_dir}/differences_{name.split('.')[0]}.txt"
         count = compare_listings(name, f"{reference_dir}/{name}", f"{varied_dir}/{name}", report)
         summary.append(f"{name}: {count} different lines")
         files.append(report)
@@ -251,13 +260,7 @@ def compare():
     summary.append(f"symbols: {count} different names")
     Shell.check(f"zstd -q -f -19 {report}")
     files.append(f"{report}.zst")
-    return Result(
-        name="Compare",
-        status=Result.Status.FAIL,
-        results=results,
-        files=files,
-        info="The builds are not reproducible. " + "; ".join(summary),
-    )
+    return results, files, "The builds are not reproducible. " + "; ".join(summary)
 
 
 def parse_args():
@@ -269,9 +272,9 @@ def parse_args():
 
 def main():
     args = parse_args()
-    results = []
+    results, files, info = [], [], ""
     if args.variant == "compare":
-        results.append(compare())
+        results, files, info = compare()
     else:
         results.append(Result.from_commands_run(name="Checkout Submodules", command=checkout_submodules))
         if args.variant == "reference":
@@ -297,7 +300,7 @@ def main():
                 results.append(
                     Result.from_commands_run(name="Build", command=build_varied, command_args=[checkout_dir])
                 )
-    Result.create_from(results=results).complete_job()
+    Result.create_from(results=results, files=files, info=info).complete_job()
 
 
 if __name__ == "__main__":
