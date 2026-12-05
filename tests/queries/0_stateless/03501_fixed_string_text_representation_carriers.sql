@@ -143,3 +143,26 @@ SELECT sumMapFilteredMap([toFixedString('zz', 2)])(map('k', tuple([CAST('AKb' AS
 SELECT '-- The aggregate description of the plan keeps the parameter that the function reads';
 SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1) FROM cluster('test_cluster_two_shards_localhost', system.one) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, distributed_aggregation_memory_efficient = 0, enable_analyzer = 1;
 SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1) OVER () FROM system.one;
+
+SELECT '-- Two constants of the same Variant type that hold different alternatives read the same subquery in their own way';
+WITH q AS (SELECT '6162') SELECT CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q, CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q;
+WITH q AS (SELECT '6162') SELECT CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q, CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q;
+SELECT '-- A numeric row of a Variant with a represented FixedString matches the text of the number';
+SELECT toString(k), k = '6162', k IN (SELECT '6162') FROM (SELECT CAST(arrayJoin([toUInt64(6162), 6364]) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1;
+SELECT '-- Rows that hold the represented FixedString and the number match with equality and with a subquery';
+SELECT toString(k), variantType(k), k = '6162', k IN (SELECT '6162') FROM (SELECT arrayJoin([CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(toUInt64(1) AS Variant(FixedString(2, 'Hex'), UInt64))]) AS k) ORDER BY 2;
+SELECT '-- A text that is valid for only one alternative, a NULL, and a text that is valid for none';
+SELECT toString(k), k IN (SELECT '123'), k IN (SELECT 'abcd'), k IN (SELECT CAST(NULL AS Nullable(String))) FROM (SELECT arrayJoin([CAST(toUInt64(123) AS Variant(FixedString(2, 'Hex'), UInt64)), CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))]) AS k) ORDER BY 1;
+SELECT k IN (SELECT 'zzzz') FROM (SELECT CAST(toUInt64(123) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k); -- { serverError INCORRECT_DATA }
+SELECT '-- The combinator Tuple reads the parameter in the same way as the plain function';
+SELECT groupArrayInsertAtTuple(toFixedString('zz', 2), 2)(tuple(CAST('4k8' AS FixedString(2, 'Base58'))), tuple(toUInt64(1)));
+SELECT '-- ifNull and coalesce do not parse the rows that an ARRAY JOIN removes';
+SELECT ifNull(s, CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT * FROM values('s Nullable(String), a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT coalesce(s, CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT * FROM values('s Nullable(String), a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT '-- A LowCardinality String is not parsed on the default value of its dictionary';
+SELECT least(toLowCardinality(arrayJoin(['6162', '6364'])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
+SELECT greatest(toLowCardinality(arrayJoin(['6162', '6364'])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
+SELECT ifNull(toLowCardinality(arrayJoin(['6162', NULL])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
+SELECT coalesce(toLowCardinality(arrayJoin(['6162', NULL])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
+SELECT nullIf(toLowCardinality(arrayJoin(['6162', '6364'])), CAST('6162' AS FixedString(2, 'Hex'))) ORDER BY 1;
+SELECT CASE 1 WHEN 1 THEN toLowCardinality(arrayJoin(['6162', '6364'])) ELSE CAST('6162' AS FixedString(2, 'Hex')) END ORDER BY 1;

@@ -1843,7 +1843,20 @@ void adaptFunctionParametersToArgumentTypes(
         const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
         if (!combinator)
             return;
-        types = combinator->transformArguments(types);
+        if (combinator->transformsMultipleNestedFunctions())
+        {
+            /// The combinator `Tuple` creates a nested function for each element of the tuples, and all of them read the same parameters.
+            /// So the parameters can be adapted only if the first argument has the same type for each of them.
+            const auto nested_types_list = combinator->transformArgumentsForMultipleNestedFunctions(types);
+            if (nested_types_list.empty() || nested_types_list[0].empty())
+                return;
+            for (const auto & nested_types : nested_types_list)
+                if (nested_types.empty() || !nested_types[0]->equals(*nested_types_list[0][0]))
+                    return;
+            types = nested_types_list[0];
+        }
+        else
+            types = combinator->transformArguments(types);
         nested_parameters = combinator->transformParameters(nested_parameters);
         name.resize(name.size() - combinator->getName().size());
         if (types.empty() || nested_parameters.empty())

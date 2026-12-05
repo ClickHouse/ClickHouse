@@ -113,6 +113,18 @@ bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const Da
 /// default value of a NULL row or of the dictionary of a `LowCardinality`.
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
+/// Whether two of the arguments, as `DataTypesWithConstInfo` or `ColumnsWithTypeAndName`, are such a pair. A function that casts its arguments to a
+/// common type parses the `String` of such a pair, so it can throw, and it must not run on the default values of its arguments.
+template <typename Arguments>
+bool hasPairStringFacingTextRepresentation(const Arguments & arguments)
+{
+    for (size_t i = 0; i < arguments.size(); ++i)
+        for (size_t j = i + 1; j < arguments.size(); ++j)
+            if (isStringFacingTextRepresentation(arguments[i].type, arguments[j].type))
+                return true;
+    return false;
+}
+
 /// Whether a value of `value_type` that is a `FixedString(N, 'representation')` faces a `String` of `string_type`, also nested in the elements of
 /// an `Array`, a `Tuple` or a `Map`. Converting the value to the `String` gives one spelling of its bytes, so the result is not a bound of the `String`.
 /// A `Dynamic` or a `Variant` is not looked into: see `mayRepresentedFixedStringFaceString`.

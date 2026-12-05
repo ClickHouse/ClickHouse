@@ -91,3 +91,38 @@ AKb	2	other
 -- The aggregate description of the plan keeps the parameter that the function reads
 ['AKb','4k8']
 ['AKb','4k8']
+-- Two constants of the same Variant type that hold different alternatives read the same subquery in their own way
+1	1
+1	1
+-- A numeric row of a Variant with a represented FixedString matches the text of the number
+6162	1	1
+6364	0	0
+-- Rows that hold the represented FixedString and the number match with equality and with a subquery
+6162	FixedString(2, \'Hex\')	1	1
+6162	UInt64	1	1
+1	UInt64	0	0
+-- A text that is valid for only one alternative, a NULL, and a text that is valid for none
+123	1	0	0
+abcd	0	1	0
+-- The combinator Tuple reads the parameter in the same way as the plain function
+(['AKb','4k8'])
+-- ifNull and coalesce do not parse the rows that an ARRAY JOIN removes
+6162
+6162
+6162
+6162
+6162
+6162
+-- A LowCardinality String is not parsed on the default value of its dictionary
+6162
+6162
+6162
+6364
+6162
+6162
+6162
+6162
+6364
+\N
+6162
+6364

@@ -25,6 +25,10 @@ struct SubquerySetSource
     QueryTreeNodePtr query;
     IQueryTreeNode::Hash key;
 };
+/// The type of the left side of `IN`. A `Field` and a `Variant` or `Dynamic` type do not tell the type of the value, so the type of a constant is the
+/// one of the value that it holds: two constants of the same `Variant` type can be read in different ways.
+DataTypePtr getInProbeType(const QueryTreeNodePtr & in_first_argument);
+
 SubquerySetSource prepareSubquerySetSource(const QueryTreeNodePtr & in_first_argument, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context);
 
 }

@@ -93,16 +93,6 @@ bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, con
     return false;
 }
 
-/// The type of the left side of `IN`. A `Field` and a `Variant` or `Dynamic` type do not tell the type of the value, so the type of a constant is the
-/// one of the value that it holds: a represented `FixedString` that a `Variant` carries is then the same as a plain one.
-DataTypePtr getProbeType(const QueryTreeNodePtr & in_first_argument)
-{
-    DataTypePtr type = in_first_argument->getResultType();
-    if (const auto * constant = in_first_argument->as<ConstantNode>(); constant && hasDynamicOrVariant(*type))
-        return getActiveValueType(*constant->getColumn(), 0, type);
-    return type;
-}
-
 /// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN`, also nested in an `Array`, a `Tuple` or a
 /// `Map`, is parsed as the text representation, like a literal is. Otherwise the set would hold the texts, and the left side would be
 /// converted to its canonical text, which does not match the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex).
@@ -142,16 +132,25 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         const DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
-            /// A text that is valid for several alternatives of a `Variant` is read as the first of them, so it is first parsed as the one that
-            /// holds the represented `FixedString`, and then the bytes are put in the `Variant`.
             if (const DataTypePtr represented = getRepresentedAlternativeOfVariant(target))
             {
-                const DataTypePtr first_target = isNullableOrLowCardinalityNullable(columns[i].type) ? makeNullable(represented) : represented;
-                auto first_type_name_node = std::make_shared<ConstantNode>(first_target->getName(), std::make_shared<DataTypeString>());
-                node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(first_type_name_node)});
+                /// A text that is valid for several alternatives of a `Variant` is read as the first of them by the cast to the `Variant`, but the
+                /// probe can hold the other one: the text of a number is also the text of an identifier. So the set holds both values: the text parsed
+                /// as the `Variant`, and the text parsed as the alternative that holds the represented `FixedString`, if it is a valid text of it.
+                auto to_represented_node = std::make_shared<ConstantNode>(
+                    makeNullable(represented)->getName(), std::make_shared<DataTypeString>());
+                QueryTreeNodePtr as_represented = createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(to_represented_node)});
+                auto variant_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+                as_represented = createResolvedFunction(query_context, "accurateCast", {std::move(as_represented), variant_name_node->clone()});
+                QueryTreeNodePtr as_variant = createResolvedFunction(query_context, "accurateCast", {std::move(node), variant_name_node});
+                QueryTreeNodePtr both = createResolvedFunction(query_context, "array", {std::move(as_represented), std::move(as_variant)});
+                node = createResolvedFunction(query_context, "arrayJoin", {std::move(both)});
             }
-            auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
-            node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(type_name_node)});
+            else
+            {
+                auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+                node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(type_name_node)});
+            }
             projection_column.type = target;
             changed = true;
         }
@@ -223,7 +222,7 @@ public:
             /// The `Set` table holds the `String` values as they are, not the bytes of a `FixedString(N, 'representation')`. The same bytes
             /// have several spellings, so the lookup by the canonical text would miss them: do not compare silently.
             {
-                const auto lhs_type = getProbeType(in_first_argument);
+                const auto lhs_type = getInProbeType(in_first_argument);
                 const auto & set_types = storage_set->getSet()->getDataTypes();
                 DataTypes lhs_types = {lhs_type};
                 if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get());
@@ -337,10 +336,18 @@ private:
 
 }
 
+DataTypePtr getInProbeType(const QueryTreeNodePtr & in_first_argument)
+{
+    DataTypePtr type = in_first_argument->getResultType();
+    if (const auto * constant = in_first_argument->as<ConstantNode>(); constant && hasDynamicOrVariant(*type))
+        return getActiveValueType(*constant->getColumn(), 0, type);
+    return type;
+}
+
 SubquerySetSource prepareSubquerySetSource(
     const QueryTreeNodePtr & in_first_argument, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context)
 {
-    const DataTypePtr lhs_type = getProbeType(in_first_argument);
+    const DataTypePtr lhs_type = getInProbeType(in_first_argument);
     QueryTreeNodePtr query = in_second_argument;
     if (const auto table_node = std::dynamic_pointer_cast<TableNode>(in_second_argument))
         query = buildSubqueryToReadColumnsFromTableExpression(table_node, query_context);
