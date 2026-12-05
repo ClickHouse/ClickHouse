@@ -878,7 +878,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         auto postgresql_replica_settings = std::make_unique<MaterializedPostgreSQLSettings>();
         if (engine_define->settings)
             postgresql_replica_settings->loadFromQuery(*engine_define);
-        postgresql_replica_settings->applyDefaultsForNewOrExistingObject(*engine_define, args.create_query.attach);
+        postgresql_replica_settings->applyDefaultsForNewOrExistingObject(*engine_define, expectsExistingState(args.mode));
 
         /// A definition stored by an older version, which did not check it, must still be loaded.
         if (!is_internal_metadata_replay && isFreshDefinition(args.mode))

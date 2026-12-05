@@ -104,7 +104,7 @@ void MaterializedPostgreSQLSettings::loadFromQuery(ASTStorage & storage_def)
     }
 }
 
-void MaterializedPostgreSQLSettings::applyDefaultsForNewOrExistingObject(ASTStorage & storage_def, bool is_attach)
+void MaterializedPostgreSQLSettings::applyDefaultsForNewOrExistingObject(ASTStorage & storage_def, bool expects_existing_state)
 {
     auto set_in_definition = [&](const String & name, Field value)
     {
@@ -127,7 +127,7 @@ void MaterializedPostgreSQLSettings::applyDefaultsForNewOrExistingObject(ASTStor
     auto & mixed_with_server_uuid = (*this)[MaterializedPostgreSQLSetting::materialized_postgresql_use_unique_replication_consumer_identifier_mixed_with_server_uuid];
     if (!mixed_with_server_uuid.changed)
     {
-        if (is_attach)
+        if (expects_existing_state)
         {
             mixed_with_server_uuid = false;
         }
@@ -148,7 +148,7 @@ void MaterializedPostgreSQLSettings::applyDefaultsForNewOrExistingObject(ASTStor
     /// it may be copied from another object, e.g. by `CREATE TABLE ... ON CLUSTER ... AS src`, which is normalized
     /// on the initiator, and then all replicas would use the same replication slot and publication.
     auto & server_uuid = (*this)[MaterializedPostgreSQLSetting::materialized_postgresql_unique_replication_consumer_server_uuid];
-    if (!is_attach || server_uuid.value.empty())
+    if (!expects_existing_state || server_uuid.value.empty())
     {
         server_uuid = toString(ServerUUID::get());
         set_in_definition("materialized_postgresql_unique_replication_consumer_server_uuid", Field(server_uuid.value));
