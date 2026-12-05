@@ -1853,7 +1853,13 @@ ALWAYS_INLINE UInt64 runEndsInGroup(const Key * keys)
 
 /// Counts rows from `row_begin` with one lookup per run of equal keys in each 64-row group; returns the first row it did not count.
 template <typename Method, typename State>
-NO_INLINE size_t countRowsByRunsOfEqualKeys(Method & method, State & state, Arena & pool, size_t row_begin, size_t row_end)
+NO_INLINE size_t countRowsByRunsOfEqualKeys(
+    Method & method,
+    State & state,
+    Arena & pool,
+    const DistinctKeyCounterFeed<typename Method::Data, State> & distinct_key_feed,
+    size_t row_begin,
+    size_t row_end)
 {
     const auto * keys = state.getKeyData();
     size_t row = row_begin;
@@ -1871,7 +1877,11 @@ NO_INLINE size_t countRowsByRunsOfEqualKeys(Method & method, State & state, Aren
             run_ends &= run_ends - 1;
             auto emplace_result = state.emplaceKey(method.data, row + run_begin, pool);
             if (emplace_result.isInserted())
+            {
                 getInlineCountState(emplace_result.getMapped()) = run_end - run_begin;
+                if (distinct_key_feed.counter) [[unlikely]]
+                    distinct_key_feed.addRow(row + run_begin);
+            }
             else
                 getInlineCountState(emplace_result.getMapped()) += run_end - run_begin;
             run_begin = run_end;
@@ -1969,7 +1979,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
             };
 
         if constexpr (count_by_runs)
-            row_begin = countRowsByRunsOfEqualKeys(method, state, *aggregates_pool, row_begin, row_end);
+            row_begin = countRowsByRunsOfEqualKeys(method, state, *aggregates_pool, distinct_key_feed, row_begin, row_end);
 
         top_k_rows.startBatch(key_columns, row_begin, row_end);
 
