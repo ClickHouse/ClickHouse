@@ -408,7 +408,9 @@ protected:
         next_block_number = snapshot->first_block_number;
         end_block_number = snapshot->first_block_number + snapshot->blocks.size();
 
-        if (resume_cursor)
+        /// An empty cursor is reported by a read that was skipped before it looked at the data (e.g. by a constant false
+        /// filter): it carries no position, so the read starts from the first block, as without a cursor.
+        if (resume_cursor && resume_cursor->begin() != resume_cursor->end())
         {
             if (!resume_cursor->hasValue("epoch") || !resume_cursor->hasValue("generation") || !resume_cursor->hasValue("block_number"))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
