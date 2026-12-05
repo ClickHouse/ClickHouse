@@ -1,0 +1,36 @@
+<test>
+    <!-- JIT-compiled regular expressions with a required substring, which is searched in the whole column first, so
+         that the matcher runs only on the rows containing it. `google.com/` is in 0.1% of the rows, `?id=` in 10%,
+         `.io/` in 25%, `zzzq` in none, and `http` in all
+         (there the search is switched off after the first rows of a block). -->
+    <settings>
+        <compile_regular_expressions>1</compile_regular_expressions>
+        <min_count_to_compile_regular_expression>0</min_count_to_compile_regular_expression>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE jit_regexp_urls (s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>
+        INSERT INTO jit_regexp_urls
+        SELECT concat('https://', ['www.example.com', 'news.site.org', 'shop.store.net', 'mail.host.io'][number % 4 + 1], '/',
+            lower(hex(cityHash64(number))), '/', lower(hex(sipHash64(number))),
+            if(number % 1000 = 7, '/google.com/search?q=abc', ''),
+            if(number % 10 = 3, '?id=' || toString(number % 99991), '?x=1'))
+        FROM numbers(10000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE jit_regexp_urls FINAL</fill_query>
+
+    <query>SELECT count() FROM jit_regexp_urls WHERE match(s, 'google\\.com/[a-z]+')</query>
+    <query>SELECT count() FROM jit_regexp_urls WHERE matchCaseInsensitive(s, 'google\\.com/[a-z]+')</query>
+    <query>SELECT count() FROM jit_regexp_urls WHERE match(s, 'zzzq[0-9]')</query>
+    <query>SELECT count() FROM jit_regexp_urls WHERE match(s, '[a-z]+\\.io/[0-9a-f]+')</query>
+    <query>SELECT count() FROM jit_regexp_urls WHERE match(s, '^https?://[^/]+/')</query>
+
+    <query>SELECT sum(length(extract(s, 'google\\.com/([a-z]+)'))) FROM jit_regexp_urls</query>
+    <query>SELECT sum(length(extract(s, 'id=([0-9]+)'))) FROM jit_regexp_urls</query>
+    <query>SELECT sum(length(extract(s, 'https?://([^/]+)'))) FROM jit_regexp_urls</query>
+    <query>SELECT sum(length(extractAll(s, 'id=([0-9]+)'))) FROM jit_regexp_urls</query>
+    <query>SELECT sum(length(replaceRegexpAll(s, 'google\\.com/[a-z]+', 'G'))) FROM jit_regexp_urls</query>
+
+    <drop_query>DROP TABLE IF EXISTS jit_regexp_urls</drop_query>
+</test>

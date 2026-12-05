@@ -14,6 +14,7 @@
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 
@@ -163,7 +164,8 @@ struct MatchImpl
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -204,15 +206,18 @@ struct MatchImpl
                     VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                     VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
 
-                    size_t prev_offset = 0;
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                    {
-                        const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + prev_offset);
-                        const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
-                        const bool matched = callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1;
-                        res[i] = negate ^ matched;
-                        prev_offset = haystack_offsets[i];
-                    }
+                    /// Like the RE2 path below, call the matcher only on the rows that contain the required substring.
+                    RegexpPrefilter<case_insensitive> prefilter(needle, haystack_data, haystack_offsets, prefilter_statistics);
+                    prefilter.forEachRow(
+                        [&](size_t i, const UInt8 * search_from) ALWAYS_INLINE
+                        {
+                            const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1]);
+                            const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
+                            const auto * str_search_from = reinterpret_cast<const uint8_t *>(search_from);
+                            const bool matched = callJITFunction(matcher.func, str_begin, str_end, str_search_from, capture_starts.data(), capture_ends.data()) == 1;
+                            res[i] = negate ^ matched;
+                        },
+                        [&](size_t i) ALWAYS_INLINE { res[i] = negate; });
 
 #ifndef NDEBUG
                     verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);

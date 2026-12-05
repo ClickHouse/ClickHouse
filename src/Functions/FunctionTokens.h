@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/RegexpPrefilterStatistics.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -62,6 +63,8 @@ private:
     bool max_substrings_includes_remaining_string;
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether the JIT path searches for the required substring, decided on the first rows of all blocks.
+    mutable RegexpPrefilterStatistics prefilter_statistics;
 
 public:
     static constexpr auto name = Generator::name;
@@ -107,9 +110,9 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         Generator generator{};
-        /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold.
-        if constexpr (requires { generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count); })
-            generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count);
+        /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold and the prefilter statistics.
+        if constexpr (requires { generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count, &prefilter_statistics); })
+            generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count, &prefilter_statistics);
         else
             generator.init(arguments, max_substrings_includes_remaining_string);
 

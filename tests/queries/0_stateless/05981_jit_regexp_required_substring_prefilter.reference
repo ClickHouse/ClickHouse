@@ -1,0 +1,101 @@
+-- JIT
+1	0	1	0
+2	0	1	0
+3	1	0	0
+4	1	0	0
+5	0	1	0
+6	0	1	0
+7	0	1	1
+8	0	1	1
+9	0	1	0
+10	0	1	0
+11	0	1	0
+12	0	1	1
+1		
+2		
+3		
+4		
+5		
+6		
+7	search	
+8		
+9		
+10		user
+11		
+12	x	
+1	[]	[]
+2	[]	[]
+3	['1']	[]
+4	['2','3']	[]
+5	[]	[]
+6	[]	[]
+7	[]	[]
+8	[]	[]
+9	[]	[]
+10	[]	['user','admin']
+11	[]	[]
+12	[]	[]
+1		
+2	abc	abc
+3	abc1	N
+4	xabcy abc2 abc3	xabcy N abc3
+5	ab	ab
+6	c4	c4
+7	go to <search>	go to google.com/search
+8	GOOGLE.COM/Maps	GOOGLE.COM/Maps
+9	google.com/	google.com/
+10	user@example.com, admin@example.com	user@example.com, admin@example.com
+11	@example.com	@example.com
+12	see <x> and <y>	see google.com/x and google.com/y
+-- RE2
+1	0	1	0
+2	0	1	0
+3	1	0	0
+4	1	0	0
+5	0	1	0
+6	0	1	0
+7	0	1	1
+8	0	1	1
+9	0	1	0
+10	0	1	0
+11	0	1	0
+12	0	1	1
+1		
+2		
+3		
+4		
+5		
+6		
+7	search	
+8		
+9		
+10		user
+11		
+12	x	
+1	[]	[]
+2	[]	[]
+3	['1']	[]
+4	['2','3']	[]
+5	[]	[]
+6	[]	[]
+7	[]	[]
+8	[]	[]
+9	[]	[]
+10	[]	['user','admin']
+11	[]	[]
+12	[]	[]
+1		
+2	abc	abc
+3	abc1	N
+4	xabcy abc2 abc3	xabcy N abc3
+5	ab	ab
+6	c4	c4
+7	go to <search>	go to google.com/search
+8	GOOGLE.COM/Maps	GOOGLE.COM/Maps
+9	google.com/	google.com/
+10	user@example.com, admin@example.com	user@example.com, admin@example.com
+11	@example.com	@example.com
+12	see <x> and <y>	see google.com/x and google.com/y
+-- Random strings, JIT and RE2
+264	11	8755208172973286449	12552248726915513810	3996370174086989281	18157875708231124308	985	5892190372250934512	4827674734176351376	9249144389402353808
+264	11	8755208172973286449	12552248726915513810	3996370174086989281	18157875708231124308	985	5892190372250934512	4827674734176351376	9249144389402353808

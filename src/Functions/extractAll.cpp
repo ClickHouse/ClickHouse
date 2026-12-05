@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionTokens.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
@@ -51,6 +52,18 @@ private:
     RegexpJITMatcher matcher;
     VectorWithMemoryTracking<const uint8_t *> capture_starts;
     VectorWithMemoryTracking<const uint8_t *> capture_ends;
+    /// The substring every match contains (see `OptimizedRegularExpression::analyze`), checked before the matcher.
+    bool has_required_substring = false;
+    bool required_substring_is_prefix = false;
+    /// Whether the check pays off (see `RegexpPrefilter`), shared by all blocks of the function. Without them, the
+    /// statistics of this block decide.
+    RegexpPrefilterStatistics * prefilter_statistics = nullptr;
+    RegexpPrefilterStatistics block_prefilter_statistics;
+    bool checking_prefilter = false;
+    size_t rows_checked = 0;
+    size_t rows_with_substring = 0;
+
+    RegexpPrefilterStatistics & prefilterStatistics() { return prefilter_statistics ? *prefilter_statistics : block_prefilter_statistics; }
 
     Pos begin{};
     Pos pos{};
@@ -79,7 +92,8 @@ public:
     void init(
         const ColumnsWithTypeAndName & arguments,
         bool /*max_substrings_includes_remaining_string*/,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics_ = nullptr)
     {
         const ColumnConst * col = checkAndGetColumnConstStringOrFixedString(arguments[1].column.get());
 
@@ -99,7 +113,27 @@ public:
         {
             capture_starts.resize(matcher.num_captures);
             capture_ends.resize(matcher.num_captures);
+
+            prefilter_statistics = prefilter_statistics_;
+            const auto verdict = prefilterStatistics().getVerdict();
+            if (verdict != RegexpPrefilterStatistics::Verdict::DoNotSearch)
+            {
+                std::string required_substring;
+                bool is_trivial = false;
+                re->getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
+                has_required_substring = !required_substring.empty();
+                if (!has_required_substring)
+                    prefilterStatistics().setVerdict(RegexpPrefilterStatistics::Verdict::DoNotSearch);
+                checking_prefilter = has_required_substring && verdict == RegexpPrefilterStatistics::Verdict::Unknown;
+            }
         }
+    }
+
+    ~ExtractAllImpl()
+    {
+        /// A block too small to decide passes what it has checked to the next blocks.
+        if (checking_prefilter && rows_checked)
+            prefilterStatistics().add(rows_checked, rows_with_substring);
     }
 
     /// Called for each next string.
@@ -108,6 +142,32 @@ public:
         begin = pos_;
         pos = pos_;
         end = end_;
+
+        /// A string without the required substring cannot match, and a match that starts with it cannot start before
+        /// its leftmost occurrence. The RE2 path checks this inside `OptimizedRegularExpression::match`.
+        if (matcher && has_required_substring)
+        {
+            const auto * found = reinterpret_cast<Pos>(re->searchRequiredSubstring(reinterpret_cast<const UInt8 *>(begin), end - begin));
+            if (found == end)
+            {
+                pos = nullptr;
+            }
+            else
+            {
+                if (checking_prefilter)
+                    ++rows_with_substring;
+                if (required_substring_is_prefix)
+                    pos = found;
+            }
+
+            if (checking_prefilter && ++rows_checked == RegexpPrefilterStatistics::rows_to_check)
+            {
+                checking_prefilter = false;
+                prefilterStatistics().add(rows_checked, rows_with_substring);
+                if (prefilterStatistics().getVerdict() == RegexpPrefilterStatistics::Verdict::DoNotSearch)
+                    has_required_substring = false;
+            }
+        }
     }
 
     /// Get the next token, if any, or return false.

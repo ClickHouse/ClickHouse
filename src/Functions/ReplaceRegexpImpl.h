@@ -4,6 +4,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/Regexps.h>
 #include <Functions/ReplaceStringImpl.h>
 #include <Interpreters/JIT/CompileRegexp.h>
@@ -262,9 +263,15 @@ struct ReplaceRegexpImpl
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
     /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    /// The first match is searched at or after `search_from`, which is known to precede it (see `RegexpPrefilter`).
+    /// Instantiated separately for the plain loop over all rows and for the rows that `RegexpPrefilter` finds, so that the
+    /// plain loop stays its only caller and it is inlined there: with a second call site, the compiler kept it out of line,
+    /// and the call per row made `replaceRegexpAll(s, '[0-9]', 'x')` 11% slower.
+    template <bool from_prefilter>
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
+        size_t search_from,
         ColumnString::Chars & res_data,
         ColumnString::Offset & res_offset,
         const RegexpJITMatcher & matcher,
@@ -277,7 +284,7 @@ struct ReplaceRegexpImpl
         const auto * end = begin + haystack_length;
 
         size_t copy_pos = 0;
-        size_t match_pos = 0;
+        size_t match_pos = search_from;
 
         while (match_pos <= haystack_length)
         {
@@ -360,6 +367,54 @@ struct ReplaceRegexpImpl
         }
     }
 
+    /// The JIT path of `vectorConstantConstant` with `RegexpPrefilter`: returns false without doing anything if it does not
+    /// search for the required substring. Kept out of line, so that the plain loop over all rows in `vectorConstantConstant`
+    /// compiles as it would without the prefilter: in one function with it, `replaceRegexpAll(s, '[0-9]', 'x')` was 5% slower.
+    NO_INLINE static bool processWithPrefilterJIT(
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const String & needle,
+        ColumnString::Chars & res_data,
+        ColumnString::Offsets & res_offsets,
+        ColumnString::Offset & res_offset,
+        const RegexpJITMatcher & matcher,
+        VectorWithMemoryTracking<const uint8_t *> & capture_starts,
+        VectorWithMemoryTracking<const uint8_t *> & capture_ends,
+        const Instructions & instructions,
+        CancellationBudget & budget,
+        RegexpPrefilterStatistics * prefilter_statistics)
+    {
+        RegexpPrefilter</* case_insensitive */ false> prefilter(needle, haystack_data, haystack_offsets, prefilter_statistics);
+        if (!prefilter.searches())
+            return false;
+
+        prefilter.forEachRow(
+            [&](size_t i, const UInt8 * search_from) ALWAYS_INLINE
+            {
+                budget.charge();
+                const UInt8 * row_begin = haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                const char * hs_data = reinterpret_cast<const char *>(row_begin);
+                const size_t hs_length = haystack_data.data() + haystack_offsets[i] - row_begin;
+                processStringJIT</* from_prefilter */ true>(
+                    hs_data, hs_length, search_from - row_begin, res_data, res_offset, matcher,
+                    capture_starts.data(), capture_ends.data(), instructions, budget);
+                res_offsets[i] = res_offset;
+            },
+            [&](size_t i) ALWAYS_INLINE
+            {
+                /// The row cannot match, so it is copied as is.
+                budget.charge();
+                const UInt8 * row_begin = haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                const size_t hs_length = haystack_data.data() + haystack_offsets[i] - row_begin;
+                res_data.resize(res_data.size() + hs_length);
+                memcpySmallAllowReadWriteOverflow15(&res_data[res_offset], row_begin, hs_length);
+                res_offset += hs_length;
+                budget.charge(hs_length);
+                res_offsets[i] = res_offset;
+            });
+        return true;
+    }
+
     static void vectorConstantConstant(
         const ColumnString::Chars & haystack_data,
         const ColumnString::Offsets & haystack_offsets,
@@ -369,6 +424,7 @@ struct ReplaceRegexpImpl
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
         size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr,
         const std::function<void()> & check_cancellation = {})
     {
         CancellationBudget budget(check_cancellation);
@@ -425,6 +481,13 @@ struct ReplaceRegexpImpl
             capture_ends.resize(n);
         }
 
+        /// Call the matcher only on the rows that contain the required substring.
+        if (matcher
+            && processWithPrefilterJIT(
+                haystack_data, haystack_offsets, needle, res_data, res_offsets, res_offset, matcher, capture_starts, capture_ends,
+                instructions, budget, prefilter_statistics))
+            return;
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             budget.charge();
@@ -435,7 +498,8 @@ struct ReplaceRegexpImpl
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
             if (matcher)
-                processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
+                processStringJIT</* from_prefilter */ false>(
+                    hs_data, hs_length, 0, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
             else
                 processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;

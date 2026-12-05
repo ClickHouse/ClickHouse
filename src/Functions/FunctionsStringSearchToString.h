@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/RegexpPrefilterStatistics.h>
 #include <Interpreters/Context.h>
 
 
@@ -80,9 +81,9 @@ public:
             ColumnString::Chars & vec_res = col_res->getChars();
             ColumnString::Offsets & offsets_res = col_res->getOffsets();
             const String needle = col_needle->getValue<String>();
-            /// Only impls that opt in (currently `ExtractImpl`) take the JIT compile-count threshold.
-            if constexpr (requires { Impl::vector(col->getChars(), col->getOffsets(), needle, vec_res, offsets_res, input_rows_count, regexp_jit_min_count); })
-                Impl::vector(col->getChars(), col->getOffsets(), needle, vec_res, offsets_res, input_rows_count, regexp_jit_min_count);
+            /// Only impls that opt in (currently `ExtractImpl`) take the JIT compile-count threshold and the prefilter statistics.
+            if constexpr (requires { Impl::vector(col->getChars(), col->getOffsets(), needle, vec_res, offsets_res, input_rows_count, regexp_jit_min_count, &prefilter_statistics); })
+                Impl::vector(col->getChars(), col->getOffsets(), needle, vec_res, offsets_res, input_rows_count, regexp_jit_min_count, &prefilter_statistics);
             else
                 Impl::vector(col->getChars(), col->getOffsets(), needle, vec_res, offsets_res, input_rows_count);
 
@@ -95,6 +96,8 @@ public:
 private:
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether the JIT path searches for the required substring, decided on the first rows of all blocks.
+    mutable RegexpPrefilterStatistics prefilter_statistics;
 };
 
 }
