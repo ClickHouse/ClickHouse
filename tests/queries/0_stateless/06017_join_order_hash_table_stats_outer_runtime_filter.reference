@@ -58,6 +58,8 @@ another remote table outside b: no reduced size of b
 0
 another Log table outside b: no reduced size of b
 0
+system.one outside b: the reduced size of b
+1
 cx read through Merge, another constant outside b: the reduced size of b
 1
 a setting that a function of the query takes: the same value reads the reduced size of b, another one does not

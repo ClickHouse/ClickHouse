@@ -36,7 +36,6 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMerge.h>
-#include <Storages/System/StorageSystemOne.h>
 #include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -852,8 +851,9 @@ static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
                 updateHashWithoutConstantValues(hash, prewhere->prewhere_actions);
         }
         /// A source that names no table, or a remote one: the key could not tell it from another one.
+        /// `system.one` is matched by name because `ReadFromSystemOneStep` is defined outside `dbms`.
         else if (dynamic_cast<const ISourceStep *>(&step) && !typeid_cast<const ReadNothingStep *>(&step)
-            && !typeid_cast<const ReadFromSystemOneStep *>(&step) && !typeid_cast<const ReadFromLocalParallelReplicaStep *>(&step))
+            && step_name != "ReadFromSystemOne" && !typeid_cast<const ReadFromLocalParallelReplicaStep *>(&step))
             return 0;
 
         if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))

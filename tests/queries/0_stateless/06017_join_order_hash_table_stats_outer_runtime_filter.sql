@@ -353,6 +353,16 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cl2 AS c ON b.k2 = c.k2
     WHERE b.v < 500 AND b.k1 >= 250);
 
+-- `system.one` names no table either, but it is the same table in every query, so it keeps the key.
+SELECT count() FROM (SELECT k1 FROM t_rf_a UNION ALL SELECT 999999 AS k1) AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+JOIN t_rf_cx AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'system.one outside b: the reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM (SELECT k1 FROM t_rf_a UNION ALL SELECT 999998 AS k1) AS a JOIN t_rf_b AS b ON a.k1 = b.k1
+    JOIN t_rf_cx AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
 -- The same through `Merge`, which push-down moves the filter on `cx` into. The first run has no size of `cx` and joins
 -- `b` with it first, so only the second one builds `b` reduced by the runtime filter of the join with `cx`.
 CREATE TABLE t_rf_cxm AS t_rf_cx ENGINE = Merge(currentDatabase(), '^t_rf_cx$');
