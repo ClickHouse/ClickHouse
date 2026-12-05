@@ -1,0 +1,41 @@
+-- Partition pruning must not drop a partition whose rows match a text-search function evaluated with the text index tokenizer, preprocessor and postprocessor.
+
+DROP TABLE IF EXISTS tab_part;
+DROP TABLE IF EXISTS tab_part_ngrams;
+DROP TABLE IF EXISTS tab_part_nullable;
+DROP TABLE IF EXISTS tab_part_key;
+DROP TABLE IF EXISTS tab_part_date;
+
+CREATE TABLE tab_part (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY s ORDER BY id;
+INSERT INTO tab_part VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+SELECT 'select_rows', id FROM tab_part WHERE toString(hasAnyTokens(s, 'hello')) = '1';
+SELECT 'hasToken', count() FROM tab_part WHERE id > 0 AND toString(hasToken(s, 'hello')) = '1';
+SELECT 'hasAllTokens', count() FROM tab_part WHERE id > 0 AND toString(hasAllTokens(s, 'hello')) = '1';
+SELECT 'hasPhrase', count() FROM tab_part WHERE id > 0 AND toString(hasPhrase(s, 'hello world')) = '1';
+SELECT 'gt', count() FROM tab_part WHERE id > 0 AND hasAnyTokens(s, 'hello') > 0;
+SELECT 'toUInt8', count() FROM tab_part WHERE id > 0 AND toUInt8(hasAnyTokens(s, 'hello')) = 1;
+SELECT 'alias', count() FROM tab_part WHERE id > 0 AND toString(hasAnyToken(s, 'hello')) = '1';
+SELECT 'fuzzer', count() FROM tab_part WHERE hasToken(s, 'world') AND toString(hasAnyTokens(s, 'hello')) = '1';
+
+CREATE TABLE tab_part_ngrams (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = ngrams(3))) ENGINE = MergeTree PARTITION BY s ORDER BY id;
+INSERT INTO tab_part_ngrams VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+SELECT 'ngrams', count() FROM tab_part_ngrams WHERE id > 0 AND toString(hasAnyTokens(s, 'ell')) = '1';
+
+CREATE TABLE tab_part_nullable (id UInt64, s Nullable(String), INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY s ORDER BY id SETTINGS allow_nullable_key = 1;
+INSERT INTO tab_part_nullable VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+SELECT 'nullable_fuzzer', count() FROM tab_part_nullable WHERE hasToken(s, 'world') AND toString(hasAnyTokens(s, 'hello')) = '1';
+
+CREATE TABLE tab_part_key (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY hasAnyTokens(s, 'hello') ORDER BY id;
+INSERT INTO tab_part_key VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+SELECT 'key_expr', count() FROM tab_part_key WHERE id > 0 AND hasAnyTokens(s, 'hello');
+
+-- Partition pruning by a key that reads no text-indexed column is kept.
+CREATE TABLE tab_part_date (d Date, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();
+INSERT INTO tab_part_date VALUES ('2024-01-01', 'xyz'), ('2024-01-02', 'Hello world'), ('2024-01-03', 'foo');
+SELECT 'date_pruned', count() FROM tab_part_date WHERE d = '2024-01-02' AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS force_index_by_date = 1;
+
+DROP TABLE tab_part;
+DROP TABLE tab_part_ngrams;
+DROP TABLE tab_part_nullable;
+DROP TABLE tab_part_key;
+DROP TABLE tab_part_date;

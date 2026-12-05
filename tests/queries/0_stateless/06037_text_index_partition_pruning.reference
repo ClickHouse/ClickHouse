@@ -1,0 +1,12 @@
+select_rows	2
+hasToken	1
+hasAllTokens	1
+hasPhrase	1
+gt	1
+toUInt8	1
+alias	1
+fuzzer	1
+ngrams	1
+nullable_fuzzer	1
+key_expr	1
+date_pruned	1

@@ -60,6 +60,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -3763,6 +3764,19 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+/// Whether the partition key reads a column that a `text` index reads.
+static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & metadata)
+{
+    const Names partition_columns = metadata.getPartitionKey().expression->getRequiredColumns();
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index)
+    {
+        if (index.type != "text")
+            return false;
+        const Names index_columns = index.expression->getRequiredColumns();
+        return std::ranges::any_of(index_columns, [&](const String & column) { return std::ranges::contains(partition_columns, column); });
+    });
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -3782,7 +3796,14 @@ void ReadFromMergeTree::buildIndexes(
 
     buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
 
-    buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
+    /// Partition analysis evaluates the filter on partition values without the text index tokenizer, preprocessor and
+    /// postprocessor that the rows get, so it must not prune by a text-search function on such a column.
+    const bool skip_text_search_partition_pruning = metadata_snapshot->hasPartitionKey() && filter.dag->predicate
+        && partitionKeyReadsTextIndexedColumn(*metadata_snapshot)
+        && QueryPlanOptimizations::hasTextSearchFunction(*filter.dag->dag);
+
+    buildPartitionPruningIndexes(
+        *indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_ || skip_text_search_partition_pruning);
 
     indexes->part_values
         = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);

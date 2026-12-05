@@ -1,3 +1,4 @@
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Access/ContextAccess.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -546,6 +547,11 @@ public:
         return result;
     }
 
+    static bool needTransformFunction(const String & function_name)
+    {
+        return needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+    }
+
 private:
     /// A text index selected to process a text-search function.
     struct SelectedCondition
@@ -663,7 +669,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+        bool need_transform_function = needTransformFunction(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
@@ -1151,6 +1157,15 @@ static bool applyTextIndexInject(
             const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
 
     return is_rewritten;
+}
+
+bool hasTextSearchFunction(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const auto & node)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+            && TextIndexDAGReplacer::needTransformFunction(node.function_base->getName());
+    });
 }
 
 static bool processAndOptimizeTextIndexFunctionsInPrewhere(
