@@ -4,7 +4,7 @@ a		AggregateFunction(uniqUpTo(2), UInt8)
 z		UInt64
 CODEC(FirstApplicable(Multiple(Delta, ZSTD(2)), LZ4))
 set(2)
-3
 s	arrayExists(lambda(tuple(_a), 5 < _a), [6])
 w	arrayMap(lambda(tuple(x), x + 1), [1])
 a	arrayMap(x -> (x + 1), [1])
+b	arrayMap(y -> (y + 1), [1])
