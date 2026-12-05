@@ -10,6 +10,15 @@ namespace DB
 
 bool parseDatabaseAndTableName(IParser::Pos & pos, Expected & expected, String & database_str, String & table_str)
 {
+    IdentifierPartQuote database_quote = IdentifierPartQuote::Unquoted;
+    IdentifierPartQuote table_quote = IdentifierPartQuote::Unquoted;
+    return parseDatabaseAndTableName(pos, expected, database_str, table_str, database_quote, table_quote);
+}
+
+bool parseDatabaseAndTableName(
+    IParser::Pos & pos, Expected & expected, String & database_str, String & table_str,
+    IdentifierPartQuote & database_quote, IdentifierPartQuote & table_quote)
+{
     ParserToken s_dot(TokenType::Dot);
     ParserIdentifier table_parser;
 
@@ -18,6 +27,8 @@ bool parseDatabaseAndTableName(IParser::Pos & pos, Expected & expected, String &
 
     database_str = "";
     table_str = "";
+    database_quote = IdentifierPartQuote::Unquoted;
+    table_quote = IdentifierPartQuote::Unquoted;
 
     if (!table_parser.parse(pos, database, expected))
         return false;
@@ -32,11 +43,14 @@ bool parseDatabaseAndTableName(IParser::Pos & pos, Expected & expected, String &
 
         tryGetIdentifierNameInto(database, database_str);
         tryGetIdentifierNameInto(table, table_str);
+        database_quote = identifierPartQuoteFromAST(database);
+        table_quote = identifierPartQuoteFromAST(table);
     }
     else
     {
         database_str = "";
         tryGetIdentifierNameInto(database, table_str);
+        table_quote = identifierPartQuoteFromAST(database);
     }
 
     return true;
@@ -54,16 +68,25 @@ bool parseDatabaseAndTableAsAST(IParser::Pos & pos, Expected & expected, ASTPtr 
 }
 
 
-bool parseTableNameWithOptionalFromDatabase(IParser::Pos & pos, Expected & expected, String & database_str, String & table_str)
+bool parseTableNameWithOptionalFromDatabase(
+    IParser::Pos & pos,
+    Expected & expected,
+    String & database_str,
+    String & table_str,
+    IdentifierPartQuote & database_quote,
+    IdentifierPartQuote & table_quote)
 {
     ASTPtr table_identifier;
     if (!ParserCompoundIdentifier({.table_name = true}).parse(pos, table_identifier, expected))
         return false;
     const auto & identifier = table_identifier->as<ASTTableIdentifier &>();
+    const auto table_path = identifier.getFoldedTablePath();
     table_str = identifier.getTableName();
+    table_quote = table_path.parts.back().quote;
     if (identifier.compound())
     {
         database_str = identifier.getDatabaseName();
+        database_quote = table_path.front().quote;
         return true;
     }
 
@@ -72,6 +95,7 @@ bool parseTableNameWithOptionalFromDatabase(IParser::Pos & pos, Expected & expec
         if (!ParserIdentifier().parse(pos, database, expected))
             return false;
     tryGetIdentifierNameInto(database, database_str);
+    database_quote = identifierPartQuoteFromAST(database);
     return true;
 }
 

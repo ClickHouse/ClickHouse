@@ -6,6 +6,7 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
+#include <Core/IdentifierName.h>
 
 namespace DB
 {
@@ -43,16 +44,42 @@ inline const char * toStringLowercase(IdentifierLookupContext identifier_lookup_
   */
 struct IdentifierLookup
 {
+    IdentifierLookup(Identifier identifier_, IdentifierLookupContext lookup_context_)
+        : identifier(std::move(identifier_))
+        , lookup_context(lookup_context_)
+    {}
+
     /// Part boundaries are part of a lookup's identity: quoted `a.b` is one part, `a`.`b` is two.
     Identifier identifier;
     IdentifierLookupContext lookup_context;
     ASTPtr original_ast_node = nullptr;
+
+    /// Per-part quoting mirroring `identifier`; empty for synthesized lookups, which match exactly.
+    /// Not part of equality/hash: the identifier resolve cache is disabled under `standard` matching.
+    IdentifierName identifier_name;
 
     /// Join tree resolution of an expression identifier that binds to columns of several joined tables
     /// returns a result with `ambiguous_in_join_tree` set instead of throwing `AMBIGUOUS_IDENTIFIER`.
     /// The caller decides whether another resolution path (aliases) can take over.
     /// Participates in comparison and hashing because it changes the outcome of a lookup.
     bool allow_ambiguous_join_tree_identifier = false;
+
+    /// Bit `i` is set when part `i` (the last bit for parts beyond it) is double-quoted under `standard` name
+    /// matching, where `"x"` and `x` are different lookups. Set only for the key of the in-progress lookups
+    /// in `QueryAnalyzer::tryResolveIdentifier`, so that an exact `"x"` resolved while a folded `x` is in
+    /// progress still checks the aliases. Participates in comparison and hashing.
+    UInt64 double_quoted_parts_mask = 0;
+
+    [[nodiscard]] UInt64 computeDoubleQuotedPartsMask() const
+    {
+        UInt64 mask = 0;
+        if (identifier_name.size() != identifier.getPartsSize())
+            return mask;
+        for (size_t i = 0; i < identifier_name.size(); ++i)
+            if (identifier_name[i].quote == IdentifierPartQuote::DoubleQuoted)
+                mask |= UInt64(1) << std::min<size_t>(i, 63);
+        return mask;
+    }
 
     [[nodiscard]] bool isExpressionLookup() const
     {
@@ -79,7 +106,8 @@ inline bool operator==(const IdentifierLookup & lhs, const IdentifierLookup & rh
 {
     return lhs.identifier.getParts() == rhs.identifier.getParts()
         && lhs.lookup_context == rhs.lookup_context
-        && lhs.allow_ambiguous_join_tree_identifier == rhs.allow_ambiguous_join_tree_identifier;
+        && lhs.allow_ambiguous_join_tree_identifier == rhs.allow_ambiguous_join_tree_identifier
+        && lhs.double_quoted_parts_mask == rhs.double_quoted_parts_mask;
 }
 
 [[maybe_unused]] inline bool operator!=(const IdentifierLookup & lhs, const IdentifierLookup & rhs)
@@ -97,7 +125,8 @@ struct IdentifierLookupHash
 
         return hash
             ^ static_cast<uint8_t>(identifier_lookup.lookup_context)
-            ^ (static_cast<size_t>(identifier_lookup.allow_ambiguous_join_tree_identifier) << 9);
+            ^ (static_cast<size_t>(identifier_lookup.allow_ambiguous_join_tree_identifier) << 9)
+            ^ common::mulIgnoreOverflow(static_cast<size_t>(identifier_lookup.double_quoted_parts_mask), static_cast<size_t>(0x9E3779B97F4A7C15ULL)); /// Wraps by design.
     }
 };
 

@@ -95,7 +95,10 @@ BlockIO InterpreterDeleteQuery::execute()
     getContext()->checkAccess(AccessType::ALTER_DELETE, table_id);
     const auto & settings = getContext()->getSettingsRef();
 
-    query_ptr->as<ASTDeleteQuery &>().setDatabase(table_id.database_name);
+    /// Write back the canonical names, so the `Replicated` database entry and `ON CLUSTER`, which replay with
+    /// exact matching, act on the resolved table also when it was found through the folded namespace.
+    query_ptr->as<ASTDeleteQuery &>().setDatabase(table_id.database_name, IdentifierPartQuote::DoubleQuoted);
+    query_ptr->as<ASTDeleteQuery &>().setTable(table_id.table_name, IdentifierPartQuote::DoubleQuoted);
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());

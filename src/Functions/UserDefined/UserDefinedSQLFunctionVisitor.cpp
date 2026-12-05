@@ -168,8 +168,8 @@ void collectNames(const IAST & tree, NamesInTree & names)
         if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(node))
         {
             /// A part of a name is empty if it is a query parameter.
-            if (!identifier->name_parts.empty() && !identifier->name_parts.front().empty())
-                names.identifiers.insert(identifier->name_parts.front());
+            if (!identifier->name_parts.empty() && !identifier->name_parts.front().spelling.empty())
+                names.identifiers.insert(identifier->name_parts.front().spelling);
         }
         else if (const auto * function = node->as<ASTFunction>())
         {
@@ -241,9 +241,9 @@ void collectNamesToProtect(const IAST & node, VectorWithMemoryTracking<std::stri
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&node))
     {
         /// A part of a name is empty if it is a query parameter.
-        if (!identifier->name_parts.empty() && !identifier->name_parts.front().empty())
+        if (!identifier->name_parts.empty() && !identifier->name_parts.front().spelling.empty())
         {
-            const auto & first_part = identifier->name_parts.front();
+            const auto & first_part = identifier->name_parts.front().spelling;
             if (std::find(lambda_arguments.begin(), lambda_arguments.end(), first_part) == lambda_arguments.end())
                 names.insert(first_part);
         }
@@ -540,7 +540,7 @@ LambdaArguments::const_iterator findLambdaArgument(const ASTIdentifier & identif
 {
     auto it = lambda_arguments.find(identifier.name());
     if (it == lambda_arguments.end() && identifier.compound() && !identifier.isParam())
-        it = lambda_arguments.find(identifier.name_parts.front());
+        it = lambda_arguments.find(identifier.name_parts.front().spelling);
     return it;
 }
 
@@ -563,7 +563,7 @@ Replacement getReplacement(const ASTIdentifier & identifier, const LambdaArgumen
                 return {renamed->clone()};
 
             auto name_parts = identifier.name_parts;
-            name_parts.front() = getIdentifierName(renamed);
+            name_parts.front() = IdentifierPart{.spelling = getIdentifierName(renamed)};
             return {make_intrusive<ASTIdentifier>(std::move(name_parts))};
         }
     }
