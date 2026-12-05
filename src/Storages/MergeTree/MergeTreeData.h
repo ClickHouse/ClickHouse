@@ -975,6 +975,22 @@ public:
     void assertNoUnappliedMetadataMutationsForParts(
         const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const;
 
+    /// The rejections above for `parts` and `patches` that may span several partitions: a patch part covers
+    /// the base parts of its own partition only, so every partition is checked on its own.
+    /// `command` names the statement adopting the parts (`ATTACH` or `REPLACE`); the messages repeat it per
+    /// partition as "<command> PARTITION <id> FROM".
+    void assertNoUnappliedPatchesOrMetadataMutationsForPartitionedParts(
+        const DataPartsVector & parts,
+        const DataPartsVector & patches,
+        const StorageMetadataPtr & metadata_snapshot,
+        std::string_view command) const;
+
+    /// Rejects when any partition of this table has unapplied patch parts or metadata mutations, which the
+    /// commands adopting the parts (`ATTACH PARTITION ALL FROM`) do not carry. Reads the visible base parts
+    /// and their patch parts under one parts lock, so a concurrent `APPLY PATCHES` cannot tear the two lists.
+    void assertNoUnappliedPatchesOrMetadataMutationsInAllPartitions(
+        const StorageMetadataPtr & metadata_snapshot, std::string_view command, ContextPtr query_context);
+
     /// If the table contains too many active parts, sleep for a while to give them time to merge.
     /// If until is non-null, wake up from the sleep earlier if the event happened.
     /// The decision to delay or throw is made according to settings 'parts_to_delay_insert' and 'parts_to_throw_insert'.

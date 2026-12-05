@@ -4292,16 +4292,24 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     return results;
 }
 
+void StorageMergeTree::throwIfSourceHasUniqueKey(const StoragePtr & source_table, ContextPtr local_context)
+{
+    auto source_uk_metadata_snapshot = source_table->getInMemoryMetadataPtr(local_context, false);
+    if (source_uk_metadata_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "REPLACE/ATTACH PARTITION FROM a source table with UNIQUE KEY is not supported");
+}
+
 void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr local_context)
 {
     assertNotReadonly();
     LOG_DEBUG(log, "StorageMergeTree::replacePartitionFrom\tsource_table: {}, replace: {}", source_table->getStorageID().getShortName(), replace);
 
+    /// Source-side UK reject (destination-side rejection is centralized in
+    /// MergeTreeData::alterPartition). Without this, REPLACE PARTITION FROM a
+    /// UK source into a plain table would silently break UK invariants.
     /// TODO(unique-key): support a UNIQUE KEY source; the destination's is refused in `alterPartition`.
-    auto source_uk_metadata_snapshot = source_table->getInMemoryMetadataPtr(local_context, false);
-    if (source_uk_metadata_snapshot->hasUniqueKey())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "REPLACE/ATTACH PARTITION FROM a source table with UNIQUE KEY is not supported");
+    throwIfSourceHasUniqueKey(source_table, local_context);
 
     auto lock1 = lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
     auto lock2 = source_table->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -4389,31 +4397,11 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
         }
     }
 
-    /// Reject when the source partition has unapplied patches (assertNoPatchesForParts is a no-op
-    /// when there are none, so this is free for tables without lightweight updates). The check is
-    /// per partition because patches and parts are matched by partition id.
-    {
-        NameSet src_partition_ids;
-        for (const auto & src_part : src_parts)
-            src_partition_ids.insert(src_part->info.getPartitionId());
-
-        for (const auto & src_partition_id : src_partition_ids)
-        {
-            DataPartsVector partition_parts;
-            for (const auto & src_part : src_parts)
-                if (src_part->info.getPartitionId() == src_partition_id)
-                    partition_parts.push_back(src_part);
-
-            DataPartsVector partition_patches;
-            for (const auto & patch_part : src_patch_parts)
-                if (isPatchForPartition(patch_part->info, src_partition_id))
-                    partition_patches.push_back(patch_part);
-
-            auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
-            src_data.assertNoPatchesForParts(partition_parts, partition_patches, command_name);
-            src_data.assertNoUnappliedMetadataMutationsForParts(partition_parts, source_metadata_snapshot, command_name);
-        }
-    }
+    /// Reject when the source has unapplied patches or metadata mutations in a partition the command
+    /// adopts (both checks are no-ops when there is nothing to reject, so this is free for tables
+    /// without lightweight updates or metadata mutations).
+    src_data.assertNoUnappliedPatchesOrMetadataMutationsForPartitionedParts(
+        src_parts, src_patch_parts, source_metadata_snapshot, replace ? "REPLACE" : "ATTACH");
 
     /// REPLACE PARTITION FROM a source that has no parts in the requested partition would
     /// silently drop the destination partition's data without writing anything in its place

@@ -13487,6 +13487,64 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
     }
 }
 
+void MergeTreeData::assertNoUnappliedPatchesOrMetadataMutationsForPartitionedParts(
+    const DataPartsVector & parts,
+    const DataPartsVector & patches,
+    const StorageMetadataPtr & metadata_snapshot,
+    std::string_view command) const
+{
+    if (parts.empty())
+        return;
+
+    NameSet partition_ids;
+    for (const auto & part : parts)
+        partition_ids.insert(part->info.getPartitionId());
+
+    for (const auto & partition_id : partition_ids)
+    {
+        DataPartsVector partition_parts;
+        for (const auto & part : parts)
+            if (part->info.getPartitionId() == partition_id)
+                partition_parts.push_back(part);
+
+        DataPartsVector partition_patches;
+        for (const auto & patch_part : patches)
+            if (isPatchForPartition(patch_part->info, partition_id))
+                partition_patches.push_back(patch_part);
+
+        auto command_name = fmt::format("{} PARTITION {} FROM", command, partition_id);
+        assertNoPatchesForParts(partition_parts, partition_patches, command_name);
+        assertNoUnappliedMetadataMutationsForParts(partition_parts, metadata_snapshot, command_name);
+    }
+}
+
+void MergeTreeData::assertNoUnappliedPatchesOrMetadataMutationsInAllPartitions(
+    const StorageMetadataPtr & metadata_snapshot, std::string_view command, ContextPtr query_context)
+{
+    DataPartsVector parts;
+    DataPartsVector patches;
+
+    /// The fill reads the base parts and the patch parts under a single parts lock (see
+    /// `StorageMergeTree::replacePartitionFrom`), so a concurrent `APPLY PATCHES` cannot drop a patch
+    /// between the two reads and hide a partition that still has one.
+    {
+        auto parts_lock = lockParts();
+        parts = getVisibleDataPartsVectorUnlocked(query_context, parts_lock);
+
+        NameSet partition_ids;
+        for (const auto & part : parts)
+            partition_ids.insert(part->info.getPartitionId());
+
+        for (const auto & partition_id : partition_ids)
+        {
+            auto partition_patches = getPatchPartsVectorForPartition(partition_id, parts_lock);
+            patches.insert(patches.end(), partition_patches.begin(), partition_patches.end());
+        }
+    }
+
+    assertNoUnappliedPatchesOrMetadataMutationsForPartitionedParts(parts, patches, metadata_snapshot, command);
+}
+
 namespace
 {
 
@@ -14668,7 +14726,24 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         return ast ? ast->formatIgnoringRedundantParentheses() : "";
     };
 
-    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
+    /// Compare the declared ORDER BY as text (so that redundant parentheses don't matter)
+    /// and additionally the effective sorting key columns and directions: some engines
+    /// append extra columns to the sorting key after parsing ORDER BY (VersionedCollapsing
+    /// appends the version column), and merges/FINAL of such tables rely on every part being
+    /// sorted by that effective key. ATTACH PARTITION ... FROM copies parts without
+    /// re-sorting, so comparing only the declared AST would accept a source sorted by a
+    /// weaker key and silently produce wrong merge results. The adopted parts only need to
+    /// be sorted by our effective key, so a source whose effective key is at least as strong
+    /// (our key being a prefix of the source's, with equal directions per column) is fine.
+    const auto & my_columns = my_snapshot->getSortingKeyColumns();
+    const auto & src_columns = src_snapshot->getSortingKeyColumns();
+    const auto & my_flags = my_snapshot->getSortingKeyReverseFlags();
+    const auto & src_flags = src_snapshot->getSortingKeyReverseFlags();
+
+    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST())
+        || my_columns.size() > src_columns.size()
+        || !std::equal(my_columns.begin(), my_columns.end(), src_columns.begin())
+        || !std::equal(my_flags.begin(), my_flags.end(), src_flags.begin()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
     if (format_version != src_data->format_version)
