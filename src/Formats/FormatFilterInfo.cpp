@@ -558,4 +558,50 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
     return join_runtime_filter_key_condition;
 }
 
+std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(const Block & keys)
+{
+    std::lock_guard lock(prewhere_pass_condition_mutex);
+    if (prewhere_pass_condition_built)
+        return prewhere_pass_condition;
+
+    /// Without `need_filter` PREWHERE only computes columns, and a step that computes a column
+    /// of the result has to run on every row.
+    auto ctx = context.lock();
+    const ActionsDAG::Node * filter_node = prewhere_info && prewhere_info->need_filter
+        ? prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name)
+        : nullptr;
+
+    std::shared_ptr<const KeyCondition> condition;
+    if (ctx && filter_node)
+    {
+        ColumnsWithTypeAndName columns = keys.getColumnsWithTypeAndName();
+        for (const auto & column : additional_columns)
+            columns.push_back(column);
+
+        Names names;
+        DataTypes types;
+        names.reserve(columns.size());
+        types.reserve(columns.size());
+        for (const auto & column : columns)
+        {
+            names.push_back(column.name);
+            types.push_back(column.type);
+        }
+
+        ActionsDAGWithInversionPushDown inverted_dag(filter_node, ctx, /*boolean_context=*/ true);
+        condition = std::make_shared<const KeyCondition>(
+            inverted_dag, ctx, names, std::make_shared<ExpressionActions>(ActionsDAG(columns)),
+            /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
+
+        /// A relaxed condition can tell that no row passes, but not that every row does,
+        /// see `KeyCondition::isRelaxed`.
+        if (condition->isRelaxed() || condition->mayClaimNestedNullOrNaN(types))
+            condition = nullptr;
+    }
+
+    prewhere_pass_condition = std::move(condition);
+    prewhere_pass_condition_built = true;
+    return prewhere_pass_condition;
+}
+
 }

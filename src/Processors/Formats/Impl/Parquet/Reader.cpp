@@ -120,6 +120,7 @@ namespace ProfileEvents
     extern const Event ColumnsCacheHits;
     extern const Event ColumnsCacheMisses;
     extern const Event ParquetRuntimeFilterPrunedRowGroups;
+    extern const Event ParquetRowGroupsFullyMatchingPrewhere;
     extern const Event ParquetRuntimeFilterPrunedPages;
     extern const Event ParquetTopKRowGroupsBoundedByDictionary;
     extern const Event ParquetMetadataCacheOffsetIndexHits;
@@ -1122,6 +1123,65 @@ static bool statisticsKeepStrippedZeroBytes(const Reader::PrimitiveColumnInfo & 
     return isFixedString(column.decoded_type) && isString(removeNullable(removeLowCardinality(output_type)));
 }
 
+void Reader::prepareFilterPassCondition()
+{
+    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down)
+        return;
+
+    /// Do not skip a row policy on the statistics of the file. Wrong statistics would show the rows that
+    /// the policy hides. For the same reason the storages do not count rows from the metadata under a row
+    /// policy, see `need_only_count` in `StorageFile::read`.
+    if (format_filter_info->row_level_filter)
+        return;
+
+    if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
+        return;
+
+    /// All the files of the query share the condition. Only the checks of the columns of this file are done here.
+    auto condition = format_filter_info->getPrewherePassCondition(*sample_block);
+    if (!condition)
+        return;
+
+    for (size_t idx_in_output_block : condition->getUsedColumns())
+    {
+        const OutputColumnInfo & output_info = output_columns[*sample_block_to_output_columns_idx.at(idx_in_output_block)];
+        if (!output_info.is_primitive || output_info.is_missing_column || output_info.primitive_start == output_info.primitive_end)
+            return;
+
+        /// The statistics have to bound the values as the filter sees them. They do not in the cases below,
+        /// see also `getTopKSortColumnRange`. A `nan` is absent from min/max, and `UUID` is ordered differently in Parquet.
+        const PrimitiveColumnInfo & column_info = primitive_columns[output_info.primitive_start];
+        const DataTypePtr & type = extended_sample_block_data_types.at(idx_in_output_block);
+        if (!column_info.decoder.allow_stats || !column_info.used_by_key_condition
+            || statisticsKeepStrippedZeroBytes(column_info, output_info.output_type)
+            || hasTypeThatCanContainFloat(column_info.decoded_type) || hasTypeThatCanContainFloat(type)
+            || WhichDataType(removeNullable(removeLowCardinality(type))).isUUID())
+            return;
+    }
+
+    filter_pass_condition = std::move(condition);
+}
+
+bool Reader::filterPassesAllRows(const Hyperrectangle & hyperrectangle) const
+{
+    if (!filter_pass_condition)
+        return false;
+
+    /// `getHyperrectangleForRowGroup` leaves a bound infinite when the statistics do not give it,
+    /// and moves the left bound to the negative infinity when the chunk can have a NULL that is not
+    /// read as the default value. A NULL passes neither a comparison nor its negation, and
+    /// `KeyCondition` does not take that infinity for a NULL. With both bounds finite, the range
+    /// holds every value of the chunk as the filter sees it.
+    for (size_t idx_in_output_block : filter_pass_condition->getUsedColumns())
+    {
+        const Range & range = hyperrectangle[idx_in_output_block];
+        if (range.left.isNull() || range.right.isNull())
+            return false;
+    }
+
+    return !filter_pass_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
+}
+
 void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection)
 {
     defer_prewhere_execution = false;
@@ -1327,6 +1387,9 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     schemer.column_mapper = format_filter_info->column_mapper.get();
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
+    for (PrimitiveColumnInfo & column_info : primitive_columns)
+        column_info.only_for_prewhere = column_info.idx_in_output_block >= sample_block->columns()
+            && std::ranges::all_of(column_info.dependent_output_idxs_in_block, [&](size_t idx) { return idx >= sample_block->columns(); });
     total_primitive_columns_in_file = schemer.primitive_column_idx;
     parsed_object_sources = std::move(schemer.parsed_object_sources);
     variant_sources = std::move(schemer.variant_sources);
@@ -1560,6 +1623,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
     }
 
+    prepareFilterPassCondition();
+
     /// Populate row_groups. Skip row groups based on column chunk min/max statistics.
     struct RowGroupCandidate
     {
@@ -1758,6 +1823,9 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         row_group.columns.resize(primitive_columns.size());
         row_group.hyperrectangle = std::move(candidate.hyperrectangle);
         row_group.top_k_sort_column_range = std::move(candidate.top_k_sort_column_range);
+        row_group.filter_passes_all_rows = filterPassesAllRows(row_group.hyperrectangle);
+        if (row_group.filter_passes_all_rows && row_group.need_to_process)
+            ProfileEvents::increment(ProfileEvents::ParquetRowGroupsFullyMatchingPrewhere);
 
         for (size_t column_idx = 0; column_idx < primitive_columns.size(); ++column_idx)
         {
@@ -2044,6 +2112,8 @@ void Reader::initializePrefetches()
             /// The data pages of a column served from the columns cache are not read. Its bloom filter,
             /// dictionary filter and column index are still used, as they prune row groups and pages
             /// for the other columns too: the dictionary page is read only for the dictionary filter.
+            /// The same holds for a column that is skipped together with the filter.
+            const bool data_not_read = column.served_from_cache || isSkippedWithFilter(row_group, column_idx);
 
             /// Dictionary page.
             size_t dict_page_length = 0;
@@ -2072,7 +2142,7 @@ void Reader::initializePrefetches()
                 /// request it explicitly when it is actually needed (`Prefetcher::startPrefetch` then
                 /// allows coalescing it with the other requested ranges again). A page shorter than
                 /// `min_bytes_for_seek` can still be read incidentally, which costs less than a seek.
-                if (!column.served_from_cache || column.use_dictionary_filter)
+                if (!data_not_read || column.use_dictionary_filter)
                     column.dictionary_page_prefetch = prefetcher.registerRange(
                         start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter);
                 if (column.top_k_bound_from_dictionary)
@@ -2143,8 +2213,8 @@ void Reader::initializePrefetches()
                     max_header_length, /*likely_to_be_used=*/ true);
             }
 
-            /// Offset index. A column served from the columns cache needs it only for the column index.
-            if (use_offset_index && (!column.served_from_cache || !primitive_columns[column_idx].column_index_conditions.empty()) &&
+            /// Offset index. A column whose data pages are not read needs it only for the column index.
+            if (use_offset_index && (!data_not_read || !primitive_columns[column_idx].column_index_conditions.empty()) &&
                 column.meta->__isset.offset_index_offset && column.meta->__isset.offset_index_length)
             {
                 /// An offset index read before is kept with the cached footer, already validated.
@@ -2162,7 +2232,7 @@ void Reader::initializePrefetches()
             }
 
             /// Locate the pages holding `rows_to_read` from page headers: cheap in a local file, nothing to skip in one data page.
-            if (format_filter_info->rows_to_read && !column.served_from_cache && !column.offset_index_prefetch
+            if (format_filter_info->rows_to_read && !data_not_read && !column.offset_index_prefetch
                 && !column.meta->__isset.offset_index_offset && prefetcher.isLocalFile()
                 && primitive_columns[column_idx].levels.back().rep == 0 && !hasOneDataPage(column.meta->meta_data))
                 column.locate_pages_from_headers = true;
@@ -2197,7 +2267,7 @@ void Reader::initializePrefetches()
 
             /// Data pages.
 
-            if (column.served_from_cache)
+            if (data_not_read)
                 continue;
 
             if (size_t(column.meta->meta_data.total_compressed_size) < dict_page_length)
@@ -2325,14 +2395,10 @@ void Reader::preparePrewhere()
             {
                 OutputColumnInfo & output_info = output_columns[output_idx.value()];
                 output_info.step_idx = step_idx + 1;
-                bool only_for_prewhere = idx_in_output_block >= sample_block->columns();
 
                 for (size_t primitive_idx : output_info.primitive_dependencies)
-                {
                     if (primitive_columns[primitive_idx].first_step_to_calculate == 0)
                         primitive_columns[primitive_idx].first_step_to_calculate = steps.size() + 1;
-                    primitive_columns[primitive_idx].only_for_prewhere = only_for_prewhere;
-                }
             }
             else
             {
@@ -2477,8 +2543,15 @@ void Reader::preparePrewhere()
 
     if (row_level_filter)
         add_step(row_level_filter->actions, row_level_filter->column_name, true);
+    const size_t first_prewhere_step = steps.size();
     if (prewhere_info)
         add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);
+    for (size_t i = first_prewhere_step; i < steps.size(); ++i)
+    {
+        steps[i].is_query_filter = true;
+        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`.
+        chassert(!filter_pass_condition || (steps[i].filter_column_name.has_value() && steps[i].idxs_in_output_block.empty()));
+    }
 
     if (defer_prewhere_execution && format_filter_info->prewhere_info)
     {
@@ -5768,6 +5841,22 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
     {
         const Step & step = steps.at(step_idx - 1);
 
+        auto materialize_replicated = [&]
+        {
+            if (step_idx == steps.size())
+                for (auto & state : row_subgroup.output)
+                    if (state.column)
+                        state.column = state.column->convertToFullColumnIfReplicated();
+        };
+
+        /// The statistics of the row group prove that the step passes every row,
+        /// and the columns that only the filter reads were not read.
+        if (row_group.filter_passes_all_rows && step.is_query_filter)
+        {
+            materialize_replicated();
+            return;
+        }
+
         Block block;
         for (size_t idx_in_output_block : step.input_idxs)
         {
@@ -5792,14 +5881,6 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
             chassert(!state.column);
             state.column = block.getByName(name).column;
         }
-
-        auto materialize_replicated = [&]
-        {
-            if (step_idx == steps.size())
-                for (auto & state : row_subgroup.output)
-                    if (state.column)
-                        state.column = state.column->convertToFullColumnIfReplicated();
-        };
 
         if (!step.filter_column_name.has_value())
         {
@@ -6046,6 +6127,10 @@ void Reader::initColumnsCache()
             if (identity == 0)
                 continue;
             const OutputColumnInfo & info = output_columns.at(*sample_block_to_output_columns_idx[idx]);
+
+            /// Nothing forms this column in this row group, so it is neither taken from the cache nor written to it.
+            if (isSkippedWithFilter(row_group, info.primitive_start))
+                continue;
 
             /// An entry holds a chunk of the column of a row group, see `COLUMNS_CACHE_CHUNK_ROWS`. The column
             /// is served from the cache only if all its chunks are there: otherwise the column chunk is read
