@@ -2,15 +2,15 @@
 
 #include <exception>
 #include <functional>
-#include <memory>
 #include <utility>
+#include <Common/Exception.h>
 
-template <class F>
+template <class F, bool may_throw = false>
 class [[nodiscard]] BasicScopeGuard
 {
 public:
     constexpr BasicScopeGuard() = default;
-    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
+    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()}, exceptions{src.exceptions} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
 
     constexpr BasicScopeGuard & operator=(BasicScopeGuard && src) // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
     {
@@ -18,25 +18,8 @@ public:
         {
             invoke();
             function = src.release();
+            exceptions = src.exceptions;
         }
-        return *this;
-    }
-
-    template <typename G>
-    requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard(BasicScopeGuard<G> && src) : function{src.release()} {} // NOLINT(google-explicit-constructor, cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-
-    template <typename G>
-    requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard & operator=(BasicScopeGuard<G> && src) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-    {
-        if constexpr (std::is_same_v<G, F>)
-        {
-            if (this == &src)
-                return *this;
-        }
-        invoke();
-        function = src.release();
         return *this;
     }
 
@@ -48,7 +31,24 @@ public:
     requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(G && function_) : function{std::move(function_)} {} // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload, bugprone-move-forwarding-reference, cppcoreguidelines-missing-std-forward)
 
-    ~BasicScopeGuard() { invoke(); }
+    ~BasicScopeGuard() noexcept(!may_throw)
+    {
+        if (exceptions == std::uncaught_exceptions())
+        {
+            invoke();
+        }
+        else
+        {
+            try
+            {
+                invoke();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch)
+            {
+                DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+            }
+        }
+    }
 
     static constexpr bool is_nullable = std::is_constructible_v<bool, F>;
 
@@ -71,26 +71,6 @@ public:
         return std::exchange(function, {});
     }
 
-    template <typename G>
-    requires std::is_convertible_v<G, F>
-    BasicScopeGuard<F> & join(BasicScopeGuard<G> && other) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-    {
-        if (other.function)
-        {
-            if (function)
-            {
-                function = [x = std::make_shared<std::pair<F, G>>(std::move(function), other.release())]()
-                {
-                    std::move(x->first)();
-                    std::move(x->second)();
-                };
-            }
-            else
-                function = other.release();
-        }
-        return *this;
-    }
-
 private:
     void invoke()
     {
@@ -99,17 +79,19 @@ private:
             if (!function)
                 return;
         }
+
         std::move(function)();
     }
 
     F function = F{};
+    int exceptions{std::uncaught_exceptions()};
 };
 
 using scope_guard = BasicScopeGuard<std::function<void()>>;
 
 
 template <class F>
-inline BasicScopeGuard<F> make_scope_guard(F && function_) { return std::forward<F>(function_); }
+inline BasicScopeGuard<F, /* may_throw = */ true> make_scope_guard(F && function_) { return std::forward<F>(function_); }
 
 #define SCOPE_EXIT_CONCAT(n, ...) \
 const auto scope_exit##n = make_scope_guard([&] { __VA_ARGS__; })
