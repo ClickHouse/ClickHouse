@@ -462,6 +462,8 @@ struct CucoGroupBy::Impl
                 if (finalized)
                     throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
                 generation_of_pass = generation;
+                /// Before the launch, so that the table grows or goes only after the kernel: it records the work so far.
+                cuda::event & last_pass = launched.try_emplace(batch_stream.get(), batch_stream).first->second;
                 num_kept_aside.set_value_to_zero_async(batch_stream);
                 batch_stream.wait(grown);
                 addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
@@ -476,9 +478,17 @@ struct CucoGroupBy::Impl
                     static_cast<const uint32_t *>(indices.data()),
                     static_cast<uint32_t *>(kept_aside.data()),
                     num_kept_aside.data());
-                checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
-                if (auto [it, inserted] = launched.try_emplace(batch_stream.get(), batch_stream); !inserted)
-                    it->second.record(batch_stream);
+                try
+                {
+                    checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
+                    last_pass.record(batch_stream);
+                }
+                catch (...)
+                {
+                    /// The kernel may run, and no event has it: the table must not go before it.
+                    cudaStreamSynchronize(batch_stream.get());
+                    throw;
+                }
             }
 
             /// Without the mutex, so that the other streams go on.
