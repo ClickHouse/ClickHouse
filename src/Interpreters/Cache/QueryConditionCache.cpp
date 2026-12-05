@@ -329,6 +329,7 @@ size_t QueryConditionCache::EntryWeight::operator()(const Entry & entry) const
 
 QueryConditionCache::QueryConditionCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)
     : cache(cache_policy, CurrentMetrics::QueryConditionCacheBytes, CurrentMetrics::QueryConditionCacheEntries, max_size_in_bytes, 0, size_ratio)
+    , max_bounds_variants_bytes(max_size_in_bytes / bounds_variants_size_ratio)
 {
 }
 
@@ -442,6 +443,97 @@ std::optional<QueryConditionCache::MatchingMarks> QueryConditionCache::read(cons
 
 }
 
+size_t QueryConditionCache::boundsVariantsWeight(const BoundsVariants & variants)
+{
+    /// The node of the list (with two pointers) and the node of the index (with the key, the iterator and the next pointer).
+    size_t memory = sizeof(BoundsVariants) + 2 * sizeof(void *) + sizeof(Key) + 2 * sizeof(void *);
+    memory += variants.second.capacity() * sizeof(BoundsVariant);
+    for (const auto & variant : variants.second)
+    {
+        memory += variant.values.capacity() * sizeof(Field);
+        for (const auto & value : variant.values)
+            if (value.getType() == Field::Types::String)
+                memory += value.safeGet<String>().capacity();
+    }
+    return memory;
+}
+
+void QueryConditionCache::evictBoundsVariants()
+{
+    while (!bounds_variants.empty() && (bounds_variants_bytes > max_bounds_variants_bytes || bounds_variants.size() > max_bounds_conditions))
+    {
+        bounds_variants_bytes -= boundsVariantsWeight(bounds_variants.back());
+        bounds_variants_index.erase(bounds_variants.back().first);
+        bounds_variants.pop_back();
+    }
+}
+
+void QueryConditionCache::addBoundsVariant(const UUID & table_id, UInt64 structure_hash, BoundsVariant variant)
+{
+    if (table_id == UUIDHelpers::Nil)
+        return;
+
+    Key key = makeKey(table_id, "", structure_hash);
+
+    std::lock_guard lock(bounds_mutex);
+
+    if (max_bounds_variants_bytes == 0)
+        return;
+
+    /// Everything that may throw is done before the state is changed, so that a failed allocation leaves
+    /// the list, the index and the byte counter consistent.
+    auto it = bounds_variants_index.find(key);
+
+    std::vector<BoundsVariant> new_variants;
+    new_variants.reserve(max_bounds_variants);
+    new_variants.push_back(std::move(variant));
+    if (it != bounds_variants_index.end())
+    {
+        for (const auto & existing : it->second->second)
+        {
+            if (new_variants.size() == max_bounds_variants)
+                break;
+            if (existing.condition_hash != new_variants.front().condition_hash)
+                new_variants.push_back(existing);
+        }
+    }
+
+    if (it == bounds_variants_index.end())
+    {
+        std::list<BoundsVariants> node;
+        node.emplace_back(key, std::vector<BoundsVariant>{});
+        bounds_variants_index.emplace(key, node.begin());
+        /// Does not throw and keeps the iterator stored in the index valid.
+        bounds_variants.splice(bounds_variants.begin(), node);
+        bounds_variants_bytes += boundsVariantsWeight(bounds_variants.front());
+    }
+    else
+    {
+        bounds_variants.splice(bounds_variants.begin(), bounds_variants, it->second);
+    }
+
+    auto & front = bounds_variants.front();
+    bounds_variants_bytes -= boundsVariantsWeight(front);
+    front.second.swap(new_variants);
+    bounds_variants_bytes += boundsVariantsWeight(front);
+
+    /// This may forget the condition just added if it alone does not fit, which is fine.
+    evictBoundsVariants();
+}
+
+std::vector<QueryConditionCache::BoundsVariant> QueryConditionCache::getBoundsVariants(const UUID & table_id, UInt64 structure_hash) const
+{
+    if (table_id == UUIDHelpers::Nil)
+        return {};
+
+    Key key = makeKey(table_id, "", structure_hash);
+
+    std::lock_guard lock(bounds_mutex);
+    if (auto it = bounds_variants_index.find(key); it != bounds_variants_index.end())
+        return it->second->second;
+    return {};
+}
+
 std::vector<QueryConditionCache::Cache::KeyMapped> QueryConditionCache::dump() const
 {
     return cache.dump();
@@ -450,11 +542,20 @@ std::vector<QueryConditionCache::Cache::KeyMapped> QueryConditionCache::dump() c
 void QueryConditionCache::clear()
 {
     cache.clear();
+
+    std::lock_guard lock(bounds_mutex);
+    bounds_variants.clear();
+    bounds_variants_index.clear();
+    bounds_variants_bytes = 0;
 }
 
 void QueryConditionCache::setMaxSizeInBytes(size_t max_size_in_bytes)
 {
     cache.setMaxSizeInBytes(max_size_in_bytes);
+
+    std::lock_guard lock(bounds_mutex);
+    max_bounds_variants_bytes = max_size_in_bytes / bounds_variants_size_ratio;
+    evictBoundsVariants();
 }
 
 size_t QueryConditionCache::maxSizeInBytes() const
