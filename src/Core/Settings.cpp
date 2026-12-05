@@ -12014,6 +12014,20 @@ Allow to execute the Iceberg command `ALTER TABLE ... EXECUTE expire_snapshots`.
 )", EXPERIMENTAL, allow_experimental_expire_snapshots, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_expire_snapshots`."}, \
         {"26.3", false, false, "New setting."}) \
+    DECLARE(Bool, allow_experimental_iceberg_add_files, false, R"(
+Allow to execute experimental Iceberg command `ALTER TABLE ... EXECUTE add_files`, which registers existing Parquet files under the table location in a new snapshot without rewriting them.
+
+Syntax: `ALTER TABLE t EXECUTE add_files(paths [, check_duplicate_files = 1] [, allow_missing_columns = 0])`.
+
+- `paths` is a string or an array of strings. Each is the path of a `.parquet` file, or a path ending with `/`, which stands for all `.parquet` files below it (hidden files and directories are skipped). Paths must be under the table location, in the form the table writes into its manifests.
+- `check_duplicate_files` (default `1`) rejects a file that is already registered in the current snapshot or listed twice.
+- `allow_missing_columns` (default `0`) allows a file without an optional table column, which then reads as `NULL`. A file without a required column is always rejected.
+
+Requirements: the setting `allow_insert_into_iceberg` must also be enabled, the table must be written in the `Parquet` format, and the command must be run on the table root. A file must have, for each table column that it has, the Parquet type that the Iceberg type requires, and field ids, if it has any, must agree with the table.
+
+Every file must belong to a single partition of the table, which is proven from the Parquet statistics: the `identity`, `truncate`, `year`, `month`, `day`, `hour` and `void` partition transforms are supported, the `bucket` transform is not. A file whose statistics cannot prove this is rejected.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to gate the experimental Iceberg command `ALTER TABLE ... EXECUTE add_files`."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
 )", EXPERIMENTAL, \
