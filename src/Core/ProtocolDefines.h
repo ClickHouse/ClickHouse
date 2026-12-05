@@ -161,6 +161,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// memory use and the last digits of floating-point results.
 /// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
+/// Version 22 also adds the bloom-filter settings of the preliminary `DISTINCT` (`distinct_set_limit_for_enabling_bloom_filter`,
+/// `distinct_bloom_filter_bytes`, `distinct_pass_ratio_threshold_for_disabling_bloom_filter` and
+/// `distinct_bloom_filter_max_ratio_of_set_bits`) to the `DISTINCT` step settings.
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
@@ -294,6 +297,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_ME
 /// and the input-order flag. Gates writing the settings in `LimitByStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_LIMIT_BY = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY = 21;
+/// First query-plan serialization version that knows the bloom-filter settings of the preliminary `DISTINCT`.
+/// Below it, the names are not written, because a strict named schema makes an older peer throw on an unknown
+/// name; that peer then runs its exact `DISTINCT` without the bloom filter, which gives the same result.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_BLOOM_FILTER = 22;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_LAYOUT = 21;
