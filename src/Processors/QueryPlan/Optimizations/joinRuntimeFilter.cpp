@@ -560,7 +560,12 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), join_key_build_side.type, join_key_probe_side.type));
     }
 
-    const auto distinct_keys_hint = getBuildSideDistinctKeys(*join_step, optimization_settings);
+    const auto measured_distinct_keys = getBuildSideDistinctKeys(*join_step, optimization_settings);
+    /// Without statistics from an earlier run, the planner's estimate of the build side rows bounds the distinct keys from above:
+    /// it can size the Bloom filter, but not predict its fill.
+    auto distinct_keys_hint = measured_distinct_keys;
+    if (!distinct_keys_hint && optimization_settings.join_runtime_filter_size_from_hash_table_stats)
+        distinct_keys_hint = join_step->getInputRowsEstimation(JoinTableSide::Right);
     const size_t hash_table_keys_count = countHashTableKeys(*join_step);
 
     /// For LEFT ANTI JOIN with multiple keys, per-column NOT IN filters combined with AND are incorrect:
@@ -607,7 +612,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                     .polarity = RuntimeFilterPolarity::NotContains,
                     .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
                     .distinct_keys_hint = distinct_keys_hint,
-                    .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count});
+                    .distinct_keys_hint_matches_filter_key
+                    = measured_distinct_keys.has_value() && join_keys_build_side.size() == hash_table_keys_count});
             new_build_filter_node->step->setStepDescription("Build runtime join filter on key tuple", 200);
             new_build_filter_node->children = {build_filter_node};
             build_filter_node = new_build_filter_node;
@@ -659,7 +665,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
-                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
+                /*distinct_keys_hint_matches_filter_key=*/measured_distinct_keys.has_value() && hash_table_keys_count == 1);
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);
