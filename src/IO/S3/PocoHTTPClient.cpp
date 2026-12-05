@@ -137,6 +137,28 @@ String encodeRequestPath(const String & path)
     return encoded;
 }
 
+String reencodeRequestPath(std::string_view encoded_path)
+{
+    String encoded;
+    String segment;
+    size_t pos = 0;
+    while (true)
+    {
+        const size_t end = std::min(encoded_path.find('/', pos), encoded_path.size());
+
+        /// Inside a segment a slash is one more character to encode.
+        segment.clear();
+        Poco::URI::decode(encoded_path.substr(pos, end - pos), segment);
+        Poco::URI::encode(segment, "?#:;+@&=%/", encoded);
+
+        if (end == encoded_path.size())
+            break;
+        encoded += '/';
+        pos = end + 1;
+    }
+    return encoded;
+}
+
 PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
     std::function<ProxyConfiguration()> per_request_configuration_,
     std::string_view force_region_,
@@ -667,9 +689,13 @@ void PocoHTTPClient::makeRequestInternalImpl(
               * In order to successfully execute a request, a path must be exact representation
               * of decoded path used by `AWSAuthSigner`.
               * Therefore we shall encode some symbols "manually" to fit the signatures.
+              *
+              * The path is taken as the SDK has encoded it, not from `target_uri`, which keeps it decoded:
+              * a slash that the SDK has encoded (`%2F`) belongs to a path segment, such as the ARN of a model
+              * of Amazon Bedrock, and the signature is made for the path where it is encoded.
               */
 
-            std::string path_and_query = encodeRequestPath(target_uri.getPath());
+            std::string path_and_query = reencodeRequestPath(Poco::URI(std::string(uri), /*enable_url_encoding=*/ false).getPath());
             std::string_view query = target_uri.getRawQuery();
 
             if (!query.empty())
