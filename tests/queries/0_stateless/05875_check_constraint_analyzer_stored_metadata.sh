@@ -54,4 +54,28 @@ check_arr "lambda argument x" "$c1" "(1, [10])"
 check_arr "two constraints" "$c1, $c2" "(5, [5, 7])"
 check_arr "two constraints" "$c1, $c2" "(5, [6, 7])"
 
+# As `check_arr`, for a table with columns and constraints $2; $4 are extra arguments of the client.
+check_cols()
+{
+    rm -rf "${WORKING_FOLDER}"
+    mkdir -p "${WORKING_FOLDER}/metadata/stored"
+    echo "ATTACH DATABASE stored ENGINE = Ordinary" > "${WORKING_FOLDER}/metadata/stored.sql"
+    echo "ATTACH TABLE stored.t ($2) ENGINE = MergeTree ORDER BY tuple();" > "${WORKING_FOLDER}/metadata/stored/t.sql"
+    echo -n "$1, row $3: "
+    # shellcheck disable=SC2086
+    ${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" $4 --query "INSERT INTO stored.t VALUES $3; SELECT 'ACCEPTED', * FROM stored.t" 2>&1 \
+        | grep -o -E 'Constraint `[a-z0-9]+`|\(([A-Z_]+)\)|^ACCEPTED.*' | head -n2 | tr '\t\n' '  ' | sed 's/ $//'
+    echo
+}
+
+# The lambda argument and the column of the same name have different types.
+nullable="x Nullable(Int32), arr Array(UInt8), CONSTRAINT c CHECK (x AS bound) >= 0 AND arrayAll(x -> isNotNull(bound) AND x > 0, arr)"
+check_cols "nullable column" "$nullable" "(5, [1])"
+check_cols "nullable column, compiled" "$nullable" "(5, [1])" "--compile_expressions 1 --min_count_to_compile_expression 0"
+check_cols "nullable column, not compiled" "$nullable" "(5, [1])" "--compile_expressions 0"
+check_cols "narrow column, less" "x Int8, arr Array(Int64), CONSTRAINT c CHECK (x AS bound) >= 0 AND arrayAll(x -> bound >= 0 AND x < 100, arr)" "(5, [100000])"
+check_cols "narrow column, greater" "x Int8, arr Array(Int64), CONSTRAINT c CHECK (x AS bound) >= 0 AND arrayAll(x -> bound >= 0 AND x > 1000, arr)" "(5, [100000])"
+# The types are the same, the alias must still be the column.
+check_cols "same type" "x Int64, arr Array(Int64), CONSTRAINT c CHECK (x AS bound) >= 0 AND arrayExists(x -> x = 100 AND bound = 100, arr)" "(5, [100])"
+
 rm -rf "${WORKING_FOLDER}"

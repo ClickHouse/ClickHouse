@@ -12,3 +12,7 @@ final	10
 final	20
 grouping	0
 dynamic	1
+flag	1
+quoted	1	1	(1)
+func_name	0	100
+ident_name	1	1	[5]

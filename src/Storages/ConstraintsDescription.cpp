@@ -250,9 +250,21 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(
                 expression,
                 /*input_columns=*/ {},
                 planner_context,
-                /*correlated_columns_set=*/ {},
-                /*use_column_identifier_as_action_node_name=*/ false);
+                /*correlated_columns_set=*/ {});
             correlated_subtrees.assertEmpty("in a CHECK constraint");
+
+            /// The actions are named by column identifiers; the checked block has plain names, rename as the planner does.
+            ActionsDAG rename_dag;
+            for (const auto * input : constraint_dag.getInputs())
+            {
+                const auto * column_name
+                    = planner_context->getTableExpressionDataOrThrow(fake_table_expression).getColumnNameOrNull(input->result_name);
+                if (!column_name)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "No column for identifier {}", backQuote(input->result_name));
+                const auto & plain_input = rename_dag.addInput(*column_name, input->result_type);
+                rename_dag.getOutputs().push_back(&rename_dag.addAlias(plain_input, input->result_name));
+            }
+            constraint_dag = ActionsDAG::merge(std::move(rename_dag), std::move(constraint_dag));
 
             /// `CheckConstraintsTransform` builds the sets for `IN (SELECT ...)` from these plans.
             for (auto & subquery : planner_context->getPreparedSets().getSubqueries())
@@ -279,6 +291,12 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(
             auto & outputs = constraint_dag.getOutputs();
             const auto * result_node = outputs.at(0);
             String result_name = constraint_ptr->expr->getColumnName();
+            /// A bare column: take the input itself, so that no two outputs have its name.
+            const auto * aliased_node = result_node;
+            while (aliased_node->type == ActionsDAG::ActionType::ALIAS && aliased_node->result_name != result_name)
+                aliased_node = aliased_node->children.at(0);
+            if (aliased_node->result_name == result_name)
+                result_node = aliased_node;
             if (result_node->result_name != result_name)
                 result_node = &constraint_dag.addAlias(*result_node, result_name);
             outputs = {result_node};

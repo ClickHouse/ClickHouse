@@ -8,3 +8,9 @@ lambda argument x, row (10, [1]): Constraint `c1` (VIOLATED_CONSTRAINT)
 lambda argument x, row (1, [10]): ACCEPTED 1 [10]
 two constraints, row (5, [5, 7]): ACCEPTED 5 [5,7]
 two constraints, row (5, [6, 7]): Constraint `c2` (VIOLATED_CONSTRAINT)
+nullable column, row (5, [1]): ACCEPTED 5 [1]
+nullable column, compiled, row (5, [1]): ACCEPTED 5 [1]
+nullable column, not compiled, row (5, [1]): ACCEPTED 5 [1]
+narrow column, less, row (5, [100000]): Constraint `c` (VIOLATED_CONSTRAINT)
+narrow column, greater, row (5, [100000]): ACCEPTED 5 [100000]
+same type, row (5, [100]): Constraint `c` (VIOLATED_CONSTRAINT)

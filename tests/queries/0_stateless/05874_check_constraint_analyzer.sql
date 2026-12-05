@@ -104,3 +104,37 @@ SELECT 'grouping', * FROM t_grouping;
 CREATE TABLE t_dynamic (d Dynamic, CONSTRAINT c CHECK notEmpty(arrayReduceInRanges('sum', [(1, 1)], d))) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_dynamic SELECT [toUInt64(1)]::Dynamic;
 SELECT 'dynamic', count() FROM t_dynamic;
+
+-- A bare column as the whole constraint.
+CREATE TABLE t_flag (flag UInt8, CONSTRAINT c CHECK flag) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_flag VALUES (1);
+INSERT INTO t_flag VALUES (0); -- { serverError VIOLATED_CONSTRAINT }
+SELECT 'flag', * FROM t_flag;
+
+-- Column names that need quoting, next to a subcolumn.
+CREATE TABLE t_quoted (`a b` Int32, `c.d` Int32, tup Tuple(a Int32), CONSTRAINT c CHECK `a b` > 0 AND `c.d` > 0 AND tup.a > 0) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_quoted VALUES (1, 1, tuple(1));
+INSERT INTO t_quoted VALUES (0, 1, tuple(1)); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO t_quoted VALUES (1, 0, tuple(1)); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO t_quoted VALUES (1, 1, tuple(0)); -- { serverError VIOLATED_CONSTRAINT }
+SELECT 'quoted', * FROM t_quoted;
+
+-- A column named as a function of the constraint is not taken for the result of that function.
+CREATE TABLE t_func_name (`plus(y, 1_UInt8)` UInt64, y UInt64, CONSTRAINT c CHECK `plus(y, 1_UInt8)` >= 0 AND y + 1 > 100) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_func_name VALUES (0, 100);
+INSERT INTO t_func_name VALUES (1000, 5); -- { serverError VIOLATED_CONSTRAINT }
+SELECT 'func_name', * FROM t_func_name;
+
+-- A column named as the planner's identifier of column `x`, next to a lambda argument `x`.
+CREATE TABLE t_ident_name
+(
+    x Int8,
+    `__table1.x` Int64,
+    arr Array(Int64),
+    CONSTRAINT c CHECK `__table1.x` >= 0 AND x < 10 AND arrayAll(x -> x < 100, arr)
+) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ident_name VALUES (1, 1, [5]);
+INSERT INTO t_ident_name VALUES (1, -1, [5]); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO t_ident_name VALUES (50, 1, [5]); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO t_ident_name VALUES (1, 1, [500]); -- { serverError VIOLATED_CONSTRAINT }
+SELECT 'ident_name', * FROM t_ident_name;
