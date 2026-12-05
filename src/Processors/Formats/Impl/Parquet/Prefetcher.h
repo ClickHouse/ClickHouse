@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/PODArray.h>
+#include <IO/ByteRangeSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -52,7 +53,8 @@ public:
     /// (We use overlap to simplify bloom filter header reading a little.)
     /// If likely_to_be_used is true, Prefetcher will be more eager to piggy-back this range when
     /// reading other ranges.
-    PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used);
+    /// Set read_ahead when the scan is expected to read this entire range without further pruning.
+    PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used, bool read_ahead = false);
 
     /// Called at most once, after all registerRange calls and before all enqueue/getRangeData calls.
     void finalizeRanges();
@@ -135,6 +137,7 @@ private:
 
         /// Whether this range can be piggy-backed to nearby other reads.
         std::atomic<bool> allow_incidental_read {true};
+        bool read_ahead = false;
 
         /// Whether the data of this range was handed out by getRangeData. To count used bytes once (introspection only).
         std::atomic<bool> data_used {false};
@@ -241,13 +244,15 @@ private:
     DequeWithMemoryTracking<RangeSet> range_sets;
 
     std::atomic<bool> ranges_finalized {false};
+    /// Contiguous ranges of projected data, immutable once finalized.
+    ByteRangeSet read_ahead_ranges;
 
     /// (One mutex for all tasks because it's not used frequently.)
     std::mutex exception_mutex;
 
     void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options, const std::atomic<int> * is_cancelled);
     /// Reads from the underlying ReadBuffer, for readSync and for tasks.
-    void readImpl(char * to, size_t n, size_t offset);
+    void readImpl(char * to, size_t n, size_t offset, bool read_ahead);
     /// Creates and starts a Task covering this request and possibly other nearby ranges.
     ///
     /// If splitting, the request is being cancelled and replaced by a smaller range
