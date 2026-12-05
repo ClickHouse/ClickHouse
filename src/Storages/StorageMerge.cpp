@@ -3103,6 +3103,11 @@ void ReadFromMerge::convertAndFilterSourceStream(
         ActionsDAG::NodeRawConstPtrs extracted_subcolumns;
         NameSet columns_to_drop;
 
+        const TableExpressionData * outer_table_expression_data = outer_query_info.planner_context && outer_query_info.table_expression
+            ? outer_query_info.planner_context->getTableExpressionDataOrNull(outer_query_info.table_expression)
+            : nullptr;
+        const String outer_alias = outer_query_info.table_expression ? outer_query_info.table_expression->getAlias() : String{};
+
         for (const auto & required_column : header)
         {
             /// See `getColumnToReadInsteadOfSubcolumn`: the child either produces the name already,
@@ -3135,25 +3140,33 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 }
             }
 
-            if (merge_columns.has(required_column.name))
+            /// Above `FetchColumns` the header is named by column identifiers, `table_alias.column`.
+            const String * merge_name
+                = outer_table_expression_data ? outer_table_expression_data->getColumnNameOrNull(required_column.name) : nullptr;
+            const String & required_name = merge_name ? *merge_name : required_column.name;
+            if (merge_columns.has(required_name))
                 continue;
 
-            for (auto [name_in_storage_view, subcolumn_name_view] : Nested::getAllColumnAndSubcolumnPairs(required_column.name))
+            for (auto [name_in_storage_view, subcolumn_name_view] : Nested::getAllColumnAndSubcolumnPairs(required_name))
             {
                 String name_in_storage(name_in_storage_view);
                 String subcolumn_name(subcolumn_name_view);
 
-                if (!child_header.has(name_in_storage))
+                /// The parent under the header's name; a child that renumbered its table qualifiers has no such column.
+                const String parent_name = merge_name && !outer_alias.empty()
+                    ? backQuoteIfNeed(outer_alias) + "." + backQuoteIfNeed(name_in_storage)
+                    : name_in_storage;
+                if (!child_header.has(parent_name))
                     continue;
 
                 auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
                 if (!merge_column || !merge_column->type->tryGetSubcolumnType(subcolumn_name))
                     continue;
 
-                auto [it, inserted] = converted_columns.emplace(name_in_storage, nullptr);
+                auto [it, inserted] = converted_columns.emplace(parent_name, nullptr);
                 if (inserted)
                     it->second = &addCastWithTupleElementsByPosition(
-                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(name_in_storage), merge_column->type, local_context);
+                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(parent_name), merge_column->type, local_context);
 
                 auto subcolumn_name_type = std::make_shared<DataTypeString>();
                 auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
@@ -3166,8 +3179,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 extracted_subcolumns.push_back(&extract_subcolumns_dag.addAlias(get_subcolumn_node, required_column.name));
 
                 /// The column itself is not in the result unless the query asked for it too.
-                if (!header.has(name_in_storage))
-                    columns_to_drop.insert(name_in_storage);
+                if (!header.has(parent_name))
+                    columns_to_drop.insert(parent_name);
 
                 break;
             }
