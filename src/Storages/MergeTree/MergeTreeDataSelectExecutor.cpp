@@ -3769,8 +3769,13 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 }
             }
 
+            /// Every mark may hold a matching row, but the rows inside a mark can still be
+            /// filtered by the `__bloom_sliced_*` virtual columns, which need the granule.
             if (selected_marks == candidate_marks)
+            {
+                read_hints.index_granules[index_helper->index.name] = std::move(granule);
                 return {ranges, read_hints};
+            }
         }
         else
         {
