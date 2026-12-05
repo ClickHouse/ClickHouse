@@ -2,11 +2,18 @@ auto, switched before the tables are built
 1000	499500
 auto, switched after the tables are built
 1000	499500
+auto, switched after the tables are built, with the totals of the right side
+0	0
+1	1
+2	2
+
+0	41991585301
 legacy grace_hash, split before the tables are built
 300000	44999850000
 legacy grace_hash, split after the tables are built
 289799	41991585301
 06037_auto_built	['HASH','PARTIAL_MERGE']	1
 06037_auto_estimate	['HASH','PARTIAL_MERGE']	0
+06037_auto_totals	['HASH','PARTIAL_MERGE']	1
 06037_grace_built	['GRACE_HASH']	3
 06037_grace_estimate	['GRACE_HASH']	4

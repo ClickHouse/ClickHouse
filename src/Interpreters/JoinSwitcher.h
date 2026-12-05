@@ -99,9 +99,10 @@ public:
 
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
 
-    bool hasPostBuildPhase() const override { return join->hasPostBuildPhase(); }
+    /// Checks the built join against the limits, and switches it if it is over them.
+    bool hasPostBuildPhase() const override { return true; }
 
-    void runPostBuildPhase() override { join->runPostBuildPhase(); }
+    void runPostBuildPhase() override;
 
     void setEnableLazyColumnsIndexing(bool value) override { join->setEnableLazyColumnsIndexing(value); }
 

@@ -53,22 +53,25 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
 void JoinSwitcher::onBuildPhaseFinish()
 {
     join->onBuildPhaseFinish();
+}
 
-    std::lock_guard lock(switch_mutex);
-    if (switched)
-        return;
-
-    /// The estimate that `addBlockToJoin` checks may miss the tables that the last round built.
-    if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+void JoinSwitcher::runPostBuildPhase()
+{
     {
-        switchJoin(JoinBuildContext::serial());
-        join->onBuildPhaseFinish();
-        return;
+        std::lock_guard lock(switch_mutex);
+        if (!switched)
+        {
+            /// The estimate that `addBlockToJoin` checks may miss the tables that the last round built.
+            if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+                switchJoin(JoinBuildContext::serial());
+            /// The switch to `MergeJoin` happens no later than here: if it did not happen, nothing will take the
+            /// right blocks now, so a join that stores only the keys can drop them.
+            else
+                assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+        }
     }
-
-    /// The switch to `MergeJoin` happens no later than here: if it did not happen, nothing will take the
-    /// right blocks now, so a join that stores only the keys can drop them.
-    assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+    if (join->hasPostBuildPhase())
+        join->runPostBuildPhase();
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const
@@ -95,6 +98,9 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
+    /// A switch after the build phase comes after the totals of the right side.
+    if (const Block & totals = hash_join->getTotals(); !totals.empty())
+        merge_join->setTotals(totals);
     join = std::move(merge_join);
 
     bool success = true;
