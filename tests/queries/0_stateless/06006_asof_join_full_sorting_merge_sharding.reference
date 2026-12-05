@@ -1,0 +1,31 @@
+pk sharding	['Sharding: [(k = k)]']
+pk sharding left	['Sharding: [(k = k)]']
+pk shards	1
+pk chain sharding	['Sharding: [(k = k)]','Sharding: [(k = k)]']
+scatter sharding	['Sharding: [(k = k)]']
+scatter sharding left	['Sharding: [(k = k)]']
+scatter sharding float asof key	['Sharding: [(k = k)]']
+scatter shards	1
+no equality key sharding	0
+pk inner >=	1
+pk inner >	1
+pk inner <=	1
+pk inner <	1
+pk left >=	1
+pk left >	1
+pk left <=	1
+pk left <	1
+pk left join_use_nulls	1
+pk order by result	30000	1
+pk chain	1
+scatter inner >=	1
+scatter inner <	1
+scatter left >=	1
+scatter left <	1
+scatter two equality keys	1
+scatter nullable equality key	1
+scatter low cardinality equality key	1
+scatter float asof key	1
+scatter no equality key	1
+pk one key sharding	0
+pk one key	1
