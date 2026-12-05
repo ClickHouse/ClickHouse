@@ -107,3 +107,46 @@ SET enable_wallaby_codec = 0;
 DETACH TABLE estimate_wallaby_projection;
 ATTACH TABLE estimate_wallaby_projection;
 DROP TABLE estimate_wallaby_projection;
+
+-- An insert into a table with an estimator projection does not recheck the stored projection.
+DROP TABLE IF EXISTS estimate_wallaby_projection;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_projection (x Float64, PROJECTION p (SELECT estimateCompressionRatio('Wallaby')(x))) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+INSERT INTO estimate_wallaby_projection SELECT toFloat64(number) FROM numbers(10);
+SELECT count() FROM estimate_wallaby_projection;
+DROP TABLE estimate_wallaby_projection;
+
+-- A fresh projection is checked.
+CREATE TABLE estimate_wallaby_projection (x Float64, PROJECTION p (SELECT estimateCompressionRatio('Wallaby')(x))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE estimate_wallaby_projection (x Float64, PROJECTION p (SELECT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]) AS r ORDER BY r)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE estimate_wallaby_projection (x Float64) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE estimate_wallaby_projection ADD PROJECTION p (SELECT estimateCompressionRatio('Wallaby')(x)); -- { serverError BAD_ARGUMENTS }
+DROP TABLE estimate_wallaby_projection;
+
+-- Unrelated ALTERs do not recheck the existing defaults and keys.
+DROP TABLE IF EXISTS estimate_wallaby_alter;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_alter (x Float64, y UInt8, r Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+ALTER TABLE estimate_wallaby_alter DROP COLUMN y;
+ALTER TABLE estimate_wallaby_alter MODIFY COLUMN r Float32;
+DROP TABLE estimate_wallaby_alter;
+
+DROP TABLE IF EXISTS estimate_wallaby_key;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_key (x Float64) ENGINE = MergeTree ORDER BY toUInt64(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]));
+SET enable_wallaby_codec = 0;
+ALTER TABLE estimate_wallaby_key ADD COLUMN y UInt8;
+DROP TABLE estimate_wallaby_key;
+
+-- A fresh default or alias of an ALTER is checked.
+DROP TABLE IF EXISTS estimate_wallaby_alias;
+CREATE TABLE estimate_wallaby_alias (x Float64) ENGINE = Memory;
+ALTER TABLE estimate_wallaby_alias ADD COLUMN r Float64 ALIAS arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE estimate_wallaby_alias ADD COLUMN r Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]); -- { serverError BAD_ARGUMENTS }
+DROP TABLE estimate_wallaby_alias;
+
+-- A fresh TTL ... GROUP BY is checked, also when the estimator is inside another expression.
+CREATE TABLE estimate_wallaby_ttl (d Date, k UInt8, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE estimate_wallaby_ttl (d Date, k UInt8, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = arrayReduce('estimateCompressionRatio(\'Wallaby\')', [sum(x)]); -- { serverError BAD_ARGUMENTS }

@@ -1230,6 +1230,19 @@ ContextPtr getTTLAggregationContext(const ContextPtr & context)
     return aggregation_context;
 }
 
+/// The context to analyze the aggregates of a `TTL ... GROUP BY ... SET` that the query defines. It is the context of a stored
+/// TTL, with the server settings, except the settings that enable codecs, which come from the query, so that the aggregates and
+/// the functions that create aggregates (`arrayReduce`) anywhere in the assignment are checked against them
+/// (`IAggregateFunction::checkAllowedBySettings`), as the codec of `RECOMPRESS` is.
+ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
+{
+    auto aggregation_context = Context::createCopy(getTTLExpressionContext(context));
+    const auto & query_settings = context->getSettingsRef();
+    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
+        aggregation_context->setSetting(name, query_settings.get(name));
+    return aggregation_context;
+}
+
 }
 
 TTLDescription::TTLDescription(const TTLDescription & other)
@@ -1619,7 +1632,8 @@ TTLDescription TTLDescription::getTTLFromAST(
 
             result.group_by_keys = Names(pk_columns.begin(), pk_columns.begin() + group_by_key.size());
 
-            const auto aggregation_context = getTTLAggregationContext(context);
+            const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
+            const auto aggregation_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
             for (auto [name, value] : aggregations)
             {
                 auto assignment_ast = value->clone();
@@ -1652,8 +1666,7 @@ TTLDescription TTLDescription::getTTLFromAST(
 
                 for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
                 {
-                    /// A TTL defined by this query is checked with its settings, like the codec of `RECOMPRESS`.
-                    if (!skip_validation && !trust_recompression_codec)
+                    if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
                     result.aggregate_descriptions.push_back(descr);
                 }

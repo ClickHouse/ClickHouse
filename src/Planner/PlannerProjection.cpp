@@ -168,6 +168,10 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const ColumnsDesc
 
     /// A projection is stored SQL: read table names in it as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
+    /// The stored query was checked against the settings of the query that defined it, so the aggregates in it are not
+    /// checked again against the settings of an insert, a merge or a query that only calculates or reads the projection
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    query_context->setQueryContext(nullptr);
 
     auto source = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, source_columns);
     query_tree = buildProjectionQueryTree(query_ast, source, query_context);

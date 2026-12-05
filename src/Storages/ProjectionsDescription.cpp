@@ -306,7 +306,14 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
     else
     {
-        fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
+        fillProjectionDescriptionByQuery(
+            result,
+            projection_definition->query->as<ASTProjectionSelectQuery &>(),
+            columns,
+            partition_key,
+            query_context,
+            *merge_tree_settings,
+            /*check_settings_of_query=*/isFreshDefinition(mode));
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
@@ -380,7 +387,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings)
+    const MergeTreeSettings & projection_settings,
+    bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -421,9 +429,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// A projection is stored SQL: read table names in it as written.
     mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();
-    /// A projection is stored SQL, analysed as when the table is loaded: the aggregates in it are not checked against the
+    /// A stored projection is analysed as when the table is loaded: the aggregates in it are not checked against the
     /// settings of the query (`IAggregateFunction::checkAllowedBySettings`), which may be the global context anyway.
-    mut_context->setQueryContext(nullptr);
+    /// A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the settings of the query that defines it.
+    if (!check_settings_of_query)
+        mut_context->setQueryContext(nullptr);
 
     bool is_aggregate = false;
     {
