@@ -52,6 +52,7 @@ class SettingsProfileElements;
 class ClientInfo;
 class ExternalAuthenticators;
 class OneTimePasswordUsageTracker;
+class UsersWithoutPassword;
 struct Settings;
 
 
@@ -241,6 +242,24 @@ public:
     void setForbidSQLAccessEntitiesTargetingUsersConfig(bool enable) { forbid_sql_access_entities_targeting_users_config = enable; }
     bool doesForbidSQLAccessEntitiesTargetingUsersConfig() const { return forbid_sql_access_entities_targeting_users_config; }
 
+    /// A remote source (a table function, a table engine, or anything else that makes the server connect to a network address)
+    /// can be pointed back at this server through the loopback interface, where the connection comes from a trusted address.
+    /// If a connection to this server can be made without credentials, a user with access to a remote source
+    /// can then act with the rights of another user, or read the data that the unprotected interface gives out.
+    /// So while that is the case, remote sources are available only to the user `default`
+    /// (see `ContextAccess::checkRemoteSourcesAllowed`). This setting enables the restriction.
+    void setRemoteSourcesRequireAuthenticatedLocalAccess(bool enable) { remote_sources_require_authenticated_local_access = enable; }
+    bool doRemoteSourcesRequireAuthenticatedLocalAccess() const { return remote_sources_require_authenticated_local_access; }
+
+    /// Set by the server: whether its interserver interface and its Keeper interface accept connections without credentials.
+    void setInterserverInterfaceAcceptsNoCredentials(bool value) { interserver_interface_accepts_no_credentials = value; }
+    void setKeeperInterfaceAcceptsNoCredentials(bool value) { keeper_interface_accepts_no_credentials = value; }
+
+    /// Why remote sources are restricted at the moment, as a text for an exception message:
+    /// some user can log in without a password, or the interserver or the Keeper interface accepts connections
+    /// without credentials. Empty if they are not restricted.
+    String getReasonsRemoteSourcesAreRestricted() const;
+
     bool isEntityFromUsersConfig(const UUID & id) const;
 
     /// True when a SQL-created access entity is about to be applied to a users.xml user and the setting is on.
@@ -359,6 +378,7 @@ private:
     std::unique_ptr<CustomSettingsPrefixes> custom_settings_prefixes;
     std::unique_ptr<AccessChangesNotifier> changes_notifier;
     std::unique_ptr<PasswordComplexityRules> password_rules;
+    std::unique_ptr<UsersWithoutPassword> users_without_password;
     std::atomic_bool allow_plaintext_password = true;
     std::atomic_bool allow_no_password = true;
     std::atomic_bool allow_implicit_no_password = true;
@@ -381,6 +401,9 @@ private:
     std::atomic_bool enable_read_write_grants = false;
     std::atomic_bool allow_impersonate_user = false;
     std::atomic_bool readonly_restricts_set_role = false;
+    std::atomic_bool remote_sources_require_authenticated_local_access = false;
+    std::atomic_bool interserver_interface_accepts_no_credentials = false;
+    std::atomic_bool keeper_interface_accepts_no_credentials = false;
 };
 
 }

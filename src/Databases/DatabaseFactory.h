@@ -80,6 +80,10 @@ public:
         /// `READ`/`WRITE ON <SOURCE>` grants to implicit `TABLE_ENGINE` grants.
         /// Defaults to `std::nullopt` for non-source engines.
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// Whether the engine connects to a network address given in its definition.
+        /// It is for an engine without `source_access_type`, which tells the same otherwise:
+        /// remote sources can be restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
+        bool connects_to_network = false;
 
         /// Must be provided whenever `supports_settings` is set; `registerDatabase` enforces it.
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
@@ -105,6 +109,7 @@ public:
         .supports_table_overrides = false,
         .is_external = false,
         .source_access_type = std::nullopt,
+        .connects_to_network = false,
         .has_builtin_setting_fn = nullptr,
     }, Documentation documentation = {});
 

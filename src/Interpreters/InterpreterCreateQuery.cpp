@@ -230,7 +230,6 @@ namespace fs = std::filesystem;
 namespace
 {
 
-
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
 /// their constructors, before the outer object itself is attached. The whole group must be
@@ -256,6 +255,9 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
 
     return result;
 }
+
+void throwIfEngineIsUnknownAndNotGranted(
+    const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context);
 
 }
 
@@ -330,6 +332,16 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
+
+        /// `getRequiredAccess` saw no engine, because it is taken from the stored definition only now.
+        /// So the engine is checked here, as for a short `ATTACH TABLE` in `getTablePropertiesAndNormalizeCreateQuery`.
+        /// It includes the restriction of remote sources, see `ContextAccess::checkRemoteSourcesAllowed`.
+        if (!internal && create.storage->engine)
+        {
+            throwIfEngineIsUnknownAndNotGranted(
+                create.storage->engine->name, /*is_database_engine=*/ true, /*required_before=*/ {}, getContext());
+            getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        }
     }
     else if (!create.storage || !create.storage->engine)
     {
@@ -1113,6 +1125,12 @@ void throwIfEngineIsUnknownAndNotGranted(
                     engine_name, StorageFactory::instance().getHintsMessage(engine_name));
 }
 
+}
+
+bool InterpreterCreateQuery::isRemoteDictionarySource(const String & source_name)
+{
+    const String name = Poco::toLower(source_name);
+    return name != "file" && name != "null" && name != "executable" && name != "executable_pool";
 }
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
@@ -4410,6 +4428,12 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+
+        /// The source of a dictionary is not controlled by a source grant, but it is a remote source like a table function is.
+        /// It is checked here, while the query still runs as the user: the dictionary is loaded with the global context,
+        /// and the other hosts of `ON CLUSTER` and of a `Replicated` database create it without the user.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && isRemoteDictionarySource(create.dictionary->source->name))
+            getContext()->getAccess()->checkRemoteSourcesAllowed();
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

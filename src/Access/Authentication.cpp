@@ -480,11 +480,16 @@ bool Authentication::mysqlNative41CannotVerify(const AuthenticationData & authen
     }
 }
 
-bool Authentication::acceptsEmptyPassword(const AuthenticationData & authentication_method)
+bool Authentication::acceptsEmptyPassword(const AuthenticationData & authentication_method, bool probe_slow_hashes)
 {
     /// A login without the required one-time password fails (see `checkBasicAuthentication`).
     if (authentication_method.getOneTimePassword())
         return false;
+
+    const auto type = authentication_method.getType();
+    if (!probe_slow_hashes && (type == AuthenticationType::BCRYPT_PASSWORD || type == AuthenticationType::SCRAM_SHA256_PASSWORD))
+        return false;
+
     return checkPasswordLocally(std::string_view(""), authentication_method).value_or(false);
 }
 

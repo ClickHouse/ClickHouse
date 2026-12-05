@@ -8,5 +8,7 @@
         <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
         <table_engines_require_grant>true</table_engines_require_grant>
         <allow_impersonate_user>true</allow_impersonate_user>
+        <!-- The server of the tests has a user without a password, and the tests use remote sources as other users. -->
+        <remote_sources_require_authenticated_local_access>false</remote_sources_require_authenticated_local_access>
     </access_control_improvements>
 </clickhouse>

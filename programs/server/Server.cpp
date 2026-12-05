@@ -96,6 +96,7 @@
 #include <Interpreters/DNSCacheUpdater.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/InterserverCredentials.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
@@ -784,6 +785,31 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
         }
     }
     return listeners;
+}
+
+/// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections
+/// without credentials. While they do, remote sources are restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
+void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
+{
+    auto & access_control = global_context->getAccessControl();
+
+    const bool has_interserver_interface
+        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty();
+    const auto interserver_credentials = global_context->getInterserverCredentials();
+    access_control.setInterserverInterfaceAcceptsNoCredentials(
+        has_interserver_interface && (!interserver_credentials || interserver_credentials->isValidUser("", "").second));
+
+    bool keeper_interface_accepts_no_credentials = false;
+#if USE_NURAFT
+    if (auto dispatcher = global_context->tryGetKeeperDispatcher())
+    {
+        /// The HTTP control interface of Keeper gives access to its storage and has no authentication.
+        const bool has_http_control = !config.getString("keeper_server.http_control.port", "").empty()
+            || !config.getString("keeper_server.http_control.secure_port", "").empty();
+        keeper_interface_accepts_no_credentials = has_http_control || !dispatcher->getAuthenticationData();
+    }
+#endif
+    access_control.setKeeperInterfaceAcceptsNoCredentials(keeper_interface_accepts_no_credentials);
 }
 
 bool isIntrospectionProtocol(const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
@@ -2309,6 +2335,7 @@ try
 
     LOG_DEBUG(log, "Initializing interserver credentials.");
     global_context->updateInterserverCredentials(config());
+    updateInterfacesWithoutCredentials(config(), global_context);
 
     std::shared_ptr<StatelessWorkerEndpoint> stateless_worker_endpoint_ptr{nullptr};
     String stateless_worker_endpoint_name;
@@ -3213,6 +3240,7 @@ try
 
             global_context->updateStorageConfiguration(config());
             global_context->updateInterserverCredentials(config());
+            updateInterfacesWithoutCredentials(config(), global_context);
 
             {
                 const size_t max_cache_size_in_bytes = static_cast<size_t>(
@@ -3520,6 +3548,9 @@ try
 #endif
 
     }
+
+    /// Once more, now that Keeper is initialized.
+    updateInterfacesWithoutCredentials(config(), global_context);
 
     {
         std::lock_guard lock(servers_lock);

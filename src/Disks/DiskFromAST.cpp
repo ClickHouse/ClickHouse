@@ -1,4 +1,5 @@
 #include <Disks/DiskFromAST.h>
+#include <Access/ContextAccess.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/IStoragePolicy.h>
@@ -33,6 +34,21 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+/// Whether a disk with this configuration connects to a network address given in the configuration.
+/// A disk on the local filesystem does not, and a wrapper (`encrypted`, `cache`) names a disk that already exists.
+/// A new type of disk counts as a remote one unless it is listed here.
+static bool isRemoteDiskConfiguration(const Poco::Util::AbstractConfiguration & config)
+{
+    /// The same defaults as in `DiskFactory::create` and `ObjectStorageFactory::create`.
+    const auto type = config.getString("type", "local");
+    if (type == "local" || type == "encrypted" || type == "cache")
+        return false;
+
+    const auto object_storage_type = config.getString("object_storage_type", type);
+    return object_storage_type != "local" && object_storage_type != "local_blob_storage"
+        && object_storage_type != "local_plain" && object_storage_type != "local_plain_rewritable";
 }
 
 /// Checks the endpoints a custom disk and the custom disks it wraps were built with, in every location:
@@ -226,6 +242,11 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
 
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
+
+    /// A disk that connects to an address given in the query is a remote source, like a table function is.
+    /// Checked before the disk is built, because building it already connects there.
+    if (check_remote_hosts && isRemoteDiskConfiguration(*config))
+        context->getAccess()->checkRemoteSourcesAllowed();
 
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {
         /// A wrapper (`encrypted`, `cache`) names a disk another session may have created with the opt-in. It is looked up
