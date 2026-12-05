@@ -153,6 +153,40 @@ struct ReplaceLiteralToExprVisitorData
 
 using ReplaceLiteralToExprVisitor = InDepthNodeVisitor<OneTypeMatcher<ReplaceLiteralToExprVisitorData>, true>;
 
+/// A condition that is always true or always false, as the comparison `1 = 1` or `1 = 0`: a database
+/// without a boolean type accepts only a comparison where a condition is expected, and not a constant.
+ASTPtr makeConstantCondition(bool value)
+{
+    return makeASTOperator("equals", make_intrusive<ASTLiteral>(1), make_intrusive<ASTLiteral>(value ? 1 : 0));
+}
+
+/// Whether the function is such a comparison, written by `makeConstantCondition` or by `ReplaceLiteralToExprVisitor`.
+bool isConstantCondition(const ASTFunction & function)
+{
+    if (function.name != "equals" || !function.arguments || function.arguments->children.size() != 2)
+        return false;
+
+    const auto is_one_or_zero = [](const ASTPtr & argument, bool zero_is_allowed)
+    {
+        const auto * literal = argument->as<ASTLiteral>();
+        if (!literal)
+            return false;
+
+        Int64 signed_value = 0;
+        if (literal->value.tryGet<Int64>(signed_value))
+            return signed_value == 1 || (zero_is_allowed && signed_value == 0);
+
+        UInt64 unsigned_value = 0;
+        if (literal->value.tryGet<UInt64>(unsigned_value))
+            return unsigned_value == 1 || (zero_is_allowed && unsigned_value == 0);
+
+        return false;
+    };
+
+    const auto & arguments = function.arguments->children;
+    return is_one_or_zero(arguments[0], false) && is_one_or_zero(arguments[1], true);
+}
+
 class DropAliasesMatcher
 {
 public:
@@ -799,6 +833,12 @@ bool isCompatible(
             || name == "tuple"))
             return false;
 
+        /// Transact-SQL has no boolean type: a comparison or a logical operator is a condition and not a value,
+        /// so it can stand only where a condition is expected, and a row of values cannot stand there.
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL
+            && (name != "tuple") != (row_value_context == RowValueContext::BooleanPredicate))
+            return false;
+
         /// Range comparisons involving UUID columns must not be pushed down. ClickHouse and
         /// the external database sort UUIDs differently, so the pushed-down predicate compares
         /// against a different ordering and silently drops rows. This also covers tuple/row
@@ -841,7 +881,8 @@ bool isCompatible(
             || name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals"
             || name == "in" || name == "notIn";
 
-        if (literal_converter && is_comparison
+        /// The converter is asked about the comparisons of a column, and `1 = 1` has no column.
+        if (literal_converter && is_comparison && !isConstantCondition(*function)
             && !convertLiteralsOfComparison(*function, available_columns, negated, literal_converter))
             return false;
 
@@ -886,6 +927,24 @@ bool isCompatible(
 
     if (const auto * literal = node->as<ASTLiteral>())
     {
+        /// Transact-SQL has no boolean type, so a constant cannot stand for a condition there. A constant
+        /// that is true or false is written as a comparison, and a condition with another constant,
+        /// like `NULL` or 2, is not sent.
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL && row_value_context == RowValueContext::BooleanPredicate)
+        {
+            bool value = false;
+            UInt64 number = 0;
+            if (literal->value.getType() == Field::Types::Bool)
+                value = literal->value.safeGet<bool>();
+            else if (literal->value.tryGet<UInt64>(number) && number <= 1)
+                value = number == 1;
+            else
+                return false;
+
+            node = makeConstantCondition(value);
+            return true;
+        }
+
         /// SQLite cannot represent NUL bytes in string literals, and PostgreSQL cannot store NUL
         /// bytes in string values, so do not push such predicates down.
         if (literal_escaping_style != LiteralEscapingStyle::Regular && fieldHasStringWithNulByte(literal->value))

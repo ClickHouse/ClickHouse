@@ -272,6 +272,25 @@ query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ('2024-03-08T01:30:00'
 1
 query: SELECT "name" FROM "numbers"
 query: SELECT "name" FROM "numbers"
+--- Transact-SQL has no boolean type: true and false are sent as comparisons, another constant in place of a condition is not sent
+3
+4
+5
+1
+1
+2
+3
+4
+5
+3
+4
+5
+query: SELECT "id" FROM "numbers" WHERE ("id" > 2) AND (1 = 1)
+query: SELECT "id" FROM "numbers" WHERE ("id" < 2) OR (1 = 0)
+query: SELECT "id" FROM "numbers" WHERE NOT (("id" > 2) OR (1 = 0))
+query: SELECT "id" FROM "numbers" WHERE "id" > 2
+query: SELECT "id" FROM "numbers"
+query: SELECT "id" FROM "numbers" WHERE "id" > 2
 --- Errors of the server
 reported the error 8134 (MSSQL_ERROR)
 reported the error 0 (MSSQL_ERROR)

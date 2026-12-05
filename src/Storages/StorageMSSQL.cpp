@@ -1240,6 +1240,8 @@ A condition of `WHERE` is sent to SQL Server only if it gives the same result th
 - For `char`, `varchar`, `nchar` and `nvarchar` columns only `=` and `IN` are sent, and not under `NOT`. SQL Server compares strings with the collation of the column, which usually ignores the case and the trailing spaces, so it may return more rows than the condition matches in ClickHouse. ClickHouse filters them out.
 - `uniqueidentifier` columns are compared for equality only.
 
+Transact-SQL has no boolean type, so a column or a constant is not sent in place of a condition, and a condition is not sent in place of a value. The only exception is a constant that is true or false (`true`, `false`, 1, 0) next to `AND`, `OR` or `NOT`: it is sent as `1 = 1` or `1 = 0`.
+
 Everything else is executed by ClickHouse after the rows are read: conditions on `real`, `float`, `time`, `datetimeoffset`, binary and large object columns, `LIKE`, `NOT IN`, comparisons of two columns, and all functions. With [external_table_strict_query](/reference/settings/session-settings/external-table#external_table_strict_query) such a query fails instead.
 
 `LIMIT` is sent as `TOP` when [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) allows it and the whole `WHERE` is executed by SQL Server exactly.
