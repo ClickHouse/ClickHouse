@@ -155,6 +155,7 @@ add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
+add_headers_and_sources(clickhouse_common_io Common/Geometry)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
 add_headers_and_sources(clickhouse_common_io Common/Silk)
@@ -221,6 +222,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Common)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Iceberg)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/DeltaLake)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Paimon)
+add_headers_and_sources(dbms Common/ColumnsHashing)
 add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
@@ -272,8 +274,9 @@ if (TARGET ch_contrib::google_cloud_cpp)
     add_headers_and_sources(dbms Storages/ObjectStorage/GCS)
 endif()
 
-if (TARGET ch_contrib::hdfs)
+if (USE_HDFS)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/HDFS)
+    add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
 endif()
 
 add_headers_and_sources(dbms Databases/DataLake)
@@ -478,29 +481,6 @@ add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCata
 set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
 
-set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
-${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/uplot.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/lz-string.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-fit.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/addon-web-links.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/viz-standalone.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/marked.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.js;\
-${CMAKE_SOURCE_DIR}/programs/server/js/katex.min.css;\
-${CMAKE_SOURCE_DIR}/programs/server/binary.html;\
-${CMAKE_SOURCE_DIR}/programs/server/merges.html;\
-${CMAKE_SOURCE_DIR}/programs/server/jemalloc.html;\
-${CMAKE_SOURCE_DIR}/programs/server/schema.html;\
-${CMAKE_SOURCE_DIR}/programs/server/processors_profile.html;\
-${CMAKE_SOURCE_DIR}/programs/server/docs.html")
-
 set_source_files_properties(Server/IndexRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/index.html")
 
@@ -630,6 +610,35 @@ if (ENABLE_GPU)
         "$<TARGET_PROPERTY:_cccl,INTERFACE_INCLUDE_DIRECTORIES>"
         "$<TARGET_PROPERTY:_rmm,INTERFACE_INCLUDE_DIRECTORIES>")
 endif ()
+# The pages, scripts and styles of the Web UI are embedded into the binary compressed: see `Server/WebUIRequestHandler.cpp`.
+include ("${ClickHouse_SOURCE_DIR}/cmake/embed_compressed_resources.cmake")
+add_embedded_compressed_resources (web_ui_resources
+    NAMESPACE "DB::WebUI"
+    HEADER "WebUIResources.generated.h"
+    SOURCE_DIR "${ClickHouse_SOURCE_DIR}/programs/server"
+    FILES
+        binary.html
+        dashboard.html
+        docs.html
+        jemalloc.html
+        merges.html
+        play.html
+        processors_profile.html
+        schema.html
+        js/addon-fit.min.js
+        js/addon-web-links.min.js
+        js/katex.min.css
+        js/katex.min.js
+        js/leaflet.css
+        js/leaflet.js
+        js/lz-string.js
+        js/marked.min.js
+        js/uplot.js
+        js/uplot.min.css
+        js/viz-standalone.js
+        js/xterm.min.css
+        js/xterm.min.js)
+target_link_libraries (dbms PRIVATE web_ui_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::xxHash)
@@ -704,10 +713,6 @@ target_link_libraries(clickhouse_common_io
             Poco::Foundation
 )
 
-if (TARGET ch_contrib::libdeflate)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libdeflate)
-endif()
-
 if (TARGET ch_contrib::libfiu)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libfiu)
 endif()
@@ -774,7 +779,6 @@ target_link_libraries(
         boost::system
         clickhouse_compression
         clickhouse_common_io
-        Poco::Redis
 )
 
 if (TARGET ch_contrib::jwt-cpp)
@@ -845,6 +849,14 @@ if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
 endif ()
 
+if (TARGET ch_rust::dwarf)
+    target_link_libraries(dbms PRIVATE ch_rust::dwarf)
+    set_source_files_properties(
+        Processors/Formats/Impl/DWARFBlockInputFormat.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/dwarf-cmake/include"
+    )
+endif ()
+
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
 target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
 
@@ -872,8 +884,9 @@ if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
 endif()
 
-if (TARGET ch_contrib::hdfs)
-    target_link_libraries(dbms PRIVATE ch_contrib::hdfs)
+if (USE_HDFS)
+    # For the checksums of the HDFS data transfer protocol.
+    target_link_libraries(dbms PRIVATE ch_contrib::crc32c)
 endif()
 
 if (TARGET ch_contrib::hivemetastore)
@@ -912,10 +925,6 @@ endif()
 
 if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
-endif()
-
-if (TARGET ch_contrib::bcrypt)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::bcrypt)
 endif()
 
 if (TARGET ch_contrib::msgpack)
@@ -1111,10 +1120,6 @@ if (ENABLE_TESTS)
 
     if (TARGET ch_contrib::azure_sdk)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::azure_sdk)
-    endif()
-
-    if (TARGET ch_contrib::hdfs)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::hdfs)
     endif()
 
     if (TARGET ch_contrib::parquet_format)
