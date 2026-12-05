@@ -5,7 +5,8 @@
 namespace DB
 {
 
-/// A column produced during query execution and not read from tables.
+/// A column of the rows of a stream at a point of a query plan, written by the step that makes the rows.
+/// Unlike a virtual column, it belongs to no table: a query reads it by a function, not by a name.
 enum class StreamColumn : uint8_t
 {
     TimeAttribute,
