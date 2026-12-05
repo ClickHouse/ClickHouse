@@ -38,6 +38,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -1439,7 +1440,31 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+            {
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                ASTPtr expression = declaration.getExpression();
+                rename_in(expression, rename_data);
+
+                /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
+                auto index_type = declaration.getType();
+                if (index_type && index_type->arguments)
+                {
+                    for (auto argument : index_type->arguments->children)
+                    {
+                        const auto * function = argument->as<ASTFunction>();
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                        {
+                            if (const auto * key = function->arguments->children[0]->as<ASTIdentifier>())
+                            {
+                                if (key->name() != "preprocessor" && key->name() != "postprocessor")
+                                    continue;
+                                argument = function->arguments->children[1];
+                            }
+                        }
+                        rename_in(argument, rename_data);
+                    }
+                }
+            }
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
