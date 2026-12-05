@@ -1,3 +1,4 @@
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeCustomGeo.h>
@@ -123,11 +124,24 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(String) -> Geometry"; }
+    [[nodiscard]] String getSignatureString() const override { return "(MaybeNullable(String | IsNothing)) -> Geometry"; }
+
+    /// `Geometry` cannot be inside `Nullable`, so a NULL row is written as the NULL of the `Variant`.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// These follow `useDefaultImplementationForNulls` by default, keep them for `Dynamic` and `Variant` arguments.
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
-        const auto & column_string = checkAndGetColumn<ColumnString>(*arguments[0].column);
+        const IColumn * column = arguments[0].column.get();
+        const NullMap * null_map = nullptr;
+        if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column))
+        {
+            column = &column_nullable->getNestedColumn();
+            null_map = &column_nullable->getNullMapData();
+        }
 
         PointSerializer point_serializer;
         MultiPointSerializer multipoint_serializer;
@@ -167,7 +181,13 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const std::string_view str = column_string.getDataAt(i);
+            if (null_map && (*null_map)[i])
+            {
+                discriminators_column->insertValue(ColumnVariant::NULL_DISCRIMINATOR);
+                continue;
+            }
+
+            const std::string_view str = column->getDataAt(i);
 
             if (has_prefix(str, "point"))
             {
