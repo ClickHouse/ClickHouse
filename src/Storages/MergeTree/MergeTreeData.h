@@ -1114,8 +1114,9 @@ public:
     /// of the parts held.
     /// A part whose directory is on another disk of the storage policy now (the leader moved it)
     /// is not forgotten: `loadNewlyAppearedParts` replaces it by the copy on that disk.
+    /// `may_retire_parts` is `mayRetirePartsFromMemory`, which the caller reads once for the whole scan.
     size_t retirePartsVanishedFromStorage(
-        const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover,
+        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts,
         const std::function<bool(const DataPartPtr &)> & should_keep_active_part);
 
     /// Find the active and outdated parts whose directory is still listed under the same name, but is no longer
@@ -1128,7 +1129,7 @@ public:
     /// the directory of that part (it replaced it, or it is on another disk), `loadNewlyAppearedParts` refuses the
     /// takeover: it is retried once the operation, which is fenced by the leadership epoch, has given the part up.
     size_t retirePartsReplacedOnStorage(
-        const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover, DataPartsVector & replaced_active_parts);
+        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts, DataPartsVector & replaced_active_parts);
 
     /// The identity of the directory of a part on shared storage under `leader_election`: the key prefix
     /// under which the object storage keeps the files of the directory, taken from the key of any file the
