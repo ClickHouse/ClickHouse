@@ -10485,6 +10485,10 @@ Parts virtually divided into segments to be distributed between replicas for par
 )", 0, \
         {"24.9", 128, 0, "Value for this setting now determined automatically"}, \
         {"24.1", 128, 128, "Add new setting to control segment size in new parallel replicas coordinator implementation"}) \
+    DECLARE(Bool, parallel_replicas_split_read_tasks_at_gaps, true, R"(
+A replica that reads with parallel replicas is assigned several mark ranges of a part at once, apart by what the other replicas read. If enabled, a read task ends where the next of these ranges does not continue it. Otherwise a task can hold the end of one range and the start of the next one, and a replica that reads through a filesystem cache downloads the data between them as well, although another replica reads it.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(Bool, parallel_replicas_local_plan, true, R"(
 In a query with parallel replicas, the initiator executes its own part of the reading through a locally built query plan instead of sending a query to itself over the network, which avoids the overhead of the network round trip. Used only if `parallel_replicas_prefer_local_replica` is enabled.
 

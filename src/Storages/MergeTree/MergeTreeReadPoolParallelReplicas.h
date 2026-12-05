@@ -52,6 +52,8 @@ private:
     LoggerPtr log = getLogger("MergeTreeReadPoolParallelReplicas");
     const ParallelReadingExtension extension;
     const CoordinationMode coordination_mode;
+    /// `parallel_replicas_split_read_tasks_at_gaps`
+    const bool split_tasks_at_gaps;
 
     /// Retained for backward compatibility with old initiators that read it from each read request.
     /// New initiators (protocol >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MIN_MARKS_PER_TASK)

@@ -99,6 +99,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 parallel_replicas_mark_segment_size;
+    extern const SettingsBool parallel_replicas_split_read_tasks_at_gaps;
 }
 
 namespace ErrorCodes
@@ -138,6 +139,7 @@ MergeTreeReadPoolParallelReplicas::MergeTreeReadPoolParallelReplicas(
         context_)
     , extension(std::move(extension_))
     , coordination_mode(CoordinationMode::Default)
+    , split_tasks_at_gaps(context_->getSettingsRef()[Setting::parallel_replicas_split_read_tasks_at_gaps])
 {
     const size_t min_marks_per_task = getMinMarksPerTask(pool_settings.min_marks_for_concurrent_read, per_part_infos);
     min_marks_per_request = min_marks_per_task * pool_settings.threads;
@@ -313,8 +315,11 @@ bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(
         ? part->data_part_info->getPartInfo() == current_task.info
         : (part->parent_part->info == current_task.info && current_task.projection_name == part->data_part_info->getPartName());
 
+    if (!same_part)
+        return false;
+
     /// And only where the task ended, see `cutFromCurrentTask`.
-    if (!same_part || current_task.ranges.empty() || current_task.ranges.front().begin != continue_from_mark)
+    if (split_tasks_at_gaps && (current_task.ranges.empty() || current_task.ranges.front().begin != continue_from_mark))
         return false;
 
     cutFromCurrentTask(need_marks, ranges_to_read);
@@ -349,7 +354,7 @@ void MergeTreeReadPoolParallelReplicas::cutFromCurrentTask(size_t need_marks, Ma
         /// The ranges of one assignment are apart by what other replicas read. A task is read through buffers bounded
         /// by its last mark, and a filesystem cache fills a file segment from its start, so a task of two distant
         /// ranges downloads the data between them as well.
-        if (!current_task.ranges.empty() && current_task.ranges.front().begin != range.end)
+        if (split_tasks_at_gaps && !current_task.ranges.empty() && current_task.ranges.front().begin != range.end)
             break;
     }
 
