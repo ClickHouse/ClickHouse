@@ -11,6 +11,8 @@
 #include <limits>
 #include <string_view>
 
+class DateLUTImpl;
+
 namespace DB
 {
 
@@ -113,6 +115,7 @@ struct JSONFormatSettings
   */
 struct FormatSettings : FormatSettingsEnums
 {
+    bool skip_duplicated_fields = false;
     bool skip_unknown_fields = false;
     bool with_names_use_header = false;
     bool with_types_use_header = false;
@@ -129,7 +132,21 @@ struct FormatSettings : FormatSettingsEnums
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
     bool is_writing_to_terminal = false;
+    /// The data that is written to the terminal is not trusted: what is selected was not chosen
+    /// by the user who looks at the terminal. The client sets it for the queries that its AI agent
+    /// runs without asking the user: the model chooses them, and the data that it reads can
+    /// prompt-inject it. A format that is marked with
+    /// `FormatFactory::markOutputFormatSanitizesDataForTerminal` then writes no byte of a value or
+    /// of a name that a terminal could take for a control (`ESC`, the other C0 controls except the
+    /// line feed and the tab, DEL, the C1 controls, the bytes that are not UTF-8) but its visible
+    /// replacement, and keeps the escape sequences of its own, such as the colors. The other
+    /// formats do not look at it: their output has to be sanitized as a whole.
+    bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
+
+    /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
+    /// settings built by hand, which then keep the zone of the parsed type.
+    const DateLUTImpl * session_time_zone = nullptr;
 
     bool seekable_read = true;
     UInt64 max_rows_to_read_for_schema_inference = 25000;
@@ -254,6 +271,12 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 output_record_batch_bytes = 0;
         /// Upper bound on one record batch, as opposed to the targets above, which combine small blocks.
         UInt64 output_max_record_batch_bytes = MAX_ARROW_BUFFER_SIZE;
+        /// Not settings, but choices of the formats that hand their data over as Arrow arrays (`Vortex`):
+        /// a `FixedString` is written as `Utf8` when `output_string_as_string` is set, unless this is unset;
+        /// a `DateTime` as a timestamp in seconds instead of `UInt32`; `Nothing` as the Arrow `Null` type.
+        bool output_fixed_string_as_string = true;
+        bool output_datetime_as_timestamp = false;
+        bool output_nothing_as_null = false;
     } arrow{};
 
     struct AvroSchemaRegistryTimeouts
@@ -379,6 +402,7 @@ struct FormatSettings : FormatSettingsEnums
         bool write_bloom_filter = false;
         bool write_checksums = true;
         bool use_alp_encoding = false;
+        bool use_data_page_v2 = false;
         ParquetCompression output_compression_method = ParquetCompression::SNAPPY;
         uint64_t output_compression_level;
         size_t data_page_size = 1024 * 1024;
@@ -545,6 +569,7 @@ struct FormatSettings : FormatSettingsEnums
     {
         bool filter_push_down = true;
         bool preserve_order = false;
+        size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
     } vortex{};
 
@@ -625,5 +650,12 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
 };
+
+/// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
+[[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
 
 }

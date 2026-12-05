@@ -187,6 +187,7 @@ UInt64 computeCountForPart(
         .index = *index.index,
         .readable_ranges = nullptr,
         .text_index_read_postings = !single_token,
+        .index_read_task = nullptr,
         .reader_settings = reader_settings,
     };
 
@@ -198,9 +199,7 @@ UInt64 computeCountForPart(
         reader_settings,
         /*expected_buffer_size=*/ std::nullopt);
 
-    sparse_index_stream->seekToStart();
-
-    /// The analysis opens the dictionary and postings streams itself
+    /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself
     MergeTreeIndexInputStreams streams;
     streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
 
