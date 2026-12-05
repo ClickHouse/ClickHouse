@@ -101,7 +101,7 @@ public:
 
     UInt64 getServerRevisionOfLastPacket() const override { return server_revision_of_last_packet; }
 
-    void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) override
+    void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponses &) override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "sendReadTaskResponse in not supported with HedgedConnections");
     }

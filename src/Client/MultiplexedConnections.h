@@ -47,7 +47,7 @@ public:
 
     UInt64 getServerRevisionOfLastPacket() const override { return server_revision_of_last_packet; }
 
-    void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse & response) override;
+    void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponses & responses) override;
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
 

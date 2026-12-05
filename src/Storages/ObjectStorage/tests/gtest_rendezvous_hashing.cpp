@@ -589,6 +589,14 @@ TEST(RendezvousHashing, DoesNotDeduplicateRepeatedArchiveEntryName)
             {"archive.zip::a", std::nullopt}, {"archive.zip::a", 1}, {"#1#archive.zip::a", std::nullopt}}));
 }
 
+TEST(RendezvousHashing, BatchStopsWhenStopWaiting)
+{
+    StorageObjectStorageStableTaskDistributor distributor(makeIterator(), {"replica0"}, false);
+
+    std::atomic_bool stop_waiting = true;
+    ASSERT_EQ(distributor.getNextTasks(0, 10, &stop_waiting).size(), 1);
+}
+
 TEST(RelativePathWithMetadata, FileNameKeepsObjectKeyByDefault)
 {
     RelativePathWithMetadata object_path("dir/part?.parquet#fragment");

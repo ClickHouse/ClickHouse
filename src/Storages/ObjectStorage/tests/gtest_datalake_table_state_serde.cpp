@@ -2,6 +2,7 @@
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <gtest/gtest.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeTableStateSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
@@ -184,3 +185,34 @@ TEST(DatalakeStateSerde, PaimonStateSerde)
     }
 }
 #endif
+
+
+namespace DB::ErrorCodes
+{
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
+}
+
+TEST(DatalakeStateSerde, IcebergObjectSerializableInfoHugeCountIsNotAllocated)
+{
+    String str;
+    {
+        WriteBufferFromString write_buffer{str};
+        writeStringBinary(String("s3://bucket/path/to/file.parquet"), write_buffer);
+        writeVarInt(0, write_buffer);
+        writeVarInt(0, write_buffer);
+        writeVarInt(0, write_buffer);
+        writeStringBinary(String("PARQUET"), write_buffer);
+        writeVarUInt(1ULL << 40, write_buffer);
+    }
+    ReadBufferFromMemory read_buffer(str.data(), str.size());
+    Iceberg::IcebergObjectSerializableInfo deserialized;
+    try
+    {
+        deserialized.deserializeForClusterFunctionProtocol(read_buffer, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION);
+        FAIL() << "Expected an exception";
+    }
+    catch (const Exception & e)
+    {
+        ASSERT_EQ(e.code(), ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF);
+    }
+}
