@@ -39,6 +39,8 @@ struct ColumnDistinctValues
     std::optional<UInt64> ndv;
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
+    /// `ndv` is estimated from the metadata of the data, see `ColumnStatsOrigin::EstimatedFromMetadata`.
+    bool from_metadata = false;
 };
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
@@ -51,6 +53,11 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
         && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
         return *rows;
     return stats.num_distinct_values;
+}
+
+inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
+{
+    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata);
 }
 
 /// Number of distinct values of a join-key column.
@@ -71,7 +78,7 @@ inline ColumnDistinctValues getColumnStats(
             if (col_it != it->second->column_stats.end())
             {
                 const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
-                return {ndv, ndv};
+                return {ndv, ndv, col_it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
             }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
@@ -82,7 +89,7 @@ inline ColumnDistinctValues getColumnStats(
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv};
+        return {ndv, ndv, it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
@@ -101,6 +108,11 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
         estimate.reported_value = std::min(estimate.reported_value, 1.0 / static_cast<double>(max_ndv_upper_bound));
 }
 
+inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, const KeyDistinctValues & key_distinct_values)
+{
+    applyEquiKeyDistinctValues(estimate, key_distinct_values.getNumberOfDistinctValues(), key_distinct_values.max_ndv_upper_bound);
+}
+
 inline SelectivityEstimate computeSelectivity(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
@@ -117,12 +129,10 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
-    applyEquiKeyDistinctValues(
-        estimate,
-        std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
-        std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
+    KeyDistinctValues key_distinct_values;
+    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName()));
+    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName()));
+    applyEquiKeyDistinctValues(estimate, key_distinct_values);
     return estimate;
 }
 

@@ -33,6 +33,13 @@
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <IO/CompressionMethod.h>
+#include <Processors/Formats/Impl/Parquet/FileStatistics.h>
+#include <Storages/ObjectStorage/Utils.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/Statistics/Statistics.h>
 
 #include <algorithm>
 
@@ -57,6 +64,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool parallelize_output_from_storages;
+    extern const SettingsBool use_statistics;
+    extern const SettingsBool use_parquet_metadata_statistics;
     extern const SettingsBool s3_validate_etag_on_read;
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
@@ -165,9 +174,201 @@ std::shared_ptr<const DataLakeReadEstimate> ReadFromObjectStorageStep::getOrCrea
 {
     /// The initiator assigns the files of this replica, so its own metadata may describe other files.
     if (!data_lake_read_estimate && !distributed_processing)
-        if (auto estimate = configuration->estimateRead(storage_snapshot->metadata, filter_actions_dag.get(), requiredSourceColumns(), getContext()))
+    {
+        auto estimate = configuration->estimateRead(storage_snapshot->metadata, filter_actions_dag.get(), requiredSourceColumns(), getContext());
+        if (!estimate)
+            estimate = estimatePlainParquetRead();
+        if (estimate)
             data_lake_read_estimate = std::make_shared<const DataLakeReadEstimate>(std::move(*estimate));
+    }
     return data_lake_read_estimate;
+}
+
+std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParquetRead() const
+{
+#if USE_PARQUET
+    /// Each file costs a read of its footer at planning, so a read of more files gets no estimate.
+    constexpr size_t max_files = 100;
+    /// The headers of the dictionary pages cost a read each.
+    constexpr size_t max_dictionary_pages_per_column_and_file = 4;
+
+    const auto context = getContext();
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::use_statistics] || !settings[Setting::use_parquet_metadata_statistics])
+        return std::nullopt;
+    if (configuration->isDataLakeConfiguration() || configuration->isArchive() || !boost::iequals(configuration->format, "Parquet"))
+        return std::nullopt;
+    /// The files are listed with the filter, which cannot be analyzed before its sets are built.
+    if (filter_actions_dag && QueryPlanOptimizations::dagContainsNonReadySet(*filter_actions_dag))
+        return std::nullopt;
+
+    /// An iterator of its own, so that the read lists the files with the filter it ends up with.
+    const ActionsDAG::Node * predicate = filter_actions_dag ? filter_actions_dag->getOutputs().at(0) : nullptr;
+    const auto query_settings = configuration->getQuerySettings(context);
+    auto iterator = StorageObjectStorageSource::createFileIterator(
+        configuration, query_settings, object_storage, storage_snapshot->metadata, /*distributed_processing=*/ false,
+        context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr,
+        /*file_progress_callback=*/ {}, /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ false,
+        format_settings);
+
+    ObjectInfos files;
+    while (auto object_info = iterator->next(0))
+    {
+        if (files.size() == max_files)
+            return std::nullopt;
+        /// A compressed or archived file is not read by ranges.
+        if (object_info->isArchive() || object_info->getFileFormat().value_or(configuration->format) != configuration->format
+            || chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
+            return std::nullopt;
+        files.push_back(object_info);
+    }
+
+    /// The requested columns that can have statistics, as for Iceberg.
+    struct Target
+    {
+        String name;
+        DataTypePtr type;
+        UInt64 rows = 0;
+        /// All files have the column, all its column chunks are dictionary-encoded, and a dictionary of each file was read.
+        bool fully_dictionary_encoded = true;
+        /// The order of the bounds of the column in all files; nullopt if they are not usable or differ between files.
+        std::optional<ParquetValueOrder> order = {};
+        bool has_files = false;
+        /// The row groups of all files.
+        VectorWithMemoryTracking<ParquetRowGroupColumnSummary> row_groups = {};
+        bool has_statistics = false;
+        /// The rows of the files that give no NULL count of the column: without the column, or without the count.
+        UInt64 rows_without_null_count = 0;
+    };
+    VectorWithMemoryTracking<Target> targets;
+    Names target_names;
+    for (const auto & name : requiredSourceColumns())
+    {
+        auto column = storage_snapshot->metadata->getColumns().tryGetPhysical(name);
+        if (!column || info.hive_partition_columns_to_read_from_file_path.contains(name))
+            continue;
+        const auto type_id = removeLowCardinalityAndNullable(column->type)->getTypeId();
+        if (type_id == TypeIndex::Tuple || type_id == TypeIndex::Map || type_id == TypeIndex::Array || type_id == TypeIndex::Variant
+            || type_id == TypeIndex::Object || type_id == TypeIndex::Dynamic || type_id == TypeIndex::Nothing)
+            continue;
+        targets.push_back(Target{.name = name, .type = column->type});
+        target_names.push_back(name);
+    }
+
+    const DB::FormatSettings read_format_settings = format_settings ? *format_settings : getFormatSettings(context);
+    ReadSettings read_settings = context->getReadSettings();
+    read_settings.remote_fs_settings.random_access = true;
+    const auto log = getLogger("ReadFromObjectStorageStep");
+
+    ConditionSelectivityEstimatorBuilder statistics_builder(context);
+    UInt64 total_rows = 0;
+    for (const auto & object_info : files)
+    {
+        auto & object = object_info->relative_path_with_metadata;
+        /// The files the read skips, as `StorageObjectStorageSource::createReader` skips them.
+        if (!object.metadata)
+        {
+            if (query_settings.ignore_non_existent_file)
+            {
+                auto metadata = tryGetObjectMetadataForRead(*object_storage, object, /*with_tags=*/ false);
+                if (!metadata)
+                    continue;
+                object.metadata = std::move(*metadata);
+            }
+            else
+                object.metadata = getObjectMetadataForRead(*object_storage, object, /*with_tags=*/ false);
+        }
+        if (query_settings.skip_empty_files && object.metadata->size_bytes == 0 && object.metadata->is_size_known)
+            continue;
+        auto buf = createReadBuffer(object, object_storage, context, log, read_settings, /*allow_page_cache=*/ true);
+        const auto summary = summarizeParquetFile(*buf, object, read_format_settings, context, target_names, max_dictionary_pages_per_column_and_file);
+        total_rows += summary.rows;
+
+        for (auto & target : targets)
+        {
+            const auto it = summary.columns.find(target.name);
+            /// A file without the column has only defaults in it.
+            if (it == summary.columns.end())
+            {
+                target.fully_dictionary_encoded = false;
+                target.rows_without_null_count += summary.rows;
+                continue;
+            }
+            const auto & column = it->second;
+            target.rows += column.rows;
+            const bool has_dictionary = std::ranges::any_of(column.row_groups, [](const auto & row_group) { return row_group.dictionary_values.has_value(); });
+            target.fully_dictionary_encoded = target.fully_dictionary_encoded && column.fully_dictionary_encoded && has_dictionary;
+            if (!target.has_files)
+                target.order = column.order;
+            else if (target.order != column.order)
+                target.order.reset();
+            target.has_files = true;
+            if (target.fully_dictionary_encoded && target.order)
+                target.row_groups.insert(target.row_groups.end(), column.row_groups.begin(), column.row_groups.end());
+
+            /// As for Iceberg, a file without the NULL count adds no statistics; see below for a column without any.
+            if (column.nulls)
+            {
+                statistics_builder.addStatistics(
+                    target.name, ColumnStatistics::createBasicFromSummary(target.type, column.rows, Field(), Field(), *column.nulls));
+                target.has_statistics = true;
+            }
+            else
+                target.rows_without_null_count += column.rows;
+        }
+    }
+
+    /// A dictionary page has the distinct values of its column chunk, a part of the rows, which overlaps the other row
+    /// groups of all files as their bounds tell, see `estimateDistinctValuesFromDictionaries`. Other columns get no
+    /// number. The compressed size, as `estimate_distinct_values_from_metadata` takes it for `MergeTree`, is not used:
+    /// a general purpose codec also compresses the runs of equal values of sorted rows (100000 rows of 5000 sorted values
+    /// take 10 KB, which would say 2 values), and unlike the sorting key of a `MergeTree` table, the order of the rows of
+    /// a file is unknown.
+    VectorWithMemoryTracking<std::optional<UInt64>> distinct_values(targets.size());
+    for (size_t i = 0; i < targets.size(); ++i)
+    {
+        auto & target = targets[i];
+        if (target.fully_dictionary_encoded && target.order)
+            distinct_values[i] = estimateDistinctValuesFromDictionaries(*target.order, target.row_groups);
+
+        /// A column without the NULL counts (the writer may omit them) still has its number of distinct values, so it
+        /// gets the statistics with an unknown NULL count.
+        if (!target.has_statistics && distinct_values[i])
+        {
+            statistics_builder.addStatistics(
+                target.name, ColumnStatistics::createBasicFromSummary(target.type, target.rows, Field(), Field(), std::nullopt));
+            target.has_statistics = true;
+        }
+        /// When only some of the files give the NULL count, the others add a summary with an unknown NULL count, so
+        /// that the merged statistics do not take the NULLs of the covered rows for the NULLs of the whole read.
+        else if (target.has_statistics && target.rows_without_null_count)
+        {
+            statistics_builder.addStatistics(
+                target.name,
+                ColumnStatistics::createBasicFromSummary(target.type, target.rows_without_null_count, Field(), Field(), std::nullopt));
+        }
+    }
+
+    DataLakeReadEstimate estimate;
+    estimate.rows = total_rows;
+    statistics_builder.incrementRowCount(total_rows);
+    const auto estimator = statistics_builder.getEstimator();
+    if (!estimator)
+        return estimate;
+
+    for (size_t i = 0; i < targets.size(); ++i)
+    {
+        const auto & target = targets[i];
+        if (!target.has_statistics || !distinct_values[i])
+            continue;
+        statistics_builder.setCardinality(target.name, std::clamp<UInt64>(*distinct_values[i], 1, std::max<UInt64>(total_rows, 1)));
+        estimate.distinct_values_from_metadata.insert(target.name);
+    }
+    estimate.estimator = estimator;
+    return estimate;
+#else
+    return std::nullopt;
+#endif
 }
 
 /// Zero means "always preliminary-merge". The cap and the in-order pipe read the same value,

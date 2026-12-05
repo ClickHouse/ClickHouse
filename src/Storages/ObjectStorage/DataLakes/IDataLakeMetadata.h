@@ -67,6 +67,9 @@ struct DataLakeReadEstimate
     /// The statistics of the requested columns over these files, with their numbers of distinct values, and the estimate of
     /// conditions on them; nullptr if no requested column has statistics.
     std::shared_ptr<const ConditionSelectivityEstimator> estimator;
+    /// The columns whose numbers of distinct values in `estimator` are estimated from the metadata of the files (the
+    /// dictionary pages of Parquet files) rather than measured, see `ColumnStatsOrigin::EstimatedFromMetadata`.
+    NameSet distinct_values_from_metadata;
 };
 
 class IDataLakeMetadata : boost::noncopyable

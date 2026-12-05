@@ -1,0 +1,113 @@
+#pragma once
+
+#include "config.h"
+
+#if USE_PARQUET
+
+#include <Core/Names.h>
+#include <Interpreters/Context_fwd.h>
+#include <base/types.h>
+
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <optional>
+#include <string_view>
+
+namespace DB
+{
+
+class ReadBufferFromFileBase;
+struct FormatSettings;
+struct RelativePathWithMetadata;
+
+/// The order in which the `min_value` / `max_value` statistics of a column are defined (parquet.thrift, `TYPE_ORDER`).
+enum class ParquetValueOrder : uint8_t
+{
+    SignedInt32,
+    UnsignedInt32,
+    SignedInt64,
+    UnsignedInt64,
+    Float,
+    Double,
+    Boolean,
+    /// Strings and other byte arrays.
+    UnsignedBytes,
+    /// Decimals stored in byte arrays: big-endian two's complement.
+    SignedBigEndianBytes,
+};
+
+/// Compares two statistics values of a column in its order: negative, zero or positive; nullopt if a value is malformed
+/// (a wrong size, `nan`).
+std::optional<int> compareParquetStatisticsValues(ParquetValueOrder order, std::string_view lhs, std::string_view rhs);
+
+/// What the metadata of a Parquet file says about a column in one row group.
+struct ParquetRowGroupColumnSummary
+{
+    /// The rows of the row group without the NULLs of the column (all rows when the NULL count is unknown).
+    UInt64 non_null_rows = 0;
+    /// `min_value` and `max_value` of the column chunk, which bound its non-NULL values; nullopt if it has none.
+    std::optional<std::pair<String, String>> bounds;
+    /// The number of values of the dictionary page of the column chunk, if its header was read: the exact number of
+    /// distinct non-NULL values of the row group.
+    std::optional<UInt64> dictionary_values;
+};
+
+/// What the metadata of a Parquet file says about one top-level column, without reading its data.
+struct ParquetColumnSummary
+{
+    /// The rows of the row groups that have the column.
+    UInt64 rows = 0;
+    /// The sum of `null_count` of its column chunks; nullopt if a chunk does not have it.
+    std::optional<UInt64> nulls = 0;
+    /// Every column chunk is dictionary-encoded in all its data pages (by `encoding_stats`), so its dictionary page has
+    /// all its distinct values.
+    bool fully_dictionary_encoded = true;
+    /// The order of the bounds of the row groups; nullopt if they are not usable.
+    std::optional<ParquetValueOrder> order;
+    /// By the row groups that have the column.
+    VectorWithMemoryTracking<ParquetRowGroupColumnSummary> row_groups;
+};
+
+/// The number of equally frequent values `D` of a column of `population_rows` rows of which a random sample of
+/// `sample_rows` rows (without replacement) has `sample_distinct_values` distinct values: the solution of
+/// `D * (1 - (1 - sample_rows / population_rows) ^ (population_rows / D)) = sample_distinct_values`, which is about
+/// `D * (1 - exp(-sample_rows / D))` for a small sample, and `sample_distinct_values` for the whole population.
+/// A sample without repeated values has no solution, then the result is the `D` at which `sample_rows` rows have no
+/// repeats with a probability of 1/2, `sample_rows * (sample_rows - 1) / (2 * ln 2)`: a row group of a single row
+/// tells nothing, and a large row group without repeats tells that the column is about unique.
+/// Clamped to `[sample_distinct_values, population_rows]`.
+UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distinct_values, UInt64 population_rows);
+
+struct ParquetFileSummary
+{
+    UInt64 rows = 0;
+    /// By the column name, for the requested columns that are top-level primitive columns of the file.
+    UnorderedMapWithMemoryTracking<String, ParquetColumnSummary> columns;
+};
+
+/// The number of distinct values of a column from the dictionaries of some of its row groups, see `ParquetRowGroupColumnSummary`.
+/// A row group is a contiguous part of a file, not a random sample of it: when the rows are sorted, its dictionary has
+/// few of the values of the column. So each row group with a dictionary is taken as a random sample only of the rows of
+/// the row groups whose bounds overlap its bounds, as the values of the other row groups cannot be in it; the estimate
+/// for these rows is shared among them, and the shares of the sampled row groups are extrapolated to all rows.
+/// For rows in random order, all bounds overlap and it is the estimate from a random sample; for sorted rows, the bounds
+/// do not overlap and it is the sum of the dictionaries, extrapolated. Nullopt if no row group has a dictionary, or a
+/// row group with non-NULL values has no bounds, as then the overlaps are unknown.
+std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder order, const VectorWithMemoryTracking<ParquetRowGroupColumnSummary> & row_groups);
+
+/// Reads the footer of the Parquet file in `buf` (through `ParquetMetadataCache` when enabled, keyed as the reader
+/// keys it, so the read reuses it) and summarizes the columns `column_names`. Reads the headers of the dictionary
+/// pages of at most `max_dictionary_pages_to_read` fully dictionary-encoded column chunks per column, spread over the
+/// file, one small read each.
+ParquetFileSummary summarizeParquetFile(
+    ReadBufferFromFileBase & buf,
+    const RelativePathWithMetadata & object,
+    const FormatSettings & format_settings,
+    const ContextPtr & context,
+    const Names & column_names,
+    size_t max_dictionary_pages_to_read);
+
+}
+
+#endif
