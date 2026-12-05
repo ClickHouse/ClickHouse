@@ -4,6 +4,7 @@
 #include <limits>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
@@ -16,113 +17,6 @@
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/TargetSpecific.h>
-
-#if defined(__BMI2__) || defined(__PCLMUL__)
-#include <immintrin.h>
-#endif
-#ifdef __ARM_FEATURE_SVE2
-#include <arm_sve.h>
-#endif
-
-namespace
-{
-
-/// These are bit_compress()/bit_expand() implementations from
-/// https://github.com/eisenwave/cxx26-bit-permutations/blob/master/bit_permutations.hpp
-/// They could be removed if bit-permutations bacome a standard.
-
-/// Only the portable fallbacks below need these helpers, and `-Wunused-function` is an error.
-#if !defined(__BMI2__) && !defined(__ARM_FEATURE_SVE2)
-
-[[nodiscard]] constexpr int log2Floor(unsigned x) noexcept
-{
-    return std::numeric_limits<unsigned>::digits - std::countl_zero(x) - 1;
-}
-
-/// Each bit in `x` is converted to the parity a bit and all bits to its right.
-[[nodiscard]] constexpr UInt64 bitwiseInclusiveRightParity64(UInt64 x) noexcept
-{
-#ifdef __PCLMUL__
-    const __m128i x_128 = _mm_set_epi64x(0, x);
-    const __m128i neg1_128 = _mm_set_epi64x(0, -1);
-    const __m128i result_128 = _mm_clmulepi64_si128(x_128, neg1_128, 0);
-    return static_cast<UInt64>(_mm_extract_epi64(result_128, 0));
-#else
-    constexpr int N = std::numeric_limits<UInt64>::digits;
-    for (int i = 1; i < N; i <<= 1)
-        x ^= x << i;
-    return x;
-#endif
-}
-
-#endif
-
-[[nodiscard]] constexpr UInt64 bitCompress64(UInt64 x, UInt64 m) noexcept
-{
-#if defined(__BMI2__)
-    return _pext_u64(x, m);
-#elif defined(__ARM_FEATURE_SVE2)
-    auto sv_result = svbext_u64(svdup_u64(x), svdup_u64(m));
-    return static_cast<UInt64>(svorv_u64(svptrue_b64(), sv_result));
-#else
-    constexpr int N = std::numeric_limits<UInt64>::digits;
-
-    x &= m;
-    UInt64 mk = ~m << 1;
-
-    for (int i = 1; i < N; i <<= 1)
-    {
-        const UInt64 mk_parity = bitwiseInclusiveRightParity64(mk);
-
-        const UInt64 move = mk_parity & m;
-        m = (m ^ move) | (move >> i);
-
-        const UInt64 t = x & move;
-        x = (x ^ t) | (t >> i);
-
-        mk &= ~mk_parity;
-    }
-    return x;
-#endif
-}
-
-[[nodiscard]] constexpr UInt64 bitExpand64(UInt64 x, UInt64 m) noexcept
-{
-#if defined(__BMI2__)
-    return _pdep_u64(x, m);
-#elif defined(__ARM_FEATURE_SVE2)
-    auto sv_result = svbdep_u64(svdup_u64(x), svdup_u64(m));
-    return static_cast<UInt64>(svorv_u64(svptrue_b64(), sv_result));
-#else
-    constexpr int N = std::numeric_limits<UInt64>::digits;
-    constexpr int log_N = log2Floor(std::bit_ceil<unsigned>(N));
-
-    const UInt64 initial_m = m;
-
-    UInt64 array[log_N];
-    UInt64 mk = ~m << 1;
-
-    for (int i = 0; i < log_N; ++i)
-    {
-        const UInt64 mk_parity = bitwiseInclusiveRightParity64(mk);
-        const UInt64 move = mk_parity & m;
-        m = (m ^ move) | (move >> (1 << i));
-        array[i] = move;
-        mk &= ~mk_parity;
-    }
-
-    for (int i = log_N - 1; i >= 0; --i)
-    {
-        const UInt64 move = array[i];
-        const UInt64 t = x << (1 << i);
-        x = (x & ~move) | (t & move);
-    }
-
-    return x & initial_m;
-#endif
-}
-
-}
 
 namespace DB
 {
@@ -139,7 +33,7 @@ public:
     ///   [ cookie            |  COOKIE_SIZE             ]  type id (low 6 bits) | mask variant (bit 6) | bit variant (bit 7)
     ///   [ unaligned prefix  |  input_size % sizeof(T)  ]  leftover bytes that don't fill a full T element, copied verbatim (bytes_to_skip)
     ///   [ header            |  header_size             ]  one (min, max) pair covering the entire matrix portion, or, for the mask
-    ///                                                     variants, the (positive_mask, negative_mask, positive, negative) quadruple
+    ///                                                     variants, (mask, negative_mask, common, negative_common), see `T64Masks`
     ///   [ matrix block 0    |  8·n_bits                ]  n_bits transposed bit-planes for MATRIX_SIZE elements
     ///   [ matrix block 1    |  ditto                   ]
     ///   ...
@@ -159,7 +53,8 @@ public:
     /// There're 4 compression variants:
     /// Byte - transpose bit matrix by bytes (only the last not full byte is transposed by bits). It's default.
     /// Bit - full bit-transpose of the bit matrix. It uses more resources and leads to better compression with ZSTD (but worse with LZ4).
-    /// Mask variants use PEXT/PDEP x86 instruction masking logic instead of min-max over int prefixes
+    /// The mask variants of the two do not store the bits that are the same in all values, wherever in the value they are,
+    /// while Byte and Bit crop only the high bits (the common prefix of the min and max values). See `T64Masks`.
     enum class Variant : uint8_t
     {
         Byte = 0,
@@ -650,107 +545,306 @@ void findMinMax(const char * src, UInt32 src_size, T & min, T & max)
     }
 }
 
-template <typename T>
-void findMasks(const char * src, UInt32 src_size, T & positive_mask, T & negative_mask, T & positive, T & negative)
+/// The mask variants store, for every value, only the bits that are not the same in all values of the block. Gathering
+/// these bits of a value into its low bits is a bit compression by a mask (what the x86 `PEXT` instruction does), and
+/// putting them back is a bit expansion (`PDEP`).
+///
+/// The instructions themselves are not used: they are microcoded on AMD Zen 1 and Zen 2, where they take tens of cycles,
+/// they process one value at a time, and other architectures do not have them. This is "compress" and "expand" from
+/// Hacker's Delight (7-4, 7-5) instead: log2(bits) steps, and step `i` shifts some of the bits by 2^i positions. The masks
+/// of these bits (`moves`) depend only on the mask of the stored bits, which is the same for all values of a block, so
+/// they are computed once per block. The steps themselves work in the width of the type, and the compiler vectorizes
+/// the loops over the values.
+template <typename U>
+struct BitPermutation
 {
-    T pos_and = -1ll;
-    T pos_or = 0;
-    T neg_and = -1ll;
-    T neg_or = 0;
+    static constexpr UInt32 num_bits = std::numeric_limits<U>::digits;
+    static constexpr UInt32 num_steps = std::countr_zero(num_bits);
+
+    U mask = 0;
+    U moves[num_steps] = {};
+
+    BitPermutation() = default;
+
+    explicit BitPermutation(U mask_)
+        : mask(mask_)
+    {
+        U remaining = mask;
+        U zeros_to_the_right = static_cast<U>(~remaining << 1);
+        for (UInt32 step = 0; step < num_steps; ++step)
+        {
+            /// For every bit of the mask, at the position where the previous steps have left it: bit `step` of the
+            /// number of zero bits of the mask below it, which is the number of positions it has to move by.
+            U parity = zeros_to_the_right;
+            for (UInt32 shift = 1; shift < num_bits; shift <<= 1)
+                parity ^= static_cast<U>(parity << shift);
+
+            const U move = parity & remaining;
+            remaining = static_cast<U>((remaining ^ move) | (move >> (1u << step)));
+            moves[step] = move;
+            zeros_to_the_right &= static_cast<U>(~parity);
+        }
+    }
+
+    /// A step of the compression of `x`, which has only the bits of the mask: the first step is 0.
+    static ALWAYS_INLINE U compressStep(U x, U move, UInt32 step)
+    {
+        const U moved = x & move;
+        return static_cast<U>((x ^ moved) | (moved >> (1u << step)));
+    }
+
+    /// A step of the expansion: the steps go in the reverse order, and the result has to be masked after the last one.
+    static ALWAYS_INLINE U expandStep(U x, U move, UInt32 step)
+    {
+        const U moved = static_cast<U>(x << (1u << step));
+        return static_cast<U>((x & ~move) | (moved & move));
+    }
+
+    /// Field by field: the difference of two permutations, to choose between them without a branch.
+    [[nodiscard]] BitPermutation operator^(const BitPermutation & other) const
+    {
+        BitPermutation res;
+        res.mask = mask ^ other.mask;
+        for (UInt32 step = 0; step < num_steps; ++step)
+            res.moves[step] = moves[step] ^ other.moves[step];
+        return res;
+    }
+};
+
+/// The header of the mask variants. The non-negative and the negative values of a block form two groups, because the bits
+/// of a small negative number are the opposite of the bits of a small non-negative one, so the two together have no bits in
+/// common. Unsigned types have only the first group.
+template <typename T>
+struct T64Masks
+{
+    /// The bits that are not the same in all values of the group: these are stored.
+    T mask = 0;
+    T negative_mask = 0;
+    /// The bits that are set in all values of the group.
+    T common = 0;
+    T negative_common = 0;
+
+    /// The sign bit is set in all negative values, so `negative_common` is not zero if there are any.
+    [[nodiscard]] bool hasNegativeGroup() const { return negative_mask || negative_common; }
+};
+
+template <typename T>
+T64Masks<T> findMasks(const char * src, UInt32 src_size)
+{
+    using U = std::make_unsigned_t<T>;
+
+    /// The bits set in all values of the group, and the bits set in any of them, for the two groups.
+    U all = static_cast<U>(~U(0));
+    U any = 0;
+    U negative_all = static_cast<U>(~U(0));
+    U negative_any = 0;
 
     const char * end = src + src_size;
     for (; src < end; src += sizeof(T))
     {
-        auto current = unalignedLoadLittleEndian<T>(src);
+        const U value = static_cast<U>(unalignedLoadLittleEndian<T>(src));
         if constexpr (is_signed_v<T>)
         {
-            if (current >= 0)
-            {
-                positive = current;
-                pos_and &= current;
-                pos_or |= current;
-            }
-            else
-            {
-                negative = current;
-                neg_and &= current;
-                neg_or |= current;
-            }
+            /// All ones for a negative value. A value does not change the accumulators of the other group.
+            const U is_negative = static_cast<U>(static_cast<T>(value) >> (std::numeric_limits<U>::digits - 1));
+            all &= static_cast<U>(value | is_negative);
+            any |= static_cast<U>(value & ~is_negative);
+            negative_all &= static_cast<U>(value | ~is_negative);
+            negative_any |= static_cast<U>(value & is_negative);
         }
         else
         {
-            positive = current;
-            pos_and &= current;
-            pos_or |= current;
+            all &= value;
+            any |= value;
         }
     }
 
-    /// and : 0-bit mean where was at least one zero
-    /// or : 1-bit means where was at least one not zero
-    /// mask : 1-bit means there were both zero and not zero, so pass it to PEXT as 1
-    positive_mask = ~pos_and & pos_or;
-    negative_mask = ~neg_and & neg_or;
-
-    /// which bits set to 1 after PDEP
-    positive &= ~positive_mask;
-    negative &= ~negative_mask;
+    /// A bit differs between the values if it is set in some of them but not in all.
+    /// For an empty group, `all` is all ones and `any` is zero, which gives zeros.
+    T64Masks<T> masks;
+    masks.mask = static_cast<T>(static_cast<U>(~all & any));
+    masks.common = static_cast<T>(static_cast<U>(all & any));
+    masks.negative_mask = static_cast<T>(static_cast<U>(~negative_all & negative_any));
+    masks.negative_common = static_cast<T>(static_cast<U>(negative_all & negative_any));
+    return masks;
 }
 
+/// The number of bits stored per value. If there are two groups, one more bit tells them apart: `negative_bit`, which is
+/// right above the bits of the value. Otherwise `negative_bit` is zero.
 template <typename T>
-UInt32 getMaskBitsNumber(T positive_mask, T negative_mask, T & negative_bit)
+UInt32 getMaskBitsNumber(const T64Masks<T> & masks, T & negative_bit)
 {
-    using UT = std::conditional_t<std::is_same_v<T, Int8>, unsigned char, std::make_unsigned_t<T>>;
+    using U = std::make_unsigned_t<T>;
 
-    UT pos_mask = positive_mask;
-    UT neg_mask = negative_mask;
-
-    UInt32 num_bits = std::max(std::popcount(pos_mask), std::popcount(neg_mask));
+    UInt32 num_bits = std::max(std::popcount(static_cast<U>(masks.mask)), std::popcount(static_cast<U>(masks.negative_mask)));
+    negative_bit = 0;
 
     if constexpr (is_signed_v<T>)
     {
-        if (negative_bit && num_bits == 8 * sizeof(T))
-            negative_bit = 0; /// We have negatives but do not need additional bit for them
-
-        if (negative_bit)
+        /// The sign bit is the same within a group, so the masks written by `findMasks` leave room for the bit.
+        /// A header that does not is corrupted.
+        if (masks.hasNegativeGroup() && num_bits < 8 * sizeof(T))
         {
-            negative_bit = static_cast<T>(T(1) << num_bits);
+            negative_bit = static_cast<T>(static_cast<U>(U(1) << num_bits));
             ++num_bits;
         }
     }
-    else
-        negative_bit = 0;
 
     return num_bits;
 }
 
+/// Compresses the values of a block into the stored bits and expands them back.
+///
+/// Every step of `BitPermutation` is a pass over the values of its own, and a step that moves no bits is skipped. Typical
+/// masks leave few steps: if the stored bits are a run of bits above constant low bits (the values are multiples of a
+/// power of two), there is a step for every bit set in the number of the low bits, and if only the high bits are
+/// constant, there are no steps at all.
 template <typename T>
-void pext(T * buf, T positive_mask, T negative_mask, T negative_bit, UInt32 tail = 64)
+class T64MaskCoder
 {
-    for (UInt32 i = 0; i < tail; ++i)
+public:
+    T64MaskCoder(const T64Masks<T> & masks, T negative_bit_)
+        : permutation(static_cast<U>(masks.mask))
+        , difference(permutation ^ BitPermutation<U>(static_cast<U>(masks.negative_mask)))
+        , common(static_cast<U>(masks.common))
+        , common_difference(static_cast<U>(common ^ static_cast<U>(masks.negative_common)))
+        , negative_bit(static_cast<U>(negative_bit_))
     {
-        T current = buf[i];
-        if (current >= 0)
-            buf[i] = static_cast<T>(bitCompress64(current, positive_mask));
-        else
-            buf[i] = static_cast<T>(bitCompress64(current, negative_mask)) | negative_bit;
     }
-}
 
-template <typename T>
-void pdep(T * buf, T positive_mask, T negative_mask, T positive, T negative, T negative_bit, UInt32 tail = 64)
-{
-    for (UInt32 i = 0; i < tail; ++i)
+    void compress(T * values, UInt32 count) const
     {
-        T current = buf[i];
-        if (current & negative_bit)
+        /// Local copies: the compiler does not have to assume that the stores to `values` change them.
+        const BitPermutation<U> first = permutation;
+
+        if (is_signed_v<T> && negative_bit)
         {
-            current &= ~negative_bit;
-            buf[i] = negative | static_cast<T>(bitExpand64(current, negative_mask));
+            /// Two groups. The sign bit tells which group a value is in, and it is not one of the stored bits, because it
+            /// is the same within a group. So it is kept through the steps, which do not touch it, to choose the masks.
+            const BitPermutation<U> diff = difference;
+            const U flag = negative_bit;
+
+            for (UInt32 i = 0; i < count; ++i)
+            {
+                const U x = static_cast<U>(values[i]);
+                values[i] = static_cast<T>(static_cast<U>(x & (select(first.mask, diff.mask, isNegative(x)) | sign_bit)));
+            }
+
+            for (UInt32 step = 0; step < num_steps; ++step)
+            {
+                const U move = first.moves[step];
+                const U move_diff = diff.moves[step];
+                if (!(move | move_diff))
+                    continue;
+                for (UInt32 i = 0; i < count; ++i)
+                {
+                    const U x = static_cast<U>(values[i]);
+                    values[i] = static_cast<T>(BitPermutation<U>::compressStep(x, select(move, move_diff, isNegative(x)), step));
+                }
+            }
+
+            /// The bit that tells the groups apart replaces the sign bit.
+            for (UInt32 i = 0; i < count; ++i)
+            {
+                const U x = static_cast<U>(values[i]);
+                values[i] = static_cast<T>(static_cast<U>((x & ~sign_bit) | (flag & isNegative(x))));
+            }
         }
         else
-            buf[i] = positive | static_cast<T>(bitExpand64(current, positive_mask));
+        {
+            for (UInt32 i = 0; i < count; ++i)
+                values[i] = static_cast<T>(static_cast<U>(static_cast<U>(values[i]) & first.mask));
+
+            for (UInt32 step = 0; step < num_steps; ++step)
+            {
+                const U move = first.moves[step];
+                if (!move)
+                    continue;
+                for (UInt32 i = 0; i < count; ++i)
+                    values[i] = static_cast<T>(BitPermutation<U>::compressStep(static_cast<U>(values[i]), move, step));
+            }
+        }
     }
-}
+
+    void expand(T * values, UInt32 count) const
+    {
+        const BitPermutation<U> first = permutation;
+        const U first_common = common;
+
+        if (is_signed_v<T> && negative_bit)
+        {
+            const BitPermutation<U> diff = difference;
+            const U common_diff = common_difference;
+            const U stored_bits = static_cast<U>(negative_bit - 1);
+            const UInt32 negative_bit_index = std::countr_zero(negative_bit);
+
+            /// The bit that tells the groups apart is moved to the sign bit, where the steps keep it.
+            for (UInt32 i = 0; i < count; ++i)
+            {
+                const U x = static_cast<U>(values[i]);
+                const U is_negative = static_cast<U>(U(0) - static_cast<U>((x >> negative_bit_index) & 1));
+                values[i] = static_cast<T>(static_cast<U>((x & stored_bits) | (is_negative & sign_bit)));
+            }
+
+            for (UInt32 step = num_steps; step-- > 0;)
+            {
+                const U move = first.moves[step];
+                const U move_diff = diff.moves[step];
+                if (!(move | move_diff))
+                    continue;
+                for (UInt32 i = 0; i < count; ++i)
+                {
+                    const U x = static_cast<U>(values[i]);
+                    values[i] = static_cast<T>(BitPermutation<U>::expandStep(x, select(move, move_diff, isNegative(x)), step));
+                }
+            }
+
+            /// The sign bit is one of the common bits of the negative values.
+            for (UInt32 i = 0; i < count; ++i)
+            {
+                const U x = static_cast<U>(values[i]);
+                const U is_negative = isNegative(x);
+                values[i] = static_cast<T>(static_cast<U>(
+                    (x & select(first.mask, diff.mask, is_negative)) | select(first_common, common_diff, is_negative)));
+            }
+        }
+        else
+        {
+            for (UInt32 step = num_steps; step-- > 0;)
+            {
+                const U move = first.moves[step];
+                if (!move)
+                    continue;
+                for (UInt32 i = 0; i < count; ++i)
+                    values[i] = static_cast<T>(BitPermutation<U>::expandStep(static_cast<U>(values[i]), move, step));
+            }
+
+            for (UInt32 i = 0; i < count; ++i)
+                values[i] = static_cast<T>(static_cast<U>((static_cast<U>(values[i]) & first.mask) | first_common));
+        }
+    }
+
+private:
+    using U = std::make_unsigned_t<T>;
+    using S = std::make_signed_t<T>;
+
+    static constexpr UInt32 num_steps = BitPermutation<U>::num_steps;
+    static constexpr U sign_bit = static_cast<U>(U(1) << (BitPermutation<U>::num_bits - 1));
+
+    /// All ones if the sign bit is set, to choose between the groups without a branch.
+    static ALWAYS_INLINE U isNegative(U x) { return static_cast<U>(static_cast<S>(x) >> (BitPermutation<U>::num_bits - 1)); }
+
+    /// `first`, or the value of the second group if `is_negative`, for `diff = first ^ second`.
+    static ALWAYS_INLINE U select(U first, U diff, U is_negative) { return static_cast<U>(first ^ (diff & is_negative)); }
+
+    /// Of the first group, and its difference from the one of the negative values.
+    BitPermutation<U> permutation;
+    BitPermutation<U> difference;
+    U common;
+    U common_difference;
+    /// Zero if there is one group. Unsigned types have one group.
+    U negative_bit;
+};
 
 
 using Variant = CompressionCodecT64::Variant;
@@ -773,10 +867,7 @@ struct T64Layout
     MinMaxType<T> min64 = 0;
     MinMaxType<T> max64 = 0;
     /// Only for the mask variants.
-    T positive_mask = 0;
-    T negative_mask = 0;
-    T positive = 0;
-    T negative = 0;
+    T64Masks<T> masks;
     T negative_bit = 0;
     UInt32 total_size = 0;
 };
@@ -801,10 +892,8 @@ T64Layout<T> computeT64Layout(const char * src, UInt32 bytes_size)
 
     if constexpr (with_mask)
     {
-        findMasks<T>(src + layout.bytes_to_skip, layout.bytes_to_compress,
-                     layout.positive_mask, layout.negative_mask, layout.positive, layout.negative);
-        layout.negative_bit = layout.negative_mask || layout.negative; // in-out: has-negatives -> negative-bit-position
-        layout.valuable_bits = getMaskBitsNumber(layout.positive_mask, layout.negative_mask, layout.negative_bit);
+        layout.masks = findMasks<T>(src + layout.bytes_to_skip, layout.bytes_to_compress);
+        layout.valuable_bits = getMaskBitsNumber(layout.masks, layout.negative_bit);
     }
     else
     {
@@ -844,7 +933,7 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     /// Write header
     if constexpr (with_mask)
     {
-        const T header[4] = {layout.positive_mask, layout.negative_mask, layout.positive, layout.negative};
+        const T header[4] = {layout.masks.mask, layout.masks.negative_mask, layout.masks.common, layout.masks.negative_common};
         store(header, dst, 4);
     }
     else
@@ -857,6 +946,15 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     if (layout.valuable_bits == 0)
         return layout.total_size;
 
+    /// The min/max variants store the low bits of the values as they are.
+    [[maybe_unused]] const auto mask_coder = [&]
+    {
+        if constexpr (with_mask)
+            return T64MaskCoder<T>(layout.masks, layout.negative_bit);
+        else
+            return std::monostate{};
+    }();
+
     T buf[CompressionCodecT64::MATRIX_SIZE];
     const UInt32 src_shift = sizeof(T) * CompressionCodecT64::MATRIX_SIZE;
     const UInt32 dst_shift = sizeof(UInt64) * layout.valuable_bits;
@@ -864,7 +962,7 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, CompressionCodecT64::MATRIX_SIZE);
         if constexpr (with_mask)
-            pext<T>(buf, layout.positive_mask, layout.negative_mask, layout.negative_bit, CompressionCodecT64::MATRIX_SIZE);
+            mask_coder.compress(buf, CompressionCodecT64::MATRIX_SIZE);
         transpose<T, full>(buf, dst, layout.valuable_bits);
         src += src_shift;
         dst += dst_shift;
@@ -874,15 +972,15 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, layout.tail_elements);
         if constexpr (with_mask)
-            pext<T>(buf, layout.positive_mask, layout.negative_mask, layout.negative_bit, layout.tail_elements);
+            mask_coder.compress(buf, layout.tail_elements);
         transpose<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
     }
 
     return layout.total_size;
 }
 
-/// The mask variants: the stored bits of a value are the bits that vary within its sign group, gathered by `pext`.
-/// The planes are transposed back like in the min/max variants, and `pdep` then puts the bits back to their positions.
+/// The mask variants: the stored bits of a value are the bits that differ within its group, see `T64Masks`.
+/// The planes are transposed back like in the min/max variants, and the bits are then put back to their positions.
 template <typename T, bool full>
 UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, UInt32 uncompressed_size)
 {
@@ -910,23 +1008,21 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
                         " to contain the header ({} bytes)", bytes_size, header_size);
 
     /// Read header
-    T header[4]; /// positive_mask, negative_mask, positive, negative
+    T header[4];
     load<T>(src, header, 4);
     src += header_size;
     bytes_size -= header_size;
 
-    const T positive_mask = header[0];
-    const T negative_mask = header[1];
-    const T positive = header[2];
-    const T negative = header[3];
+    const T64Masks<T> masks{.mask = header[0], .negative_mask = header[1], .common = header[2], .negative_common = header[3]};
 
-    T negative_bit = negative_mask || negative; // in-out: has-negatives -> negative-bit-position
-    const UInt32 num_bits = getMaskBitsNumber(positive_mask, negative_mask, negative_bit);
+    T negative_bit = 0;
+    const UInt32 num_bits = getMaskBitsNumber(masks, negative_bit);
 
+    /// No bits differ, and there is one group: all values are the same.
     if (!num_bits)
     {
         for (UInt32 i = 0; i < num_elements; ++i, dst += sizeof(T))
-            unalignedStoreLittleEndian<T>(dst, positive);
+            unalignedStoreLittleEndian<T>(dst, masks.common);
         return static_cast<UInt32>(dst - original_dst);
     }
 
@@ -948,20 +1044,32 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
                         " is not equal to the expected number of elements in the decompressed data ({})",
                         expected, num_elements);
 
-    T buf[CompressionCodecT64::MATRIX_SIZE];
-    for (UInt32 i = 0; i < num_full; ++i)
+    const T64MaskCoder<T> mask_coder(masks, negative_bit);
+
+    /// The values are expanded in chunks of several matrices, and not right after a matrix is transposed back.
+    /// The transposition stores the values one by one, and the expansion loads them in vectors: a vector load of values
+    /// that are still in the store buffer cannot be forwarded from it, and waits until they are written to the cache.
+    static constexpr UInt32 chunk_matrices = 8;
+    T buf[chunk_matrices * CompressionCodecT64::MATRIX_SIZE];
+    for (UInt32 i = 0; i < num_full;)
     {
-        reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{});
-        pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, CompressionCodecT64::MATRIX_SIZE);
-        store<T>(buf, dst, CompressionCodecT64::MATRIX_SIZE);
-        src += src_shift;
-        dst += dst_shift;
+        const UInt32 matrices = std::min(num_full - i, chunk_matrices);
+        for (UInt32 j = 0; j < matrices; ++j)
+        {
+            reverseTranspose<T, full>(
+                src, reinterpret_cast<char *>(buf + j * CompressionCodecT64::MATRIX_SIZE), num_bits, T{}, T{}, T{});
+            src += src_shift;
+        }
+        mask_coder.expand(buf, matrices * CompressionCodecT64::MATRIX_SIZE);
+        store<T>(buf, dst, matrices * CompressionCodecT64::MATRIX_SIZE);
+        dst += matrices * dst_shift;
+        i += matrices;
     }
 
     if (tail)
     {
         reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{}, tail);
-        pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, tail);
+        mask_coder.expand(buf, tail);
         store<T>(buf, dst, tail);
         dst += tail * sizeof(T);
     }
