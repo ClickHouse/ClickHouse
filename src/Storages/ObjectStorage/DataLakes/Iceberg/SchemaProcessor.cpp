@@ -2134,7 +2134,7 @@ ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JS
     return result;
 }
 
-ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergFieldIdsOfType(Poco::JSON::Array::Ptr schema, const String & type_name)
 {
     ColumnMapper::FieldIds result;
     for (UInt32 i = 0; i < schema->size(); ++i)
@@ -2145,11 +2145,16 @@ ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::
                 current_object->get(Iceberg::f_type), current_object->getValue<Int64>(Iceberg::f_id),
                 [&](Int64 field_id, const Poco::Dynamic::Var & type)
                 {
-                    if (type.isString() && canonicalizeTypeName(type.extract<String>()) == Iceberg::f_time)
+                    if (type.isString() && canonicalizeTypeName(type.extract<String>()) == type_name)
                         result.insert(field_id);
                 });
     }
     return result;
+}
+
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+{
+    return collectIcebergFieldIdsOfType(schema, Iceberg::f_time);
 }
 
 std::unordered_map<Int64, String> IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(Poco::JSON::Array::Ptr schema)

@@ -49,6 +49,7 @@ private:
     std::vector<FunctionOverloadResolverPtr> functions;
     std::vector<std::optional<size_t>> function_params;
     std::vector<String> columns_to_apply;
+    std::vector<bool> source_is_binary;
     DataTypes result_data_types;
     DataTypes transform_result_data_types;
     std::vector<bool> is_truncate_of_int;
