@@ -9,6 +9,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -305,6 +306,11 @@ Array elementAsArray(
             case TypeIndex::UUID:
                 arr.emplace_back(elementAsUUID(value, name));
                 break;
+            case TypeIndex::UUID2:
+                /// The bytes are the same 16 canonical big-endian bytes as for `UUID`; `UUID2` stores the two
+                /// 64-bit halves swapped relative to `UUID`, so convert to the `UUID2` layout before inserting.
+                arr.emplace_back(UUIDHelpers::swapHalves(elementAsUUID(value, name)));
+                break;
             case TypeIndex::String:
                 arr.emplace_back(elementAsString(value, json_format_settings));
                 break;
@@ -380,6 +386,11 @@ void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr 
             break;
         case TypeIndex::UUID:
             assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
+            break;
+        case TypeIndex::UUID2:
+            /// The bytes are the same 16 canonical big-endian bytes as for `UUID`; `UUID2` stores the two
+            /// 64-bit halves swapped relative to `UUID`, so convert to the `UUID2` layout before inserting.
+            assert_cast<ColumnUUID &>(column).insertValue(UUIDHelpers::swapHalves(elementAsUUID(value, name)));
             break;
         case TypeIndex::String:
             assert_cast<ColumnString &>(column).insert(elementAsString(value, json_format_settings));

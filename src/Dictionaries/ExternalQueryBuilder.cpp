@@ -517,7 +517,9 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     const auto & key_description = (*dict_struct.key)[key_index];
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
-    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(removeNullable(key_description.type)) && !column.isNullAt(row))
+    /// Both `UUID` and `UUID2` keys are written in the canonical text form of a UUID.
+    const auto key_type = removeNullable(key_description.type);
+    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && (isUUID(key_type) || isUUID2(key_type)) && !column.isNullAt(row))
         key_description.type_serialization->serializeText(column, row, out, format_settings);
     else
         key_description.type_serialization->serializeTextQuoted(column, row, out, format_settings);

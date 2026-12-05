@@ -16,13 +16,16 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -34,12 +37,15 @@
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryNormalizer.h>
 
+#include <Common/StringUtils.h>
+
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool skip_redundant_aliases_in_udf;
+    extern const SettingsUUIDTypeVersion uuid_type_version;
 }
 
 namespace ErrorCodes
@@ -48,12 +54,135 @@ extern const int BAD_ARGUMENTS;
 extern const int UNSUPPORTED_METHOD;
 }
 
+namespace
+{
+
+/// Whether `name` occurs as a whole word (a maximal run of the characters of a bare identifier) in `text`.
+bool containsWord(std::string_view text, std::string_view name)
+{
+    size_t pos = 0;
+    while ((pos = text.find(name, pos)) != std::string_view::npos)
+    {
+        const bool starts_word = pos == 0 || !isWordCharASCII(text[pos - 1]);
+        const bool ends_word = pos + name.size() == text.size() || !isWordCharASCII(text[pos + name.size()]);
+        if (starts_word && ends_word)
+            return true;
+        ++pos;
+    }
+    return false;
+}
+
+/// The argument of the lambda `APPLY(x -> f(x))` that replaces `APPLY f` must not capture a free identifier of the
+/// body of `f`, as `x` in `y -> y + x`. `expansion` is the expansion of `f` called with a literal argument, so the
+/// identifiers in it are exactly the ones the argument of the lambda would meet. A word of its text that is not an
+/// identifier (as in a string literal) only makes the chosen name longer.
+String makeFreshLambdaArgument(const IAST & expansion, const auto & reserved_names)
+{
+    const String text = expansion.formatWithSecretsOneLine();
+    String lambda_argument = "x";
+    while (containsWord(text, lambda_argument) || reserved_names.contains(lambda_argument))
+        lambda_argument += "_";
+    return lambda_argument;
+}
+
+/// `APPLY f` with a SQL function `f` is rewritten to `APPLY(x -> f(x))` only when it is needed to materialize
+/// `uuid_type_version` into the body of `f` (a bare `UUID` in the body of a SQL function means `UUID2` with version 2):
+/// the analyzer expands the SQL functions of `APPLY f` by itself and names the resulting columns after the original
+/// expression (`f(a)`), while the lambda makes it name them after the expanded body.
+/// Not if a lambda named `f` takes precedence over the SQL function in the analyzer.
+bool needsRewriteOfApplyOfSQLFunction(const ASTColumnsApplyTransformer & apply_transformer, const ContextPtr & context, const std::unordered_set<String> & shadowed_names) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+{
+    if (apply_transformer.lambda || apply_transformer.parameters || apply_transformer.func_name.empty())
+        return false;
+    if (context->getSettingsRef()[Setting::uuid_type_version] != 2 || shadowed_names.contains(apply_transformer.func_name))
+        return false;
+    const auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(apply_transformer.func_name);
+    return user_defined_function && user_defined_function->as<ASTCreateSQLFunctionQuery>();
+}
+
+ASTPtr makeLambdaCallingFunction(const String & function_name, const String & lambda_argument)
+{
+    return makeASTFunction("lambda",
+        makeASTFunction("tuple", make_intrusive<ASTIdentifier>(lambda_argument)),
+        makeASTFunction(function_name, make_intrusive<ASTIdentifier>(lambda_argument)));
+}
+
+/// Puts the expanded lambda instead of `APPLY f` if the materialization of `uuid_type_version` changes it.
+void setExpandedLambdaOfApply(ASTColumnsApplyTransformer & apply_transformer, const ASTPtr & expanded_lambda, const std::unordered_set<String> & shadowed_names) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+{
+    /// The lambdas declared in the rest of the query shadow the functions of the same name in the body.
+    if (!applyUUIDTypeVersionInPlace(*expanded_lambda->clone(), 2, shadowed_names))
+        return;
+
+    apply_transformer.set(apply_transformer.lambda, expanded_lambda);
+    apply_transformer.func_name.clear();
+}
+
+}
+
 void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
+{
+    chassert(ast);
+
+    LambdaNames lambda_names;
+    collectLambdaNames(*ast, lambda_names);
+    visitImpl(ast, context_, lambda_names, /*inside_apply=*/false);
+}
+
+void UserDefinedSQLFunctionVisitor::visitApplyTransformer(
+    ASTColumnsApplyTransformer & apply_transformer, ContextPtr context_, const LambdaNames & lambda_names)
+{
+    /// The analyzer expands the SQL functions in the expressions of `APPLY` by itself and names the resulting columns
+    /// after the original expression (`quantile(f())(a)` for `APPLY(quantile(f()))`), while an expansion here makes it
+    /// name them after the expanded body (`quantile(0.5)(a)`), so `CREATE TABLE ... AS SELECT` would not find a column
+    /// that the query refers to by the original name. So the expressions of `APPLY` are expanded here only when it is
+    /// needed to materialize `uuid_type_version` into the bodies of the SQL functions (a bare `UUID` in the body of
+    /// a SQL function means `UUID2` with version 2).
+    if (context_->getSettingsRef()[Setting::uuid_type_version] != 2)
+        return;
+
+    for (auto & child : apply_transformer.children)
+    {
+        if (!child)
+            continue;
+
+        ASTPtr expanded = child->clone();
+        visitImpl(expanded, context_, lambda_names, /*inside_apply=*/true);
+
+        /// The lambdas declared in the rest of the query shadow the functions of the same name in the body.
+        if (!applyUUIDTypeVersionInPlace(*expanded->clone(), 2, lambda_names))
+            continue;
+
+        auto * old_ptr = child.get();
+        child = expanded;
+        apply_transformer.updatePointerToChild(old_ptr, child);
+    }
+
+    /// The function `f` of `APPLY f` is not a node of the tree: `APPLY f` is rewritten to `APPLY(x -> f(x))`.
+    if (needsRewriteOfApplyOfSQLFunction(apply_transformer, context_, lambda_names))
+    {
+        ASTPtr probe = makeASTFunction(apply_transformer.func_name, make_intrusive<ASTLiteral>(Field()));
+        visitImpl(probe, context_, lambda_names, /*inside_apply=*/true);
+
+        ASTPtr expanded_lambda = makeLambdaCallingFunction(apply_transformer.func_name, makeFreshLambdaArgument(*probe, lambda_names));
+        visitImpl(expanded_lambda, context_, lambda_names, /*inside_apply=*/true);
+
+        setExpandedLambdaOfApply(apply_transformer, expanded_lambda, lambda_names);
+    }
+}
+
+void UserDefinedSQLFunctionVisitor::visitImpl(ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply)
 {
     chassert(ast);
 
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
+
+    if (auto * apply_transformer = ast->template as<ASTColumnsApplyTransformer>())
+    {
+        visitApplyTransformer(*apply_transformer, context_, lambda_names);
+        return;
+    }
 
     for (auto & child : ast->children)
     {
@@ -64,7 +193,7 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
             continue;
 
         auto * old_ptr = child.get();
-        visit(child, context_);
+        visitImpl(child, context_, lambda_names, inside_apply);
         auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
@@ -75,8 +204,14 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 
     if (const auto * function = ast->template as<ASTFunction>())
     {
+        /// The expressions of `APPLY` used not to be expanded here, so the analyzer resolved a lambda of the same name
+        /// before the SQL function. Keep that precedence for them. Elsewhere, the expansion is unchanged.
+        if (inside_apply && lambda_names.contains(function->name))
+            return;
+
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
-        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_);
+        LambdaPrecedence precedence{lambda_names, inside_apply ? &lambda_names : nullptr, lambda_names};
+        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, precedence);
         if (replace_result)
             ast = replace_result;
     }
@@ -612,6 +747,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     const ASTFunction & function,
     UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
     ContextPtr context_,
+    const LambdaPrecedence & precedence,
     const Scope * outer_scope)
 {
     if (udf_in_replace_process.contains(function.name))
@@ -690,7 +826,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
             positions.push_back(i);
         }
 
-        replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_);
+        replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_, precedence);
 
         for (size_t i = 0; i < positions.size(); ++i)
             function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
@@ -807,10 +943,36 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         QueryNormalizer(normalizer_data).visit(function_body_to_update);
     }
 
+    /// The lambdas declared in the body itself, as in `x -> (WITH (y -> y * 3) AS g SELECT g(x))`, shadow the SQL
+    /// functions of the same name in the body as well.
+    LambdaNames body_shadowed_names;
+    const LambdaNames * shadowed_names = nullptr;
+    if (precedence.shadowed_names)
+    {
+        body_shadowed_names = *precedence.shadowed_names;
+        collectLambdaNames(*function_body_to_update, body_shadowed_names);
+        shadowed_names = &body_shadowed_names;
+    }
+
+    /// The expressions of `APPLY` in the body are expanded like the ones in the query (see `visitImpl`): a lambda
+    /// declared in the query or in the body takes precedence over a SQL function of the same name there.
+    LambdaNames apply_shadowed_names;
+    if (shadowed_names)
+    {
+        apply_shadowed_names = *shadowed_names;
+    }
+    else
+    {
+        apply_shadowed_names = precedence.query_lambda_names;
+        collectLambdaNames(*function_body_to_update, apply_shadowed_names);
+    }
+
+    const LambdaPrecedence body_precedence{precedence.query_lambda_names, shadowed_names, apply_shadowed_names};
+
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.emplace_back(std::move(function_body_to_update));
 
-    replaceInChildren(expression_list, Scope{substitution, nullptr}, udf_in_replace_process, context_);
+    replaceInChildren(expression_list, Scope{substitution, nullptr}, udf_in_replace_process, context_, body_precedence);
 
     /// Not by an iterator: the calls of other SQL functions in the body have inserted their names in between,
     /// and an insertion can invalidate the iterators.
@@ -830,7 +992,8 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
     const ASTPtr & node,
     const Scope & scope,
     UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
-    ContextPtr context_)
+    ContextPtr context_,
+    const LambdaPrecedence & precedence)
 {
     /// Calls itself for the arguments of every call of a SQL function, so the depth is the depth of these calls.
     checkStackSize();
@@ -888,18 +1051,48 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 {
                     /// A call of a SQL function in the lambda is a call of the place where the lambda is written.
                     auto functions_in_replace_process = *lambda.functions_in_replace_process;
-                    replaceInChildren(child, scope_of_lambda, functions_in_replace_process, context_);
+                    replaceInChildren(child, scope_of_lambda, functions_in_replace_process, context_, precedence);
                 }
                 else
-                    replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_);
+                    replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_, precedence);
 
                 continue;
             }
 
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
-            if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+            if (auto * apply_transformer = child->as<ASTColumnsApplyTransformer>())
+            {
+                /// The expressions of `APPLY` in the body: a lambda takes precedence over a SQL function of the same name.
+                const LambdaPrecedence apply_precedence{
+                    precedence.query_lambda_names, &precedence.apply_shadowed_names, precedence.apply_shadowed_names};
+                const Scope scope_of_apply{scope.substitution, lambda_arguments_inside};
+
+                /// The function `f` of `APPLY f` is not a node of the tree, see `visitImpl`.
+                if (needsRewriteOfApplyOfSQLFunction(*apply_transformer, context_, precedence.apply_shadowed_names))
+                {
+                    auto probe = make_intrusive<ASTExpressionList>();
+                    probe->children.push_back(makeASTFunction(apply_transformer->func_name, make_intrusive<ASTLiteral>(Field())));
+                    replaceInChildren(probe, scope_of_apply, udf_in_replace_process, context_, apply_precedence);
+
+                    /// The argument must not be the name of a parameter of this function either: it would be replaced then.
+                    const String lambda_argument = makeFreshLambdaArgument(*probe->children[0], scope.substitution.arguments);
+
+                    auto lambda = make_intrusive<ASTExpressionList>();
+                    lambda->children.push_back(makeLambdaCallingFunction(apply_transformer->func_name, lambda_argument));
+                    replaceInChildren(lambda, scope_of_apply, udf_in_replace_process, context_, apply_precedence);
+
+                    setExpandedLambdaOfApply(*apply_transformer, lambda->children[0], precedence.apply_shadowed_names);
+                    continue;
+                }
+
+                replaceInChildren(child, scope_of_apply, udf_in_replace_process, context_, apply_precedence);
+                continue;
+            }
+
+            if (const auto * inner_function = child->as<ASTFunction>(); inner_function
+                && UserDefinedSQLFunctionFactory::instance().has(inner_function->name)
+                && !(precedence.shadowed_names && precedence.shadowed_names->contains(inner_function->name)))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.
@@ -907,7 +1100,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 /// can contain a name of a parameter, which would be replaced once more.
                 Scope scope_of_call{scope.substitution, lambda_arguments_inside};
 
-                if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, &scope_of_call))
+                if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, precedence, &scope_of_call))
                 {
                     replaceChild(*ast_node_to_update, child, std::move(replace_result));
                     continue;

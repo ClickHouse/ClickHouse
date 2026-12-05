@@ -25,6 +25,7 @@
 #endif
 
 #include <bit>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -1095,6 +1096,23 @@ private:
         }
     };
 
+    /// A `UUID2` value: the bytes of the same logical value in the `UUID` layout, see `executeUUID2`.
+    struct ValueUUID2Hash
+    {
+        static constexpr size_t value_size = sizeof(UUID);
+        /// The stored bytes are not the bytes that are hashed, so they are not hashed in place many at a time.
+        static constexpr bool swaps_uuid_halves = true;
+
+        static ALWAYS_INLINE ToType apply(const KeyType & key, const char * pos)
+        {
+            UUID value;
+            memcpy(&value, pos, sizeof(value));
+            value = UUIDHelpers::swapHalves(value);
+            return ValueBytesHash<sizeof(UUID), std::endian::native == std::endian::big, false>::apply(
+                key, reinterpret_cast<const char *>(&value));
+        }
+    };
+
     /// Whether it is a column of values of this size that are stored one after another, such as a `ColumnVector`
     /// or a `ColumnDecimal`.
     static bool hasValuesOfSize(const IColumn & column, size_t value_size)
@@ -1138,8 +1156,11 @@ private:
 
         if (hasValuesOfSize(*column, value_size))
         {
-            if (hashManyValuesInPlace<first>(*column, vec_to))
-                return;
+            if constexpr (!requires { ValueHash::swaps_uuid_halves; })
+            {
+                if (hashManyValuesInPlace<first>(*column, vec_to))
+                    return;
+            }
 
             const char * values = column->getRawData().data();
             hashValues<ValueHash, first>(key_cols, key, values, column->size(), vec_to.data());
@@ -1196,6 +1217,17 @@ private:
         /// Reference: `parseIPv6orIPv4` in src/Common/formatIPv6.h.
         static constexpr bool reverse_bytes = std::endian::native == std::endian::big && !std::is_same_v<FromType, IPv6>;
         executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
+    }
+
+    /// `UUID2` shares the `ColumnVector<UUID>` storage with `UUID`, but keeps the value in the big-endian,
+    /// correctly-sorting layout, which differs from the `UUID` layout only by swapping the two 64-bit halves
+    /// (see `UUIDHelpers::swapHalves`). Swap the halves back to the `UUID` layout before hashing so that
+    /// `hash(x::UUID2)` equals `hash(x::UUID)` for the same logical value, matching the parity the other `UUID2`
+    /// functions provide. The halves are swapped on the fly for each value, without materializing a temporary column.
+    template <bool first>
+    void executeUUID2(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        executeFixedSizeType<ValueUUID2Hash, first>(key_cols, column, vec_to);
     }
 
     template <bool first>
@@ -1797,6 +1829,7 @@ private:
         else if (which.isInt128()) executeBigIntType<Int128, first>(key_cols, icolumn, vec_to);
         else if (which.isInt256()) executeBigIntType<Int256, first>(key_cols, icolumn, vec_to);
         else if (which.isUUID()) executeBigIntType<UUID, first>(key_cols, icolumn, vec_to);
+        else if (which.isUUID2()) executeUUID2<first>(key_cols, icolumn, vec_to);
         else if (which.isIPv4()) executeIntType<IPv4, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv6()) executeBigIntType<IPv6, first>(key_cols, icolumn, vec_to);
         else if (which.isEnum8()) executeIntType<Int8, first>(key_cols, icolumn, vec_to);

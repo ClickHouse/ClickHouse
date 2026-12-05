@@ -20,6 +20,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -438,6 +439,18 @@ static void appendFieldAsBSON(Builder & builder, const Field & field, const Data
         {
             /// The bytes in the order of the text representation.
             const auto & uuid = field.safeGet<UUID>().toUnderType();
+            char bytes[16];
+            unalignedStoreBigEndian<UInt64>(bytes, uuid.items[0]);
+            unalignedStoreBigEndian<UInt64>(bytes + 8, uuid.items[1]);
+            builder.addBinary(name..., std::string_view(bytes, sizeof(bytes)), static_cast<UInt8>(BSONBinarySubtype::UUID));
+            break;
+        }
+        case TypeIndex::UUID2:
+        {
+            /// `UUID2` stores the two 64-bit halves swapped relative to `UUID`; convert to the `UUID` layout
+            /// so the emitted 16 canonical big-endian bytes match `UUID` for the same textual value.
+            const UUID value = UUIDHelpers::swapHalves(field.safeGet<UUID>());
+            const auto & uuid = value.toUnderType();
             char bytes[16];
             unalignedStoreBigEndian<UInt64>(bytes, uuid.items[0]);
             unalignedStoreBigEndian<UInt64>(bytes + 8, uuid.items[1]);
