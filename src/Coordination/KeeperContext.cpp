@@ -16,6 +16,7 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
+#include <Disks/DiskRoot.h>
 #include <Disks/DiskSelector.h>
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
@@ -23,6 +24,8 @@
 #include <base/getMemoryAmount.h>
 
 #include <boost/algorithm/string.hpp>
+
+#include <base/types.h>
 
 namespace DB
 {
@@ -125,6 +128,11 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
             "then re-enable it after a successful startup");
 
     initializeFeatureFlags(config);
+
+    /// Read before `initializeDisks`, so that the node storage overlap check can see the S3 log disk.
+    s3_experimental_changelog = config.getBool("keeper_server.coordination_settings.s3_experimental_changelog", false);
+    s3_log_disk_name = config.getString("keeper_server.coordination_settings.s3_log_disk", "");
+
     initializeDisks(config);
 
     if (config.has("keeper_server.precommit_sleep_ms_for_testing"))
@@ -136,29 +144,62 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
     block_acl = config.getBool("keeper_server.cleanup_old_and_ignore_new_acl", false);
 }
 
+bool KeeperContext::isS3ExperimentalChangelog() const
+{
+    return s3_experimental_changelog;
+}
+
+DiskPtr KeeperContext::getS3LogDisk() const
+{
+    if (s3_log_disk_name.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "S3 experimental changelog is enabled but `keeper_server.coordination_settings.s3_log_disk` is not configured");
+    return disk_selector->get(s3_log_disk_name);
+}
+
+bool KeeperContext::hasS3LogDisk() const
+{
+    return !s3_log_disk_name.empty();
+}
+
 namespace
 {
 
-/// Local filesystem directory a disk stores its files in, or nullopt for a remote disk (whose
-/// `getPath` is not a filesystem path and is not comparable with one).
-std::optional<fs::path> localDiskPath(const DiskPtr & disk)
+/// The place a disk stores its files in, or nullopt if it is not known. Two disks under different
+/// names can still share it: e.g. two `s3_plain` disks pointing at the same bucket and key prefix, or
+/// an `s3` disk whose local metadata directory is inside another local directory. Wiping a place
+/// containing another disk's root loses that disk's files. For the local filesystem the directory is
+/// canonicalized, so that symlinks and relative paths do not hide the overlap.
+std::optional<DiskRoot> diskRootForOverlapCheck(const DiskPtr & disk)
 {
-    if (!disk || disk->isRemote())
+    if (!disk)
         return {};
 
-    std::string path = disk->getPath();
-    while (path.size() > 1 && path.back() == '/')
-        path.pop_back();
-    if (path.empty())
+    auto root = getDiskRoot(disk);
+    if (!root)
         return {};
 
-    return fs::weakly_canonical(path);
+    if (root->filesystem == "local")
+    {
+        if (root->path.empty())
+            return {};
+        root->path = fs::weakly_canonical(root->path).string();
+    }
+
+    return root;
 }
 
 bool isPathPrefixOf(const fs::path & prefix, const fs::path & path)
 {
     const auto [it, unused] = std::mismatch(prefix.begin(), prefix.end(), path.begin(), path.end());
     return it == prefix.end();
+}
+
+/// Whether wiping `data_root` also removes the files under `other_root`.
+bool diskRootContains(const DiskRoot & data_root, const DiskRoot & other_root)
+{
+    return data_root.filesystem == other_root.filesystem && isPathPrefixOf(data_root.path, other_root.path);
 }
 
 bool diskValidator(const Poco::Util::AbstractConfiguration & config, const std::string & disk_config_prefix, const std::string &)
@@ -248,9 +289,12 @@ void KeeperContext::initializeDataDisk(const String & config_elem, const Poco::U
                 other_storages.emplace_back(disk_name);
             for (const auto & disk_name : old_snapshot_disk_names)
                 other_storages.emplace_back(disk_name);
+            /// The S3 changelog disk may still hold changelogs even if the feature is currently disabled.
+            if (!s3_log_disk_name.empty())
+                other_storages.emplace_back(s3_log_disk_name);
 
             const auto * data_disk_name = std::get_if<std::string>(&data_storage);
-            const std::optional<fs::path> data_path = localDiskPath(getDisk(data_storage));
+            const std::optional<DiskRoot> data_root = diskRootForOverlapCheck(getDisk(data_storage));
 
             for (const Storage & other : other_storages)
             {
@@ -265,14 +309,16 @@ void KeeperContext::initializeDataDisk(const String & config_elem, const Poco::U
                 /// Containing the other directory is just as bad as being it: wiping the node storage
                 /// removes everything under it. (The opposite nesting is fine and is in fact the
                 /// default layout: the node storage is a subdirectory of the state file's directory,
-                /// and wiping it doesn't touch anything outside.)
-                const std::optional<fs::path> other_path = localDiskPath(getDisk(other));
-                if (data_path && other_path && isPathPrefixOf(*data_path, *other_path))
+                /// and wiping it doesn't touch anything outside.) Compare where the disks store their
+                /// files rather than their names: two disks under different names can share a place,
+                /// e.g. two `s3_plain` disks pointing at the same bucket and key prefix.
+                const std::optional<DiskRoot> other_root = diskRootForOverlapCheck(getDisk(other));
+                if (data_root && other_root && diskRootContains(*data_root, *other_root))
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
-                        "Directory '{}' of the Keeper node storage contains '{}', used for Keeper logs, snapshots or state. "
+                        "The Keeper node storage ('{}' in '{}') contains '{}' in '{}', used for Keeper logs, snapshots or state. "
                         "The node storage is wiped on startup, so it must not be shared.",
-                        data_path->string(), other_path->string());
+                        data_root->path, data_root->filesystem, other_root->path, other_root->filesystem);
             }
         }
 
