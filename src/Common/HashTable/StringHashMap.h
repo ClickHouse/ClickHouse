@@ -143,70 +143,51 @@ public:
         return it->getMapped();
     }
 
-    /// A resumable traversal in `forEachValue` order. The map must outlive it and must not change while it is in use.
+    /// A resumable traversal in `forEachValue` order. The map must stay alive and unchanged from the cursor's
+    /// construction, which takes the `begin` iterator of every submap, to its last `visit`.
     class ConstValueCursor
     {
     public:
-        /// Calls `func(key, mapped)` for the following values until it returns false. Returns whether the traversal reached
-        /// the end, also when `func` stopped at the last value.
+        /// Calls `func(key, mapped)` for the following values until it returns false. Returns whether the
+        /// traversal reached the end, also when `func` stopped at the last value.
         template <typename Func>
         bool visit(Func && func)
         {
-            while (part != Part::End)
+            /// Visits of exhausted submaps return true at once, so each call resumes where `func` stopped.
+            if (visitEmptyKey(func) && visitCells(table.m1, it1, func) && visitCells(table.m2, it2, func)
+                && visitCells(table.m3, it3, func))
             {
-                const bool keep_going = visitCurrentSubmap(func);
-                skipExhaustedSubmaps();
-                if (!keep_going)
-                    break;
+                visitCells(table.ms, its, func);
             }
-            return part == Part::End;
+            return !empty_key_pending && it1 == table.m1.end() && it2 == table.m2.end()
+                && it3 == table.m3.end() && its == table.ms.end();
         }
 
     private:
         friend class StringHashMap;
 
-        enum class Part
-        {
-            Empty,
-            Short8,
-            Short16,
-            Short24,
-            Generic,
-            End,
-        };
-
         explicit ConstValueCursor(const Self & table_)
             : table(table_)
+            , empty_key_pending(table.m0.hasZero())
             , it1(table.m1.begin())
             , it2(table.m2.begin())
             , it3(table.m3.begin())
             , its(table.ms.begin())
         {
-            skipExhaustedSubmaps();
         }
 
+        /// Calls `func` for the empty key, once, if the map has it. Returns false when `func` returns false.
         template <typename Func>
-        bool visitCurrentSubmap(Func & func)
+        bool visitEmptyKey(Func & func)
         {
-            switch (part)
-            {
-                case Part::Empty:
-                    part = Part::Short8;
-                    return func(std::string_view{}, table.m0.zeroValue()->getMapped());
-                case Part::Short8:
-                    return visitCells(table.m1, it1, func);
-                case Part::Short16:
-                    return visitCells(table.m2, it2, func);
-                case Part::Short24:
-                    return visitCells(table.m3, it3, func);
-                case Part::Generic:
-                    return visitCells(table.ms, its, func);
-                case Part::End:
-                    break;
-            }
-            UNREACHABLE();
+            if (!empty_key_pending)
+                return true;
+            empty_key_pending = false;
+            return func(std::string_view{}, table.m0.zeroValue()->getMapped());
         }
 
+        /// Calls `func` for the cells of `map` from `it` on and moves `it` past each of them. Returns false
+        /// as soon as `func` returns false, and true when `it` reaches the end.
         template <typename Map, typename Func>
         static bool visitCells(const Map & map, typename Map::const_iterator & it, Func & func)
         {
@@ -220,22 +201,9 @@ public:
             return true;
         }
 
-        void skipExhaustedSubmaps()
-        {
-            if (part == Part::Empty && !table.m0.size())
-                part = Part::Short8;
-            if (part == Part::Short8 && it1 == table.m1.end())
-                part = Part::Short16;
-            if (part == Part::Short16 && it2 == table.m2.end())
-                part = Part::Short24;
-            if (part == Part::Short24 && it3 == table.m3.end())
-                part = Part::Generic;
-            if (part == Part::Generic && its == table.ms.end())
-                part = Part::End;
-        }
-
         const Self & table;
-        Part part = Part::Empty;
+        /// Whether the map has the empty key and `visit` has not passed it to `func` yet.
+        bool empty_key_pending;
         typename Base::T1::const_iterator it1;
         typename Base::T2::const_iterator it2;
         typename Base::T3::const_iterator it3;

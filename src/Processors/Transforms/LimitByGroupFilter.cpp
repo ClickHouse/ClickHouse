@@ -230,8 +230,8 @@ private:
     typename Data::const_iterator end;
 };
 
-/// A table split into sub-tables, such as `StringHashMap` and `KeysAndPackedStringHashTable`, has no iterator across them, so
-/// it is traversed with its cursor.
+/// A table split into sub-tables, such as `StringHashMap` and `KeysAndPackedStringHashTable`, has no iterator
+/// across them, so it is traversed with its cursor.
 template <typename Data>
 requires requires { typename Data::ConstValueCursor; }
 class TableTraversal<Data>

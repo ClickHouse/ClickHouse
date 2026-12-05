@@ -330,59 +330,34 @@ public:
         m1.forEachValue(func);
     }
 
-    /// A resumable traversal of a map in `forEachValue` order. The table must outlive it and must not change while it is in
-    /// use.
+    /// A resumable traversal of a map in `forEachValue` order. The table must stay alive and unchanged from
+    /// the cursor's construction, which takes the `begin` iterator of every sub-table, to its last `visit`.
     class ConstValueCursor
     {
     public:
-        /// Calls `func(const Key &, const TMapped &)` for the following elements until it returns false. Returns whether the
-        /// traversal reached the end, also when `func` stopped at the last element.
+        /// Calls `func(const Key &, const TMapped &)` for the following elements until it returns false.
+        /// Returns whether the traversal reached the end, also when `func` stopped at the last element.
         template <typename Func>
         bool visit(Func && func)
         {
-            while (part != Part::End)
-            {
-                const bool keep_going = visitCurrentSubmap(func);
-                skipExhaustedSubmaps();
-                if (!keep_going)
-                    break;
-            }
-            return part == Part::End;
+            /// Visits of exhausted sub-tables return true at once, so each call resumes where `func` stopped.
+            if (visitCells<0>(table.m0, it0, func))
+                visitCells<1>(table.m1, it1, func);
+            return it0 == table.m0.end() && it1 == table.m1.end();
         }
 
     private:
         friend class KeysAndPackedStringHashTable;
-
-        enum class Part
-        {
-            EmptyString,
-            NonEmptyString,
-            End,
-        };
 
         explicit ConstValueCursor(const KeysAndPackedStringHashTable & table_)
             : table(table_)
             , it0(table.m0.begin())
             , it1(table.m1.begin())
         {
-            skipExhaustedSubmaps();
         }
 
-        template <typename Func>
-        bool visitCurrentSubmap(Func & func)
-        {
-            switch (part)
-            {
-                case Part::EmptyString:
-                    return visitCells<0>(table.m0, it0, func);
-                case Part::NonEmptyString:
-                    return visitCells<1>(table.m1, it1, func);
-                case Part::End:
-                    break;
-            }
-            UNREACHABLE();
-        }
-
+        /// Calls `func` for the cells of the sub-table of `key_class` from `it` on and moves `it` past each
+        /// of them. Returns false as soon as `func` returns false, and true when `it` reaches the end.
         template <size_t key_class, typename Submap, typename Func>
         static bool visitCells(const Submap & submap, typename Submap::const_iterator & it, Func & func)
         {
@@ -396,16 +371,7 @@ public:
             return true;
         }
 
-        void skipExhaustedSubmaps()
-        {
-            if (part == Part::EmptyString && it0 == table.m0.end())
-                part = Part::NonEmptyString;
-            if (part == Part::NonEmptyString && it1 == table.m1.end())
-                part = Part::End;
-        }
-
         const KeysAndPackedStringHashTable & table;
-        Part part = Part::EmptyString;
         typename T0::const_iterator it0;
         typename T1::const_iterator it1;
     };
