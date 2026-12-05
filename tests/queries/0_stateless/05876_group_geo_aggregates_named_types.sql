@@ -41,10 +41,10 @@ SELECT 'hull MultiLineString', wkt(groupConvexHull(mls)) FROM
 SELECT 'hull const Geometry', wkt(groupConvexHull([(0., 0.), (3., 0.), (0., 3.)]::MultiPoint::Geometry)) FROM numbers(3);
 
 -- A malformed serialized state is rejected with a proper exception.
-SELECT CAST(unhex('01ffffffffffffffff01'), 'AggregateFunction(groupConvexHull, Point)'); -- { serverError TOO_LARGE_STRING_SIZE }
-SELECT CAST(concat(unhex('0105'), 'hello'), 'AggregateFunction(groupConvexHull, Point)'); -- { serverError INCORRECT_DATA }
-SELECT CAST(concat(unhex('0105'), 'hello'), 'AggregateFunction(groupPolygonUnion, Polygon)'); -- { serverError INCORRECT_DATA }
-SELECT CAST(concat(unhex('010a'), 'POINT(1 2)'), 'AggregateFunction(groupPolygonIntersection, Polygon)'); -- { serverError INCORRECT_DATA }
+SELECT CAST(unhex('01ffffffffffffffff01'), 'AggregateFunction(groupConvexHull, Point)'); -- { serverError INCORRECT_DATA }
+SELECT CAST(unhex('01010100'), 'AggregateFunction(groupConvexHull, Point)'); -- { serverError CANNOT_READ_ALL_DATA }
+SELECT CAST(unhex('010101000000000000F07F000000000000000000'), 'AggregateFunction(groupPolygonUnion, Polygon)'); -- { serverError INCORRECT_DATA }
+SELECT CAST(unhex('010100ffffffffffffffffff01'), 'AggregateFunction(groupPolygonIntersection, Polygon)'); -- { serverError INCORRECT_DATA }
 
 -- A serialized state round-trips.
 SELECT 'state roundtrip', wkt(finalizeAggregation(CAST(unhex(hex(groupConvexHullState(p))), 'AggregateFunction(groupConvexHull, Point)')))

@@ -488,7 +488,7 @@ DROP TABLE geo;
 
 --Hit serialize(), deserialize()
 SELECT groupConvexHullMerge(
-    CAST(unhex('01154D554C5449504F4C59474F4E282828302030292929') AS AggregateFunction(groupConvexHull, Point))
+    CAST(unhex('0101010000000000000000000000000000000000') AS AggregateFunction(groupConvexHull, Point))
 );
 
 
