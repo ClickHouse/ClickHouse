@@ -882,8 +882,8 @@ TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersio
     EXPECT_TRUE(carriesSplitBlockSetting(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
     EXPECT_TRUE(sends_split_block(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
 
-    /// Below the version no task of the plan reads the name, so every partial of the exchange is classic.
-    constexpr UInt64 pre_split_block_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPLIT_BLOCK_RUNTIME_FILTER_EXCHANGES - 1;
+    /// Release 26.11 shipped plan version 21 and does not know the name, so every partial of the exchange is classic.
+    constexpr UInt64 pre_split_block_version = 21;
     EXPECT_FALSE(carriesSplitBlockSetting(with_topology, pre_split_block_version));
     EXPECT_FALSE(sends_split_block(with_topology, pre_split_block_version));
 
