@@ -22,8 +22,9 @@ enum class ObjectStorageType : uint8_t
     Web = 4,
     Local = 5,
     GCS = 6,
+    BorrowFromCache = 7,
 
-    Max = 7,
+    Max = 8,
 };
 
 enum class MetadataStorageType : uint8_t
