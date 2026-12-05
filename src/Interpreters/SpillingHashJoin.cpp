@@ -202,9 +202,6 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
         return addBlockToExternalJoin(block, num_rows, context);
     }
 
-    /// The switch below can send the first block to the external join, so the inner join may never see a block.
-    hash_join->markBuildStarted();
-
     takePartInHalving();
 
     /// The hash table buffer grows in power-of-two steps. Doubling from X to 2X allocates the new
@@ -384,6 +381,9 @@ void SpillingHashJoin::waitForHalvingHelpers()
 
 void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill_immediately)
 {
+    /// Every block from here on goes to the external join, so the inner join may never see one.
+    hash_join->markBuildStarted();
+
     /// The target is pinned at plan time: MergeJoin when the plan requires the left stream's row
     /// order (the pipeline was then built without the delayed-block transforms GraceHashJoin
     /// needs), GraceHashJoin otherwise. Everything but the target join creation is the same.
