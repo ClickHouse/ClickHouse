@@ -17,7 +17,13 @@ workflow = Workflow.Config(
     jobs=[
         JobConfigs.style_check,
         JobConfigs.fast_test,
-        *[job for job in JobConfigs.build_jobs if job.name == "Build (amd_binary)"],
+        # Only the binary is needed here, so drop the package artifacts the release build
+        # also provides (the merge queue has no config for them).
+        *[
+            job.set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
+            for job in JobConfigs.release_build_jobs
+            if job.name == "Build (amd_release)"
+        ],
         # Rerun the PR's targeted selection (its changed tests and the tests
         # covering its changed lines) against the merge group state, so a PR that
         # was tested against an older `master` is re-validated on the state it
@@ -48,7 +54,7 @@ workflow = Workflow.Config(
         *[
             a
             for a in ArtifactConfigs.clickhouse_binaries
-            if a.name == ArtifactNames.CH_AMD_BINARY
+            if a.name == ArtifactNames.CH_AMD_RELEASE
         ],
     ],
     dockers=DOCKERS,

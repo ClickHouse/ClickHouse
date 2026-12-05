@@ -57,7 +57,8 @@ SETTINGS log_comment = 'q05834_dict_or_off', input_format_parquet_filter_push_do
 
 SELECT 'PREWHERE';
 SET input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1,
-    input_format_parquet_bloom_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 1048576;
+    input_format_parquet_bloom_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 1048576,
+    input_format_parquet_skip_prewhere_for_matching_row_groups = 1;
 SELECT count(), sum(id) FROM file(currentDatabase() || '_05834.parquet') PREWHERE x IS NULL SETTINGS log_comment = 'q05834_prewhere_is_null';
 SELECT count(), sum(id) FROM file(currentDatabase() || '_05834.parquet') PREWHERE x IS NOT NULL SETTINGS log_comment = 'q05834_prewhere_is_not_null';
 SELECT count(), sum(id) FROM file(currentDatabase() || '_05834.parquet') PREWHERE x IS NULL OR x = 2001 SETTINGS log_comment = 'q05834_prewhere_or';
@@ -73,7 +74,8 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'q05834\\_%'
 ORDER BY event_time_microseconds;
 
--- The reader evaluates PREWHERE only on the rows of the row groups and pages left after pruning.
+-- The reader evaluates PREWHERE only on the rows of the row groups and pages left after pruning. It does not evaluate
+-- IS NOT NULL in the second and the fourth row groups, where the statistics show no NULL.
 SELECT replaceOne(log_comment, 'q05834_', ''), ProfileEvents['ParquetRowsFilterExpression']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'q05834\\_prewhere\\_%'
