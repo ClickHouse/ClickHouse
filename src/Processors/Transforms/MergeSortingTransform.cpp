@@ -241,7 +241,6 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
                 /*out_row_sources_buf=*/ nullptr,
                 use_average_block_sizes,
                 apply_virtual_row,
-                /*virtual_row_prefetch_window=*/ 0,
                 have_all_inputs);
 
             /// With external sorting this merge produces the sorted result of the stream, so it
