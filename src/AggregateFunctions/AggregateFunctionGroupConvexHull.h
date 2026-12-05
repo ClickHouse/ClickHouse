@@ -226,7 +226,7 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
-        auto & state = this->data(place);
+        auto & state = data(place);
 
         /// If the second argument is provided and is 0, skip geometry correction for this row.
         bool should_correct = correct_geometry;
@@ -289,8 +289,8 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        auto & state = this->data(place);
-        const auto & rhs_state = this->data(rhs);
+        auto & state = data(place);
+        const auto & rhs_state = data(rhs);
 
         if (!rhs_state.has_value)
             return;
@@ -315,7 +315,7 @@ public:
         /// The state must not be modified here: `serialize` can be called concurrently on a shared state
         /// (e.g. when the same column of a `Memory` table is read by several queries).
         /// So the hull, which minimizes the serialized size, is computed into a local geometry.
-        const auto & state = this->data(place);
+        const auto & state = data(place);
 
         writeBinaryLittleEndian(state.has_value, buf);
         if (!state.has_value)
@@ -326,7 +326,7 @@ public:
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
     {
-        auto & state = this->data(place);
+        auto & state = data(place);
 
         readBinaryLittleEndian(state.has_value, buf);
         if (!state.has_value)
@@ -337,7 +337,7 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        auto & state = this->data(place);
+        auto & state = data(place);
 
         auto & column_array = assert_cast<ColumnArray &>(to);
 
