@@ -41,6 +41,11 @@ auto withLeaderRetries(Cluster & cluster, const TopicPartition & tp, const Deadl
         {
             const bool metadata_stale = e.getKind() == ErrorKind::Broker && BrokerError::isMetadataStale(e.getBrokerCode());
             const bool connection_lost = e.getKind() == ErrorKind::Connection;
+            /// A leader that did not answer in time is not asked again by this call, whose time is over.
+            /// It may be not the leader anymore: the next call asks for the metadata again instead of
+            /// going to the same broker for as long as the metadata is not old.
+            if (e.getKind() == ErrorKind::Timeout)
+                cluster.invalidateTopic(tp.topic);
             if ((!metadata_stale && !connection_lost) || attempt >= max_attempts || deadline.expired())
                 throw;
             LOG_DEBUG(

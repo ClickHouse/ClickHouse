@@ -66,6 +66,10 @@ struct GroupConsumerConfig
     Int32 fetch_min_bytes = 1;
     Int32 fetch_max_bytes = 52'428'800;
     Int32 max_partition_fetch_bytes = 1'048'576;
+    /// The pause after a failure (of a connection, of a request for the offsets, of a fetch, of a heartbeat,
+    /// of a join of the group) before what has failed is tried again. The joins double it with every failure
+    /// in a row.
+    std::chrono::milliseconds retry_backoff{500};
     /// Sent to the brokers, so that they can serve fetches from a replica in the same rack (KIP-392).
     String client_rack;
     /// Ask the brokers to create the subscribed topics that do not exist.
@@ -246,6 +250,8 @@ private:
         std::optional<ReadReplica> read_replica;
         /// Do not touch the partition before this time (after an error).
         Clock::time_point retry_at{};
+        /// Do not ask the leader for the offset to start from before this time (after an error).
+        Clock::time_point offset_retry_at{};
 
         PartitionStatistics statistics;
     };
@@ -302,15 +308,43 @@ private:
     void revokeAssignment();
     void publishSnapshot();
 
+    /// What a part of a pass of `poll` may still wait for. A pass has two parts that wait for the brokers:
+    /// the offsets to start from (`resolveFetchOffsets`) and the fetches (`sendFetches`). The steps of
+    /// a part go one after another: the committed offsets and the start or the end of every partition that
+    /// has none; the leader of every partition and the connection to every broker that partitions are
+    /// fetched from. A broker that does not answer takes the whole timeout of its step, and several such
+    /// brokers together take many times longer than the poll. So when a broker has not answered a step
+    /// of a part in time and the time of the poll is over, the part starts no other step that waits:
+    /// what is left is done by the next poll, which starts after the offset and after the connection that
+    /// were tried last, so each of them has its turn. A poll lasts for its own time and one timeout of
+    /// the client for each of the parts at most.
+    /// A part does not cut the other one: the offset of a partition whose leader does not answer fails in
+    /// every pass, and it would leave the other partitions without their fetches.
+    /// A failure that is an answer cuts nothing: an error of a broker (a partition without a leader)
+    /// and a refused connection (a broker that is down) take no time, and they can last for hours.
+    /// While the brokers answer nothing is cut, whatever the time of the poll is: a poll with no time to
+    /// wait does as much as a long one.
+    struct PassWaits
+    {
+        const Net::Deadline & deadline;
+        bool timed_out = false;
+
+        void onFailure(const Exception & e) { timed_out |= e.getKind() == ErrorKind::Timeout; }
+        [[nodiscard]] bool allowed() const { return !timed_out || !deadline.expired(); }
+    };
+
     /// Fetching; the consuming thread. `now` is one reading of the clock for a whole pass of
     /// `poll`: all of them compare the retry times with it, so what one skips, another waits for.
+    /// `deadline` is the one of the poll, see `PassWaits`.
     void serveBuffered(std::vector<ConsumedRecord> & out, size_t max_records);
-    void resolveFetchOffsets(Clock::time_point now);
+    void resolveFetchOffsets(Clock::time_point now, const Net::Deadline & deadline);
     void resetOffset(const TopicPartition & tp, PartitionState & partition);
-    void sendFetches(Clock::time_point now);
+    void sendFetches(Clock::time_point now, const Net::Deadline & deadline);
     bool receiveFetches(const Net::Deadline & deadline, Clock::time_point now);
     void onFetchResponse(Int32 node_id, Fetcher & fetcher, const Protocol::FetchResponse & response, Int16 version);
     void failFetcher(Int32 node_id, Fetcher & fetcher, const Exception & e);
+    /// Forgets the connection to the broker and the request in flight, without an error and without a pause.
+    void dropFetcher(Fetcher & fetcher);
     /// The earliest of the retry times that are after `now`.
     std::optional<Clock::time_point> nextRetryTime(Clock::time_point now) const;
     void waitUntil(const Net::Deadline & deadline);
@@ -372,6 +406,11 @@ private:
     /// Round-robin over the partitions between the calls of `poll`.
     std::optional<TopicPartition> last_served;
     MapWithMemoryTracking<Int32, Fetcher> fetchers;
+    /// The broker that a pass tried to connect to last, see `sendFetches`.
+    std::optional<Int32> last_connect_attempt;
+    /// The partition whose leader a pass asked for the offset to start from last, see `resolveFetchOffsets`.
+    std::optional<TopicPartition> last_offset_reset;
+    /// Do not ask the coordinator for the committed offsets before this time (after an error).
     Clock::time_point offsets_retry_at{};
     UInt64 fetch_requests = 0;
     UInt64 fetch_errors = 0;

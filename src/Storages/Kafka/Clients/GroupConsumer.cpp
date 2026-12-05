@@ -9,6 +9,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -22,8 +23,6 @@ using Net::Deadline;
 namespace
 {
 
-/// The pause before retrying after an error of a broker or of the network.
-constexpr std::chrono::milliseconds retry_backoff{500};
 /// The longest pause between the attempts to join the group that fail one after another
 /// (it is the default of `reconnect.backoff.max.ms` of librdkafka).
 constexpr std::chrono::milliseconds max_join_backoff{10'000};
@@ -224,8 +223,8 @@ std::vector<ConsumedRecord> GroupConsumer::poll(std::chrono::milliseconds timeou
             /// each of them, a retry time between the two would be neither sent nor waited for,
             /// and the call would do nothing until its timeout.
             const auto now = Clock::now();
-            resolveFetchOffsets(now);
-            sendFetches(now);
+            resolveFetchOffsets(now, deadline);
+            sendFetches(now, deadline);
             if (!receiveFetches(deadline, now) || deadline.expired())
             {
                 /// What arrived right at the deadline is returned by this call, not by the next one.
@@ -401,7 +400,7 @@ void GroupConsumer::abandonJoin()
     generation_id = -1;
     is_leader = false;
     state = State::Unjoined;
-    next_join_attempt = Clock::now() + retry_backoff;
+    next_join_attempt = Clock::now() + config.retry_backoff;
 }
 
 bool GroupConsumer::failJoin(const Exception & e)
@@ -436,7 +435,7 @@ bool GroupConsumer::failJoin(const Exception & e)
     /// Every next attempt after a failure waits twice as long, so that brokers that are down are not
     /// asked, and the same error is not reported, twice a second for hours.
     static constexpr size_t max_doublings = 16;
-    const std::chrono::milliseconds backoff = std::min(max_join_backoff, retry_backoff * (Int64{1} << std::min(failed_joins, max_doublings)));
+    const std::chrono::milliseconds backoff = std::min(max_join_backoff, config.retry_backoff * (Int64{1} << std::min(failed_joins, max_doublings)));
     ++failed_joins;
     next_join_attempt = Clock::now() + backoff;
 
@@ -712,7 +711,7 @@ std::chrono::milliseconds GroupConsumer::heartbeat()
         std::lock_guard lock(coordinator_mutex);
         last_heartbeat = {};
     }
-    return std::min(config.heartbeat_interval, retry_backoff);
+    return std::min(config.heartbeat_interval, config.retry_backoff);
 }
 
 // -- Assignment ------------------------------------------------------------------
@@ -722,6 +721,7 @@ void GroupConsumer::applyAssignment(const std::map<String, std::vector<Int32>> &
     partitions.clear();
     fetchers.clear();
     last_served.reset();
+    last_offset_reset.reset();
 
     std::vector<TopicPartition> list;
     for (const auto & [topic, topic_partitions] : assigned)
@@ -755,6 +755,7 @@ void GroupConsumer::revokeAssignment()
     /// The connections with unanswered fetch requests are closed: nobody is going to read the responses.
     fetchers.clear();
     last_served.reset();
+    last_offset_reset.reset();
     if (!has_assignment)
         return;
 
@@ -898,27 +899,21 @@ std::vector<TopicPartitionOffset> GroupConsumer::committed(const std::vector<Top
     return Ops::fetchCommittedOffsets(cluster, config.group_id, partitions_, Deadline::after(timeout));
 }
 
-void GroupConsumer::resolveFetchOffsets(Clock::time_point now)
+void GroupConsumer::resolveFetchOffsets(Clock::time_point now, const Deadline & deadline)
 {
-    if (now < offsets_retry_at)
-        return;
+    PassWaits waits{deadline};
 
+    /// The committed offsets of the group: one request to its coordinator for all partitions that need them.
     std::vector<TopicPartition> need_committed;
-    bool need_any = false;
-    for (const auto & [tp, partition] : partitions)
+    if (now >= offsets_retry_at)
     {
-        if (partition.fetch_offset >= 0 || partition.offset_reset_failed)
-            continue;
-        need_any = true;
-        if (partition.use_committed)
-            need_committed.push_back(tp);
+        for (const auto & [tp, partition] : partitions)
+            if (partition.fetch_offset < 0 && !partition.offset_reset_failed && partition.use_committed)
+                need_committed.push_back(tp);
     }
-    if (!need_any)
-        return;
-
-    try
+    if (!need_committed.empty())
     {
-        if (!need_committed.empty())
+        try
         {
             const auto offsets = Ops::fetchCommittedOffsets(cluster, config.group_id, need_committed, requestDeadline());
             for (const auto & offset : offsets)
@@ -930,16 +925,50 @@ void GroupConsumer::resolveFetchOffsets(Clock::time_point now)
                     partition.fetch_offset = offset.offset;
             }
         }
-        for (auto & [tp, partition] : partitions)
-            if (partition.fetch_offset < 0 && !partition.offset_reset_failed)
-                resetOffset(tp, partition);
+        catch (const Exception & e)
+        {
+            if (e.getKind() == ErrorKind::Wakeup)
+                throw;
+            reportError(e);
+            waits.onFailure(e);
+            offsets_retry_at = Clock::now() + config.retry_backoff;
+        }
     }
-    catch (const Exception & e)
+
+    /// A partition without a committed offset starts from what the policy says, and it is its leader who
+    /// knows where it is. Every partition is asked on its own: a leader that does not answer is the trouble
+    /// of its partitions only. The partitions go in a circle that starts after the one that was asked last:
+    /// when a leader does not answer and the time of the poll is over, the rest of them is left for the next
+    /// poll (see `PassWaits`), and in the same order every time the partition of that leader would be asked
+    /// again and again (the pause after a failure is shorter than the timeout of a request), and the ones
+    /// after it never.
+    auto it = last_offset_reset ? partitions.upper_bound(*last_offset_reset) : partitions.begin();
+    for (size_t visited = 0; visited < partitions.size(); ++visited, ++it)
     {
-        if (e.getKind() == ErrorKind::Wakeup)
-            throw;
-        reportError(e);
-        offsets_retry_at = Clock::now() + retry_backoff;
+        if (it == partitions.end())
+            it = partitions.begin();
+        const auto & tp = it->first;
+        auto & partition = it->second;
+        /// `use_committed`: the committed offset is not known yet, so it is not the time to reset.
+        if (partition.fetch_offset >= 0 || partition.offset_reset_failed || partition.use_committed || now < partition.offset_retry_at)
+            continue;
+        if (!waits.allowed())
+            break;
+
+        last_offset_reset = tp;
+        try
+        {
+            resetOffset(tp, partition);
+        }
+        catch (const Exception & e)
+        {
+            if (e.getKind() == ErrorKind::Wakeup)
+                throw;
+            reportError(e);
+            waits.onFailure(e);
+            /// From the present moment, not from the start of the pass: the request can take long.
+            partition.offset_retry_at = Clock::now() + config.retry_backoff;
+        }
     }
 }
 
@@ -1002,8 +1031,10 @@ void GroupConsumer::serveBuffered(std::vector<ConsumedRecord> & out, size_t max_
     }
 }
 
-void GroupConsumer::sendFetches(Clock::time_point now)
+void GroupConsumer::sendFetches(Clock::time_point now, const Deadline & deadline)
 {
+    PassWaits waits{deadline};
+
     struct Draft
     {
         BrokerAddress address;
@@ -1023,6 +1054,11 @@ void GroupConsumer::sendFetches(Clock::time_point now)
 
         if (!partition.leader || now - partition.leader_resolved_at > cluster.getConfig().metadata_max_age)
         {
+            /// The lookup asks a broker for the metadata when it is not known, see `PassWaits`. It has no
+            /// order of its own to go around: the metadata is the same request for every partition of
+            /// a topic, to a broker that the client chooses in turns.
+            if (!waits.allowed())
+                continue;
             try
             {
                 partition.leader = cluster.leaderFor(tp, requestDeadline());
@@ -1033,9 +1069,10 @@ void GroupConsumer::sendFetches(Clock::time_point now)
                 if (e.getKind() == ErrorKind::Wakeup)
                     throw;
                 reportError(e);
+                waits.onFailure(e);
                 partition.leader.reset();
                 /// From the present moment, not from the start of the pass: the lookup can take long.
-                partition.retry_at = Clock::now() + retry_backoff;
+                partition.retry_at = Clock::now() + config.retry_backoff;
                 continue;
             }
         }
@@ -1061,13 +1098,46 @@ void GroupConsumer::sendFetches(Clock::time_point now)
         draft.fetched.push_back({tp, partition.fetch_offset, partition.seek_epoch});
     }
 
-    for (auto & [node_id, draft] : drafts)
+    /// The order of the requests. First the brokers that are connected: a request to them does not wait.
+    /// Then the brokers to connect to, starting after the one that was tried last. When a broker does not
+    /// answer in time and the time of the poll is over, the rest of them is left for the next poll (see
+    /// `PassWaits`), and in the same order every time the brokers that do not answer would be tried again and
+    /// again (the pause after a failure is shorter than the timeout of a connection), and the ones after
+    /// them never.
+    const auto is_connected = [&](Int32 node_id)
     {
+        const auto it = fetchers.find(node_id);
+        return it != fetchers.end() && it->second.lease;
+    };
+    VectorWithMemoryTracking<Int32> order;
+    order.reserve(drafts.size());
+    for (const auto & [node_id, draft] : drafts)
+        if (is_connected(node_id))
+            order.push_back(node_id);
+    const auto connected_count = static_cast<std::ptrdiff_t>(order.size());
+    for (const auto & [node_id, draft] : drafts)
+        if (!is_connected(node_id))
+            order.push_back(node_id);
+    if (last_connect_attempt)
+        std::rotate(
+            order.begin() + connected_count,
+            std::upper_bound(order.begin() + connected_count, order.end(), *last_connect_attempt),
+            order.end());
+
+    for (const Int32 node_id : order)
+    {
+        if (!is_connected(node_id) && !waits.allowed())
+            continue;
+
+        auto & draft = drafts.at(node_id);
         auto & fetcher = fetchers[node_id];
         try
         {
             if (!fetcher.lease)
+            {
+                last_connect_attempt = node_id;
                 fetcher.lease.emplace(cluster.acquire(node_id, draft.address, connectDeadline()));
+            }
             auto & connection = **fetcher.lease;
 
             Protocol::FetchRequest request;
@@ -1122,7 +1192,14 @@ void GroupConsumer::sendFetches(Clock::time_point now)
         catch (const Exception & e)
         {
             if (e.getKind() == ErrorKind::Wakeup)
+            {
+                /// The one who polls was interrupted while the request was being written: the connection
+                /// cannot be used anymore, and the consumer can be (a query that reads from the table was
+                /// cancelled, and the next one takes the same consumer).
+                dropFetcher(fetcher);
                 throw;
+            }
+            waits.onFailure(e);
             failFetcher(node_id, fetcher, e);
         }
     }
@@ -1137,7 +1214,10 @@ std::optional<GroupConsumer::Clock::time_point> GroupConsumer::nextRetryTime(Clo
             res = at;
     };
     for (const auto & [tp, partition] : partitions)
+    {
         consider(partition.retry_at);
+        consider(partition.offset_retry_at);
+    }
     for (const auto & [node_id, fetcher] : fetchers)
         consider(fetcher.retry_at);
     consider(offsets_retry_at);
@@ -1209,11 +1289,31 @@ bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point 
         catch (const Exception & e)
         {
             if (e.getKind() == ErrorKind::Wakeup)
+            {
+                /// The one who polls was interrupted in the middle of the response: the rest of it is not
+                /// going to be read, so the connection cannot be used anymore, and the consumer can be
+                /// (a query that reads from the table was cancelled, and the next one takes the same
+                /// consumer). With the request left in flight, every poll would see that the connection
+                /// has data, would not get a response out of it, and would look again at once, until
+                /// the request is given up as not answered.
+                dropFetcher(fetcher);
                 throw;
+            }
             failFetcher(node_id, fetcher, e);
         }
     }
     return true;
+}
+
+void GroupConsumer::dropFetcher(Fetcher & fetcher)
+{
+    for (const auto & fetched : fetcher.fetched)
+        if (const auto it = partitions.find(fetched.partition); it != partitions.end())
+            it->second.fetch_in_flight = false;
+
+    fetcher.pending.reset();
+    fetcher.lease.reset();
+    fetcher.fetched.clear();
 }
 
 void GroupConsumer::failFetcher(Int32 node_id, Fetcher & fetcher, const Exception & e)
@@ -1221,7 +1321,7 @@ void GroupConsumer::failFetcher(Int32 node_id, Fetcher & fetcher, const Exceptio
     reportError(e);
     ++fetch_errors;
 
-    const auto retry_at = Clock::now() + retry_backoff;
+    const auto retry_at = Clock::now() + config.retry_backoff;
     std::set<String> topics_to_invalidate;
     for (auto & [tp, partition] : partitions)
     {
@@ -1257,7 +1357,7 @@ void GroupConsumer::onFetchResponse(Int32 node_id, Fetcher & fetcher, const Prot
 {
     const bool by_id = Protocol::FetchRequest::usesTopicIds(version);
     const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
-    const auto retry_at = Clock::now() + retry_backoff;
+    const auto retry_at = Clock::now() + config.retry_backoff;
 
     const auto fetched_partitions = std::move(fetcher.fetched);
     fetcher.fetched.clear();

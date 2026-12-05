@@ -29,6 +29,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -196,6 +197,10 @@ public:
     std::map<String, std::vector<Int32>> topics = {{"t", {1}}};
     Int32 leader_epoch = 3;
     Int32 coordinator = 1;
+    /// The brokers of the cluster: `broker-N` for every id.
+    std::vector<Int32> broker_ids = {1, 2};
+    /// The hosts that take a connection and answer nothing, the handshake included.
+    std::set<String> silent_hosts;
     /// The committed offsets of the group; `OffsetCommit` writes here.
     std::map<TopicPartition, Int64> committed;
     /// What `ListOffsets` answers; zero when there is no entry.
@@ -249,6 +254,16 @@ public:
 
     [[nodiscard]] size_t connectionCount() const { return transports.size(); }
 
+    /// The hosts of the connections, in the order of opening.
+    [[nodiscard]] std::vector<String> connectedHosts() const
+    {
+        std::vector<String> res;
+        res.reserve(transports.size());
+        for (const auto & transport : transports)
+            res.push_back(transport->connected_host);
+        return res;
+    }
+
     /// The answer to one request of the API: to the oldest one that still waits, or to the next one.
     template <typename Request>
     void reply(const typename Request::Response & response)
@@ -284,6 +299,22 @@ public:
     /// What happens while a request waits for an answer that the brokers do not give: once, at the first
     /// read that finds none. It runs in the thread that waits: the brokers of the tests are for one thread.
     void whileARequestWaits(std::function<void()> action) { while_a_request_waits = std::move(action); }
+
+    /// The host takes the requests of the API and never answers them. Unlike a host of `silent_hosts`,
+    /// it answers the handshake and the requests of the other APIs.
+    template <typename Request>
+    void neverAnsweredBy(const String & host)
+    {
+        never_answered.emplace(host, toWire(Request::api_key));
+    }
+
+    /// The next response to a request of the API stops after this many bytes: the broker has sent a part
+    /// of it, and the rest does not come.
+    template <typename Request>
+    void cutNextResponse(size_t bytes)
+    {
+        cut_next_response[toWire(Request::api_key)] = bytes;
+    }
 
     void replyFetch(std::vector<FetchedData> data, Int16 error_code = BrokerError::NONE)
     {
@@ -397,13 +428,16 @@ private:
         };
     }
 
-    void script(size_t connection, Int32 correlation_id, bool flexible_header, const String & body)
+    void script(size_t connection, Int32 correlation_id, bool flexible_header, const String & body, size_t cut_after = SIZE_MAX)
     {
-        transports[connection]->script(buildFrame([&](Writer & w)
+        String frame = buildFrame([&](Writer & w)
         {
             ResponseHeader{correlation_id}.encode(w, flexible_header);
             w.writeRaw(body);
-        }));
+        });
+        if (frame.size() > cut_after)
+            frame.resize(cut_after);
+        transports[connection]->script(std::move(frame));
     }
 
     void onRequest(size_t connection, std::string_view data)
@@ -423,6 +457,8 @@ private:
         seen.version = r.readInt16();
         seen.correlation_id = r.readInt32();
 
+        if (silent_hosts.contains(seen.host))
+            return;
         if (seen.api_key == toWire(APIKey::APIVersions))
         {
             answerAPIVersions(seen);
@@ -433,6 +469,8 @@ private:
             ADD_FAILURE() << "a request of the unexpected API " << seen.api_key;
             return;
         }
+        if (never_answered.contains({seen.host, seen.api_key}))
+            return;
         requests.push_back(std::move(seen));
         answer(requests.back());
     }
@@ -477,7 +515,13 @@ private:
         Reader r(seen.frame);
         RequestHeader::decode(r, api.flexible(seen.version));
         const String body = handler(std::string_view(seen.frame).substr(r.position()), seen.version);
-        script(seen.connection, seen.correlation_id, api.response_header_flexible(seen.version), body);
+        size_t cut_after = SIZE_MAX;
+        if (const auto cut = cut_next_response.find(seen.api_key); cut != cut_next_response.end())
+        {
+            cut_after = cut->second;
+            cut_next_response.erase(cut);
+        }
+        script(seen.connection, seen.correlation_id, api.response_header_flexible(seen.version), body, cut_after);
         seen.answered = true;
         return true;
     }
@@ -502,7 +546,7 @@ private:
     [[nodiscard]] MetadataResponse metadata(const MetadataRequest & request) const
     {
         MetadataResponse response;
-        for (const Int32 node_id : {1, 2})
+        for (const Int32 node_id : broker_ids)
             response.brokers.push_back({node_id, fmt::format("broker-{}", node_id), 9092, std::nullopt});
         response.cluster_id = "cluster";
         response.controller_id = 1;
@@ -629,6 +673,10 @@ private:
     std::map<Int16, std::deque<Handler>> queues;
     std::map<Int16, Handler> defaults;
     std::function<void()> while_a_request_waits;
+    /// The host and the key of the API.
+    std::set<std::pair<String, Int16>> never_answered;
+    /// The key of the API -> the bytes of the response that are sent.
+    std::map<Int16, size_t> cut_next_response;
 };
 
 GroupConsumerConfig consumerConfig()
@@ -1867,6 +1915,207 @@ TEST(KafkaClientGroupConsumer, AResponseToAFetchThatCameWhileNobodyPolledIsNotLa
     EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
     EXPECT_TRUE(rig.errors.empty());
     EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+}
+
+namespace
+{
+
+/// The connections that were opened to the brokers that do not answer.
+size_t connectionsToSilentHosts(const FakeBrokers & brokers)
+{
+    size_t res = 0;
+    for (const auto & host : brokers.connectedHosts())
+        res += brokers.silent_hosts.contains(host);
+    return res;
+}
+
+/// Five partitions of `t`, each with its own leader. The leaders of the first four take connections and
+/// answer nothing, and the leader of the last one works. The bootstrap broker and the coordinator of
+/// the group work too, and the offsets of the group are committed, so the leaders are needed only for
+/// the fetches.
+void makeTheLeadersSilent(Rig & rig)
+{
+    rig.brokers.broker_ids = {1, 2, 3, 4, 5, 6};
+    rig.brokers.topics["t"] = {2, 3, 4, 5, 6};
+    rig.brokers.silent_hosts = {"broker-2", "broker-3", "broker-4", "broker-5"};
+    for (Int32 partition = 0; partition < 5; ++partition)
+        rig.brokers.committed[{"t", partition}] = 0;
+    rig.expectJoin(1, {{"t", {0, 1, 2, 3, 4}}});
+}
+
+/// The pause after a failure is what the tests of the failures would depend on the clock for: with a long
+/// one nothing that has failed is tried again while the test runs, and without one it is tried at once.
+GroupConsumerConfig consumerConfigWithRetryBackoff(std::chrono::milliseconds retry_backoff)
+{
+    auto config = consumerConfig();
+    config.retry_backoff = retry_backoff;
+    return config;
+}
+
+}
+
+TEST(KafkaClientGroupConsumer, APollWithoutTimeLeftStopsAtTheFirstBrokerThatDoesNotAnswer)
+{
+    Rig rig(consumerConfigWithRetryBackoff(1h));
+    makeTheLeadersSilent(rig);
+
+    /// The poll has no time to wait, and a connection to a leader that does not answer takes its whole
+    /// timeout: after one of them the poll does not start another. With every leader in its turn, a poll
+    /// would last as long as the timeouts of all of them together.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(connectionsToSilentHosts(rig.brokers), 1);
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+
+    /// The next polls go on with the next leaders.
+    for (size_t attempts = 2; attempts <= 4; ++attempts)
+    {
+        EXPECT_TRUE(rig.poll().empty());
+        EXPECT_EQ(connectionsToSilentHosts(rig.brokers), attempts);
+    }
+    EXPECT_EQ(rig.consumer.getStatistics().fetch_errors, 4);
+
+    /// And then with the leader that works.
+    rig.brokers.replyFetch({fetched("t", 4, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[4]@0=a"}));
+    EXPECT_EQ(connectionsToSilentHosts(rig.brokers), 4);
+    /// The consumer is still a member of the group with the same assignment.
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1] t[2] t[3] t[4]"}));
+}
+
+TEST(KafkaClientGroupConsumer, APollWithTimeLeftTriesEveryBrokerThatDoesNotAnswer)
+{
+    Rig rig;
+    makeTheLeadersSilent(rig);
+
+    /// The failures of the test take no time, so the time of the poll is not over after them: nothing is
+    /// cut, and the same pass gets to the leader that works, which is the last one in the order. The poll
+    /// ends with its record, so the test does not wait for the time of the poll.
+    rig.brokers.replyFetch({fetched("t", 4, 0, {"a"})});
+    EXPECT_EQ(rig.poll(60s), (Strings{"t[4]@0=a"}));
+    EXPECT_EQ(connectionsToSilentHosts(rig.brokers), 4);
+}
+
+TEST(KafkaClientGroupConsumer, ABrokerAfterOneThatDoesNotAnswerIsConnectedInItsTurn)
+{
+    /// What has failed is tried again at once: the leader that does not answer is there in every poll.
+    Rig rig(consumerConfigWithRetryBackoff(0ms));
+    rig.brokers.broker_ids = {1, 2, 3};
+    rig.brokers.topics["t"] = {2, 3};
+    rig.brokers.silent_hosts = {"broker-2"};
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.brokers.committed[{"t", 1}] = 0;
+    rig.expectJoin(1, {{"t", {0, 1}}});
+
+    /// The first leader does not answer, and the poll has no time for the second one.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.connectedHosts().back(), "broker-2");
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 0);
+
+    /// The next poll does not start with the first leader once more, which would leave the second one
+    /// without a connection forever. It can take a few polls: the metadata is asked again after a failure,
+    /// from a broker that the client chooses in turns, and the one that does not answer has its turn.
+    rig.brokers.replyFetch({fetched("t", 1, 0, {"a"})});
+    Strings records;
+    for (size_t polls = 0; polls < 10 && records.empty(); ++polls)
+        records = rig.poll();
+    EXPECT_EQ(records, (Strings{"t[1]@0=a"}));
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    EXPECT_EQ(fetches[0].host, "broker-3");
+}
+
+TEST(KafkaClientGroupConsumer, APartitionWhoseLeaderDoesNotAnswerAboutItsOffsetDoesNotStopTheOthers)
+{
+    /// Without a pause after a failure the partition whose leader does not answer is there in every poll,
+    /// and the next poll must not start with it again. With a long pause it is not asked again while the
+    /// test runs, and the pause must be of that partition only, not of all of them.
+    for (const std::chrono::milliseconds retry_backoff : {std::chrono::milliseconds{0}, std::chrono::milliseconds{1h}})
+    {
+        SCOPED_TRACE(fmt::format("the pause after a failure is {} ms", retry_backoff.count()));
+        Rig rig(consumerConfigWithRetryBackoff(retry_backoff));
+        rig.brokers.broker_ids = {1, 2, 3};
+        rig.brokers.topics["t"] = {2, 3};
+        /// The group has no committed offsets, so every partition starts from what its leader says, and
+        /// the leader of the first one takes the request and does not answer it.
+        rig.brokers.neverAnsweredBy<ListOffsetsRequest>("broker-2");
+        rig.expectJoin(1, {{"t", {0, 1}}});
+
+        /// The poll has no time to wait: after the leader that does not answer it asks no other one.
+        EXPECT_TRUE(rig.poll().empty());
+        EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+        EXPECT_EQ(rig.brokers.count<ListOffsetsRequest>(), 0);
+
+        /// The next poll goes on with the next partition and reads it.
+        rig.brokers.replyFetch({fetched("t", 1, 0, {"a"})});
+        EXPECT_EQ(rig.poll(), (Strings{"t[1]@0=a"}));
+        /// The requests that are not answered are not in the list.
+        const auto list_offsets = rig.brokers.sent<ListOffsetsRequest>();
+        ASSERT_EQ(list_offsets.size(), 1);
+        EXPECT_EQ(list_offsets[0].host, "broker-3");
+    }
+}
+
+TEST(KafkaClientGroupConsumer, AnOffsetThatALeaderDoesNotAnswerAboutDoesNotCutTheFetches)
+{
+    Rig rig;
+    rig.brokers.broker_ids = {1, 2, 3};
+    rig.brokers.topics["t"] = {2, 3};
+    rig.brokers.neverAnsweredBy<ListOffsetsRequest>("broker-2");
+    rig.brokers.committed[{"t", 1}] = 0;
+    rig.expectJoin(1, {{"t", {0, 1}}});
+
+    /// The poll has no time to wait, and the request for the offset of the first partition takes its whole
+    /// timeout. The second partition has its offset, and the same poll fetches it: the fetches are not what
+    /// the failure of the offsets cuts. It fails in every poll, so they would never be sent.
+    rig.brokers.replyFetch({fetched("t", 1, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@0=a"}));
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+}
+
+TEST(KafkaClientGroupConsumer, AFailureThatIsAnAnswerDoesNotCutThePass)
+{
+    Rig rig;
+    rig.brokers.broker_ids = {1, 2};
+    /// The first partition has no leader: its replicas are down, which can last for hours.
+    rig.brokers.topics["t"] = {-1, 2};
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.brokers.committed[{"t", 1}] = 0;
+    rig.expectJoin(1, {{"t", {0, 1}}});
+
+    /// The poll has no time to wait, and the lookup of the first partition fails. The brokers have answered
+    /// it, so it took no time, and it is not what a pass is cut after: the second partition is read in
+    /// the same poll. If every failure cut the pass, a poll without time would stop at the first partition
+    /// every time, and the second one would never be read.
+    rig.brokers.replyFetch({fetched("t", 1, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@0=a"}));
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::LEADER_NOT_AVAILABLE}}));
+}
+
+TEST(KafkaClientGroupConsumer, APollInterruptedInTheMiddleOfAResponseDoesNotLeaveItsConnectionToTheNextOne)
+{
+    Rig rig;
+    rig.brokers.committed[{"t", 0}] = 0;
+    rig.expectJoin(1, {{"t", {0}}});
+
+    /// The broker has sent a part of its response to the fetch, and the one who polls is interrupted while
+    /// it waits for the rest: a query that reads from the table is cancelled.
+    std::atomic<bool> interrupted{false};
+    rig.brokers.cutNextResponse<FetchRequest>(10);
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    rig.brokers.whileARequestWaits([&] { interrupted = true; });
+    {
+        const Net::InterruptionScope scope(interrupted);
+        EXPECT_EQ(thrownBy([&] { rig.poll(); }), (std::optional{std::pair{ErrorKind::Wakeup, Int16{0}}}));
+    }
+    interrupted = false;
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    /// The consumer is used again, by the next query. The connection with a half of a response is not: with
+    /// its request left in flight, the polls would wait for a response that cannot be read anymore.
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 2);
 }
 
 TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndTheJoinIsRepeated)

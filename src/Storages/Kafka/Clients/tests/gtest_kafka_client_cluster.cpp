@@ -977,6 +977,39 @@ TEST(KafkaClientCluster, PartitionReaderWithoutAFetchMaxWaitFetchesOncePerPoll)
         EXPECT_EQ(request.max_wait_ms, 0);
 }
 
+TEST(KafkaClientCluster, ALeaderThatDoesNotAnswerInTimeIsLookedUpAgain)
+{
+    ListOffsetsResponse response;
+    response.topics = {{"t", {{0, 0, -1, 42, 5}}}};
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        /// The node 1, which the metadata names as the leader, takes the request and does not answer it.
+        {apiVersionsFrame()},
+        /// The metadata that is read again names the node 2 as the leader, and that one answers.
+        {apiVersionsFrame(),
+         frameResponse(2, true, [](Writer & w) { metadataResponse(2).encode(w, 12); }),
+         frameResponse(3, true, [&](Writer & w) { response.encode(w, 7); })},
+    });
+
+    std::optional<ErrorKind> failure;
+    try
+    {
+        Ops::listOffset(rig.cluster, {"t", 0}, OffsetSpec::latest(), Net::Deadline::after(std::chrono::seconds{10}));
+    }
+    catch (const Exception & e)
+    {
+        failure = e.getKind();
+    }
+    EXPECT_EQ(failure, std::optional{ErrorKind::Timeout});
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+
+    /// The call that failed does not go on, and the next one does not trust the metadata that led to a broker
+    /// that does not answer: such a broker may be not the leader anymore. With the metadata from the cache,
+    /// every call would go to it for as long as the metadata is not old, which is minutes.
+    EXPECT_EQ(Ops::listOffset(rig.cluster, {"t", 0}, OffsetSpec::latest(), Net::Deadline::after(std::chrono::seconds{10})), 42);
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
+}
+
 TEST(KafkaClientCluster, AnExcludedTopicIsUnknownAndIsNotAskedFromTheBrokers)
 {
     auto config = Rig::makeConfig();
