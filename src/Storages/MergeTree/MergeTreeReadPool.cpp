@@ -362,8 +362,9 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
     if (pool_settings.assign_parts_round_robin)
     {
         /// The parts are pushed from the last one, so the first part of each thread is on top of its queue.
-        for (size_t part_idx = parts_ranges.size(); part_idx-- > 0;)
+        for (size_t parts_left = parts_ranges.size(); parts_left > 0; --parts_left)
         {
+            const size_t part_idx = parts_left - 1;
             const size_t marks_in_part = per_part_sum_marks[part_idx];
             if (marks_in_part == 0)
                 continue;
