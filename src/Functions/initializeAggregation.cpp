@@ -1,3 +1,5 @@
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -201,7 +203,11 @@ private:
 
         auto action = NullsAction::EMPTY; /// It is already embedded in the function name itself
         AggregateFunctionProperties properties;
-        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        /// Key and default expressions of a table are analysed under the global context, which has no query settings.
+        if (getContext()->hasQueryContext())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        return aggregate_function;
     }
 };
 

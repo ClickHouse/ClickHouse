@@ -1680,7 +1680,10 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     {
         DataTypeValidationSettings validation_settings(settings);
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
+        {
             validateDataType(name_and_type_pair.type, validation_settings);
+            validateAggregateFunctionTypes(name_and_type_pair.type, settings);
+        }
     }
 }
 

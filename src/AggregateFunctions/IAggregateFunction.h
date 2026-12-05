@@ -612,6 +612,17 @@ public:
         return true;
     }
 
+    /** Throws if the settings of the query scope that uses the function forbid what the function does,
+      * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
+      * uses the function, not by the factory: the factory also reconstructs the types of already stored states
+      * (`Dynamic`, `Native`), and these must stay readable. Combinators forward to the wrapped function.
+      */
+    virtual void checkAllowedBySettings(const Settings & settings) const
+    {
+        if (auto nested = getNestedFunction())
+            nested->checkAllowedBySettings(settings);
+    }
+
     const DataTypePtr & getResultType() const override { return result_type; }
     const DataTypes & getArgumentTypes() const override { return argument_types; }
 

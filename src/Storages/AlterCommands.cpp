@@ -2331,8 +2331,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         share_nested = (*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     auto all_columns = metadata->columns;
-    /// Default expression for all added/modified columns
+    /// Default expressions that the query defines for added/modified columns
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    /// Existing default expressions of the columns whose type the query modifies
+    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
     /// Columns whose default is evaluated at insert time (DEFAULT, MATERIALIZED); their expressions
     /// must not reference virtual columns. An external-target (`TO`) materialized view forwards inserts
     /// to its target using the target metadata and never evaluates its own column defaults, so a default
@@ -2393,6 +2395,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                 "Data type have to be specified for column {} to add", backQuote(column_name));
 
             validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+            validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
             checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
             if (virtuals.tryGet(column_name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
@@ -2508,6 +2511,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
                 /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.
@@ -2569,6 +2573,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto execution_context = Context::createCopy(context);
                         /// Column defaults are stored SQL: read table names in them as written.
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
+                        /// They were checked against the settings of the query that defined them, the aggregates in them are not
+                        /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
+                        execution_context->setQueryContext(nullptr);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
@@ -2782,11 +2789,11 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
                 const auto data_type_ptr = command.data_type;
 
-                default_expr_list->children.emplace_back(setAlias(
+                stored_default_expr_list->children.emplace_back(setAlias(
                     addTypeConversionToAST(column_in_table.default_desc.expression->clone(), data_type_ptr->getName()),
                     final_column_name));
 
-                default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
+                stored_default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
 
                 if (defaults_evaluated_at_insert_time
                     && (column_in_table.default_desc.kind == ColumnDefaultKind::Default || column_in_table.default_desc.kind == ColumnDefaultKind::Materialized))
@@ -2802,6 +2809,16 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
     validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+
+    /// The existing defaults were checked against the settings of the query that defined them, so they are analysed as stored
+    /// definitions, without a query context, and the aggregates in them are not checked against the settings of this query
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    if (!stored_default_expr_list->children.empty())
+    {
+        auto stored_defaults_context = Context::createCopy(context);
+        stored_defaults_context->setQueryContext(nullptr);
+        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+    }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
     auto txn = context->getZooKeeperMetadataTransaction();

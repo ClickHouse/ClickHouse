@@ -1216,6 +1216,33 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     return ttl_context;
 }
 
+/// The context to analyze the aggregates of a stored `TTL ... GROUP BY ... SET`. It has no query context, as when the
+/// table is loaded, so that the aggregates are not checked against the settings of a query that does not define them
+/// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
+ContextPtr getTTLAggregationContext(const ContextPtr & context)
+{
+    auto expression_context = getTTLExpressionContext(context);
+    if (!expression_context->hasQueryContext())
+        return expression_context;
+
+    auto aggregation_context = Context::createCopy(expression_context);
+    aggregation_context->setQueryContext(nullptr);
+    return aggregation_context;
+}
+
+/// The context to analyze the aggregates of a `TTL ... GROUP BY ... SET` that the query defines. It is the context of a stored
+/// TTL, with the server settings, except the settings that enable codecs, which come from the query, so that the aggregates and
+/// the functions that create aggregates (`arrayReduce`) anywhere in the assignment are checked against them
+/// (`IAggregateFunction::checkAllowedBySettings`), as the codec of `RECOMPRESS` is.
+ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
+{
+    auto aggregation_context = Context::createCopy(getTTLExpressionContext(context));
+    const auto & query_settings = context->getSettingsRef();
+    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
+        aggregation_context->setSetting(name, query_settings.get(name));
+    return aggregation_context;
+}
+
 }
 
 TTLDescription::TTLDescription(const TTLDescription & other)
@@ -1394,7 +1421,7 @@ static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & argumen
 
 ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const ContextPtr & context) const
 {
-    const auto expression_context = getTTLExpressionContext(context);
+    const auto expression_context = getTTLAggregationContext(context);
     auto ast = expression_ast->clone();
 
     /// Checked before the analysis, which executes scalar subqueries, and after it, which expands SQL user-defined functions.
@@ -1605,11 +1632,13 @@ TTLDescription TTLDescription::getTTLFromAST(
 
             result.group_by_keys = Names(pk_columns.begin(), pk_columns.begin() + group_by_key.size());
 
+            const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
+            const auto aggregation_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
             for (auto [name, value] : aggregations)
             {
                 auto assignment_ast = value->clone();
-                auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
-                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
+                auto syntax_result = TreeRewriter(aggregation_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
+                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, aggregation_context);
 
                 TTLAggregateDescription set_part;
                 set_part.column_name = name;
@@ -1636,7 +1665,11 @@ TTLDescription TTLDescription::getTTLFromAST(
                 result.set_parts.emplace_back(set_part);
 
                 for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
+                {
+                    if (check_settings_of_query)
+                        descr.function->checkAllowedBySettings(context->getSettingsRef());
                     result.aggregate_descriptions.push_back(descr);
+                }
             }
         }
         else if (ttl_element->mode == TTLMode::RECOMPRESS)

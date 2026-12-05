@@ -1,4 +1,6 @@
 #include <Core/Settings.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -170,6 +172,15 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         validate_callback(*type_to_check);
 }
 
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
+{
+    forEachInTypeTree(*type, [&](const IDataType & data_type)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
+            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
+    });
+}
+
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
 {
     ParserColumnDeclarationList parser(true, true);
@@ -191,11 +202,17 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
     auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
+    {
         validateDataType(type, validation_settings);
+        /// Persistent table functions reparse their structure without a query context, the definition was validated on creation.
+        if (context->hasQueryContext())
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
+    }
     return columns;
 }
 
-bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error)
+bool tryParseColumnsListFromString(
+    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error, bool validate_aggregate_functions)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
@@ -230,7 +247,11 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
+        {
             validateDataType(type, validation_settings);
+            if (validate_aggregate_functions && context->hasQueryContext())
+                validateAggregateFunctionTypes(type, context->getSettingsRef());
+        }
         return true;
     }
     catch (...)
