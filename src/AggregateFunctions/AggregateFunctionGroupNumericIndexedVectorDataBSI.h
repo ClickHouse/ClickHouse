@@ -2180,7 +2180,18 @@ public:
     /// return origin_vector(this)[index]
     [[nodiscard]] ValueType getValue(IndexType index) const
     {
-        return static_cast<ValueType>(this->getScaledValue(index)) / static_cast<ValueType>(1LL << this->fraction_bit_num);
+        UInt64 scaled_value = this->getScaledValue(index);
+        if (!this->isValueTypeSigned())
+            return static_cast<ValueType>(scaled_value);
+
+        const UInt32 total_bit_num = this->getTotalBitNum();
+        if (total_bit_num > 0 && total_bit_num < 64 && ((scaled_value >> (total_bit_num - 1)) & 1))
+            scaled_value |= ~0ULL << total_bit_num;
+
+        if (this->fraction_bit_num == 0)
+            return static_cast<ValueType>(static_cast<Int64>(scaled_value));
+        return static_cast<ValueType>(
+            static_cast<Float64>(static_cast<Int64>(scaled_value)) / static_cast<Float64>(1ULL << this->fraction_bit_num));
     }
 
     /** Converts the internal bit-level representation into an index-to-value mapping.
