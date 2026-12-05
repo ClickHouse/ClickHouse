@@ -275,6 +275,8 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
     chunk_row_index_to_partition_index.resize(chunk_rows);
 
     HashMapWithSavedHash<std::string_view, size_t> partition_id_to_chunk_index;
+    /// Owns the keys of `partition_id_to_chunk_index`, freed with the chunk.
+    Arena chunk_keys_arena;
     std::vector<PartitionValues> partition_index_to_values;
 
     for (size_t row = 0; row < chunk_rows; ++row)
@@ -326,7 +328,7 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
 
         if (inserted)
         {
-            it->value.first = copyStringInArena(partition_keys_arena, std::string_view(grouping_key));
+            it->value.first = copyStringInArena(chunk_keys_arena, std::string_view(grouping_key));
             partition_index_to_values.push_back(std::move(row_values));
         }
 
@@ -369,6 +371,9 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
             || data_files.back().written_rows >= data_file_max_rows
             || data_files.back().written_bytes >= data_file_max_bytes)
         {
+            /// Finalize the full data file now to release its writer and buffers.
+            if (!data_files.empty())
+                data_files.back().sink->onFinish();
             data_files.emplace_back(createSinkForPartition(partition_key));
             total_data_files_count += 1;
         }
@@ -386,7 +391,11 @@ DeltaLakePartitionedSink::getPartitionDataForPartitionKey(std::string_view parti
 {
     auto it = partitions_data.find(partition_key);
     if (it == partitions_data.end())
-        std::tie(it, std::ignore) = partitions_data.emplace(partition_key, std::make_shared<PartitionInfo>(partition_key, partition_values));
+    {
+        /// Only a new partition gets a long-lived copy of its key.
+        const auto key = copyStringInArena(partition_keys_arena, partition_key);
+        std::tie(it, std::ignore) = partitions_data.emplace(key, std::make_shared<PartitionInfo>(key, partition_values));
+    }
     return it->second;
 }
 
