@@ -35,6 +35,7 @@
 #include <IO/WriteBufferFromOStream.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/SecretArgumentsRegistry.h>
 #include <Parsers/SecretArguments.h>
 
 #include <Client/JWTProvider.h>
@@ -44,9 +45,14 @@
 #include <Core/Defines.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
+#include <Databases/registerDatabases.h>
+#include <Dictionaries/registerDictionaries.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerFormats.h>
 #include <Functions/registerFunctions.h>
+#include <Storages/registerStorages.h>
+#include <TableFunctions/registerTableFunctions.h>
 
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -415,8 +421,13 @@ try
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
-    /// The engines are not registered, so the secrets of their arguments are shown.
-    setSecretArgumentsFinder(&NoSecretArgumentsFinder::instance());
+    registerWindowFunctions();
+    /// Hiding the secrets of engine arguments needs the engines, which declare them.
+    registerTableFunctions();
+    registerDatabases();
+    registerStorages();
+    registerDictionaries();
+    setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
 
     processConfig();
     adjustSettings(client_context);
@@ -1008,6 +1019,9 @@ void Client::connect()
     if (server_display_name.empty())
         server_display_name = config().getString("host", "localhost");
 
+    /// This is a new session, possibly on another server, so nothing learned about the previous one applies.
+    resetServerSessionCaches();
+
     if (is_interactive)
     {
         output_stream << "Connected to " << server_name << " server version " << server_version << "." << std::endl << std::endl;
@@ -1067,7 +1081,7 @@ void Client::connect()
     else if (config().has("prompt_by_server_display_name"))
     {
         if (config().has("prompt_by_server_display_name.default"))
-            prompt = config().getRawString("prompt_by_server_display_name.default");
+            prompt = config().getString("prompt_by_server_display_name.default");
 
         Strings keys;
         config().keys("prompt_by_server_display_name", keys);
@@ -1075,7 +1089,7 @@ void Client::connect()
         {
             if (key != "default" && server_display_name.contains(key))
             {
-                prompt = config().getRawString("prompt_by_server_display_name." + key);
+                prompt = config().getString("prompt_by_server_display_name." + key);
                 break;
             }
         }

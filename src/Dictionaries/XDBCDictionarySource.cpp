@@ -12,6 +12,7 @@
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Dictionaries/DictionarySourceFactory.h>
+#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Common/escapeForFileName.h>
@@ -88,9 +89,11 @@ XDBCDictionarySource::XDBCDictionarySource(
     , bridge_url(bridge_helper->getMainURI())
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
 {
-    auto url_params = bridge_helper->getURLParams(max_block_size);
-    for (const auto & [name, value] : url_params)
-        bridge_url.addQueryParameter(name, value);
+    if (configuration.check_queries_are_select)
+    {
+        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "ODBC");
+        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "ODBC");
+    }
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -130,7 +133,7 @@ BlockIO XDBCDictionarySource::loadAll()
 {
     LOG_TRACE(log, fmt::runtime(load_all_query));
     BlockIO io;
-    io.pipeline = loadFromQuery(bridge_url, sample_block, load_all_query);
+    io.pipeline = loadFromQuery(sample_block, load_all_query);
     return io;
 }
 
@@ -138,10 +141,12 @@ BlockIO XDBCDictionarySource::loadAll()
 BlockIO XDBCDictionarySource::loadUpdatedAll()
 {
     std::string load_query_update = getUpdateFieldAndDate();
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source");
 
     LOG_TRACE(log, fmt::runtime(load_query_update));
     BlockIO io;
-    io.pipeline = loadFromQuery(bridge_url, sample_block, load_query_update);
+    io.pipeline = loadFromQuery(sample_block, load_query_update);
     return io;
 }
 
@@ -150,7 +155,7 @@ BlockIO XDBCDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 {
     const auto query = query_builder.composeLoadIdsQuery(ids);
     BlockIO io;
-    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
+    io.pipeline = loadFromQuery(sample_block, query);
     return io;
 }
 
@@ -159,7 +164,7 @@ BlockIO XDBCDictionarySource::loadKeys(const Columns & key_columns, const Vector
 {
     const auto query = query_builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
     BlockIO io;
-    io.pipeline = loadFromQuery(bridge_url, sample_block, query);
+    io.pipeline = loadFromQuery(sample_block, query);
     return io;
 }
 
@@ -202,25 +207,28 @@ bool XDBCDictionarySource::isModified() const
 
 std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request) const
 {
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     bridge_helper->startBridgeSync();
 
-    auto invalidate_url = bridge_helper->getMainURI();
-    auto url_params = bridge_helper->getURLParams(max_block_size);
-    for (const auto & [name, value] : url_params)
-        invalidate_url.addQueryParameter(name, value);
-
-    QueryPipeline pipeline = loadFromQuery(invalidate_url, invalidate_sample_block, request);
+    QueryPipeline pipeline = loadFromQuery(invalidate_sample_block, request);
     return readInvalidateQuery(pipeline);
 }
 
 
-QueryPipeline XDBCDictionarySource::loadFromQuery(const Poco::URI & uri, const Block & required_sample_block, const std::string & query) const
+QueryPipeline XDBCDictionarySource::loadFromQuery(const Block & required_sample_block, const std::string & query) const
 {
     bridge_helper->startBridgeSync();
+
+    Poco::URI request_uri(bridge_url);
+    auto url_params = bridge_helper->getURLParams(max_block_size);
+    for (const auto & [name, value] : url_params)
+        request_uri.addQueryParameter(name, value);
 
     auto write_body_callback = [required_sample_block, query](WriteBuffer & out)
     {
@@ -229,7 +237,7 @@ QueryPipeline XDBCDictionarySource::loadFromQuery(const Poco::URI & uri, const B
         out << "query=" << escapeForFileName(query);
     };
 
-    auto buf = BuilderRWBufferFromHTTP(uri)
+    auto buf = BuilderRWBufferFromHTTP(request_uri)
                    .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
                    .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
                    .withTimeouts(timeouts)
@@ -252,7 +260,7 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
                                    Block & sample_block,
                                    ContextPtr global_context,
                                    const std::string & /* default_database */,
-                                   bool /* check_config */) -> DictionarySourcePtr {
+                                   bool created_from_ddl) -> DictionarySourcePtr {
 
         if (global_context->getSettingsRef()[Setting::cloud_mode])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Dictionary source of type `odbc` is disabled");
@@ -275,7 +283,8 @@ void registerDictionarySourceXDBC(DictionarySourceFactory & factory)
             .where = config.getString(settings_config_prefix + ".where", ""),
             .invalidate_query = config.getString(settings_config_prefix + ".invalidate_query", ""),
             .update_field = config.getString(settings_config_prefix + ".update_field", ""),
-            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1)
+            .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
+            .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
         };
 
         return std::make_unique<XDBCDictionarySource>(dict_struct, configuration, sample_block, global_context, bridge);
