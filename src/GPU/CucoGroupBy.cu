@@ -8,6 +8,9 @@
 #include <rmm/device_scalar.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
 
+#include <cooperative_groups.h>
+#include <cooperative_groups/reduce.h>
+
 #include <cuda/std/bit>
 #include <cuda/std/inplace_vector>
 #include <cuda/stream>
@@ -38,6 +41,8 @@ namespace DB::GPU
 namespace
 {
 
+namespace cg = cooperative_groups;
+
 constexpr uint32_t max_keys = 8;
 constexpr uint32_t max_aggregates = 16;
 
@@ -57,7 +62,6 @@ constexpr Key empty_slot = std::numeric_limits<Key>::max();
 
 constexpr unsigned block_size = 256;
 constexpr size_t max_blocks = 65535;
-constexpr unsigned full_warp = 0xFFFFFFFFu;
 
 unsigned blocksFor(size_t threads)
 {
@@ -269,64 +273,36 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     return &*slot - slots;
 }
 
-/// The lanes of a warp of one key, and the first of them, which does for all of them what is done once per key.
-struct Peers
+/// The operation of the state of an aggregate, for `cg::reduce`.
+struct Combine
 {
-    unsigned mask;
-    unsigned leader;
-
-    __device__ static unsigned lane() { return threadIdx.x % 32; }
-    __device__ bool leads() const { return lane() == leader; }
-    __device__ unsigned count() const { return __popc(mask); }
-    /// Of the lanes before this one.
-    __device__ unsigned rank() const { return __popc(mask & ((1u << lane()) - 1)); }
-
-    /// The value of the leader, for each of them.
-    template <typename T>
-    __device__ T broadcast(T value) const
-    {
-        return __shfl_sync(mask, value, leader);
-    }
-
-    /// The values of all of them, as `op` combines them, for each of them.
-    __device__ unsigned long long reduce(Op op, unsigned long long value) const
-    {
-        unsigned long long combined = identityOf(op);
-        for (unsigned rest = mask; rest; rest &= rest - 1)
-            combined = combine(op, combined, __shfl_sync(mask, value, __ffs(rest) - 1));
-        return combined;
-    }
+    Op op;
+    __device__ unsigned long long operator()(unsigned long long a, unsigned long long b) const { return combine(op, a, b); }
 };
 
-/// Of every lane of a warp at once: the lanes of the same key, of a row it keeps; those of no row are peers of each other.
-__device__ Peers uniteWarp(bool kept, Key key)
-{
-    const unsigned kept_lanes = __ballot_sync(full_warp, kept);
-    const unsigned mask = __match_any_sync(full_warp, key) & (kept ? kept_lanes : ~kept_lanes);
-    return {.mask = mask, .leader = static_cast<unsigned>(__ffs(mask) - 1)};
-}
-
-/// The rows of the peers, which find no place in the table, after those kept aside before.
-__device__ void keepAside(const Peers & peers, size_t row, uint32_t * kept_aside, unsigned long long * num_kept_aside)
+/// The rows of the lanes of `same_key`, which find no place in the table, after those kept aside before.
+__device__ void keepAside(const cg::coalesced_group & same_key, size_t row, uint32_t * kept_aside, unsigned long long * num_kept_aside)
 {
     unsigned long long first = 0;
-    if (peers.leads())
-        first = atomicAdd(num_kept_aside, static_cast<unsigned long long>(peers.count()));
-    kept_aside[peers.broadcast(first) + peers.rank()] = static_cast<uint32_t>(row);
+    if (same_key.thread_rank() == 0)
+        first = atomicAdd(num_kept_aside, static_cast<unsigned long long>(same_key.size()));
+    kept_aside[same_key.shfl(first, 0) + same_key.thread_rank()] = static_cast<uint32_t>(row);
 }
 
-/// The rows of the peers, one per lane, into the words of their slot: by one atomic of the leader per word.
-__device__ void addToSlot(const Peers & peers, const Batch & batch, size_t row, unsigned long long * slot_words)
+/// The rows of the lanes of `same_key`, one per lane, into the words of their slot: by one atomic of the first lane per word.
+__device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & batch, size_t row, unsigned long long * slot_words)
 {
-    if (peers.leads())
-        atomicAdd(slot_words, static_cast<unsigned long long>(peers.count()));
+    const bool leads = same_key.thread_rank() == 0;
+    if (leads)
+        atomicAdd(slot_words, static_cast<unsigned long long>(same_key.size()));
     for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
     {
         const Aggregate & aggregate = batch.aggregates[a];
         if (aggregate.op == Op::Count)
             continue;
-        const unsigned long long combined = peers.reduce(aggregate.op, valueOf(aggregate.column, aggregate.op, row));
-        if (peers.leads())
+        const unsigned long long combined
+            = cg::reduce(same_key, valueOf(aggregate.column, aggregate.op, row), Combine{.op = aggregate.op});
+        if (leads)
             combineAtomically(aggregate.op, slot_words + 1 + a, combined);
     }
 }
@@ -347,27 +323,24 @@ __global__ void addRowsKernel(
     unsigned long long * num_kept_aside)
 {
     const uint32_t words_per_slot = 1 + batch.aggregates.size();
-    /// Whole warps go round, since the lanes of a warp work together.
-    for (size_t first = blockIdx.x * size_t(blockDim.x) + threadIdx.x - Peers::lane(); first < rows;
-         first += size_t(gridDim.x) * blockDim.x)
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < rows; i += size_t(gridDim.x) * blockDim.x)
     {
-        const size_t i = first + Peers::lane();
-        const size_t row = i < rows ? (indices ? indices[i] : i) : 0;
-        const bool kept = i < rows && (!batch.kept || ((batch.kept[row / 32] >> (row % 32)) & 1));
-        const Key key = kept ? keyOf(batch, row) : 0;
-
-        const Peers peers = uniteWarp(kept, key);
-        long long slot = -1;
-        if (kept && peers.leads())
-            slot = slotOf(set, slots, capacity, limit, size, key);
-        slot = peers.broadcast(slot);
-        if (!kept)
+        const size_t row = indices ? indices[i] : i;
+        if (batch.kept && !((batch.kept[row / 32] >> (row % 32)) & 1))
             continue;
+        const Key key = keyOf(batch, row);
+
+        /// The lanes of the warp here of the same key: the first of them finds the slot, and adds the rows of all of them.
+        const cg::coalesced_group same_key = cg::labeled_partition(cg::coalesced_threads(), key);
+        long long slot = -1;
+        if (same_key.thread_rank() == 0)
+            slot = slotOf(set, slots, capacity, limit, size, key);
+        slot = same_key.shfl(slot, 0);
 
         if (slot < 0)
-            keepAside(peers, row, kept_aside, num_kept_aside);
+            keepAside(same_key, row, kept_aside, num_kept_aside);
         else
-            addToSlot(peers, batch, row, words + static_cast<size_t>(slot) * words_per_slot);
+            addToSlot(same_key, batch, row, words + static_cast<size_t>(slot) * words_per_slot);
     }
 }
 
