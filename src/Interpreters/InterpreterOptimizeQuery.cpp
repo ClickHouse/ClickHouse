@@ -91,6 +91,10 @@ BlockIO InterpreterOptimizeQuery::execute()
     /// structure rather than the columns-only one a lazily loaded table reports.
     StoragePtr table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
+    /// A data lake table refreshes its external metadata only when asked to. Do it before the snapshot
+    /// is captured, or the optimization would be planned from the state of the table this object last
+    /// saw rather than the one in storage now.
+    table->updateExternalDynamicMetadataIfExists(getContext());
     auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = table->getStorageSnapshotWithoutData(metadata_snapshot, getContext());
 

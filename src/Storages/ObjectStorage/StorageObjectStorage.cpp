@@ -1460,6 +1460,16 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
 
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
     StorageInMemoryMetadata new_metadata = *metadata_snapshot;
+    /// A sorting key with `sort_order_id` is the sort order of the data lake table, put here by
+    /// `updateExternalDynamicMetadataIfExists`; it is not part of the definition of this table. Drop it, so that
+    /// `AlterCommands::apply` does not rebuild it against the new columns: dropping a source column of the sort order
+    /// must be refused by the data lake with its own error, and the key must not be stored as `ORDER BY` of the table.
+    /// The next refresh puts the sort order of the altered table back.
+    if (new_metadata.sorting_key.sort_order_id.has_value())
+    {
+        new_metadata.sorting_key = {};
+        new_metadata.primary_key = {};
+    }
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.

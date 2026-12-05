@@ -812,6 +812,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     ASTPtr command_list_ptr = alter.command_list->ptr();
     visitor.visit(command_list_ptr);
 
+    /// A data lake table refreshes its external metadata only when asked to. Do it before the commands
+    /// are parsed: parsing already reads the columns (to skip `IF [NOT] EXISTS` commands and to rewrite
+    /// `DateTime` literals in mutation predicates), and every segment below must be validated and run
+    /// against the state of the table in storage now, not the one this object last saw. This also makes
+    /// `remove_orphan_files` and `expire_snapshots` compute reachability from the current snapshot.
+    table->updateExternalDynamicMetadataIfExists(getContext());
     auto segments = parseAlterCommandSegments(alter, table, getContext());
     validateSegmentsCombination(segments);
     validateMutationsAllowed(segments, database, getContext());
