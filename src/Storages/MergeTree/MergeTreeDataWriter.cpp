@@ -463,6 +463,16 @@ void collectExpiredLeavesRecursive(
     const IColumn & column,
     NameSet & expired)
 {
+    /// A constant column (for example, a constant `Tuple` expression in `INSERT SELECT`)
+    /// holds a single value repeated for every row, so the subtree is all-default
+    /// exactly when that single value is. Unwrap it to reach the per-element columns
+    /// of the nested `ColumnTuple`.
+    if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
+    {
+        collectExpiredLeavesRecursive(path, type, const_column->getDataColumn(), expired);
+        return;
+    }
+
     /// Skip types whose "all-zero memory" doesn't coincide with the type-default
     /// produced by `insertDefaultInto` on read. `Enum8`/`Enum16` are stored as `Int8`/
     /// `Int16` so `ColumnVector::hasOnlyTypeDefaults` reports true for an all-`0` column
