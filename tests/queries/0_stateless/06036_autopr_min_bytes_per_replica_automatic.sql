@@ -1,6 +1,7 @@
--- `automatic_parallel_replicas_min_bytes_per_replica` = 0 chooses the threshold automatically: 16 MiB for each of
--- `max_threads` threads. The same read is distributed with one thread and kept on one replica with two, unless
--- an explicit value overrides the automatic one or `automatic_parallel_replicas_ignore_thresholds` ignores it.
+-- `automatic_parallel_replicas_min_bytes_per_replica` = 0 chooses the threshold automatically:
+-- `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB) for each of `max_threads` threads. The same read
+-- is distributed with one thread and kept on one replica with two, unless an explicit value overrides the automatic
+-- one, `automatic_parallel_replicas_ignore_thresholds` ignores it, or less is required for a thread.
 
 DROP TABLE IF EXISTS t_auto_threshold;
 
@@ -45,6 +46,12 @@ SELECT count() FROM t_auto_threshold GROUP BY key % 13 FORMAT Null
 SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_0';
 SELECT count() FROM t_auto_threshold GROUP BY key % 13 FORMAT Null
 SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_1';
+
+-- Two threads and 8 MiB for each: the threshold is 16 MiB per replica again.
+SELECT count() FROM t_auto_threshold GROUP BY key % 14 FORMAT Null
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_0';
+SELECT count() FROM t_auto_threshold GROUP BY key % 14 FORMAT Null
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
