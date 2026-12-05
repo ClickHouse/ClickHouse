@@ -17,6 +17,8 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
@@ -423,6 +425,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     mut_context->setQueryKindInitial();
 
     bool is_aggregate = false;
+    /// The table columns the resolved query references, also inside expressions folded into constants.
+    NameSet referenced_table_columns;
     {
         /// Use all column names and types but as Ordinary columns for the Analyzer. This avoids
         /// QueryAnalyzer::initializeTableExpressionData eagerly resolving ALIAS column expressions
@@ -436,6 +440,27 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         auto & query_node = query_tree->as<QueryNode &>();
 
         is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+        /// Column nodes are bound to their sources, so the parameters of lambdas and the aliases of `WITH`
+        /// are not taken for columns of the table. A constant keeps the expression it was folded from.
+        std::vector<const IQueryTreeNode *> pending{query_tree.get()};
+        while (!pending.empty())
+        {
+            const auto * node = pending.back();
+            pending.pop_back();
+            if (const auto * column = node->as<ColumnNode>())
+            {
+                if (auto source = column->getColumnSourceOrNull(); source && source->getNodeType() == QueryTreeNodeType::TABLE)
+                    referenced_table_columns.insert(column->getColumnName());
+            }
+            else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                pending.push_back(constant->getSourceExpression().get());
+            }
+            for (const auto & child : node->getChildren())
+                if (child)
+                    pending.push_back(child.get());
+        }
 
         ConvertToASTOptions ast_options;
         ast_options.fully_qualified_identifiers = false;
@@ -489,6 +514,17 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     result.required_columns = select.getRequiredColumns();
     /// the old analysis can take an EPHEMERAL column as the smallest one, but a part does not store it
     std::erase_if(result.required_columns, [&](const String & column_name) { return columns.getEphemeral().contains(column_name); });
+    /// The analysis can fold an expression into a constant, e.g. `isNull(x)` for a non-nullable `x`, and then does not
+    /// read every physical column the declaration references. The states of existing projection parts can still depend
+    /// on such a column: keep it as a dependency, so that a change of the column (e.g. `MODIFY COLUMN x` from `Nullable`)
+    /// rebuilds the projection instead of keeping the states computed from the old values.
+    if (is_aggregate)
+    {
+        NameSet required(result.required_columns.begin(), result.required_columns.end());
+        for (const auto & name : referenced_table_columns)
+            if (columns.hasPhysical(name) && required.insert(name).second)
+                result.required_columns.push_back(name);
+    }
     /// the calculation counts the rows of the block, so the block needs a column
     if (result.required_columns.empty())
         result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
