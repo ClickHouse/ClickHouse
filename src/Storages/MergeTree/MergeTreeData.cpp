@@ -8976,11 +8976,15 @@ void MergeTreeData::removePartsFromWorkingSet(
 }
 
 
-void MergeTreeData::removePartsInRangeFromWorkingSet(
+DataPartsVector MergeTreeData::removePartsInRangeFromWorkingSet(
     MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout)
 {
-    removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
-        txn, drop_range, lock, /*create_empty_part=*/ true, /*clone_to_detached=*/ false, clear_without_timeout);
+    DataPartsVector removed_active_parts;
+    for (const auto & part : removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
+             txn, drop_range, lock, /*create_empty_part=*/ true, /*clone_to_detached=*/ false, clear_without_timeout))
+        if (auto active_part = part.getPartIfItWasActive())
+            removed_active_parts.push_back(std::move(active_part));
+    return removed_active_parts;
 }
 
 void MergeTreeData::checkPartsCanBeRemovedNonTransactionally(const DataPartsVector & parts, NonTransactionalRemovalKind kind) const
