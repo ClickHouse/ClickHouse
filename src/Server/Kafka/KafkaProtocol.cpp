@@ -28,6 +28,7 @@ namespace ErrorCodes
     extern const int TOO_LARGE_STRING_SIZE;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int VIOLATED_CONSTRAINT;
+    extern const int INCORRECT_DATA;
     extern const int QUERY_WAS_CANCELLED;
 }
 
@@ -459,13 +460,15 @@ std::string_view readRecordBatchHeader(Reader & reader, RecordBatch & batch, Int
 
 void validateRecordBatches(std::string_view data)
 {
+    /// As in Kafka, a partition of a Produce request since version 3 has exactly one record batch.
+    /// Otherwise a later batch could fail to decode after an earlier one is inserted, and a retry would duplicate it.
     Reader reader(data.data(), data.data() + data.size());
-    while (!reader.eof())
-    {
-        RecordBatch batch;
-        Int32 num_records = 0;
-        readRecordBatchHeader(reader, batch, num_records);
-    }
+    RecordBatch batch;
+    Int32 num_records = 0;
+    readRecordBatchHeader(reader, batch, num_records);
+    if (!reader.eof())
+        throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::INCORRECT_DATA,
+            "A partition of a Kafka Produce request must contain exactly one record batch");
 }
 
 RecordBatch readRecordBatch(Reader & reader, size_t max_decoded_size)

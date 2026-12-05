@@ -217,9 +217,16 @@ TopicResolution makeTopic(
             num_partitions = std::max<Int64>(num_partitions, std::min<UInt64>(literal->value.safeGet<UInt64>(), std::numeric_limits<Int32>::max()));
         }
 
+        /// The rows of a partition that is not a valid Kafka partition (e.g. a negative one) would be unreachable from Kafka.
         for (const auto & part : data->getDataPartsVectorForInternalUsage())
-            if (auto partition = topic->partitionIndex(part->info.getPartitionId()))
-                num_partitions = std::max<Int64>(num_partitions, static_cast<Int64>(*partition) + 1);
+        {
+            const String & partition_id = part->info.getPartitionId();
+            auto partition = topic->partitionIndex(partition_id);
+            if (!partition)
+                return fail(fmt::format("Table {} has the partition {}, which is not a non-negative 32-bit integer, so it is not a Kafka topic",
+                    table_id.getNameForLogs(), partition_id));
+            num_partitions = std::max<Int64>(num_partitions, static_cast<Int64>(*partition) + 1);
+        }
 
         topic->num_partitions = static_cast<Int32>(num_partitions);
     }
@@ -803,7 +810,7 @@ void produce(
     if (topic.headers_type)
         column_names.push_back("headers");
 
-    /// Nothing is written if a batch of the request is damaged.
+    /// Nothing is written if the batch is damaged or the request has more than one batch.
     validateRecordBatches(record_batches);
 
     Reader reader(record_batches.data(), record_batches.data() + record_batches.size());

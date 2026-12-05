@@ -194,8 +194,8 @@ struct RecordBatch
     [[nodiscard]] bool isControl() const { return attributes & 0x20; }
 };
 
-/// Checks the layout and the checksums of a sequence of record batches, without decoding the records.
-/// Only the message format v2 (magic 2) is supported, as in the Produce request since version 3.
+/// Checks that the records of a partition in a Produce request are exactly one record batch, and its layout and checksum,
+/// without decoding the records. Only the message format v2 (magic 2) is supported, as in the Produce request since version 3.
 void validateRecordBatches(std::string_view data);
 
 /// Reads the next record batch of a sequence, verifying the checksum and decompressing the records.
