@@ -110,6 +110,7 @@ namespace Setting
     extern const SettingsUInt64 parallel_replicas_custom_key_range_upper;
     extern const SettingsBool parallel_replicas_local_plan;
     extern const SettingsBool parallel_replicas_prefer_local_replica;
+    extern const SettingsBool parallel_replicas_stealer_is_another_replica;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
     extern const SettingsBool parallel_replicas_for_object_storage_tables;
     extern const SettingsMilliseconds queue_max_wait_ms;
@@ -1202,7 +1203,8 @@ void executeQueryWithParallelReplicas(
     auto [connection_pools, max_replicas_to_use] = prepareConnectionPoolsForParallelReplicas(logger, new_context, cluster);
 
     auto external_tables = new_context->getExternalTables();
-    auto coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(max_replicas_to_use);
+    auto coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(
+        max_replicas_to_use, new_context->getSettingsRef()[Setting::parallel_replicas_stealer_is_another_replica]);
     auto scalars = new_context->hasQueryContext() ? new_context->getQueryContext()->getScalars() : Scalars{};
     const auto & shard = cluster->getShardsInfo().at(0);
 
@@ -1349,7 +1351,8 @@ QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr c
     if (connection_pools.size() == 1)
         return nullptr;
 
-    auto coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(max_replicas_to_use);
+    auto coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(
+        max_replicas_to_use, new_context->getSettingsRef()[Setting::parallel_replicas_stealer_is_another_replica]);
 
     if (canUseLocalPlanForParallelReplicas(new_context))
     {
@@ -1824,7 +1827,8 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
     }
 
     if (!coordinator)
-        coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(max_replicas_to_use);
+        coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(
+            max_replicas_to_use, new_context->getSettingsRef()[Setting::parallel_replicas_stealer_is_another_replica]);
 
     for (size_t i = 0; i < connection_pools.size(); ++i)
     {

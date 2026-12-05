@@ -109,7 +109,7 @@ void drain(ParallelReplicasReadingCoordinator & coordinator, size_t replica_num,
 /// segment may be reserved for stealing by its own owner.
 TEST(ParallelReplicasCoordinator, IdleReplicaDrainsStalledOwner)
 {
-    ParallelReplicasReadingCoordinator coordinator(2);
+    ParallelReplicasReadingCoordinator coordinator(2, /*stealer_is_another_replica_=*/ true);
     announce(coordinator, 0);
     announce(coordinator, 1);
 
@@ -132,7 +132,7 @@ TEST(ParallelReplicasCoordinator, IdleReplicaDrainsStalledOwner)
 /// The same with the roles swapped: the stalled replica is not the one whose announcement became the snapshot.
 TEST(ParallelReplicasCoordinator, SnapshotReplicaDrainsStalledFollower)
 {
-    ParallelReplicasReadingCoordinator coordinator(2);
+    ParallelReplicasReadingCoordinator coordinator(2, /*stealer_is_another_replica_=*/ true);
     announce(coordinator, 0);
     announce(coordinator, 1);
 
@@ -148,7 +148,7 @@ TEST(ParallelReplicasCoordinator, SnapshotReplicaDrainsStalledFollower)
 /// With one replica there is nobody to steal for: it reads every mark itself, exactly once.
 TEST(ParallelReplicasCoordinator, SingleReplicaReadsEverything)
 {
-    ParallelReplicasReadingCoordinator coordinator(1);
+    ParallelReplicasReadingCoordinator coordinator(1, /*stealer_is_another_replica_=*/ true);
     announce(coordinator, 0);
 
     Coverage coverage;
