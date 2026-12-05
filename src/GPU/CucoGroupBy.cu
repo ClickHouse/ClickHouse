@@ -16,14 +16,17 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 /** The keys of a row are packed into one integer, the key of a slot of a cuco set. Beside the set is a row of words per slot:
   * the count of the rows of its key, then a state per aggregate. The key whose bits are those of an empty slot has its row
   * after all of them.
+  *
+  * One table for all the lanes of a step: each lane adds its batches by kernels of its own, by atomics, and the mutex is held
+  * only to launch them, to grow the table and to gather the groups.
   *
   * The rows of a warp of the same key are added by the first of them. A new key reserves a place within the load of the table:
   * where there is none, its row is kept aside, and `addBatch` grows the table and adds such rows again.
@@ -394,6 +397,18 @@ __global__ void gatherKernel(
     }
 }
 
+struct FreeHost
+{
+    void operator()(unsigned long long * memory) const { cudaFreeHost(memory); }
+};
+
+std::unique_ptr<unsigned long long[], FreeHost> allocateHostCounts(size_t count)
+{
+    void * memory = nullptr;
+    checkCuda(cudaMallocHost(&memory, count * sizeof(unsigned long long)), "Cannot allocate pinned memory for the counts of a `GROUP BY`");
+    return std::unique_ptr<unsigned long long[], FreeHost>(static_cast<unsigned long long *>(memory));
+}
+
 }
 
 /** The table, and then the groups, under one mutex. The groups are gathered at the first bucket, and come out in slices, one
@@ -406,6 +421,7 @@ struct CucoGroupBy::Impl
         GPUSpan<GPUElementType> value_types_,
         GPUSpan<GPUGroupByAggregate> aggregates_,
         size_t expected_groups,
+        size_t num_lanes,
         size_t num_buckets_,
         cuda::stream_ref stream_)
         : key_types(key_types_.begin(), key_types_.end())
@@ -413,8 +429,10 @@ struct CucoGroupBy::Impl
         , aggregates(aggregates_.begin(), aggregates_.end())
         , num_buckets(num_buckets_)
         , stream(stream_)
+        , host_counts(allocateHostCounts(num_lanes + 2))
         , size(stream)
         , grown(stream)
+        , last_passes(num_lanes)
     {
         initial_words.push_back(0);
         for (const GPUGroupByAggregate & aggregate : aggregates)
@@ -432,8 +450,9 @@ struct CucoGroupBy::Impl
     ~Impl()
     {
         /// Of a batch whose `addBatch` threw.
-        for (auto & [_, event] : launched)
-            cudaEventSynchronize(event.get());
+        for (const auto & last_pass : last_passes)
+            if (last_pass)
+                cudaEventSynchronize(last_pass->get());
         /// The groups are freed on the stream of the table once the buckets are done with them on theirs.
         try
         {
@@ -446,8 +465,11 @@ struct CucoGroupBy::Impl
     }
 
     /// Returns once the rows are in, growing the table for those that found no place.
-    void addBatch(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref batch_stream)
+    void addBatch(
+        size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref batch_stream)
     {
+        if (lane >= last_passes.size())
+            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(last_passes.size())).c_str());
         size_t rows = keys.empty() ? 0 : keys[0].rows();
         const Batch batch = batchOf(keys, values, kept, rows);
         rmm::device_scalar<unsigned long long> num_kept_aside(batch_stream);
@@ -463,7 +485,9 @@ struct CucoGroupBy::Impl
                     throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
                 generation_of_pass = generation;
                 /// Before the launch, so that the table grows or goes only after the kernel: it records the work so far.
-                cuda::event & last_pass = launched.try_emplace(batch_stream.get(), batch_stream).first->second;
+                std::optional<cuda::event> & last_pass = last_passes[lane];
+                if (!last_pass)
+                    last_pass.emplace(batch_stream);
                 num_kept_aside.set_value_to_zero_async(batch_stream);
                 batch_stream.wait(grown);
                 addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
@@ -481,7 +505,12 @@ struct CucoGroupBy::Impl
                 try
                 {
                     checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
-                    last_pass.record(batch_stream);
+                    checkCuda(
+                        cudaMemcpyAsync(
+                            &host_counts[lane], num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
+                            batch_stream.get()),
+                        "Cannot copy the count of the rows a `GROUP BY` kept aside");
+                    last_pass->record(batch_stream);
                 }
                 catch (...)
                 {
@@ -491,8 +520,9 @@ struct CucoGroupBy::Impl
                 }
             }
 
-            /// Without the mutex, so that the other streams go on.
-            rows = num_kept_aside.value(batch_stream);
+            /// Without the mutex, so that the other lanes go on. Not for the whole stream, which other lanes and queries share.
+            last_passes[lane]->sync();
+            rows = host_counts[lane];
             if (rows != 0)
             {
                 const std::lock_guard lock(mutex);
@@ -596,8 +626,9 @@ private:
     /// Once every batch so far is in, to a table with room for `more_keys` keys past the limit.
     void grow(size_t more_keys)
     {
-        for (auto & [_, event] : launched)
-            stream.wait(event);
+        for (const auto & last_pass : last_passes)
+            if (last_pass)
+                stream.wait(*last_pass);
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
         auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), initial_words, stream);
         rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
@@ -617,16 +648,21 @@ private:
 
     void finalize()
     {
-        for (auto & [_, event] : launched)
-            stream.wait(event);
-        unsigned long long empty_key_rows = 0;
+        for (const auto & last_pass : last_passes)
+            if (last_pass)
+                stream.wait(*last_pass);
+        unsigned long long & num_keys = host_counts[last_passes.size()];
+        unsigned long long & empty_key_rows = host_counts[last_passes.size() + 1];
+        checkCuda(
+            cudaMemcpyAsync(&num_keys, size.data(), sizeof(num_keys), cudaMemcpyDeviceToHost, stream.get()),
+            "Cannot copy the count of the keys of a `GROUP BY`");
         checkCuda(
             cudaMemcpyAsync(
                 &empty_key_rows, table->words() + table->capacity * wordsPerSlot(), sizeof(empty_key_rows), cudaMemcpyDeviceToHost,
                 stream.get()),
             "Cannot copy the count of the empty key of a `GROUP BY`");
-        /// Synchronizes the stream, and so the copy above.
-        num_groups = size.value(stream) + (empty_key_rows != 0 ? 1 : 0);
+        cuda::event(stream).sync();
+        num_groups = num_keys + (empty_key_rows != 0 ? 1 : 0);
 
         Output output;
         for (const GPUElementType type : key_types)
@@ -672,6 +708,9 @@ private:
     const size_t num_buckets;
     const cuda::stream_ref stream;
 
+    /// Pinned, for the counts that the host waits for: that of the rows each lane kept aside, then those of `finalize`.
+    std::unique_ptr<unsigned long long[], FreeHost> host_counts;
+
     std::mutex mutex;
     /// Of keys in the slots of the table, exact once its batches are in.
     rmm::device_scalar<unsigned long long> size;
@@ -680,8 +719,8 @@ private:
     size_t generation = 0;
     /// Recorded once the table is made or grown: every pass waits for it.
     cuda::event grown;
-    /// The last pass of each stream: the table grows or is gathered after them.
-    std::unordered_map<cudaStream_t, cuda::event> launched;
+    /// The last pass of each lane, from its first: the table grows or is gathered after them.
+    std::vector<std::optional<cuda::event>> last_passes;
 
     bool finalized = false;
     size_t num_groups = 0;
@@ -734,6 +773,7 @@ CucoGroupBy::CucoGroupBy(
     GPUSpan<GPUElementType> values,
     GPUSpan<GPUGroupByAggregate> aggregates,
     size_t expected_groups,
+    size_t num_lanes,
     size_t num_buckets,
     cuda::stream_ref stream)
 {
@@ -745,18 +785,19 @@ CucoGroupBy::CucoGroupBy(
         throwGPUError("a `GROUP BY` in a hash table of no buckets");
     impl = guarded("making a `GROUP BY` in a hash table", [&]
     {
-        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_buckets, stream);
+        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_lanes, num_buckets, stream);
     });
 }
 
 CucoGroupBy::~CucoGroupBy() = default;
 
-void CucoGroupBy::addBatch(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
+void CucoGroupBy::addBatch(
+    size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
-    guarded("adding a batch to a `GROUP BY` in a hash table", [&] { impl->addBatch(keys, values, kept, stream); });
+    guarded("adding a batch to a `GROUP BY` in a hash table", [&] { impl->addBatch(lane, keys, values, kept, stream); });
 }
 
-void CucoGroupBy::finishStream(cuda::stream_ref)
+void CucoGroupBy::finishLane(size_t)
 {
 }
 

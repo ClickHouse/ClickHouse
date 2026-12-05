@@ -475,6 +475,8 @@ public:
     {
     }
 
+    __host__ cuda::stream_ref getStream() const { return stream; }
+
     __host__ void addBatch(GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept)
     {
         if (finalized)
@@ -667,33 +669,52 @@ private:
     bool finalized = false;
 };
 
-/// The groups of each stream, made at its first batch, and the merged groups of each bucket.
-class GroupByOfStreams
+/// The groups of each lane, made at its first batch, on its stream, and the merged groups of each bucket.
+class GroupByOfLanes
 {
 public:
-    __host__ GroupByOfStreams(
-        GPUSpan<GPUElementType> keys_, GPUSpan<GPUElementType> values_, GPUSpan<GPUGroupByAggregate> aggregates_, size_t num_buckets_)
+    __host__ GroupByOfLanes(
+        GPUSpan<GPUElementType> keys_,
+        GPUSpan<GPUElementType> values_,
+        GPUSpan<GPUGroupByAggregate> aggregates_,
+        size_t num_lanes,
+        size_t num_buckets_)
         : keys(keys_.begin(), keys_.end())
         , values(values_.begin(), values_.end())
         , aggregates(aggregates_.begin(), aggregates_.end())
         , num_buckets(num_buckets_)
+        , lanes(num_lanes)
         , buckets(num_buckets_)
     {
     }
 
-    __host__ void addBatch(GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream)
+    /// Of one thread at a time for each lane, which has a `GroupBy` of its own: of no lock.
+    __host__ void addBatch(
+        size_t lane, GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream)
     {
-        ofStream(stream).addBatch(batch_keys, batch_values, kept);
+        if (lane >= lanes.size())
+            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(lanes.size())).c_str());
+        auto & groups = lanes[lane];
+        if (!groups)
+        {
+            if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+                throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
+            groups = std::make_unique<GroupBy>(keys, values, aggregates, num_buckets, stream);
+        }
+        else if (groups->getStream() != stream)
+            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` on another stream than its first batch").c_str());
+        groups->addBatch(batch_keys, batch_values, kept);
     }
 
-    /// Of several buckets at once, once every stream is finished: none takes batches any more.
+    /// Of several buckets at once, once every lane is finished: none takes batches any more.
     __host__ size_t finalizeBucket(size_t bucket, cuda::stream_ref stream)
     {
         if (bucket >= num_buckets)
             throwGPUError(("bucket " + std::to_string(bucket) + " of a `GROUP BY` of " + std::to_string(num_buckets)).c_str());
         auto merged = std::make_unique<GroupBy>(keys, values, aggregates, 1, stream);
-        for (const auto & [_, groups] : streams)
-            merged->absorbPart(*groups, bucket);
+        for (const auto & groups : lanes)
+            if (groups)
+                merged->absorbPart(*groups, bucket);
         const size_t num_groups = merged->finalize();
         buckets[bucket] = std::move(merged);
         return num_groups;
@@ -703,26 +724,12 @@ public:
     __host__ DeviceColumnView value(size_t bucket, size_t index) const { return buckets.at(bucket)->value(index); }
 
 private:
-    __host__ GroupBy & ofStream(cuda::stream_ref stream)
-    {
-        const std::lock_guard lock(mutex);
-        auto & groups = streams[stream.get()];
-        if (!groups)
-        {
-            if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
-                throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
-            groups = std::make_unique<GroupBy>(keys, values, aggregates, num_buckets, stream);
-        }
-        return *groups;
-    }
-
     const std::vector<GPUElementType> keys;
     const std::vector<GPUElementType> values;
     const std::vector<GPUGroupByAggregate> aggregates;
     const size_t num_buckets;
 
-    std::mutex mutex;
-    std::unordered_map<cudaStream_t, std::unique_ptr<GroupBy>> streams;
+    std::vector<std::unique_ptr<GroupBy>> lanes;
     /// Go first, each on the stream of its bucket.
     std::vector<std::unique_ptr<GroupBy>> buckets;
 };
@@ -790,7 +797,11 @@ private:
 }
 
 __host__ CudfGroupBy::CudfGroupBy(
-    GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates, size_t num_buckets)
+    GPUSpan<GPUElementType> keys,
+    GPUSpan<GPUElementType> values,
+    GPUSpan<GPUGroupByAggregate> aggregates,
+    size_t num_lanes,
+    size_t num_buckets)
 {
     if (values.empty() || aggregates.empty())
         throwGPUError("a `GROUP BY` without values or aggregates");
@@ -804,7 +815,7 @@ __host__ CudfGroupBy::CudfGroupBy(
         if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= values.size())
             throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(values.size())).c_str());
     }
-    impl = guarded("making a `GROUP BY`", [&] { return new cudf_group_by::GroupByOfStreams(keys, values, aggregates, num_buckets); });
+    impl = guarded("making a `GROUP BY`", [&] { return new cudf_group_by::GroupByOfLanes(keys, values, aggregates, num_lanes, num_buckets); });
 }
 
 __host__ CudfGroupBy::~CudfGroupBy()
@@ -815,12 +826,12 @@ __host__ CudfGroupBy::~CudfGroupBy()
 /// What cuDF, rmm and libstdc++ throw does not leave the island, see `guarded`.
 
 __host__ void CudfGroupBy::addBatch(
-    GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
+    size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
-    guarded("adding a batch to a `GROUP BY`", [&] { impl->addBatch(keys, values, kept, stream); });
+    guarded("adding a batch to a `GROUP BY`", [&] { impl->addBatch(lane, keys, values, kept, stream); });
 }
 
-__host__ void CudfGroupBy::finishStream(cuda::stream_ref)
+__host__ void CudfGroupBy::finishLane(size_t)
 {
 }
 
