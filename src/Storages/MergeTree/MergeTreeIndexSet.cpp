@@ -424,6 +424,23 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
     return isUseless();
 }
 
+/// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
+/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
+static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
+{
+    try
+    {
+        actions.execute(block);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
+    }
+}
+
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
@@ -439,7 +456,8 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx
         return false;
 
     Block result = granule.block;
-    actions->execute(result);
+    if (!tryExecuteCondition(*actions, result))
+        return true;
 
     const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
@@ -489,7 +507,8 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     /// Calculate the condition expression on top of every element of every set.
-    actions->execute(block);
+    if (!tryExecuteCondition(*actions, block))
+        return whole_range();
 
     /// This is the UInt8 mask of elements that passed the condition.
     const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
