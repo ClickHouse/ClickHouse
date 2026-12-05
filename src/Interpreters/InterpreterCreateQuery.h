@@ -108,6 +108,10 @@ public:
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
+    /// Checks the rights that the column defaults of a table restored from a backup need. They are computed later without
+    /// the user, and `RESTORE` does not analyze them, so the objects that they read are found by name.
+    static void checkAccessForColumnDefaults(const ASTCreateQuery & create, const ContextPtr & context_);
+
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
