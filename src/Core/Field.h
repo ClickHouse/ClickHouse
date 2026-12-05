@@ -717,19 +717,29 @@ private:
     /// the move paths only need the iterative teardown of the value being overwritten.
     void create(Field && x)
     {
-        /// A value that is stored out of line is taken over together with its allocation, and the source becomes
-        /// a `Null`. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
-        if (x.which == Types::UInt512 || x.which == Types::Int512 || x.which == Types::Decimal512)
+        dispatch([this, &x] (auto & value)
         {
-            memcpy(&storage, &x.storage, sizeof(void *));
-            which = x.which;
-            /// A `Null` holds a value as well (it is also an infinity), so it is constructed in place of the pointer.
-            new (&x.storage) Null{};
-            x.which = Types::Null;
-            return;
-        }
+            /// A value that is stored out of line is taken over together with its allocation, and the source becomes
+            /// a `Null`. Nothing is allocated, so a move cannot throw: the move operations are `noexcept`.
+            ///
+            /// The type is told apart here, inside `dispatch`, and not by a check in front of it. A move of a Field
+            /// is inlined into a lot of code, and `dispatch` is not, so a check in front would make every such place
+            /// larger (and some of them no longer inlined into their callers) for the sake of types that are rare.
+            if constexpr (is_stored_out_of_line<std::decay_t<decltype(value)>>)
+                takeOverOutOfLine(x);
+            else
+                createConcrete(std::move(value));
+        }, x);
+    }
 
-        dispatch([this] (auto & value) { createConcrete(std::move(value)); }, x);
+    /// Assuming there was no allocated state or it was deallocated (see destroy), and `x` holds a value out of line.
+    void takeOverOutOfLine(Field & x)
+    {
+        memcpy(&storage, &x.storage, sizeof(void *));
+        which = x.which;
+        /// A `Null` holds a value as well (it is also an infinity), so it is constructed in place of the pointer.
+        new (&x.storage) Null{};
+        x.which = Types::Null;
     }
 
     void assign(const Field & x)
@@ -783,7 +793,12 @@ private:
             case Types::Tuple:
             case Types::Map:
             case Types::Object:
-                destroyContainerIteratively(old_which);
+            /// The values stored out of line share the call with the containers: this function is inlined into every
+            /// place that destroys a Field, and a call of their own would make all these places larger.
+            case Types::UInt512:
+            case Types::Int512:
+            case Types::Decimal512:
+                destroyContainerOrOutOfLine(old_which);
                 break;
             case Types::AggregateFunctionState:
                 destroy<AggregateFunctionStateData>();
@@ -793,15 +808,6 @@ private:
                 break;
             case Types::Number:
                 destroy<NumberLiteral>();
-                break;
-            case Types::UInt512:
-                destroyOutOfLine<UInt512>();
-                break;
-            case Types::Int512:
-                destroyOutOfLine<Int512>();
-                break;
-            case Types::Decimal512:
-                destroyOutOfLine<DecimalField<Decimal512>>();
                 break;
             default: [[likely]]
                  break;
@@ -815,12 +821,6 @@ private:
         ptr->~T();
     }
 
-    template <typename T>
-    NO_INLINE void destroyOutOfLine()
-    {
-        delete *reinterpret_cast<T **>(&storage);
-    }
-
     /// Placement-construct an empty container of the given type into raw (or Null) storage.
     void initEmptyContainer(Types::Which w);
 
@@ -828,6 +828,9 @@ private:
     /// worklist so the native stack depth stays bounded regardless of the nesting depth.
     void createContainerIteratively(const Field & src);
     void destroyContainerIteratively(Types::Which old_which) noexcept;
+
+    /// Frees a value that is stored out of line, or destroys a container with `destroyContainerIteratively`.
+    void destroyContainerOrOutOfLine(Types::Which old_which) noexcept;
 };
 
 #undef DBMS_MIN_FIELD_SIZE

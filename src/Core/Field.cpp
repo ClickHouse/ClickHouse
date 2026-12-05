@@ -201,6 +201,17 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
     }
 }
 
+void Field::destroyContainerOrOutOfLine(Types::Which old_which) noexcept
+{
+    switch (old_which)
+    {
+        case Types::UInt512:    delete *reinterpret_cast<UInt512 **>(&storage); break;
+        case Types::Int512:     delete *reinterpret_cast<Int512 **>(&storage); break;
+        case Types::Decimal512: delete *reinterpret_cast<DecimalField<Decimal512> **>(&storage); break;
+        default:                destroyContainerIteratively(old_which); break;
+    }
+}
+
 bool AggregateFunctionStateData::operator < (const AggregateFunctionStateData &) const
 {
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator < is not implemented for AggregateFunctionStateData.");
