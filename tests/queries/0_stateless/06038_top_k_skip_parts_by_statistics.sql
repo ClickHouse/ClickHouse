@@ -9,6 +9,9 @@ SET use_top_k_dynamic_filtering = 1;
 SET use_query_condition_cache = 0;
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 SET materialize_statistics_on_insert = 1;
+-- The prefetched read pools get no statistics refiner.
+SET allow_prefetched_read_pool_for_remote_filesystem = 0;
+SET allow_prefetched_read_pool_for_local_filesystem = 0;
 
 DROP TABLE IF EXISTS t_top_k_stats;
 
