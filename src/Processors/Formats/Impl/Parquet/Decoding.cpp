@@ -528,7 +528,7 @@ struct PlainStringDecoder : public PageDecoder
     const StringValueFilter * value_filter = nullptr;
     bool bulk_scan_enabled = false;
     bool bulk_scan_probed = false;
-    std::vector<size_t> bulk_scan_matches;
+    std::vector<size_t> bulk_scan_matches; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by `StringValueFilter::findBulkScanMatches`
     static constexpr size_t MIN_VALUES_TO_BULK_SCAN = 128;
 
     PlainStringDecoder(std::span<const char> data_, std::shared_ptr<StringConverter> converter_, const StringValueFilter * value_filter_)
