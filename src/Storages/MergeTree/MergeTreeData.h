@@ -971,9 +971,13 @@ public:
 
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
-    /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
+    /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion, or through
+    /// a conversion to `Bool` (see `convertsToBool`) that the destination's type does not have.
     void assertNoUnappliedMetadataMutationsForParts(
-        const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const;
+        const DataPartsVector & parts,
+        const StorageMetadataPtr & metadata_snapshot,
+        const StorageMetadataPtr & dest_metadata_snapshot,
+        std::string_view command) const;
 
     /// If the table contains too many active parts, sleep for a while to give them time to merge.
     /// If until is non-null, wake up from the sleep earlier if the event happened.

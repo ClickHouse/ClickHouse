@@ -59,6 +59,7 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
+#include <DataTypes/Utils.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/SingleDiskVolume.h>
@@ -6396,13 +6397,14 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
     auto which_new_type = WhichDataType(new_type);
     auto which_old_type = WhichDataType(old_type);
 
-    /// Check alter to different sign or float -> int and so on
+    /// Check alter to different sign, float -> int, UInt8 -> Bool and so on
     if ((which_old_type.isInt() && !which_new_type.isInt())
         || (which_old_type.isUInt() && !which_new_type.isUInt())
         || (which_old_type.isDate() && !which_new_type.isDate())
         || (which_old_type.isDate32() && !which_new_type.isDate32())
         || (which_old_type.isDateTime() && !which_new_type.isDateTime())
-        || (which_old_type.isFloat() && !which_new_type.isFloat()))
+        || (which_old_type.isFloat() && !which_new_type.isFloat())
+        || convertsToBool(*old_type, *new_type))
     {
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot alter version column {} from type {} to type {} "
                         "because new type will change sort order of version column. "
@@ -7401,6 +7403,60 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (columns_alter_type_forbidden.contains(command.column_name))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "ALTER of key column {} is forbidden",
                     backQuoteIfNeed(command.column_name));
+
+            /// The mutation keeps the parts of a projection it does not rebuild. Only a normal projection without `WHERE`
+            /// stores the column as is, to be converted on read, as long as its sorting key does not read the column.
+            if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
+            {
+                const auto old_type = old_types.find(command.column_name);
+                if (old_type != old_types.end() && convertsToBool(*old_type->second, *command.data_type))
+                {
+                    auto reads_column = [&](const Names & names)
+                    {
+                        return std::ranges::any_of(names, [&](const String & name)
+                        {
+                            const auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                            return column && column->getNameInStorage() == command.column_name;
+                        });
+                    };
+
+                    for (const auto & projection : old_metadata.getProjections())
+                    {
+                        /// The mutation rebuilds a projection keyed on the column itself, and this ALTER may drop one.
+                        const auto pk_columns = projection.metadata->getPrimaryKeyColumns();
+                        if (!new_metadata.getProjections().has(projection.name)
+                            || std::ranges::find(pk_columns, command.column_name) != pk_columns.end())
+                            continue;
+
+                        const bool stores_column_as_is = projection.type == ProjectionDescription::Type::Normal
+                            && !projection.where_clause_ast && !reads_column(projection.metadata->getColumnsRequiredForSortingKey());
+                        if (!stores_column_as_is && reads_column(projection.required_columns))
+                            throw Exception(
+                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "ALTER of column {} from {} to {} is forbidden because projection {} is computed from its values",
+                                backQuoteIfNeed(command.column_name),
+                                old_type->second->getName(),
+                                command.data_type->getName(),
+                                backQuoteIfNeed(projection.name));
+                    }
+
+                    /// The mutation rebuilds a skip index over the column itself, but not one over its subcolumns.
+                    for (const auto & index : old_metadata.getSecondaryIndices())
+                    {
+                        const auto & index_columns = index.expression->getRequiredColumns();
+                        if (new_metadata.getSecondaryIndices().has(index.name)
+                            && std::ranges::find(index_columns, command.column_name) == index_columns.end()
+                            && reads_column(index_columns))
+                            throw Exception(
+                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "ALTER of column {} from {} to {} is forbidden because skip index {} is computed from its values",
+                                backQuoteIfNeed(command.column_name),
+                                old_type->second->getName(),
+                                command.data_type->getName(),
+                                backQuoteIfNeed(index.name));
+                    }
+                }
+            }
 
             /// A column whose subcolumn feeds the primary/partition key may still be ALTERed as long as
             /// each key subcolumn keeps an on-disk-compatible type: a mutation does not re-sort data, so a
@@ -13382,10 +13438,39 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
 }
 
 void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
-    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
+    const DataPartsVector & parts,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StorageMetadataPtr & dest_metadata_snapshot,
+    std::string_view command) const
 {
     if (parts.empty())
         return;
+
+    /// A reader converts a part's column to the type of its own table, so a part not yet converted to `Bool` reads
+    /// the same values only where the destination has `Bool` too.
+    const auto & columns = metadata_snapshot->getColumns();
+    const auto & dest_columns = dest_metadata_snapshot->getColumns();
+    for (const auto & part : parts)
+    {
+        for (const auto & part_column : part->getColumns())
+        {
+            const auto column = columns.tryGetPhysical(part_column.name);
+            const auto dest_column = dest_columns.tryGetPhysical(part_column.name);
+            if (!column || !dest_column || !convertsToBool(*part_column.type, *column->type)
+                || isIdentityConversion(*dest_column->type, *column->type))
+                continue;
+
+            auto table_name = getStorageID().getFullTableName();
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute command \"{}\" because column {} of part {} of table {} has type {}, which that table converts "
+                "to {} on read, while the destination table would read it as {} without converting it to Bool.\n"
+                "To execute it you need to:\n"
+                "1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to write the converted values into the parts.\n"
+                "2. Retry command \"{}\"",
+                command, backQuoteIfNeed(part_column.name), part->name, table_name, part_column.type->getName(),
+                column->type->getName(), dest_column->type->getName(), table_name, part->info.getPartitionId(), command);
+        }
+    }
 
     auto parts_info = getPartsSnapshotInfo(parts);
 
@@ -14656,6 +14741,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
+
+    /// `sizeOfDifference` compares the types with `equals`, which does not see a `Bool` over a `UInt8`.
+    const auto & src_columns = src_snapshot->getColumns();
+    for (const auto & column : my_snapshot->getColumns().getAllPhysical())
+        if (!isIdentityConversion(*src_columns.getPhysical(column.name).type, *column.type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
     /// The definitions are compared as text, so the text must not depend on whether the user has
     /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.

@@ -10134,7 +10134,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
 
             auto command_name = fmt::format("ATTACH PARTITION {} FROM", partition_id);
             assertNoPatchesForParts(src_parts, src_patch_parts, command_name);
-            src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, source_metadata_snapshot, command_name);
+            src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, source_metadata_snapshot, metadata_snapshot, command_name);
 
             /// An empty part has no rows to attach, and no min-max index to find the partition with.
             std::erase_if(src_parts, [](const DataPartPtr & part) { return part->isEmpty(); });
@@ -10236,7 +10236,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
 
         auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
         assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
-        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
+        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, metadata_snapshot, command_name);
     }
 
     LOG_DEBUG(log, "Cloning {} parts", src_all_parts.size());
@@ -10601,7 +10601,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         }
 
         assertNoPatchesForParts(src_all_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
-        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
+        src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, metadata_snapshot, dest_metadata_snapshot, "MOVE PARTITION " + partition_id);
 
         if (covering_part)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got part {} covering drop range {}, it's a bug",
