@@ -1,24 +1,15 @@
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <unistd.h>
-
-#include <Common/ThreadStatus.h>
-#include <Common/tests/gtest_global_context.h>
-#include <Common/tests/gtest_global_register.h>
 #include <Core/UUID.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Databases/DatabaseMemory.h>
-#include <IO/SharedThreadPools.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
-#include <Parsers/ASTFunction.h>
-#include <Storages/KeyDescription.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Storages/StorageMergeTree.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <base/sanitizer_defs.h>
+
+#include <Common/tests/gtest_global_context.h>
+#include <Databases/DatabaseMemory.h>
+#include <Databases/IDatabase.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Storages/IStorage.h>
 
 using namespace DB;
 
@@ -138,97 +129,66 @@ TEST_F(StreamingStorageRegistryTest, BatchRenameCrossDatabaseSwap)
     EXPECT_NO_THROW(registry.unregisterTable(b_moved));
 }
 
-
 namespace
 {
-
-/// The unit-test binary does not run the server's one-time registrations and pool initialization.
-void initializeEnvironment()
+/// A table whose only observable behavior is counting `shutdown` invocations. It is attached to the
+/// database directly, so the test does not depend on engine registration or server-wide globals.
+class CountingStorage : public IStorage
 {
-    MainThreadStatus::getInstance();
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-    getActivePartsLoadingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
-    getOutdatedPartsLoadingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
-    getUnexpectedPartsLoadingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
-    getPartsCleaningThreadPool().initializeWithDefaultSettingsIfNotInitialized();
+public:
+    explicit CountingStorage(StorageID id_) : IStorage(std::move(id_)) {}
+
+    std::string getName() const override { return "Counting"; }
+
+    void shutdown(bool is_drop = false) override
+    {
+        UNUSED(is_drop);
+        ++shutdown_count;
+    }
+
+    std::atomic<UInt64> shutdown_count{0};
+};
+
+/// Many tables, so that in the buggy variant (the range-for variable captured by reference) the
+/// callbacks observe only a few table ids — the loop keeps rebinding the variable while the pool
+/// threads read it, and the variable is destroyed after the loop — and most of the tables are
+/// skipped or shut down several times.
+constexpr size_t tables_num = 1024;
 }
 
-/// A minimal MergeTree table; the data goes to a scratch directory relative to the default disk.
-std::shared_ptr<StorageMergeTree> createStorage(const ContextMutablePtr & context, const StorageID & storage_id)
+/// `StreamingStorageRegistry::shutdown` snapshots the registered tables into a local vector and
+/// enqueues one callback per table on a thread pool. The callbacks must not depend on the lifetime
+/// of that local snapshot (or of the enqueue-loop variable): if the callback captured the id by
+/// reference, the code would be correct only as long as the pool join happens before the snapshot
+/// is destroyed (a lifetime assumption the code does not state), and it would use-after-free the
+/// snapshot the moment the shutdown is allowed to outlive the local. The callbacks own their ids,
+/// and every registered table is shut down exactly once.
+TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
 {
-    StorageInMemoryMetadata metadata;
-
-    ColumnsDescription columns;
-    columns.add(ColumnDescription("x", std::make_shared<DataTypeUInt64>()));
-    metadata.setColumns(columns);
-
-    auto tuple_ast = makeASTFunction("tuple");
-    metadata.sorting_key = KeyDescription::getKeyFromAST(tuple_ast, metadata.columns, {}, context);
-    metadata.primary_key = KeyDescription::getKeyFromAST(tuple_ast, metadata.columns, {}, context);
-    metadata.primary_key.definition_ast = nullptr;
-    metadata.partition_key = KeyDescription::getKeyFromAST(nullptr, metadata.columns, {}, context);
-
-    return std::make_shared<StorageMergeTree>(
-        storage_id,
-        "store/" + storage_id.getFullTableName() + "/",
-        metadata,
-        LoadingStrictnessLevel::ATTACH,
-        context,
-        /*date_column_name=*/"",
-        MergeTreeData::MergingParams{},
-        std::make_unique<MergeTreeSettings>(context->getMergeTreeSettings()));
-}
-
-/// How many tables to register. Many, so that any callback operating on a wrong or a destroyed
-/// `StorageID` would visibly skip the tables it was supposed to shut down.
-constexpr size_t tables_num = 64;
-
-}
-
-/// `StreamingStorageRegistry::shutdown` enqueues one callback per registered table, and the callbacks
-/// run on the pool threads while the enqueue loop is running (and its loop variable is destroyed after
-/// it). Each callback must own its own `StorageID` copy — the lambda must not capture the loop variable
-/// by reference — otherwise it can operate on a wrong or a dangling id: some tables would be skipped
-/// and the same table could be shut down several times.
-TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTable)
-{
-    initializeEnvironment();
-
     const ContextMutablePtr context = getContext().context;
     DatabaseCatalog & catalog = DatabaseCatalog::instance();
 
-    const String database_name = "gtest_streaming_registry_" + toString(::getpid());
+    const String database_name = "gtest_streaming_registry";
     auto database = std::make_shared<DatabaseMemory>(database_name, context);
     catalog.attachDatabase(database_name, database);
 
-    // Remove leftover scratch data directories of a previously crashed run of this test.
-    if (auto disk = context->getDisk("default"))
-    {
-        const std::filesystem::path scratch_dir = disk->getPath() + "/store";
-        if (std::filesystem::exists(scratch_dir))
-            for (const auto & entry : std::filesystem::directory_iterator(scratch_dir))
-                if (entry.is_directory() && entry.path().filename().string().starts_with("gtest_streaming_registry_"))
-                    std::filesystem::remove_all(entry.path());
-    }
-
-    std::vector<std::shared_ptr<StorageMergeTree>> storages;
+    std::vector<std::shared_ptr<CountingStorage>> storages;
     for (size_t i = 0; i < tables_num; ++i)
     {
         const String table_name = "t" + toString(i);
-        const StorageID storage_id(database_name, table_name);
-        auto storage = createStorage(context, storage_id);
-        database->createTable(context, table_name, storage, nullptr);
-        StreamingStorageRegistry::instance().registerTable(storage_id);
+        auto storage = std::make_shared<CountingStorage>(StorageID(database_name, table_name, UUIDHelpers::generateV4()));
+        database->attachTable(context, table_name, storage, table_name);
+        StreamingStorageRegistry::instance().registerTable(storage->getStorageID());
         storages.push_back(std::move(storage));
     }
 
     StreamingStorageRegistry::instance().shutdown();
 
-    size_t shut_down = 0;
-    for (const auto & storage : storages)
-        shut_down += storage->isShutdownCalled();
-    EXPECT_EQ(shut_down, tables_num) << "not every registered table was shut down";
+    for (size_t i = 0; i < tables_num; ++i)
+    {
+        EXPECT_EQ(storages[i]->shutdown_count.load(std::memory_order_acquire), 1U)
+            << "table " + toString(i) + " was shut down " + toString(storages[i]->shutdown_count.load(std::memory_order_acquire)) + " times";
+    }
 
     catalog.detachDatabase(context, database_name, /* drop */ true, /* check_empty */ false);
 }
