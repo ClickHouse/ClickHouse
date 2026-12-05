@@ -156,8 +156,7 @@ namespace Setting
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
     extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
-    extern const SettingsBool automatic_parallel_replicas_cap_threads_by_bytes;
-    extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
+    extern const SettingsBool automatic_parallel_replicas_require_read_task_per_thread;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
     extern const SettingsNonZeroUInt64 distributed_plan_min_rows_per_reader;
@@ -502,9 +501,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
     automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
-    min_bytes_per_task_for_reading = from[Setting::automatic_parallel_replicas_cap_threads_by_bytes]
-        ? from[Setting::merge_tree_min_bytes_per_task_for_remote_reading]
-        : 0;
+    automatic_parallel_replicas_require_read_task_per_thread
+        = from[Setting::automatic_parallel_replicas_require_read_task_per_thread];
     automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
     /// 0 is automatic. What a read has to give a replica grows with the threads the replica reads with: below about
     /// this much for each of them, distributing the read costs more than it saves.
