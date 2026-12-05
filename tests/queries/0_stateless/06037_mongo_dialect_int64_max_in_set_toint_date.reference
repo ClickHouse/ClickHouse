@@ -1,0 +1,21 @@
+-- the largest Int64 is found, and only itself
+1
+2
+2
+3
+4
+1
+2
+-- $in mixes signed, unsigned and floating point numbers
+1
+4
+1
+4
+4
+3
+1
+2
+-- a subdocument assigned by $set writes the columns of its nested fields
+1	3	0
+-- $toInt of a date is an error
+5	7	1500000

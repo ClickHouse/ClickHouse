@@ -2295,10 +2295,11 @@ def test_list_collections_and_databases_honor_filter_and_name_only(started_clust
 
 
 def test_unsupported_command_options_are_rejected(started_cluster):
-    """Options that change the result of a command - a `collation`, the `arrayFilters` or the `hint`
-    of an update, the `validator` of a collection - are not implemented, so a command carrying one is an error
-    rather than being answered as if the option were absent. A `collation` with the `simple` locale
-    asks for the binary comparison the translation does, and is accepted."""
+    """Options that change the result of a command - a `collation`, the `arrayFilters` of an update,
+    a `hint`, the `explain` of an `aggregate`, the `validator` of a collection - are not implemented,
+    so a command carrying one is an error rather than being answered as if the option were absent.
+    A `collation` with the `simple` locale asks for the binary comparison the translation does, and
+    is accepted, as is `explain: false`."""
     client = make_client()
     database = client["db_options"]
     collection = database["t"]
@@ -2327,12 +2328,20 @@ def test_unsupported_command_options_are_rejected(started_cluster):
             "updates": [{"q": {"name": "foo"}, "u": {"$set": {"id": 3}}, "multi": True, "hint": "missing_index"}],
         },
         {"find": "t", "filter": {"name": "foo"}, "let": {"x": 1}},
+        {"find": "t", "filter": {"name": "foo"}, "hint": "missing_index"},
+        {"count": "t", "query": {"name": "foo"}, "hint": {"name": 1}},
+        {"distinct": "t", "key": "name", "hint": "missing_index"},
+        {"aggregate": "t", "pipeline": [{"$match": {"name": "foo"}}], "cursor": {}, "hint": "missing_index"},
+        {"aggregate": "t", "pipeline": [], "cursor": {}, "explain": True},
     ]:
         with pytest.raises(pymongo.errors.OperationFailure) as error:
             database.command(command)
         assert "is not supported" in str(error.value)
 
     assert [doc["id"] for doc in collection.find({"name": "foo"}, collation={"locale": "simple"})] == [1]
+    assert database.command({"aggregate": "t", "pipeline": [{"$match": {"name": "foo"}}], "cursor": {}, "explain": False})[
+        "cursor"
+    ]["firstBatch"][0]["id"] == 1
     assert collection.count_documents({}) == 2
 
     # A field name with a dot would alias the nested field of the same path, which is stored in the

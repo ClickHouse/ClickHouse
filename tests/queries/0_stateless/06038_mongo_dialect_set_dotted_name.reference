@@ -1,0 +1,5 @@
+Code: 36. A field name of an assigned document must not contain a dot or start with '$': 'b.c' in the field 'a'
+Code: 36. A field name of an assigned document must not contain a dot or start with '$': '$b' in the field 'a'
+Code: 36. A field name of an assigned document must not contain a dot or start with '$': 'b.c' in the field 'a.x'
+1	0	0
+0

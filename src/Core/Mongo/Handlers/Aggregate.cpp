@@ -106,7 +106,13 @@ std::vector<Document> AggregateHandler::handle(const std::vector<OpMessageSectio
     auto collection = getCollectionRef(document, "aggregate");
 
     auto json_representation = document.getRapidJSONRepresentation();
-    rejectUnsupportedOptions(json_representation, "aggregate", {"collation", "let"});
+    /// An index `hint` cannot be honoured: a collection has no MongoDB indexes, and a hint of an
+    /// index that does not exist would be accepted, so the caller could not tell it was ignored.
+    rejectUnsupportedOptions(json_representation, "aggregate", {"collation", "let", "hint"});
+    /// `explain: true` asks for the plan instead of the result. There is no plan in the form MongoDB
+    /// reports it, and running the pipeline instead would execute what the caller only wanted to see.
+    if (getBoolOption(json_representation, "explain", "aggregate").value_or(false))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The option 'explain: true' of an 'aggregate' command is not supported");
     /// `allowDiskUse: true` permits spilling to disk, which the query may or may not do. `false`
     /// forbids it, but ClickHouse spills a large aggregation or sort by default (see
     /// `max_bytes_ratio_before_external_group_by`), so it would answer a stricter request than

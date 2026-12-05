@@ -734,14 +734,26 @@ ASTPtr makeToInt(ASTPtr argument)
             "throwIf",
             std::move(out_of_range),
             makeLiteral(Field(String("The value of '$toInt' is out of the range of a 32-bit integer"))));
-        /// The condition is never true: it throws instead.
+        /// Unlike `$toLong` and `$toDouble`, Mongo's `$toInt` does not convert a date, so a date is
+        /// an error rather than a number of seconds. The check folds for a type that is not
+        /// `Dynamic`; for a `Dynamic` it is done in every row, see `makeIsRuntimeDate`. It is the
+        /// outer condition, so that a date is reported as a date rather than as out of the range.
+        auto date_guard = makeASTFunction(
+            "throwIf",
+            makeASTFunction("and", makeASTFunction("isNotNull", value->clone()), makeIsRuntimeDate(value)),
+            makeLiteral(Field(String("'$toInt' does not convert a date"))));
+        /// The conditions are never true: they throw instead.
         return withNullPreserved(
             value,
             makeASTFunction(
                 "if",
-                std::move(guard),
+                std::move(date_guard),
                 makeASTFunction("toInt32", makeLiteral(Field(UInt64(0)))),
-                makeASTFunction("toInt32", value->clone())));
+                makeASTFunction(
+                    "if",
+                    std::move(guard),
+                    makeASTFunction("toInt32", makeLiteral(Field(UInt64(0)))),
+                    makeASTFunction("toInt32", value->clone()))));
     });
 }
 

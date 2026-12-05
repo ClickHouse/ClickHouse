@@ -71,7 +71,8 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM mongo_t WHERE id = 5"
 
 echo '-- bounded growth'
 # Five levels stay within the stack budget the analyzer has under TSan, and while the linear
-# translation needs at most about 350 AST elements, one that doubled with every level would exceed 600.
+# translation needs at most about 700 AST elements (`$toInt` of `$toDecimal`, the largest, about 120
+# per level), one that doubled with every level would need several thousand and exceed 800.
 nest() {
     python3 -c "
 import json, sys
@@ -81,7 +82,7 @@ for _ in range(5):
 print(json.dumps(e))" "$1" "$2"
 }
 for template in '{"$size" : {"$range" : [0, E]}}' '{"$size" : {"$slice" : [[1, 2, 3], E]}}' '{"$toInt" : {"$toDecimal" : E}}' '{"$strLenBytes" : {"$dateToString" : {"date" : {"$toDate" : E}, "format" : "%L%L"}}}'; do
-    mongo --max_ast_elements 600 --query "db.mongo_t.aggregate([{\"\$match\" : {\"id\" : 1}}, {\"\$project\" : {\"_id\" : 0, \"r\" : $(nest "$template" 1)}}]);"
+    mongo --max_ast_elements 800 --query "db.mongo_t.aggregate([{\"\$match\" : {\"id\" : 1}}, {\"\$project\" : {\"_id\" : 0, \"r\" : $(nest "$template" 1)}}]);"
 done
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE mongo_t"

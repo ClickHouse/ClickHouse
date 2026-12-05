@@ -425,6 +425,15 @@ void flattenAssignedDocument(const std::string & prefix, const rapidjson::Value 
         std::string name(stringView(it->name));
         if (name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name of an assigned document must not be empty");
+        /// A nested field is stored in a column named by its dotted path, so a dot in a name would
+        /// make `{"a": {"b.c": 1}}` write the column of `{"a": {"b": {"c": 1}}}`. The insert of a
+        /// document rejects such a name for the same reason, and a name that starts with `$` too.
+        if (name.contains('.') || name.starts_with('$'))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A field name of an assigned document must not contain a dot or start with '$': '{}' in the field '{}'",
+                name,
+                prefix);
         std::string path = prefix + "." + name;
         if (it->value.IsObject() && !tryParseMongoConstant(it->value))
             flattenAssignedDocument(path, it->value, assignments);
