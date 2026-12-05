@@ -1699,12 +1699,10 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     /// (`queued.max.messages.kbytes`, the bound of the memory of a consumer there) and at least a message of the
     /// maximum size (`message.max.bytes`). A fetch that is set and is below `message.max.bytes` is refused.
     const Int64 message_max_bytes = properties.getInt("message.max.bytes", 1'000'000);
+    res.queued_max_bytes = properties.getInt("queued.max.messages.kbytes", res.queued_max_bytes / 1024) * 1024;
     Int64 fetch_max_bytes = properties.getInt("fetch.max.bytes", group.fetch_max_bytes);
     if (!properties.has("fetch.max.bytes"))
-    {
-        const Int64 queue_bytes = properties.getInt("queued.max.messages.kbytes", 65536) * 1024;
-        fetch_max_bytes = std::max(std::min(fetch_max_bytes, queue_bytes), message_max_bytes);
-    }
+        fetch_max_bytes = std::max(std::min(fetch_max_bytes, res.queued_max_bytes), message_max_bytes);
     else if (fetch_max_bytes < message_max_bytes)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,

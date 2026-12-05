@@ -77,6 +77,19 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
     return out;
 }
 
+bool PartitionReader::hasMore() const
+{
+    if (buffer_pos < buffer.size())
+        return true;
+
+    /// A fetch returns the records below the high watermark, and when only the committed ones are read,
+    /// below the last stable offset: the records after it belong to transactions that are not decided yet.
+    Int64 end = high_watermark;
+    if (last_stable_offset >= 0 && client.getCluster().getConfig().isolation_level == IsolationLevel::ReadCommitted)
+        end = std::min(end, last_stable_offset);
+    return pos < end;
+}
+
 bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
 {
     FetchSpec spec;
@@ -128,6 +141,7 @@ bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
             read_replica = source;
 
         high_watermark = result.high_watermark;
+        last_stable_offset = result.last_stable_offset;
         fetched_next_offset = result.next_offset;
         buffer = std::move(result.records);
         buffer_pos = 0;

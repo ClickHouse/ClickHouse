@@ -36,6 +36,11 @@ public:
     [[nodiscard]] const TopicPartition & topicPartition() const { return tp; }
     /// High watermark observed by the most recent fetch, -1 before the first.
     [[nodiscard]] Int64 highWatermark() const { return high_watermark; }
+    /// The partition has records after the position that a poll gets without waiting for them: the ones
+    /// that are fetched already, or, as far as the most recent fetch saw, the ones that the next fetch
+    /// brings at once. It is a hint: the end of the partition that it compares the position with is
+    /// as old as that fetch.
+    [[nodiscard]] bool hasMore() const;
     /// Per-fetch partition byte budget (default 1 MiB).
     void setFetchMaxBytes(Int32 max_bytes) { fetch_max_bytes = max_bytes; }
     /// The broker holds a fetch, up to the fetch max wait, while it has less than that (default 1 byte).
@@ -63,6 +68,9 @@ private:
     TopicPartition tp;
     Int64 pos = 0;
     Int64 high_watermark = -1;
+    /// Of the most recent fetch, -1 when the broker did not tell it: where the records that a fetch
+    /// returns end when only the committed ones are read.
+    Int64 last_stable_offset = -1;
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
     std::chrono::milliseconds fetch_max_wait{500};

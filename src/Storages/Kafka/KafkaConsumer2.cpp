@@ -85,6 +85,7 @@ void KafkaConsumer2::createConsumer(Configuration configuration)
     fetch_max_bytes = configuration.fetch_max_bytes;
     fetch_min_bytes = configuration.fetch_min_bytes;
     fetch_max_wait = configuration.fetch_max_wait;
+    poll_max_bytes = configuration.poll_max_bytes;
     offset_reset_policy = configuration.offset_reset_policy;
     client = std::make_unique<Kafka::Client>(std::move(configuration.client));
 }
@@ -125,6 +126,8 @@ void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offs
 
     messages.clear();
     current = messages.end();
+    /// The readers are at other offsets now: what the poll in progress knew about its partition is void.
+    poll_continues = false;
     {
         std::lock_guard lock(offsets_snapshot_mutex);
         offsets_snapshot = std::move(new_offsets);
@@ -195,9 +198,9 @@ void KafkaConsumer2::notifyStopped() const
         client->notify();
 }
 
-KafkaConsumer2::Messages KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages)
+KafkaConsumer2::Messages
+KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages, std::chrono::milliseconds timeout)
 {
-    const std::chrono::milliseconds timeout{poll_timeout};
     try
     {
         return reader.poll(timeout, max_messages);
@@ -236,19 +239,33 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     if (current != messages.end() && current_topic_partition != topic_partition)
         return nullptr;
 
-    if (hasMorePolledMessages())
+    if (stalled_status == StalledStatus::NOT_STALLED && current != messages.end())
     {
         if (auto next_message = getNextMessage(); next_message)
             return next_message;
     }
 
+    /// Either the next fetch of the poll in progress, or the first one of a new poll, see `poll_continues`.
+    const bool poll_in_progress
+        = stalled_status == StalledStatus::NOT_STALLED && poll_continues && current_topic_partition == topic_partition;
+    poll_continues = false;
+    if (!poll_in_progress)
+    {
+        poll_messages = 0;
+        poll_bytes = 0;
+    }
+    /// The poll in progress knows that the partition has more records: there is nothing to wait for, and
+    /// if the brokers return nothing after all (the records of a transaction that is not decided yet), the
+    /// poll ends without the wait of a new one.
+    const std::chrono::milliseconds timeout{poll_in_progress ? size_t{0} : poll_timeout};
+
     stalled_status = StalledStatus::NO_MESSAGES_RETURNED;
 
     LOG_TRACE(log, "Batch size {}", batch_size);
     /// The requested count may exceed the configured batch size (e.g. when a large intent is
-    /// replayed), but a single pull must still respect `kafka_poll_max_batch_size`. The caller
+    /// replayed), but a single poll must still respect `kafka_poll_max_batch_size`. The caller
     /// pulls the rest with further calls.
-    const auto messages_to_pull = std::min<uint64_t>(message_count.value_or(batch_size), batch_size);
+    const auto messages_to_pull = std::min<uint64_t>(message_count.value_or(batch_size), batch_size - poll_messages);
 
     Messages new_messages;
     Kafka::PartitionReader * reader = nullptr;
@@ -260,7 +277,7 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
         /// to another session of Keeper) waits for this thread, see `StorageKafka2::partialShutdown`.
         const Kafka::Net::InterruptionScope interruption(stopped);
         reader = &readerFor(topic_partition);
-        new_messages = pollReader(*reader, messages_to_pull);
+        new_messages = pollReader(*reader, messages_to_pull, timeout);
     }
     catch (const Kafka::Exception & e)
     {
@@ -316,6 +333,15 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
         std::lock_guard lock(offsets_snapshot_mutex);
         offsets_snapshot[topic_partition] = reader->position();
     }
+
+    poll_messages += messages.size();
+    for (const auto & message : messages)
+        poll_bytes += (message.key ? message.key->size() : 0) + (message.value ? message.value->size() : 0);
+    /// A call for a count of messages (what is left of the replay of an intent, the single message of a
+    /// retry) that got all of them ends the poll: the caller ends its batch with them, and the next batch
+    /// is another poll.
+    const bool count_is_reached = message_count.has_value() && messages.size() >= *message_count;
+    poll_continues = !count_is_reached && poll_messages < batch_size && poll_bytes < poll_max_bytes && reader->hasMore();
     LOG_TRACE(
         log,
         "Polled batch of {} messages from [{}:{}]. Next position: {}",
@@ -494,6 +520,7 @@ void KafkaConsumer2::resetIfStopped()
         /// Discard the interrupted batch; a later batch must not continue from its middle.
         messages.clear();
         current = messages.end();
+        poll_continues = false;
     }
 }
 

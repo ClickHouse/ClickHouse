@@ -70,6 +70,10 @@ struct KafkaConfigLoader
         /// `statistics.interval.ms`: how often the statistics shown in `system.kafka_consumers`
         /// are refreshed. Zero disables them.
         std::chrono::milliseconds statistics_interval{3'000};
+        /// `queued.max.messages.kbytes`, in bytes: the size of the queue of fetched messages of a consumer
+        /// of librdkafka. Here it is the most that the fetch of a consumer asks for when `fetch.max.bytes`
+        /// is not set, and the most that one poll of the engine that keeps the offsets in Keeper takes.
+        Int64 queued_max_bytes = 65536 * 1024;
     };
 
     struct ProducerConfiguration

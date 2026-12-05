@@ -110,6 +110,10 @@ public:
         /// `fetch.wait.max.ms`: how long the broker holds one fetch at most. A poll sends fetches until records
         /// arrive or its timeout is over.
         std::chrono::milliseconds fetch_max_wait{500};
+        /// `queued.max.messages.kbytes`: how many bytes of messages one poll takes at most, see `poll_continues`.
+        /// It was the size of the queue that librdkafka fetched the messages of a partition into ahead of
+        /// the polls, which is what a poll could take at once.
+        size_t poll_max_bytes = 64UL << 20;
         /// `auto.offset.reset`: where to read a partition from when there is no offset for it,
         /// or when its offset is out of range (the records were deleted, the topic was created again).
         Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
@@ -127,7 +131,12 @@ public:
 
     auto pollTimeout() const { return poll_timeout; }
 
-    inline bool hasMorePolledMessages() const { return (stalled_status == StalledStatus::NOT_STALLED) && (current != messages.end()); }
+    /// The poll has more messages: the ones that are fetched already, and the ones that the partition had
+    /// right after the last fetch of the poll, which the next `consume` fetches (see `poll_continues`).
+    inline bool hasMorePolledMessages() const
+    {
+        return (stalled_status == StalledStatus::NOT_STALLED) && (current != messages.end() || poll_continues);
+    }
 
     inline bool isStalled() const { return stalled_status != StalledStatus::NOT_STALLED; }
 
@@ -140,8 +149,9 @@ public:
     void updateOffsets(TopicPartitionOffsets && topic_partition_offsets);
 
     /// Polls batch of messages from the given topic-partition and returns read buffer containing the next message or
-    /// nullptr when there are no messages to process. A single poll pulls at most
-    /// `min(message_count, batch_size)` messages into the consumer.
+    /// nullptr when there are no messages to process. A single call pulls at most
+    /// `min(message_count, batch_size)` messages into the consumer, and all the calls of one poll together
+    /// at most `batch_size` (see `poll_continues`).
     ReadBufferPtr consume(const TopicPartition & topic_partition, const std::optional<uint64_t> & message_count);
 
     /// Best-effort group-less commit to Kafka; Keeper is the source of truth.
@@ -195,6 +205,7 @@ private:
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
     std::chrono::milliseconds fetch_max_wait{500};
+    size_t poll_max_bytes = 64UL << 20;
     Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
     LoggerPtr log;
     const size_t batch_size = 1;
@@ -209,6 +220,21 @@ private:
     Messages::const_iterator current;
     /// The records do not carry their topic-partition; it is the one of the last poll.
     TopicPartition current_topic_partition;
+
+    /// A poll is more than one fetch. A fetch brings `fetch.message.max.bytes` of a partition (a megabyte
+    /// by default), which can be far fewer messages than a poll is for: `batch_size`, which is
+    /// `kafka_poll_max_batch_size`. So while the partition has more records right after a fetch, the poll
+    /// continues: when the messages of the fetch are consumed, the next `consume` fetches again, without
+    /// a wait for new records. Only the messages of one fetch are in memory at a time. The poll ends when
+    /// the partition has no more records, after `batch_size` messages or `poll_max_bytes` bytes of them,
+    /// or with the last message of the count that `consume` was called for.
+    /// The block of a table is cut only between the polls, and a direct `SELECT` returns the messages of
+    /// one poll, so this is what makes it return up to `kafka_poll_max_batch_size` rows, as it did when
+    /// librdkafka fetched the messages ahead of the polls.
+    bool poll_continues = false;
+    /// The messages that the poll in progress has pulled into the consumer, and the bytes of them.
+    size_t poll_messages = 0;
+    size_t poll_bytes = 0;
 
     /// One positioned reader per assigned topic-partition whose start offset is known. The
     /// assigned topic-partitions are the keys of `offsets_snapshot`.
@@ -234,8 +260,9 @@ private:
     Kafka::PartitionReader & createReader(const TopicPartition & topic_partition, Int64 offset);
     /// The offset to read a partition from according to `auto.offset.reset`.
     Int64 resetOffset(const Kafka::TopicPartition & tp);
-    /// A poll of the reader. An offset that is out of range is reset once according to `auto.offset.reset`.
-    Messages pollReader(Kafka::PartitionReader & reader, size_t max_messages);
+    /// A poll of the reader, which waits for records for `timeout` at most. An offset that is out of range
+    /// is reset once according to `auto.offset.reset`.
+    Messages pollReader(Kafka::PartitionReader & reader, size_t max_messages, std::chrono::milliseconds timeout);
 };
 
 }
