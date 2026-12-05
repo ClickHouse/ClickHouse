@@ -256,6 +256,7 @@ extern template class ExactSetRuntimeFilter<false>;
 extern template class ExactSetRuntimeFilter<true>;
 
 /// Bloom-backed runtime filter for approximate set membership checks.
+/// `insert` skips the rows with a NULL key and `find` rejects them: a NULL never matches an `=` join key.
 class ApproximateSetRuntimeFilter
 {
 public:
@@ -286,7 +287,8 @@ private:
     BloomFilter bloom_filter;
 };
 
-/// Exact runtime filter for (U)Int8 and (U)Int16 keys: one bit per value of the key type.
+/// Exact runtime filter for (U)Int8 and (U)Int16 keys, also `Nullable`: one bit per value of the key type.
+/// `insert` skips the rows with a NULL key and `find` rejects them, as `ApproximateSetRuntimeFilter` does.
 class DenseBitsetRuntimeFilter
 {
 public:
@@ -303,6 +305,8 @@ public:
 
 private:
     const DataTypePtr filter_column_target_type;
+    /// `filter_column_target_type` without `Nullable`.
+    const DataTypePtr key_type;
     /// At most 8 KiB, so a plain vector: it is counted, but not refused at the memory limit, and the switch from the
     /// exact set cannot throw halfway.
     std::vector<UInt64> words; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- must not be refused at the memory limit, see above
