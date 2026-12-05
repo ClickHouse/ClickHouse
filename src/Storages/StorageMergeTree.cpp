@@ -5682,10 +5682,13 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         throwIfTransactionalPartitionOpUnderLeaderElection(txn, "TRUNCATE");
         if (txn)
         {
-            auto data_parts_lock = lockParts();
-            auto parts_to_remove = getVisibleDataPartsVectorUnlocked(query_context, data_parts_lock);
-            removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
-            LOG_INFO(log, "Removed {} parts: [{}]", parts_to_remove.size(), fmt::join(getPartsNames(parts_to_remove), ", "));
+            DataPartsVector parts_to_remove;
+            {
+                auto data_parts_lock = lockParts();
+                parts_to_remove = getVisibleDataPartsVectorUnlocked(query_context, data_parts_lock);
+                removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
+            }
+            dropPartsImpl(std::move(parts_to_remove), /*detach=*/ false, query_context, admission_epoch);
         }
         else
         {
@@ -6336,6 +6339,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
         /// Declared outside the `data_parts_lock` scope: the deduplication log of the retired
         /// parts is dropped after the lock is released (see below).
         DataPartsVector covered_parts;
+        DataPartsVector replaced_parts;
         {
             /// Here we use the transaction just like RAII since rare errors in renameTempPartAndReplace() are possible
             ///  and we should be able to rollback already added (Precomitted) parts
@@ -6444,7 +6448,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
                             part->remove_time.store(0, std::memory_order_relaxed);
                 }
                 else
-                    removePartsInRangeFromWorkingSet(
+                    replaced_parts = removePartsInRangeFromWorkingSet(
                         local_context->getCurrentTransaction().get(),
                         drop_range,
                         data_parts_lock,
@@ -6452,15 +6456,15 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
             }
         }
 
-        /// Retire the block ids of the covered parts in the deduplication log, like every other
+        /// Retire the block ids of the replaced parts in the deduplication log, like every other
         /// coverage-based retirement (see `renameAndCommitEmptyParts` and `movePartitionToTable`).
         /// This must happen after `data_parts_lock` is released: on a storage error
         /// `dropDeduplicationLogParts` fails closed by relinquishing leadership, which
         /// synchronously drains the background merge and mutation executors, and a task that
         /// already reached its publish phase needs the very same `lockParts()` critical section to
         /// finish — draining it while holding the lock would deadlock.
-        if (replace && leader_election_ptr)
-            dropDeduplicationLogParts(covered_parts, admission_epoch);
+        if (replace)
+            dropDeduplicationLogParts(leader_election_ptr ? covered_parts : replaced_parts, admission_epoch);
 
         /// Note: same elapsed time and profile events for all parts is used
         PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));

@@ -332,6 +332,14 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
                 break;
             }
         }
+
+        /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
+        if (!prewhere_condition_for_query_condition_cache && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+            && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
+        {
+            prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
+            prewhere_query_condition_cache_records_dropped_marks = true;
+        }
     }
 
     bool has_prewhere_actions_steps = !prewhere_actions.steps.empty();
@@ -532,11 +540,13 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             /// Some rows survived PREWHERE, but individual granules within this batch may
             /// still have been fully filtered out. Record those granules immediately so that
             /// future queries can skip them without waiting for an entire batch to be zero.
-            if (prewhere_info && !res.unmatched_mark_ranges.empty()
+            const auto & unmatched_marks
+                = prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.unmatched_mark_ranges;
+            if (prewhere_info && !unmatched_marks.empty()
                 && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                 && !current_task.appliesMutationsBeforePrewhere()
                 && !row_level_filter)
-                current_task.addPrewhereUnmatchedMarks(res.unmatched_mark_ranges);
+                current_task.addPrewhereUnmatchedMarks(unmatched_marks);
         }
 
         return ChunkAndProgress{
@@ -557,7 +567,8 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
         && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
         && !current_task.appliesMutationsBeforePrewhere()
         && !row_level_filter)
-        current_task.addPrewhereUnmatchedMarks(res.read_mark_ranges);
+        current_task.addPrewhereUnmatchedMarks(
+            prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.read_mark_ranges);
 
     return {Chunk(), res.num_read_rows, res.num_read_bytes, false, std::move(res.read_mark_ranges)};
 }
