@@ -1,0 +1,45 @@
+--- no grants
+CREATE TABLE c (id UInt64, v String DEFAULT dictGetString('d', 'value', id)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v String DEFAULT dictGetStringOrDefault('d', 'value', id, '')) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v UInt8 MATERIALIZED dictHas('d', id)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v UInt8 DEFAULT dictIsIn('d', id, toUInt64(1))) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+ALTER TABLE t UPDATE s = dictGetString('d', 'value', id) WHERE 1 SETTINGS mutations_sync = 2
+ACCESS_DENIED
+SELECT dictHas('d', number) FROM numbers(0)
+ACCESS_DENIED
+DESCRIBE (SELECT dictGetString('d', 'value', number) FROM numbers(1))
+ACCESS_DENIED
+DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), 'd'))
+ACCESS_DENIED
+--- no grants, deferred resolution
+CREATE TABLE c (id UInt64, v String DEFAULT dictGetString('d', 'value', id::Dynamic)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v UInt8 DEFAULT dictHas('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v Array(UInt64) DEFAULT dictGetHierarchy('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+CREATE TABLE c (id UInt64, v Array(UInt64) DEFAULT dictGetChildren('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED
+DESCRIBE (SELECT dictGetString(s, 'value', id::Dynamic) FROM t)
+ILLEGAL_COLUMN
+DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), s) FROM t)
+ILLEGAL_COLUMN
+SELECT * FROM t
+1	visible
+--- dictGet
+CREATE TABLE c (id UInt64, v String DEFAULT dictGetString('d', 'value', id), h UInt8 DEFAULT dictHas('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id
+
+INSERT INTO c (id) VALUES (1)
+
+SELECT * FROM c
+1	secret	1
+--- missing dictionary
+SELECT dictHas('no_such_dictionary', number) FROM numbers(0)
+ACCESS_DENIED
+--- missing dictionary, name without a database
+CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary', 'value', id)) ENGINE = MergeTree ORDER BY id
+ACCESS_DENIED

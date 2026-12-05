@@ -3844,6 +3844,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// of the scope (for example, `allow_introspection_functions` in the `SETTINGS` of a subquery).
                 /// `build` checks them, so check them also when the cached function is reused.
                 function->checkAccessOnBuild();
+                function->checkArgumentsAccessOnBuild(argument_columns);
             }
 
             function_base = cached_function;
