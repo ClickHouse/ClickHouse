@@ -623,13 +623,16 @@ void NetCDFBlockInputFormat::initialize()
 {
     is_initialized = true;
 
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(in);
-    if (seekable && format_settings.seekable_read && isBufferWithFileSize(*in) && seekable->checkIfActuallySeekable())
+    /// The input buffer is always set; it is bound to a reference once, so that the checks of the
+    /// cast below do not make it look nullable.
+    ReadBuffer & input = *in;
+    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&input);
+    if (seekable && format_settings.seekable_read && isBufferWithFileSize(input) && seekable->checkIfActuallySeekable())
     {
         seekable_in = seekable;
-        file_size = getFileSizeFromReadBuffer(*in);
+        file_size = getFileSizeFromReadBuffer(input);
         seekable_in->seek(0, SEEK_SET);
-        netcdf_header = readNetCDFHeader(*in);
+        netcdf_header = readNetCDFHeader(input);
     }
     else if (need_only_count)
     {
@@ -637,9 +640,9 @@ void NetCDFBlockInputFormat::initialize()
         /// and gives the number of records of a file written in the streaming mode, so the input
         /// is not kept in memory. When the source does not report its size, the data after the
         /// header is skipped to measure it.
-        std::optional<UInt64> known_size = tryGetSizeOfData(*in);
-        size_t start = in->count();
-        netcdf_header = readNetCDFHeader(*in);
+        std::optional<UInt64> known_size = tryGetSizeOfData(input);
+        size_t start = input.count();
+        netcdf_header = readNetCDFHeader(input);
 
         if (known_size)
         {
@@ -647,13 +650,13 @@ void NetCDFBlockInputFormat::initialize()
         }
         else
         {
-            while (!in->eof())
+            while (!input.eof())
             {
                 if (isCancelled())
                     return;
-                in->position() = in->buffer().end();
+                input.position() = input.buffer().end();
             }
-            file_size = in->count() - start;
+            file_size = input.count() - start;
         }
     }
     else
@@ -663,12 +666,12 @@ void NetCDFBlockInputFormat::initialize()
         /// The copy stops when the query is cancelled, and a partially copied file is not parsed.
         {
             WriteBufferFromString content_out(content);
-            while (!in->eof())
+            while (!input.eof())
             {
                 if (isCancelled())
                     break;
-                content_out.write(in->position(), in->available());
-                in->position() = in->buffer().end();
+                content_out.write(input.position(), input.available());
+                input.position() = input.buffer().end();
             }
         }
 
