@@ -994,7 +994,7 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         {
             std::lock_guard lock(hash_join_mutex);
             startInMemoryJoin(bucket_idx, parallel ? load_streams : 0);
-            /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
+            /// An empty two-level table that took more than a quarter of the threshold would leave too little of it for the rows.
             if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
             {
                 parallel = false;
@@ -1318,12 +1318,13 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, Ha
     if (parallel_load)
     {
         std::shared_lock load_lock(load_mutex);
+        /// A split that failed meanwhile may have left no join.
+        throwIfFailed();
         /// A bucket whose rows share one scatter hash takes the path below, which knows that a split cannot separate them.
         const UInt64 in_memory = in_memory_hash.load(std::memory_order_relaxed);
-        if (hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !stop_after_current_bucket
+        if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !stop_after_current_bucket
             && (in_memory == no_in_memory_rows || in_memory == mixed_in_memory_hashes) && !overflows())
         {
-            throwIfFailed();
             bool refused = false;
             hash_join->tryAddBlockToJoin(current_block, context.callerChecksLimits(), refused, getNumBuckets() * 2 <= max_num_buckets);
             if (!refused)
