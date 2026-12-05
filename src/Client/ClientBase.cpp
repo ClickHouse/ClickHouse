@@ -4922,6 +4922,11 @@ void ClientBase::initAIAgent()
             ai_unused_environment_keys = ai_result.unused_environment_keys;
             ai_environment_variable = ai_result.environment_variable;
             ai_base_url = ai_result.base_url;
+            ai_aws_region = ai_result.aws_region;
+
+            /// The Region that the machine is set up with is a part of what the agent is said to use.
+            if (ai_config.aws_region.empty())
+                ai_config.aws_region = ai_result.aws_region;
 
             /// A credential that a command prints can be asked for again, when the provider stops
             /// accepting it: an access token is short-lived.
@@ -5133,9 +5138,10 @@ bool ClientBase::processAIChat(const String & text_)
 
         static constexpr auto other_ways
             = "The other ways are an environment variable with a credential (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,\n"
-              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`), the `ai` section of the client configuration,\n"
-              "and default credentials for the `aiGenerate` function on the server (the `ai_function_text_default_credentials`\n"
-              "setting; AI functions must not be disabled there with the `allow_ai_functions` setting).";
+              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `AWS_BEARER_TOKEN_BEDROCK` together with\n"
+              "`AWS_REGION`), the `ai` section of the client configuration, and default credentials for the `aiGenerate`\n"
+              "function on the server (the `ai_function_text_default_credentials` setting; AI functions must not be\n"
+              "disabled there with the `allow_ai_functions` setting).";
 
         /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
         /// configure, offer to set a provider up right here - once in a session, so that a user
@@ -7293,8 +7299,10 @@ bool ClientBase::checkAIProviderAcknowledgment()
         /// A base URL of the environment or of the configuration sends the credential, and
         /// everything the agent sees, somewhere else than to the provider: say where.
         String endpoint_note;
+        if (!ai_aws_region.empty())
+            endpoint_note = fmt::format(", in the {} Region of AWS", ai_aws_region);
         if (!ai_base_url.empty())
-            endpoint_note = fmt::format(", and send its requests to {}", ai_base_url);
+            endpoint_note += fmt::format(", and send its requests to {}", ai_base_url);
 
         const auto question = fmt::format(
             "The AI agent will use the {} credential from the {} environment variable{}.{}\n"
@@ -7561,6 +7569,8 @@ void ClientBase::setAIModel(const String & model)
             {
                 AIConfiguration provider;
                 provider.provider = ai_provider_name;
+                /// The Region of Amazon Bedrock is a part of the choice: the model is of that Region.
+                provider.aws_region = ai_aws_region;
                 provider.model = model;
                 AISavedProvider::save(provider);
                 ai_provider_origin = AIProviderOrigin::Saved;

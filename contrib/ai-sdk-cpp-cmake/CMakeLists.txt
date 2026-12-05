@@ -194,6 +194,83 @@ target_compile_definitions(_ai-sdk-cpp-google
         CPPHTTPLIB_THREAD_POOL_COUNT=8
 )
 
+# Create Amazon Bedrock provider library. It speaks to Bedrock through the AWS SDK, so it is built
+# only together with the AWS SDK. `contrib/aws-cmake` builds the core of the AWS SDK and the
+# clients of the services that the server uses; the clients of Bedrock are needed only here: the
+# runtime (the Converse API), the control plane (the list of the models) and STS (a role to assume).
+# The operations of a client of the AWS SDK are virtual functions, so the linker keeps all of them,
+# with the requests and the responses that they take and return, and not only the few that the
+# provider calls: the control plane, with its 108 operations, is the largest part of what this adds
+# to the binary.
+if (TARGET ch_contrib::aws_s3)
+    set(AI_SDK_AWS_GENERATED_DIR "${ClickHouse_SOURCE_DIR}/contrib/aws/generated/src")
+
+    file(GLOB AI_SDK_AWS_BEDROCK_SOURCES
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/*.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/model/*.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/*.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/model/*.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/*.cpp"
+        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/model/*.cpp"
+    )
+
+    add_library(_ai-sdk-cpp-aws-bedrock ${AI_SDK_AWS_BEDROCK_SOURCES})
+
+    target_include_directories(_ai-sdk-cpp-aws-bedrock SYSTEM BEFORE
+        PUBLIC
+            "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/include"
+            "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/include"
+            "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/include"
+            # The headers of these clients include the ones of `aws-c-event-stream` and of
+            # `aws-c-http`, which `contrib/aws-cmake` keeps private.
+            "${ClickHouse_SOURCE_DIR}/contrib/aws-c-event-stream/include"
+            "${ClickHouse_SOURCE_DIR}/contrib/aws-c-http/include"
+    )
+
+    target_link_libraries(_ai-sdk-cpp-aws-bedrock PUBLIC ch_contrib::aws_s3)
+
+    target_compile_options(_ai-sdk-cpp-aws-bedrock PRIVATE -w)
+
+    # The library is large - avoid bloat.
+    if (OMIT_HEAVY_DEBUG_SYMBOLS)
+        target_compile_options(_ai-sdk-cpp-aws-bedrock PRIVATE -g1)
+    endif()
+
+    set(AI_SDK_BEDROCK_SOURCES
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/aws_sdk_manager.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_client.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_credentials.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_factory.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_request_mapper.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_response_parser.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_stream.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/credential_redactor.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/input_validator.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/model_discovery.cpp"
+        "${AI_SDK_SOURCE_DIR}/src/providers/bedrock/secure_logger.cpp"
+    )
+
+    add_library(_ai-sdk-cpp-bedrock ${AI_SDK_BEDROCK_SOURCES})
+
+    target_include_directories(_ai-sdk-cpp-bedrock SYSTEM
+        PUBLIC
+            "${AI_SDK_SOURCE_DIR}/include"
+        PRIVATE
+            "${AI_SDK_SOURCE_DIR}/src"
+    )
+
+    target_link_libraries(_ai-sdk-cpp-bedrock
+        PUBLIC
+            _ai-sdk-cpp-core
+            ch_contrib::nlohmann_json
+        PRIVATE
+            _ai-sdk-cpp-aws-bedrock
+            concurrentqueue
+    )
+
+    target_compile_definitions(_ai-sdk-cpp-bedrock PUBLIC AI_SDK_HAS_BEDROCK=1)
+endif()
+
 # Create main interface library
 add_library(_ai-sdk-cpp INTERFACE)
 
@@ -216,6 +293,11 @@ target_compile_definitions(_ai-sdk-cpp
         AI_SDK_HAS_GOOGLE=1
 )
 
+if (TARGET _ai-sdk-cpp-bedrock)
+    target_link_libraries(_ai-sdk-cpp INTERFACE _ai-sdk-cpp-bedrock)
+    target_compile_definitions(_ai-sdk-cpp INTERFACE AI_SDK_HAS_BEDROCK=1)
+endif()
+
 # Create main alias for ClickHouse usage
 add_library(ch_contrib::ai-sdk-cpp ALIAS _ai-sdk-cpp)
 
@@ -236,4 +318,15 @@ target_compile_options(_ai-sdk-cpp-openai PRIVATE -w)
 target_compile_options(_ai-sdk-cpp-anthropic PRIVATE -w)
 target_compile_options(_ai-sdk-cpp-google PRIVATE -w)
 
-message(STATUS "Using ai-sdk-cpp with OpenAI, Anthropic and Google support")
+if (TARGET _ai-sdk-cpp-bedrock)
+    set_target_properties(_ai-sdk-cpp-bedrock
+        PROPERTIES
+            CXX_STANDARD 20
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+    )
+    target_compile_options(_ai-sdk-cpp-bedrock PRIVATE -w)
+    message(STATUS "Using ai-sdk-cpp with OpenAI, Anthropic, Google and Amazon Bedrock support")
+else()
+    message(STATUS "Using ai-sdk-cpp with OpenAI, Anthropic and Google support")
+endif()

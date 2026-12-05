@@ -1,9 +1,19 @@
 #include <Client/AI/AIClientFactory.h>
+
+#if defined(AI_SDK_HAS_BEDROCK)
+#    include <IO/S3/Client.h>
+#    include <aws/core/auth/AWSCredentialsProvider.h>
+#    include <aws/core/config/ConfigAndCredentialsCacheManager.h>
+#    include <aws/core/config/EndpointResolver.h>
+#endif
+
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/ShellCommand.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+
+#include <ai/logger.h>
 
 #include <algorithm>
 #include <csignal>
@@ -11,6 +21,7 @@
 #include <limits>
 
 #include <poll.h>
+#include <strings.h>
 #include <unistd.h>
 
 namespace DB
@@ -22,6 +33,7 @@ extern const int BAD_ARGUMENTS;
 extern const int CANNOT_POLL;
 extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
 extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
+extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -46,6 +58,10 @@ std::string getBaseURLFromEnvironment(const char * name)
     return value ? AIClientFactory::normalizeBaseURL(value) : "";
 }
 
+/// The API key of Amazon Bedrock. The AWS SDK reads the variable itself, and sends the key
+/// instead of signing the requests.
+constexpr auto BEDROCK_API_KEY_VARIABLE = "AWS_BEARER_TOKEN_BEDROCK";
+
 /// The environment variables that hold the credential of a provider, in the order in which a
 /// provider is looked for there when none is chosen.
 struct EnvironmentCredential
@@ -62,6 +78,9 @@ constexpr EnvironmentCredential ENVIRONMENT_CREDENTIALS[] = {
     /// `GOOGLE_API_KEY` takes precedence over `GEMINI_API_KEY`, as in the SDKs of Google.
     {"GOOGLE_API_KEY", "google"},
     {"GEMINI_API_KEY", "google"},
+    /// The API key of Amazon Bedrock. The other credentials of AWS do not select a provider: they
+    /// are there for every service of AWS, and Bedrock is used with them only when it is chosen.
+    {BEDROCK_API_KEY_VARIABLE, "bedrock"},
 };
 
 /// The credentials of the providers other than `provider` that the environment has as well: for
@@ -106,6 +125,67 @@ ai::Client createOpenAIClient(const AIConfiguration & config, const std::string 
         return ai::openai::create_responses_client(api_key, base_url);
     return ai::openai::create_client(api_key, base_url);
 }
+
+#if defined(AI_SDK_HAS_BEDROCK)
+/// The name the AWS SDK gives to the endpoints of Bedrock: the one of its runtime too.
+constexpr auto BEDROCK_SERVICE_NAME = "bedrock";
+
+/// The client of Amazon Bedrock for `config`. Fills in where the requests go.
+ai::Client createBedrockClient(const AIConfiguration & config, AIClientResult & result)
+{
+    std::string region = config.aws_region.empty() ? AIClientFactory::getDefaultAWSRegion() : config.aws_region;
+    if (region.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The AWS Region of Amazon Bedrock is not known: {}set the `AWS_REGION` environment variable, "
+            "or type `? login` and choose Amazon Bedrock",
+            config.provider.empty() ? "" : "set `ai.aws_region` in the client configuration, ");
+
+    if (!AIClientFactory::isValidAWSRegion(region))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`{}` cannot be an AWS Region: the name of a Region, such as `us-east-1`, has lowercase letters, digits and hyphens", region);
+
+    /// ClickHouse sets the AWS SDK up in its own way - with its HTTP client, its memory tracking
+    /// and its logging - the first time it needs it, and shuts it down when the process exits.
+    /// The provider of the AI SDK is told so: a setup of its own would not take effect, and it
+    /// would turn the shutdown of ClickHouse into nothing, which leaves the threads of the AWS SDK
+    /// running while the static objects that they use are destroyed.
+    S3::ClientFactory::instance();
+
+    ai::bedrock::BedrockConfig bedrock_config;
+    bedrock_config.aws_sdk_initialized_by_application = true;
+    bedrock_config.region = region;
+
+    /// The endpoint of the Bedrock runtime only: the models are listed by the control plane of
+    /// Bedrock, which is another service at another address.
+    bedrock_config.endpoint_override = config.base_url;
+    while (bedrock_config.endpoint_override.ends_with('/'))
+        bedrock_config.endpoint_override.pop_back();
+
+    /// The SDK limits the size of a request by a number of characters of its own. The conversation
+    /// of the agent is limited by the context window of the model, which the provider enforces.
+    bedrock_config.security.max_prompt_length = std::numeric_limits<size_t>::max();
+    bedrock_config.security.max_message_length = std::numeric_limits<size_t>::max();
+
+    /// When the configuration does not say where the requests go, the environment or the shared
+    /// configuration file of AWS may (`AWS_ENDPOINT_URL_BEDROCK`, `AWS_ENDPOINT_URL`,
+    /// `endpoint_url`): the AWS SDK is asked what it has found, the way its clients ask it.
+    result.base_url = bedrock_config.endpoint_override;
+    if (result.base_url.empty())
+        result.base_url = std::string(Aws::Config::EndpointResolver::EndpointSource(BEDROCK_SERVICE_NAME, Aws::Auth::GetConfigProfileName()));
+
+    /// The AWS SDK does not send an API key of Bedrock over a connection without TLS, and all it
+    /// says is that it has failed to sign the request. So it is said here, before anything is
+    /// asked.
+    if (getFromEnvironment(BEDROCK_API_KEY_VARIABLE) && strncasecmp(result.base_url.c_str(), "http://", 7) == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The API key of Amazon Bedrock in the `{}` environment variable is not sent over a connection without TLS, "
+            "and the endpoint {} is not an `https` one",
+            BEDROCK_API_KEY_VARIABLE, result.base_url);
+
+    result.aws_region = std::move(region);
+    return ai::bedrock::create_client(bedrock_config);
+}
+#endif
 
 /// A credential is short and the diagnostics of a failed command are a few lines.
 constexpr size_t MAX_COMMAND_OUTPUT_BYTES = 1 << 16;
@@ -196,6 +276,46 @@ bool AIClientFactory::asksNotToStore(const std::string & provider, const std::st
     return provider == "openai" && isOpenAIItself(base_url);
 }
 
+bool AIClientFactory::hasBedrock()
+{
+#if defined(AI_SDK_HAS_BEDROCK)
+    return true;
+#else
+    return false;
+#endif
+}
+
+std::string AIClientFactory::getAWSRegionFromEnvironment()
+{
+    /// The tools of AWS do not agree on which of the two takes precedence, so the client
+    /// says which Region it uses.
+    for (const char * variable : {"AWS_REGION", "AWS_DEFAULT_REGION"})
+    {
+        if (const char * region = getFromEnvironment(variable))
+            return region;
+    }
+    return {};
+}
+
+std::string AIClientFactory::getDefaultAWSRegion()
+{
+    std::string region = getAWSRegionFromEnvironment();
+#if defined(AI_SDK_HAS_BEDROCK)
+    if (region.empty())
+    {
+        /// The AWS SDK loads the shared configuration file when it is set up.
+        S3::ClientFactory::instance();
+        region = std::string(Aws::Config::GetCachedConfigValue("region"));
+    }
+#endif
+    return region;
+}
+
+bool AIClientFactory::isValidAWSRegion(std::string_view region)
+{
+    return !region.empty() && std::ranges::all_of(region, [](char c) { return isLowerAlphaASCII(c) || isNumericASCII(c) || c == '-'; });
+}
+
 AIClientFactory::CommandResult AIClientFactory::runCommand(const std::string & command)
 {
     /// If the command is given up before it ends - reading its output has failed - it is
@@ -241,6 +361,10 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
 {
     auto logger = getLogger("AIClientFactory");
     AIClientResult result;
+
+    /// The default logger of the SDK prints to stdout, into the terminal of the client, and a
+    /// provider may log already when its client is created: the one of Bedrock does.
+    ai::logger::install_logger(std::make_shared<ai::logger::NullLogger>());
 
     // If no provider is specified, try environment-based fallbacks
     if (config.provider.empty())
@@ -296,9 +420,26 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
             result.inferred_from_env = true;
             result.provider = "google";
             result.environment_variable = google_key_variable;
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
 #else
             LOG_DEBUG(logger, "Ignoring {} because Google support is not compiled in", google_key_variable);
+#endif
+        }
+
+        if (getFromEnvironment(BEDROCK_API_KEY_VARIABLE))
+        {
+#if defined(AI_SDK_HAS_BEDROCK)
+            /// The AWS SDK takes the key from the environment itself. What the machine does not
+            /// have to say is the Region, and then the key cannot be used: this is an error
+            /// rather than a reason to behave as if there were no key.
+            result.client = createBedrockClient(config, result);
+            result.inferred_from_env = true;
+            result.provider = "bedrock";
+            result.environment_variable = BEDROCK_API_KEY_VARIABLE;
+            return result;
+#else
+            LOG_DEBUG(logger, "Ignoring {} because Amazon Bedrock support is not compiled in", BEDROCK_API_KEY_VARIABLE);
 #endif
         }
 
@@ -377,9 +518,23 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
     }
 #endif
 
+    else if (config.provider == "bedrock")
+    {
+#if defined(AI_SDK_HAS_BEDROCK)
+        /// The credential is whatever the AWS SDK finds, and the provider is the one that was
+        /// chosen: nothing is inferred.
+        result.provider = "bedrock";
+        result.client = createBedrockClient(config, result);
+        return result;
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The 'bedrock' AI provider is not available: this build of the client is without the AWS SDK");
+#endif
+    }
+
     // Unknown provider
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic', 'google'",
+        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic', 'google', 'bedrock'",
         config.provider);
 }
 
@@ -434,9 +589,32 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.enable_schema_access"))
         ai_config.enable_schema_access = config.getBool("ai.enable_schema_access");
 
+    if (config.has("ai.aws_region"))
+        ai_config.aws_region = config.getString("ai.aws_region");
+
     // Validate the loaded configuration
-    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic" && ai_config.provider != "google")
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid AI provider: '{}'. Must be 'openai', 'anthropic' or 'google'", ai_config.provider);
+    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic" && ai_config.provider != "google"
+        && ai_config.provider != "bedrock")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Invalid AI provider: '{}'. Must be 'openai', 'anthropic', 'google' or 'bedrock'", ai_config.provider);
+
+    if (ai_config.provider == "bedrock")
+    {
+        /// Bedrock is asked with the credentials of AWS, which the AWS SDK finds itself: a key
+        /// written here would be left unused without a word.
+        if (!ai_config.api_key.empty() || !ai_config.api_key_command.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The 'bedrock' provider takes no `ai.api_key` or `ai.api_key_command`: it uses the credentials of AWS that are found "
+                "in the environment, in the shared configuration files of AWS or as the role of the machine. "
+                "An API key of Amazon Bedrock goes to the `AWS_BEARER_TOKEN_BEDROCK` environment variable");
+
+        if (!ai_config.aws_region.empty() && !isValidAWSRegion(ai_config.aws_region))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Invalid `ai.aws_region` setting: '{}'. The name of an AWS Region, such as 'us-east-1', has lowercase letters, digits and hyphens",
+                ai_config.aws_region);
+    }
+    else if (!ai_config.aws_region.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `ai.aws_region` setting is for the 'bedrock' provider, so it requires `ai.provider` to be 'bedrock'");
 
     /// Without a provider, the base URL would apply to whichever provider the environment
     /// selects, and a command would never be run.
@@ -463,7 +641,9 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
             "The `ai.auth_token` and `ai.auth_token_command` settings are for the 'anthropic' provider. {}",
             ai_config.provider == "openai"
                 ? "The API key of the 'openai' provider is sent as a bearer token: use `ai.api_key` or `ai.api_key_command`"
-                : "Use `ai.api_key` or `ai.api_key_command`");
+                : (ai_config.provider == "bedrock"
+                    ? "An API key of Amazon Bedrock goes to the `AWS_BEARER_TOKEN_BEDROCK` environment variable"
+                    : "Use `ai.api_key` or `ai.api_key_command`"));
 
     const size_t credentials = !ai_config.api_key.empty() + !ai_config.auth_token.empty()
         + !ai_config.api_key_command.empty() + !ai_config.auth_token_command.empty();
@@ -482,6 +662,7 @@ void AIClientFactory::applyProvider(AIConfiguration & config, const AIConfigurat
     config.api_key_command = provider.api_key_command;
     config.auth_token_command = provider.auth_token_command;
     config.base_url = provider.base_url;
+    config.aws_region = provider.aws_region;
     config.api = provider.api;
 
     /// A model that is named in the client configuration without a provider is meant for

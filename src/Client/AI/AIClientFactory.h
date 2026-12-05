@@ -27,6 +27,8 @@ struct AIClientResult
     std::string environment_variable;
     /// Where the requests go, when it is not the default endpoint of the provider.
     std::string base_url;
+    /// The AWS Region of the `bedrock` provider.
+    std::string aws_region;
 };
 
 /// Factory for creating AI provider clients
@@ -39,10 +41,27 @@ public:
     /// Load AI configuration from Poco configuration
     static AIConfiguration loadConfiguration(const Poco::Util::AbstractConfiguration & config);
 
-    /// Take what selects a provider - its name, its credential, its base URL, its API and its model - from
-    /// `provider`, and keep the rest of `config`. Used for a provider that was not set in the
-    /// client configuration but chosen interactively (see `AIProviderSetup`).
+    /// Take what selects a provider - its name, its credential, its base URL, its AWS Region, its
+    /// API and its model - from `provider`, and keep the rest of `config`. Used for a provider
+    /// that was not set in the client configuration but chosen interactively (see
+    /// `AIProviderSetup`).
     static void applyProvider(AIConfiguration & config, const AIConfiguration & provider);
+
+    /// Whether the client is built with the `bedrock` provider: it needs the AWS SDK.
+    static bool hasBedrock();
+
+    /// The AWS Region of the `AWS_REGION` or of the `AWS_DEFAULT_REGION` environment variable.
+    /// Empty if there is none.
+    static std::string getAWSRegionFromEnvironment();
+
+    /// The AWS Region that the `bedrock` provider uses when `ai.aws_region` does not name one:
+    /// of the environment, or else of the profile of the shared configuration file of AWS,
+    /// where `aws configure` writes it. Empty if there is none.
+    static std::string getDefaultAWSRegion();
+
+    /// Whether `region` can be the name of an AWS Region: lowercase letters, digits and hyphens
+    /// (`us-east-1`, `us-gov-west-1`). The name becomes a part of the host name of the endpoint.
+    static bool isValidAWSRegion(std::string_view region);
 
     /// The base URL in the form the SDK takes it. The SDK appends the path of the API with its
     /// version (`/v1/chat/completions`, `/v1/messages`) to the base URL, while a base URL is

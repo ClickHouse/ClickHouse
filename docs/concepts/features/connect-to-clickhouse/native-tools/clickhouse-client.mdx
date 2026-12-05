@@ -475,14 +475,14 @@ The assistant needs a model backend. It picks one in this order:
 
 1. An AI provider configured in the client configuration file (see below).
 2. The provider you chose with `? login` (see [Choosing a provider interactively](#ai-sql-generation-login)).
-3. An `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY` environment variable.
+3. An `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `AWS_BEARER_TOKEN_BEDROCK` environment variable.
 4. The [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to (or of `clickhouse-local`), used when no client-side provider is available and the server has default credentials configured for AI functions (the `ai_function_text_default_credentials` setting) and has not disabled them (the `allow_ai_functions` setting, enabled by default). This lets the assistant work without any client-side configuration when the server administrator has already set up AI functions.
 
 If none of these is available, the first question of the session offers to set a provider up, as `? login` does.
 
 The first time you switch to the assistant with the `?` key in a session, the prompt suggests the `login` command as a hint, unless a provider is set in the client configuration file or was saved by `? login` before. Press `Tab` or `Right` to accept the hint, or type your question: the hint goes away.
 
-When the credential comes from an environment variable, the client asks for confirmation once per session before contacting the provider. The question names the variable and, when a base URL is set, where the requests are going to be sent.
+When the credential comes from an environment variable, the client asks for confirmation once per session before contacting the provider. The question names the variable and, when a base URL is set, where the requests are going to be sent. For Amazon Bedrock it names the AWS Region as well.
 
 ### Choosing a provider interactively {#ai-sql-generation-login}
 
@@ -499,17 +499,19 @@ looks up in the schema to the provider you choose.
   Anthropic: an API key
   OpenAI: an API key
   Google: an API key
+  Amazon Bedrock: the credentials of AWS
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 ↑/↓ to move, Enter to choose, Esc to cancel
 ```
 
-It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the selected choice, and `Esc` or `Ctrl+C` cancels. The line under the menu tells more about the selected choice. The menu has what the client found on your machine, followed by the ways that need only a key. Nothing is used before you choose it:
+It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the selected choice, and `Esc` or `Ctrl+C` cancels. The line under the menu tells more about the selected choice. The menu has what the client found on your machine, followed by the ways that need only a key, and by Amazon Bedrock. Nothing is used before you choose it:
 
 - **The `ant` command-line tool of Anthropic**, when it is installed. It signs in to a Claude Console account in the browser, and the usage is billed to that account like usage with an API key. If nobody is signed in, the client offers to run `ant auth login` for you. The client keeps the command that prints a short-lived access token (`ant auth print-credentials --access-token`) and never a token: it runs the command when it needs one.
 - **A model server of your own**: [Ollama](https://ollama.com) (at the address of the `OLLAMA_HOST` environment variable, `127.0.0.1:11434` by default) or [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). A server on your machine is offered when it answers. If `OLLAMA_HOST` names another machine, Ollama there is offered without a request to it, and the client asks it only when you choose it. The client lists the models of the server for you to pick one. The assistant needs a model that supports tool calling.
 - **An API key** of Anthropic, of OpenAI or of the Gemini API of Google, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
+- **Amazon Bedrock**, with the credentials of AWS that are on your machine (see [Amazon Bedrock](#ai-sql-generation-bedrock)). The client asks for the AWS Region, lists the models and the inference profiles that Bedrock has there, and you pick one. It keeps the Region and the model, and never a credential.
 
 The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. The empty `ai.xml.lock` file beside it is a lock: several clients may run at once, and each of them holds it while it changes `ai.xml`. If you decline, the choice is used until the client exits.
 
@@ -518,7 +520,7 @@ Type `? logout` to forget the choice: it removes the file, together with a model
 The same menu is shown by the first question of a session when no provider is configured anywhere. A provider set in the client configuration file takes precedence, so `? login` does not offer a choice then.
 
 <Note>
-The client does not read the credentials that other tools keep, such as the Claude or ChatGPT subscription sign-in of Claude Code or Codex. A Claude Console account (through the `ant` tool) and API keys are billed as API usage.
+The client does not read the credentials that other tools keep, such as the Claude or ChatGPT subscription sign-in of Claude Code or Codex. A Claude Console account (through the `ant` tool) and API keys are billed as API usage, and Amazon Bedrock is billed to the AWS account.
 </Note>
 
 ### Choosing a model {#ai-sql-generation-model}
@@ -547,7 +549,7 @@ When the provider answers that the model is not available to your credential (fo
 Where the model is kept depends on where the provider comes from:
 
 - For a provider chosen with `? login` and saved, the model is written to the same `ai.xml` file.
-- For a credential from an environment variable, the client asks whether to remember the model. If you agree, `ai.xml` gets the name of the provider and the model, and never the credential, which stays in the environment.
+- For a credential from an environment variable, the client asks whether to remember the model. If you agree, `ai.xml` gets the name of the provider and the model (and the AWS Region for Amazon Bedrock), and never the credential, which stays in the environment.
 - For a provider of the client configuration file and for the server-side `aiGenerate` function, the model is used until the client exits. Set `model` in the `ai` section of the configuration file to keep it.
 
 If the provider does not list its models, `? model <name>` sets the model by the name as you typed it. The server-side `aiGenerate` function has no list either: the name is passed to the function as its `model` parameter.
@@ -569,7 +571,8 @@ If no AI provider is specified in the configuration file and none was chosen wit
 2. If not found, checks for the `ANTHROPIC_API_KEY` environment variable.
 3. If not found, checks for the `ANTHROPIC_AUTH_TOKEN` environment variable: a bearer token for the Anthropic API or for a gateway in front of it, sent as `Authorization: Bearer` instead of the `x-api-key` header of an API key.
 4. If not found, checks for the `GOOGLE_API_KEY` and then for the `GEMINI_API_KEY` environment variable: a key of the Gemini API of Google. If both are set, `GOOGLE_API_KEY` is used, as in the SDKs of Google.
-5. If none is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
+5. If not found, checks for the `AWS_BEARER_TOKEN_BEDROCK` environment variable: an API key of Amazon Bedrock. The AWS Region is taken from the `AWS_REGION` or the `AWS_DEFAULT_REGION` environment variable, or from `region` in the profile of the shared configuration file of AWS, and without one it is an error, because Bedrock has no default Region. The other credentials of AWS (access keys, a profile, a role) do not select Amazon Bedrock by themselves: set `provider` to `bedrock` or choose it with `? login`.
+6. If none is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
 
 This allows a quick setup without a configuration file:
 ```bash
@@ -596,7 +599,7 @@ export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
 
-The `google` provider has no such variable: the address of a gateway in front of the Gemini API is set with `base_url` in the configuration file.
+The `google` provider has no such variable: the address of a gateway in front of the Gemini API is set with `base_url` in the configuration file. The `bedrock` provider uses the endpoint variables of AWS (see [Amazon Bedrock](#ai-sql-generation-bedrock)).
 
 #### Configuration file {#ai-sql-generation-configuration-file}
 
@@ -611,7 +614,7 @@ The `google` provider has no such variable: the address of a gateway in front of
             <!-- Or a command that prints the key, to keep it in a password manager -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- Provider type (openai, anthropic, google) -->
+            <!-- Provider type (openai, anthropic, google, bedrock) -->
             <provider>anthropic</provider>
 
             <!-- Model to use (defaults vary by provider) -->
@@ -647,7 +650,7 @@ The `google` provider has no such variable: the address of a gateway in front of
       # Or a command that prints the key, to keep it in a password manager
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # Provider type (openai, anthropic, google)
+      # Provider type (openai, anthropic, google, bedrock)
       provider: anthropic
 
       # Model to use
@@ -713,8 +716,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
-#  GEMINI_API_KEY, then the server-side aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -722,19 +725,39 @@ ai:
   model: gpt-6-luna
 ```
 
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+With the `bedrock` provider the assistant asks a model of [Amazon Bedrock](https://aws.amazon.com/bedrock/) through its Converse API:
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+The client has no setting for the credential. The requests are signed with the credentials that the AWS SDK finds on the machine, looked for in this order: the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, the profile of the shared configuration files of AWS (`AWS_PROFILE`), a web identity token, a sign-in of IAM Identity Center, and the role of the container or of the instance. If the `AWS_BEARER_TOKEN_BEDROCK` environment variable is set, the API key of Amazon Bedrock in it is sent instead of a signature, and only to an `https` endpoint. The identity needs the permission to invoke the model (`bedrock:InvokeModel`), and, for the list of models, to list the foundation models and the inference profiles (`bedrock:ListFoundationModels`, `bedrock:ListInferenceProfiles`).
+
+The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGION` or the `AWS_DEFAULT_REGION` environment variable, or else `region` in the profile of the shared configuration file of AWS (`~/.aws/config`). Which models there are depends on the Region and on the account, so `? login` and `? model` show what Bedrock lists there: the inference profiles first, then the models that can be asked by their own IDs.
+
+`base_url` sets the endpoint of the Bedrock runtime, where the questions go: a VPC endpoint, or a gateway in front of it. The list of models is asked from another endpoint, the one of Amazon Bedrock in the Region, which `base_url` does not change. The `AWS_ENDPOINT_URL_BEDROCK` or the `AWS_ENDPOINT_URL` environment variable, or `endpoint_url` in the profile, replaces both endpoints, and `base_url` takes precedence over them for the runtime.
+
 ### Parameters {#ai-sql-generation-parameters}
 
 <Accordion title="Provider and model">
-- `provider` - The AI provider: `openai`, `anthropic` or `google` (the Gemini API of Google). If omitted, uses the provider chosen with `? login`, then automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
-- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` and `GEMINI_API_KEY` for the `google` provider); the config file takes precedence over the environment variable.
-- `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already, and neither has the `google` provider, which takes an API key.
+- `provider` - The AI provider: `openai`, `anthropic`, `google` (the Gemini API of Google) or `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock)). If omitted, uses the provider chosen with `? login`, then automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
+- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` and `GEMINI_API_KEY` for the `google` provider); the config file takes precedence over the environment variable. The `bedrock` provider takes no key from the configuration: it uses the credentials of AWS.
+- `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already, and neither has the `google` provider, which takes an API key, nor the `bedrock` provider.
 - `api_key_command`, `auth_token_command` - A shell command that prints the API key or the bearer token, for a credential that is kept in a password manager (`op read ...`, `pass show ...`) or is short-lived (`ant auth print-credentials --access-token`). The client runs the command when the assistant first needs the credential, and again when the provider rejects it, so a token that has expired is renewed. Only one of `api_key`, `auth_token`, `api_key_command` and `auth_token_command` can be set, and the commands require `provider`.
+- `aws_region` - The AWS Region of the `bedrock` provider, such as `us-east-1`. If omitted, the `AWS_REGION` or the `AWS_DEFAULT_REGION` environment variable is used, or else `region` in the profile of the shared configuration file of AWS. Only for the `bedrock` provider.
 - `model` - The model to use. `? model` lists the models of the provider and sets one without editing the file (see [Choosing a model](#ai-sql-generation-model)). If omitted, the default model of the provider is used:
   - OpenAI: `gpt-6.2-sol`. Other models: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
   - Anthropic: `claude-sonnet-5-5`. Other models: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
   - Google: `gemini-4-hydrogen`. `? model` lists the other models that the key can use.
+  - Amazon Bedrock: `global.anthropic.claude-sonnet-5-5`, an inference profile. `? model` lists the inference profiles and the models of the Region.
   - An OpenAI-compatible service has models of its own, so set the model: `anthropic/claude-3.5-sonnet` in the naming of OpenRouter, `qwen3` on a model server of your own.
-- `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, or a gateway in front of the Anthropic API with the `anthropic` provider or of the Gemini API with the `google` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. So is a trailing `/v1beta` with the `google` provider, whose API is under that path. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
+- `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, a gateway in front of the Anthropic API with the `anthropic` provider or of the Gemini API with the `google` provider, or the endpoint of the Bedrock runtime with the `bedrock` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. So is a trailing `/v1beta` with the `google` provider, whose API is under that path. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
 - `api` - Which API of the `openai` provider to use: `responses` (the Responses API, `/v1/responses`) or `chat_completions` (the Chat Completions API, `/v1/chat/completions`). By default, OpenAI itself is asked through the Responses API, where its current models support tool calling, and a custom `base_url` through Chat Completions, which is what OpenAI-compatible services implement. Set it for a gateway in front of OpenAI that serves the Responses API, or to keep Chat Completions with OpenAI. Requires `provider` set to `openai`. With either API every request carries the whole conversation, so the assistant keeps no conversation at the provider. It also asks OpenAI not to store the request and the answer (`store: false`). A service at a custom `base_url` is asked the same over the Responses API. Over Chat Completions it is told nothing about storing, because a compatible service may not accept the parameter: whether the requests are kept is up to that service.
 </Accordion>
 

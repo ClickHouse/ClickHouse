@@ -100,6 +100,12 @@ public:
     /// no access to it. Another model has to be chosen then. Exposed for tests.
     static bool isModelUnavailableError(std::string_view error);
 
+    /// The error of a provider without the stack trace at its end. The HTTP client that
+    /// ClickHouse gives to the AWS SDK reports a request that was not made - the host name of a
+    /// Region that does not exist is not resolved - as the message of its exception together
+    /// with the stack trace, and the `bedrock` provider passes it on. Exposed for tests.
+    static String withoutStackTrace(String error);
+
     /// Whether a model name can be shown in a terminal as it is and offered for a choice: the
     /// names come from whatever answers at the address of the provider. A name with anything
     /// that `AIAgentDisplay::sanitizeForTerminal` drops - an ASCII control, a C1 control, a byte
