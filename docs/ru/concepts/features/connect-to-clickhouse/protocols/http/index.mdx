@@ -329,7 +329,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 | `input_format`   | Переопределяет входной формат для `INSERT`. Имеет старшинство над предложением `FORMAT` в запросе и `format`.                                                                                                                                                                                                                    |
 | `format`         | Переопределяет формат в обоих направлениях, если не задана настройка для конкретного направления.                                                                                                                                                                                                                                |
 | `default_format` | Задаёт формат вывода, если в запросе нет предложения `FORMAT`, в пути нет расширения и нет других переопределений формата.                                                                                                                                                                                                       |
-| `compression`    | Сжимает тело ответа, например `compression=gz`. Не зависит от HTTP-заголовка `Content-Encoding` и нативного параметра ClickHouse `compress`.                                                                                                                                                                                     |
+| `compression`    | Сжимает тело ответа, например `compression=gz`. Не зависит от HTTP-заголовка `Content-Encoding` и нативного параметра ClickHouse `compress`. Уровень сжатия задаётся настройкой [`output_format_compression_level`](/ru/reference/settings/formats/output-format#output_format_compression_level).                                  |
 
 Настройки формата работают и с другими протоколами, включая нативный клиент и `clickhouse-local`. `input_format` и `output_format` соответствуют параметрам `--input-format` и `--output-format`. В `clickhouse-local` параметр `--format` соответствует двунаправленной настройке `format`, а в `clickhouse-client` он по историческим причинам относится только к выводу и соответствует `output_format`.
 
@@ -599,7 +599,7 @@ Aisha	Khan	19920815	['(555) 247-8903','(555) 612-3457']
 
 Чтобы ClickHouse сжимал ответ, добавьте в запрос заголовок `Accept-Encoding: compression_method`.
 
-Уровень сжатия данных для всех методов сжатия задаётся настройкой [`http_zlib_compression_level`](/ru/reference/settings/session-settings/http#http_zlib_compression_level).
+Уровень сжатия данных для методов `gzip` и `deflate` задаётся настройкой [`http_zlib_compression_level`](/ru/reference/settings/session-settings/http#http_zlib_compression_level). Для остальных методов уровень сжатия фиксирован.
 
 <Info>
   Некоторые HTTP-клиенты могут по умолчанию распаковывать данные, полученные от сервера (при использовании `gzip` и `deflate`), поэтому вы можете получить распакованные данные, даже если настройки сжатия заданы корректно.

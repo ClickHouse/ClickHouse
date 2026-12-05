@@ -323,13 +323,13 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 
 ### 포맷 및 압축 재정의 {#format-and-compression-overrides}
 
-| 설정               | 효과                                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `output_format`  | 출력 형식을 재정의합니다. 쿼리의 `FORMAT` 절, 경로 확장자, `format`, `default_format`보다 우선합니다. `X-ClickHouse-Format` 헤더로도 설정할 수 있습니다. `http_x_clickhouse_format_overrides_output_format = 0`이면 26.8 이전 버전과 마찬가지로 이 헤더가 대신 `default_format`을 설정합니다. |
-| `input_format`   | `INSERT`의 입력 형식을 재정의합니다. 쿼리의 `FORMAT` 절과 `format`보다 우선합니다.                                                                                                                                                                     |
-| `format`         | 방향별 설정이 지정되지 않은 경우 입력과 출력 양방향의 포맷을 재정의합니다.                                                                                                                                                                                     |
-| `default_format` | 쿼리에 `FORMAT` 절, 경로 확장자, 기타 포맷 재정의가 모두 없을 때 출력 형식을 설정합니다.                                                                                                                                                                       |
-| `compression`    | 응답 본문을 압축합니다(예: `compression=gz`). 이 설정은 HTTP `Content-Encoding` 및 ClickHouse 네이티브 `compress` 매개변수와 별개로 동작합니다.                                                                                                                 |
+| 설정               | 효과                                                                                                                                                                                                                                           |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `output_format`  | 출력 형식을 재정의합니다. 쿼리의 `FORMAT` 절, 경로 확장자, `format`, `default_format`보다 우선합니다. `X-ClickHouse-Format` 헤더로도 설정할 수 있습니다. `http_x_clickhouse_format_overrides_output_format = 0`이면 26.8 이전 버전과 마찬가지로 이 헤더가 대신 `default_format`을 설정합니다.               |
+| `input_format`   | `INSERT`의 입력 형식을 재정의합니다. 쿼리의 `FORMAT` 절과 `format`보다 우선합니다.                                                                                                                                                                                   |
+| `format`         | 방향별 설정이 지정되지 않은 경우 입력과 출력 양방향의 포맷을 재정의합니다.                                                                                                                                                                                                   |
+| `default_format` | 쿼리에 `FORMAT` 절, 경로 확장자, 기타 포맷 재정의가 모두 없을 때 출력 형식을 설정합니다.                                                                                                                                                                                     |
+| `compression`    | 응답 본문을 압축합니다(예: `compression=gz`). 이 설정은 HTTP `Content-Encoding` 및 ClickHouse 네이티브 `compress` 매개변수와 별개로 동작합니다. 압축 수준은 [`output_format_compression_level`](/ko/reference/settings/formats/output-format#output_format_compression_level)로 설정합니다. |
 
 포맷 설정은 네이티브 클라이언트(native client) 및 `clickhouse-local`을 포함한 다른 프로토콜에서도 동작합니다. `input_format`과 `output_format`은 각각 `--input-format` 및 `--output-format` 옵션에 대응합니다. `--format` 옵션은 `clickhouse-local`에서는 양방향 `format` 설정에 매핑되고, `clickhouse-client`에서는 기존의 출력 전용 의미를 유지하여 `output_format`에 매핑됩니다.
 
@@ -597,7 +597,7 @@ URL에 `compress=1`을 지정하면 서버가 응답으로 보내는 데이터�
 
 ClickHouse가 응답을 압축하도록 하려면 요청에 `Accept-Encoding: compression_method` 헤더를 추가하십시오.
 
-[`http_zlib_compression_level`](/ko/reference/settings/session-settings/http#http_zlib_compression_level) 설정을 사용하면 모든 압축 방식의 데이터 압축 수준을 구성할 수 있습니다.
+[`http_zlib_compression_level`](/ko/reference/settings/session-settings/http#http_zlib_compression_level) 설정을 사용하면 `gzip` 및 `deflate` 방식의 데이터 압축 수준을 구성할 수 있습니다. 그 외 방식은 고정된 압축 수준을 사용합니다.
 
 <Info>
   일부 HTTP 클라이언트는 서버에서 받은 데이터를 기본적으로 압축 해제하므로(`gzip` 및 `deflate`의 경우), 압축 설정을 올바르게 사용하더라도 압축 해제된 데이터를 받을 수 있습니다.

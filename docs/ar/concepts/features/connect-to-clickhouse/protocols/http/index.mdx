@@ -329,7 +329,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 | `input_format`   | يتجاوز تنسيق الإدخال لعمليات `INSERT`، وله الأسبقية على بند `FORMAT` في الاستعلام و`format`.                                                                                                                                                                                                                                   |
 | `format`         | يتجاوز الصيغة في كلا الاتجاهين ما لم يُحدَّد إعداد خاص بأحد الاتجاهين.                                                                                                                                                                                                                                                         |
 | `default_format` | يحدد تنسيق الإخراج عندما يخلو الاستعلام من بند `FORMAT` ومن امتداد للمسار ومن أي تجاوز آخر للصيغة.                                                                                                                                                                                                                             |
-| `compression`    | يضغط جسم الاستجابة، مثل `compression=gz`. وهو مستقل عن `Content-Encoding` في HTTP وعن المعلمة `compress` الأصلية في ClickHouse.                                                                                                                                                                                                |
+| `compression`    | يضغط جسم الاستجابة، مثل `compression=gz`. وهو مستقل عن `Content-Encoding` في HTTP وعن المعلمة `compress` الأصلية في ClickHouse. ويُحدَّد مستوى الضغط عبر الإعداد [`output_format_compression_level`](/ar/reference/settings/formats/output-format#output_format_compression_level).                                               |
 
 تعمل إعدادات الصيغة أيضًا مع بروتوكولات أخرى، منها العميل الأصلي و`clickhouse-local`. ويقابل `input_format` و`output_format` الخيارين `--input-format` و`--output-format`. ويُربط الخيار `--format` بالإعداد ثنائي الاتجاه `format` في `clickhouse-local`، بينما يحتفظ في `clickhouse-client` بمعناه التاريخي المقتصر على الإخراج ويُربط بـ `output_format`.
 
@@ -599,7 +599,7 @@ Aisha	Khan	19920815	['(555) 247-8903','(555) 612-3457']
 
 ولكي يضغط ClickHouse الاستجابة، أضِف الترويسة `Accept-Encoding: compression_method` إلى الطلب.
 
-يمكنك تهيئة مستوى ضغط البيانات لجميع طرق الضغط باستخدام الإعداد [`http_zlib_compression_level`](/ar/reference/settings/session-settings/http#http_zlib_compression_level).
+يمكنك تهيئة مستوى ضغط البيانات لطريقتَي `gzip` و`deflate` باستخدام الإعداد [`http_zlib_compression_level`](/ar/reference/settings/session-settings/http#http_zlib_compression_level). أما الطرق الأخرى فتستخدم مستوى ثابتًا.
 
 <Info>
   قد تفك بعض عملاء HTTP ضغط البيانات الواردة من الخادم افتراضيًا (في حالة `gzip` و`deflate`)، لذا قد تحصل على بيانات مفكوكة الضغط حتى لو استخدمت إعدادات الضغط بشكل صحيح.

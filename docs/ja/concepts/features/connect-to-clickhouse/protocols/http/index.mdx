@@ -323,19 +323,19 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 
 ### フォーマットと圧縮のオーバーライド {#format-and-compression-overrides}
 
-| 設定               | 効果                                                                                                                                                                                                                                        |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `output_format`  | 出力フォーマットをオーバーライドします。クエリの `FORMAT` 句、パスの拡張子、`format`、`default_format` よりも優先されます。`X-ClickHouse-Format` ヘッダーで設定することもできます。`http_x_clickhouse_format_overrides_output_format = 0` の場合、このヘッダーは 26.8 より前のバージョンと同様に、代わりに `default_format` を設定します。 |
-| `input_format`   | `INSERT` の入力形式をオーバーライドします。クエリの `FORMAT` 句および `format` よりも優先されます。                                                                                                                                                                          |
-| `format`         | 方向別の設定が指定されていない限り、入出力の両方向のフォーマットをオーバーライドします。                                                                                                                                                                                              |
-| `default_format` | クエリに `FORMAT` 句、パスの拡張子、その他のフォーマットのオーバーライドがいずれもない場合の出力フォーマットを設定します。                                                                                                                                                                        |
-| `compression`    | レスポンスボディを圧縮します (例: `compression=gz`)。これは HTTP の `Content-Encoding` や ClickHouse ネイティブの `compress` パラメータとは独立して機能します。                                                                                                                       |
+| 設定               | 効果                                                                                                                                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `output_format`  | 出力フォーマットをオーバーライドします。クエリの `FORMAT` 句、パスの拡張子、`format`、`default_format` よりも優先されます。`X-ClickHouse-Format` ヘッダーで設定することもできます。`http_x_clickhouse_format_overrides_output_format = 0` の場合、このヘッダーは 26.8 より前のバージョンと同様に、代わりに `default_format` を設定します。        |
+| `input_format`   | `INSERT` の入力形式をオーバーライドします。クエリの `FORMAT` 句および `format` よりも優先されます。                                                                                                                                                                                 |
+| `format`         | 方向別の設定が指定されていない限り、入出力の両方向のフォーマットをオーバーライドします。                                                                                                                                                                                                     |
+| `default_format` | クエリに `FORMAT` 句、パスの拡張子、その他のフォーマットのオーバーライドがいずれもない場合の出力フォーマットを設定します。                                                                                                                                                                               |
+| `compression`    | 応答ボディを圧縮します (例: `compression=gz`)。これは HTTP の `Content-Encoding` や ClickHouse ネイティブの `compress` パラメータとは独立して機能します。圧縮レベルは [`output_format_compression_level`](/ja/reference/settings/formats/output-format#output_format_compression_level) で設定します。 |
 
 フォーマット関連の設定は、ネイティブクライアントや `clickhouse-local` など、他のプロトコルでも使用できます。`input_format` と `output_format` は、それぞれ `--input-format` および `--output-format` オプションに対応します。`--format` オプションは、`clickhouse-local` では双方向の `format` 設定に対応しますが、`clickhouse-client` では従来どおり出力専用として扱われ、`output_format` に対応します。
 
-`compression` は HTTP レスポンスの整形専用の設定であり、クエリ実行前に消費されます。HTTP URL パラメーター、パスの拡張子、またはユーザープロファイルで指定してください。クエリ内の `SETTINGS` 句で指定すると拒否されます。
+`compression` は HTTP 応答の整形専用の設定であり、クエリ実行前に消費されます。HTTP URL パラメーター、パスの拡張子、またはユーザープロファイルで指定してください。クエリ内の `SETTINGS` 句で指定すると拒否されます。
 
-バイナリおよび圧縮済みの HTTP レスポンスには、`Content-Disposition: attachment; filename=…` ヘッダーが含まれます。ファイル名は URL パスから決定され、パスからファイル名が得られない場合は `result.<format>.<compression>` が使用されます。
+バイナリおよび圧縮済みの HTTP 応答には、`Content-Disposition: attachment; filename=…` ヘッダーが含まれます。ファイル名は URL パスから決定され、パスからファイル名が得られない場合は `result.<format>.<compression>` が使用されます。
 
 ### パスで指定されるテーブルをクエリで使用する {#implicit-table}
 
@@ -596,7 +596,7 @@ URL に `compress=1` を指定すると、サーバーは送信するデータ�
 
 ClickHouse に応答を圧縮させるには、リクエストに `Accept-Encoding: compression_method` ヘッダーを追加します。
 
-[`http_zlib_compression_level`](/ja/reference/settings/session-settings/http#http_zlib_compression_level) 設定を使用すると、すべての圧縮方式でデータの圧縮レベルを設定できます。
+[`http_zlib_compression_level`](/ja/reference/settings/session-settings/http#http_zlib_compression_level) 設定を使用すると、`gzip` および `deflate` 方式のデータ圧縮レベルを設定できます。その他の方式では固定のレベルが使用されます。
 
 <Info>
   一部の HTTP クライアントは、サーバーから受け取ったデータをデフォルトで伸長する場合があります (`gzip` および `deflate` の場合)。そのため、圧縮設定を正しく使用していても、伸長済みのデータを受け取ることがあります。

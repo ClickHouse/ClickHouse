@@ -329,7 +329,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 | `input_format`   | Sobrescribe el formato de entrada para `INSERT`. Tiene precedencia sobre la cláusula `FORMAT` de la consulta y sobre `format`.                                                                                                                                                                                                                                                                      |
 | `format`         | Sobrescribe el formato en ambas direcciones, salvo que se proporcione un ajuste específico para una de ellas.                                                                                                                                                                                                                                                                                       |
 | `default_format` | Establece el formato de salida cuando la consulta no tiene cláusula `FORMAT`, ni extensión en la ruta, ni ninguna otra sobrescritura de formato.                                                                                                                                                                                                                                                    |
-| `compression`    | Comprime el cuerpo de la respuesta, por ejemplo, con `compression=gz`. Es independiente del `Content-Encoding` de HTTP y del parámetro `compress` nativo de ClickHouse.                                                                                                                                                                                                                             |
+| `compression`    | Comprime el cuerpo de la respuesta, por ejemplo, con `compression=gz`. Es independiente del `Content-Encoding` de HTTP y del parámetro `compress` nativo de ClickHouse. El nivel de compresión se establece mediante [`output_format_compression_level`](/es/reference/settings/formats/output-format#output_format_compression_level).                                                                |
 
 Los ajustes de formato también funcionan con otros protocolos, como el cliente nativo y `clickhouse-local`. `input_format` y `output_format` equivalen a las opciones `--input-format` y `--output-format`. En `clickhouse-local`, la opción `--format` corresponde al ajuste bidireccional `format`, mientras que en `clickhouse-client` conserva su significado histórico de solo salida y corresponde a `output_format`.
 
@@ -600,7 +600,7 @@ Para enviar una solicitud `POST` comprimida, añada el encabezado de solicitud `
 
 Para que ClickHouse comprima la respuesta, añada el encabezado `Accept-Encoding: compression_method` a la solicitud.
 
-Puede configurar el nivel de compresión de los datos para todos los métodos de compresión mediante el parámetro de configuración [`http_zlib_compression_level`](/es/reference/settings/session-settings/http#http_zlib_compression_level).
+Puede configurar el nivel de compresión de los datos de los métodos `gzip` y `deflate` mediante el parámetro de configuración [`http_zlib_compression_level`](/es/reference/settings/session-settings/http#http_zlib_compression_level). Los demás métodos utilizan un nivel fijo.
 
 <Info>
   Algunos clientes HTTP pueden descomprimir los datos del servidor de forma predeterminada (con `gzip` y `deflate`), por lo que podría recibir datos descomprimidos incluso si utiliza correctamente los ajustes de compresión.

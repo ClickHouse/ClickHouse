@@ -323,13 +323,13 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 
 ### 覆盖格式与压缩 {#format-and-compression-overrides}
 
-| 设置项              | 作用                                                                                                                                                                                                         |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `output_format`  | 覆盖输出格式。其优先级高于查询中的 `FORMAT` 子句、路径扩展名、`format` 和 `default_format`。也可以通过 `X-ClickHouse-Format` 请求头进行设置。当 `http_x_clickhouse_format_overrides_output_format = 0` 时，该请求头改为设置 `default_format`，与 26.8 之前版本的行为一致。 |
-| `input_format`   | 覆盖 `INSERT` 的输入格式。其优先级高于查询中的 `FORMAT` 子句和 `format`。                                                                                                                                                        |
-| `format`         | 同时覆盖输入和输出两个方向的格式，除非另行提供了针对特定方向的设置。                                                                                                                                                                         |
-| `default_format` | 当查询中没有 `FORMAT` 子句、没有路径扩展名，也没有其他格式覆盖时，用于设置输出格式。                                                                                                                                                            |
-| `compression`    | 压缩响应体，例如 `compression=gz`。它与 HTTP `Content-Encoding` 以及 ClickHouse 原生的 `compress` 参数相互独立。                                                                                                                  |
+| 设置项              | 作用                                                                                                                                                                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `output_format`  | 覆盖输出格式。其优先级高于查询中的 `FORMAT` 子句、路径扩展名、`format` 和 `default_format`。也可以通过 `X-ClickHouse-Format` 请求头进行设置。当 `http_x_clickhouse_format_overrides_output_format = 0` 时，该请求头改为设置 `default_format`，与 26.8 之前版本的行为一致。        |
+| `input_format`   | 覆盖 `INSERT` 的输入格式。其优先级高于查询中的 `FORMAT` 子句和 `format`。                                                                                                                                                               |
+| `format`         | 同时覆盖输入和输出两个方向的格式，除非另行提供了针对特定方向的设置。                                                                                                                                                                                |
+| `default_format` | 当查询中没有 `FORMAT` 子句、没有路径扩展名，也没有其他格式覆盖时，用于设置输出格式。                                                                                                                                                                   |
+| `compression`    | 压缩响应体，例如 `compression=gz`。它与 HTTP `Content-Encoding` 以及 ClickHouse 原生的 `compress` 参数相互独立。压缩级别由 [`output_format_compression_level`](/zh/reference/settings/formats/output-format#output_format_compression_level) 设置。 |
 
 这些格式设置同样适用于其他协议，包括原生客户端和 `clickhouse-local`。`input_format` 和 `output_format` 分别对应 `--input-format` 和 `--output-format` 选项。在 `clickhouse-local` 中，`--format` 选项对应双向的 `format` 设置；而在 `clickhouse-client` 中，它沿用了历史上仅作用于输出的含义，对应 `output_format`。
 
@@ -595,7 +595,7 @@ Aisha	Khan	19920815	['(555) 247-8903','(555) 612-3457']
 
 要让 ClickHouse 压缩响应，请在请求中添加 `Accept-Encoding: compression_method` 请求头。
 
-对于所有压缩方法，均可使用 [`http_zlib_compression_level`](/zh/reference/settings/session-settings/http#http_zlib_compression_level) 设置来配置数据压缩级别。
+可以使用 [`http_zlib_compression_level`](/zh/reference/settings/session-settings/http#http_zlib_compression_level) 设置来配置 `gzip` 和 `deflate` 方法的数据压缩级别，其他方法则使用固定级别。
 
 <Info>
   某些 HTTP 客户端可能会默认解压缩来自服务器的数据 (使用 `gzip` 和 `deflate` 时) ，因此即使正确使用了压缩设置，您拿到的也可能是已解压的数据。
