@@ -2594,7 +2594,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         }
                     }
                 }
-                all_columns.remove(command.column_name);
+                if (!command.clear && !command.partition)
+                    all_columns.remove(command.column_name);
             }
             else if (!command.if_exists)
             {
