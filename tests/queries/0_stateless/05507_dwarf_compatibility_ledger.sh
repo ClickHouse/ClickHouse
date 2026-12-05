@@ -14,6 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # - DWARF5 .debug_rnglists rnglistx indirection and entry kinds;
 # - DWARF4 1-based vs DWARF5 0-based filename tables and <error> recovery;
 # - piped input and dependency-pair column projections;
+# - names of the LLVM vendor attributes DW_AT_LLVM_virtual_call_origin and
+#   DW_AT_LLVM_language_dialect;
 # - rejection of spec-invalid DWARF encodings with CANNOT_PARSE_DWARF.
 
 WORK_DIR="${CLICKHOUSE_TMP}/dwarf_ledger_$$"
@@ -256,6 +258,20 @@ open(os.path.join(work, 'repeated_line_strp.elf'), 'wb').write(make_elf({
     '.debug_line_str': big_line_str,
 }))
 
+# 1d. DWARF4 DW_TAG_call_site (0x48) with DW_AT_LLVM_virtual_call_origin (0x3e14) / DW_FORM_ref4 (0x13)
+#     and DW_AT_LLVM_language_dialect (0x3e15) / DW_FORM_data1 (0x0b), emitted by clang 23.
+abbrev_llvm = (
+    uleb(1) + uleb(0x11) + bytes([1]) + uleb(0x03) + uleb(0x08) + bytes([0, 0]) +
+    uleb(2) + uleb(0x48) + bytes([0]) + uleb(0x3e14) + uleb(0x13) + uleb(0x3e15) + uleb(0x0b) + bytes([0, 0, 0])
+)
+dies_llvm = bytes([1]) + b'a.cpp\x00' + bytes([2]) + struct.pack('<I', 11) + bytes([7]) + bytes([0])
+info_llvm_body = struct.pack('<HIB', 4, 0, 8) + dies_llvm
+info_llvm = struct.pack('<I', len(info_llvm_body)) + info_llvm_body
+open(os.path.join(work, 'llvm_attrs.elf'), 'wb').write(make_elf({
+    '.debug_abbrev': abbrev_llvm,
+    '.debug_info': info_llvm,
+}))
+
 # 2. Malformed DWARF cases that must fail with CANNOT_PARSE_DWARF:
 # a) addr_size = 1
 bad_addr1_body = struct.pack('<IHIB', 2 + 4 + 1 + 2, 4, 0, 1) + bytes([1, 0])
@@ -321,6 +337,8 @@ else
     echo "repeated_line_strp: UNEXPECTED ERROR"
     cat "${WORK_DIR}/err_mem"
 fi
+
+${CLICKHOUSE_LOCAL} -q "SELECT tag, attr_name, attr_form, attr_int FROM file('${WORK_DIR}/llvm_attrs.elf', DWARF) WHERE tag = 'call_site'"
 
 for bad in bad_addr_size_1 dup_abbrev bad_children_byte unknown_form truncated_second_unit
 do
