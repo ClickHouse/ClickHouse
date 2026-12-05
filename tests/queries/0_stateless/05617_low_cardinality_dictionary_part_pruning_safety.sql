@@ -3,14 +3,16 @@
 SET use_low_cardinality_dictionaries_for_part_pruning = 1;
 SET optimize_use_implicit_projections = 0;
 SET min_marks_per_part_to_load_statistics = 0;
+-- The row numbers below depend on the order of the rows, which this setting reverses when the table is created.
+SET force_primary_key_reverse_order = 0;
 
 -- Functions that depend on the block or the row are not evaluated on the dictionary values.
 DROP TABLE IF EXISTS t_lc_nondeterministic;
 CREATE TABLE t_lc_nondeterministic (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS storage_policy = 'default', index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, write_low_cardinality_complete_dictionaries_marker = 1;
 INSERT INTO t_lc_nondeterministic SELECT number, 'a' FROM numbers(10000);
-SELECT 'blockSize', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR blockSize() > 10 SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000, force_primary_key_reverse_order = 0;
-SELECT 'rowNumberInBlock', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR (rowNumberInBlock() = 10 AND id < 100) SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000, force_primary_key_reverse_order = 0;
+SELECT 'blockSize', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR blockSize() > 10 SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000;
+SELECT 'rowNumberInBlock', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR (rowNumberInBlock() = 10 AND id < 100) SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000;
 DROP TABLE t_lc_nondeterministic;
 
 -- The filter is evaluated on the values of the rows skipped by the primary key, so it must not throw on them.
