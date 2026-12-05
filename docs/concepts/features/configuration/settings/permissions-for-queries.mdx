@@ -43,6 +43,13 @@ above 0.
 `BACKUP` is not restricted by `readonly` at any value: a session that has the privileges to back a
 table up can write a backup even at `readonly = 1`. Do not rely on `readonly` to prevent backups.
 
+`readonly` permits a query only if every privilege it needs is one of `SELECT`, the `SHOW` privileges,
+`CHECK`, `dictGet`, the introspection and AI functions, `displaySecretsInShowAndSelect`, `BACKUP`, `READ`
+on a source, `NAMED COLLECTION`, `TABLE ENGINE`, `CLUSTER` and `SET DEFINER`, and at `readonly = 2` also
+`CREATE TEMPORARY TABLE` and `CREATE TEMPORARY VIEW`. Any other privilege, including one added in a later
+version, makes the query fail with `READONLY`; writing to a source (`WRITE`), as `INSERT INTO FUNCTION`
+does, is refused at any value above 0.
+
 Most table functions need the `CREATE TEMPORARY TABLE` privilege, so a `SELECT` that reads from one is
 refused at `readonly = 1` but not at `readonly = 2`. Some, such as `numbers`, are allowed in read-only
 mode. `INSERT INTO FUNCTION` is refused at any value above 0, because it writes to the function's
