@@ -1,0 +1,37 @@
+inner
+FillingRightJoinSide
+SimpleSquashingTransform
+SimpleSquashingTransform
+inner, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0
+FillingRightJoinSide
+right side with totals
+FillingRightJoinSide 2 → 1
+SimpleSquashingTransform
+SimpleSquashingTransform
+0	4
+1	3
+2	3
+
+0	10
+0	4
+1	3
+2	3
+
+0	10
+many small right chunks
+10000	149985000	149985000
+10000	149985000	149985000
+20000	149985000	599970000
+20000	149985000	599970000
+40000	449985000	599970000
+40000	449985000	599970000
+join_overflow_mode = break keeps the first added block
+8197
+1645	1644
+8197
+7
+7	x
+14	x
+7	0
+7	0
+7
