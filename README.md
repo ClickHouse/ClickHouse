@@ -14,6 +14,10 @@ The numbers are in the description and in the comments of the pull request, whic
 - `minlz_cpp2_compression_speed_vs_ratio.png`, `minlz_cpp2_decompression_speed_vs_ratio.png` (AWS Graviton4) and
   `minlz_cpp2_x86_compression_speed_vs_ratio.png`, `minlz_cpp2_x86_decompression_speed_vs_ratio.png` (the Xeon):
   the codec in C++ after the change of its decoder, which made the decompression 2% to 4% faster on Graviton4
-  and 5% to 7% faster on the Xeon. These are the current ones.
+  and 5% to 7% faster on the Xeon.
+- `minlz_entropy_compression_speed_vs_ratio.png`, `minlz_entropy_decompression_speed_vs_ratio.png`: AWS Graviton4,
+  the codec in C++ with the levels 4 to 7 (blocks with entropy coding) added to the levels -1, 1 and 2; the hollow
+  points are the levels 4 to 7 of the Rust library, measured in the first version of the pull request.
+  These are the current ones for Graviton4.
 
 This branch holds only the images and is not meant to be merged.
