@@ -91,7 +91,6 @@
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageAlias.h>
-#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMerge.h>
@@ -1665,9 +1664,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             ///    directly into the cloned AST, so sharing it across tables is incorrect;
             ///  - tables with row policies (they extend real_column_names differently);
             ///  - storages whose read uses the query tree (`readRequiresAnalyzedQuery`: Merge,
-            ///    remote storages and wrappers over either) and views (they interpret
-            ///    table_expression for query routing and nested plan building, so sharing a
-            ///    representative's table_expression would route reads to the wrong table);
+            ///    remote and external database storages, wrappers over them) and views: the
+            ///    shared query tree references the representative table;
             ///  - when processed_stage > FetchColumns, because createPlanForTable will
             ///    either convert query_tree->toAST() (analyzer path, referencing the wrong
             ///    table) or call replaceDatabaseAndTable on the shared AST (non-analyzer
