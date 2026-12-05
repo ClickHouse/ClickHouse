@@ -343,7 +343,7 @@ std::string stripExplicitFormat(const std::string & query, const std::vector<Tok
 
 /// Faithful port of `detectIntoOutfile` from play.html: a real `INTO OUTFILE 'file'` clause is a
 /// `BareWord` `into` at bracket depth 0, immediately followed by a `BareWord` `outfile` and a
-/// `StringLiteral`. The page sends such a query unframed and saves its result as a file.
+/// string literal or a heredoc. The page sends such a query unframed and saves its result as a file.
 bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
 {
     const std::vector<Tok> tokens = tokensBeforeInlineInsertPayload(all_tokens);
@@ -363,7 +363,7 @@ bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
         else if (
             depth == 0 && t.type == DB::TokenType::BareWord && toLower(t.text) == "into"
             && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "outfile"
-            && tokens[i + 2].type == DB::TokenType::StringLiteral)
+            && (tokens[i + 2].type == DB::TokenType::StringLiteral || tokens[i + 2].type == DB::TokenType::HereDoc))
         {
             return true;
         }
@@ -608,6 +608,8 @@ TEST(PlayDetectIntoOutfile, RealClause)
     expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' TRUNCATE", true);
     expectIntoOutfile("SELECT 1 UNION ALL SELECT 2 INTO OUTFILE 'a.tsv' SETTINGS max_threads = 1", true);
     expectIntoOutfile("SELECT (1) INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $$a.csv$$", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $f$a.csv$f$", true);
 }
 
 TEST(PlayDetectIntoOutfile, NotAClause)
@@ -619,6 +621,7 @@ TEST(PlayDetectIntoOutfile, NotAClause)
     expectIntoOutfile("SELECT 'INTO OUTFILE a.csv'", false);
     expectIntoOutfile("SELECT 1 -- INTO OUTFILE 'a.csv'\n", false);
     expectIntoOutfile("SELECT 1 /* INTO OUTFILE 'a.csv' */", false);
+    expectIntoOutfile("SELECT $$INTO OUTFILE 'a.csv'$$", false);
     /// Only the top-level query has output options.
     expectIntoOutfile("SELECT * FROM (SELECT 1 INTO OUTFILE 'a.csv')", false);
     /// A table named `outfile` is not followed by a string literal.

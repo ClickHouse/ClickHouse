@@ -33,6 +33,9 @@ X-ClickHouse-Format: CSV
 1	2
 1	2
 1	2
+--- invalid LEVEL
+BAD_ARGUMENTS
+BAD_ARGUMENTS
 --- FORMAT clause
 Content-Disposition: attachment; filename="x.csv"
 Content-Type: application/x-ndjson; charset=UTF-8
@@ -87,6 +90,8 @@ X-ClickHouse-Format: CSV
 0
 1
 2
+--- a failed query leaves no complete compressed file
+gzip -t exit code: 1
 --- the Web UI request
 Content-Disposition: attachment; filename="n.csv"
 Content-Type: text/csv; charset=UTF-8; header=absent

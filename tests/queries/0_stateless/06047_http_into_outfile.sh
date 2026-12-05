@@ -41,6 +41,11 @@ for clause in TRUNCATE APPEND 'AND STDOUT'; do
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT 1, 2 INTO OUTFILE 'a.tsv' ${clause}"
 done
 
+echo "--- invalid LEVEL"
+for level in 1.5 100; do
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT 1 INTO OUTFILE 'n.csv' COMPRESSION 'gzip' LEVEL ${level}" | grep -o -m1 'BAD_ARGUMENTS'
+done
+
 echo "--- FORMAT clause"
 run '' "SELECT 1 AS x INTO OUTFILE 'x.csv' FORMAT JSONEachRow"
 
@@ -64,6 +69,11 @@ run '' "SELECT 1 INTO OUTFILE 'a\\r\\nX-Injected: 1\".csv'"
 
 echo "--- compression setting"
 run '&compression=gzip' "SELECT number FROM numbers(3) INTO OUTFILE 'x.csv'" 'gzip -dc'
+
+echo "--- a failed query leaves no complete compressed file"
+${CLICKHOUSE_CURL} -sS -o "$BODY" "${CLICKHOUSE_URL}&http_wait_end_of_query=0&http_response_buffer_size=0" \
+    --data-binary "SELECT number, throwIf(number = 800000) FROM numbers(1000000) INTO OUTFILE 'f.tsv.gz' SETTINGS max_threads = 1" 2>/dev/null
+gzip -t < "$BODY" 2>/dev/null; echo "gzip -t exit code: $?"
 
 echo "--- the Web UI request"
 PLAY_PARAMS='&add_http_cors_header=1&enable_http_compression=1&use_query_cache=1&enable_reads_from_query_cache=0&enable_writes_to_query_cache=1&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore&framing_output_format=None'

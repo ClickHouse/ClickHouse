@@ -19264,7 +19264,7 @@ async function detectExplicitFormat(query)
 }
 
 /// Whether the query has a real `INTO OUTFILE 'file'` clause: a `BareWord` `into` at bracket depth 0,
-/// immediately followed by a `BareWord` `outfile` and a `StringLiteral` (the parser's shape;
+/// immediately followed by a `BareWord` `outfile` and a string literal or a heredoc (the parser's shape;
 /// `INSERT INTO outfile VALUES ...` has no string literal there). Over HTTP the result of such a query
 /// is the file, so `postImpl` saves it instead of rendering it. Regression coverage lives in
 /// `src/Parsers/tests/gtest_play_detect_explicit_format.cpp`; keep the two in sync.
@@ -19282,7 +19282,7 @@ async function detectIntoOutfile(query)
         } else if (depth === 0
             && t.type === TT.BareWord && t.token.toLowerCase() === 'into'
             && tokens[i + 1].type === TT.BareWord && tokens[i + 1].token.toLowerCase() === 'outfile'
-            && tokens[i + 2].type === TT.StringLiteral) {
+            && (tokens[i + 2].type === TT.StringLiteral || tokens[i + 2].type === TT.HereDoc)) {
             return true;
         }
     }

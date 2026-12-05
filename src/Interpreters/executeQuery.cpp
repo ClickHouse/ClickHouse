@@ -5266,13 +5266,19 @@ void executeQuery(
                     compression_method_name = ast_query_with_output->compression->as<ASTLiteral &>().value.safeGet<String>();
 
                 const CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_name);
+                const auto & settings = context->getSettingsRef();
+                UInt64 compression_level = settings[Setting::output_format_compression_level];
+                if (ast_query_with_output->compression_level)
+                {
+                    const bool is_integer = ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
+                    const auto range = getCompressionLevelRange(compression_method);
+                    if (!is_integer || compression_level < range.first || compression_level > range.second)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Invalid compression level, must be positive integer in range {}-{}", range.first, range.second);
+                }
+
                 if (compression_method != CompressionMethod::None)
                 {
-                    const auto & settings = context->getSettingsRef();
-                    UInt64 compression_level = settings[Setting::output_format_compression_level];
-                    if (ast_query_with_output->compression_level)
-                        ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
-
                     auto forwarding_buf = std::make_unique<ForwardingWriteBuffer>(ostr);
                     out_file_forwarding_buf = forwarding_buf.get();
                     out_file_buf = wrapWriteBufferWithCompressionMethod(
