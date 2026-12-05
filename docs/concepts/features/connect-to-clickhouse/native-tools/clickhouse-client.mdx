@@ -428,6 +428,31 @@ The conversation keeps its context between questions in the same session, so you
 
 A conversation belongs to one connection to the server. When the client connects again (after a network error, when the server closed an idle connection, or to use a renewed access token), the session is a new one, possibly on another server behind the same address, and what the assistant learned about the previous one does not apply to it. A reconnect that is due is made before the assistant starts answering a question. A reconnect while it is answering stops the answer: no more queries are run and the model is not called again, and no query of the assistant is sent on the new connection. The next question starts a new conversation.
 
+### Fixing a failed query {#ai-sql-generation-fix}
+
+When a query that you type at the SQL prompt fails, whether with a syntax error, an error of the server or an error of the client, the client adds a line about the assistant after the error message:
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Type `? fix` to do so. The assistant is given the failed query with its error, whatever it has seen of your queries before. It finds the cause, tells you what was wrong and runs the corrected query: on its own when the query is a safe read-only one, and after your confirmation otherwise (see [What the assistant can do](#ai-sql-generation-usage)). When the query itself is correct and the error has another cause, such as a missing privilege or a limit, the assistant explains what to do instead.
+
+If the assistant has no provider to use yet, the line names `? login` first:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+A provider counts as set up when it is set in the client configuration file, was chosen with `? login`, has its credential in the environment, or is already in use by the assistant in this session (see [Providers](#ai-sql-generation-providers)). The commands to type are printed in the intense color when the errors go to a terminal, and in backticks otherwise or when the `highlight` option is off.
+
+`? fix` is about the last query that you typed, when it has failed. When it has not, or when the client has connected to the server again since then, `fix` is passed to the assistant as an ordinary question.
+
 ### What the assistant can do {#ai-sql-generation-usage}
 
 To answer a question, the assistant uses a set of tools:
