@@ -105,8 +105,7 @@ public:
 
     void copy(const DDSketchDenseLogarithmic & other)
     {
-        Float64 rel_acc = (other.mapping->getGamma() - 1) / (other.mapping->getGamma() + 1);
-        mapping = std::make_unique<DDSketchLogarithmicMapping>(rel_acc);
+        mapping = std::make_unique<DDSketchLogarithmicMapping>(*other.mapping);
         store = std::make_unique<DDSketchDenseStore>();
         negative_store = std::make_unique<DDSketchDenseStore>();
         store->copy(other.store.get());
@@ -122,12 +121,12 @@ public:
             // modify the one with higher precision to match the one with lower precision
             if (mapping->getGamma() > other.mapping->getGamma())
             {
-                DDSketchDenseLogarithmic new_sketch = other.changeMapping(mapping->getGamma());
+                DDSketchDenseLogarithmic new_sketch = other.changeMapping(*mapping);
                 this->merge(new_sketch);
                 return;
             }
 
-            DDSketchDenseLogarithmic new_sketch = changeMapping(other.mapping->getGamma());
+            DDSketchDenseLogarithmic new_sketch = changeMapping(*other.mapping);
             copy(new_sketch);
         }
 
@@ -227,9 +226,9 @@ private:
 
 
     /// Only remaps onto a coarser mapping (`merge` remaps the finer sketch), so an old bin overlaps at most two new bins
-    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(Float64 new_gamma) const
+    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(const DDSketchLogarithmicMapping & target_mapping) const
     {
-        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>((new_gamma - 1) / (new_gamma + 1));
+        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>(target_mapping);
 
         auto new_positive_store = std::make_unique<DDSketchDenseStore>();
         auto new_negative_store = std::make_unique<DDSketchDenseStore>();
