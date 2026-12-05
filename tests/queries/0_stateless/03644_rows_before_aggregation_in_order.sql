@@ -28,7 +28,13 @@ as
 select intDiv(number, 2), number % 2 from numbers(10000);
 
 select count(), sum(c)
-from (select i, j, count() as c from 03644_data_prefix group by i, j
+from (select i, j, count() as c from 03644_data_prefix group by i, j)
+settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 10000;
+
+select countIf(explain like '%AggregatingInOrderTransform%') > 0
+from (explain pipeline
+      select count(), sum(c)
+      from (select i, j, count() as c from 03644_data_prefix group by i, j)
       settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 10000);
 
 drop table 03644_data_prefix;
@@ -43,6 +49,12 @@ select number, toString(number) from numbers(10000);
 select count(), countIf(toUInt32(v) = i), countIf(c = 'x')
 from (select i, any(s) as v, any('x') as c from 03644_data_lc group by i)
 settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 1000;
+
+select countIf(explain like '%AggregatingInOrderTransform%') > 0
+from (explain pipeline
+      select count(), countIf(toUInt32(v) = i), countIf(c = 'x')
+      from (select i, any(s) as v, any('x') as c from 03644_data_lc group by i)
+      settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 1000);
 
 drop table 03644_data_lc;
 

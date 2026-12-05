@@ -200,6 +200,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
         if (isCancelled())
         {
             LOG_TEST(log, "Cancelled between key intervals");
+            clearChunkPreparation();
             return;
         }
 
@@ -276,6 +277,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
                     block_end_reached = true;
                     need_generate = true;
                     variants.invalidate();
+                    clearChunkPreparation();
                 }
                 else
                 {
@@ -304,10 +306,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
     cur_block_bytes += current_memory_usage;
     block_end_reached = false;
 
-    materialized_columns.clear();
-    key_columns.clear();
-    nested_columns_holder.clear();
-    aggregate_function_instructions.clear();
+    clearChunkPreparation();
 }
 
 void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_end)
@@ -318,6 +317,14 @@ void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_e
     block_end_reached = true;
     need_generate = true;
     variants.invalidate();
+}
+
+void AggregatingInOrderTransform::clearChunkPreparation()
+{
+    materialized_columns.clear();
+    key_columns.clear();
+    nested_columns_holder.clear();
+    aggregate_function_instructions.clear();
 }
 
 void AggregatingInOrderTransform::work()

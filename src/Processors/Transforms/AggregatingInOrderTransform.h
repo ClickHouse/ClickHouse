@@ -63,6 +63,7 @@ public:
 private:
     void generate();
     void finalizeCurrentChunk(Chunk chunk, size_t key_end);
+    void clearChunkPreparation();
     /// Whether the key at `row` of `key_columns` differs from the current key in the first
     /// `limit_prefix_columns` columns, i.e. whether a boundary of the `ORDER BY` prefix is reached.
     bool isLimitPrefixBoundary(size_t row) const;
