@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 
 namespace DB
 {
@@ -166,6 +167,10 @@ public:
         /// Such a pair has a supertype, so the check below admits it, but the two spellings
         /// still disagree.
         if (stringFamilyPairIsNotEqualityEquivalent(nested_type, constant_type))
+            return;
+
+        /// `equals` compares the value held by Dynamic or Variant, while `has` also compares its type.
+        if (hasRuntimeTypedType(nested_type) || hasRuntimeTypedType(constant_type))
             return;
 
         bool types_compatible = (isNativeNumber(nested_type) || isEnum(nested_type)) && isNativeNumber(constant_type);
