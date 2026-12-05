@@ -5,7 +5,6 @@
 
 #include <Core/Streaming/Settings.h>
 
-#include <memory>
 #include <optional>
 
 namespace DB
@@ -25,9 +24,7 @@ struct ReadRoundContext
     const SharedHeader output_header;
 };
 
-using ReadRoundContextPtr = std::shared_ptr<const ReadRoundContext>;
-
-ReadRoundContextPtr makeReadRoundContext(
+ReadRoundContext makeReadRoundContext(
     const MergeTreeData & storage,
     const SelectQueryInfo & query_info,
     ContextPtr context,

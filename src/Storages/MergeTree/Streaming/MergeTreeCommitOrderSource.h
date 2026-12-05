@@ -39,8 +39,12 @@ class MergeTreeCommitOrderSource final : public IProcessor
 public:
     MergeTreeCommitOrderSource(
         SharedHeader header_,
-        ReadRoundContextPtr context_,
-        ReadBudgetPtr budget_,
+        const MergeTreeData & storage_,
+        const SelectQueryInfo & query_info_,
+        ContextPtr context_,
+        Names user_requested_columns_,
+        size_t requested_num_streams_,
+        UInt64 max_block_size_,
         MergeTreeBoundsSubscriptionPtr subscription_);
 
     String getName() const override { return "MergeTreeCommitOrderSource"; }
@@ -57,11 +61,12 @@ private:
     const SharedHeader header;
     const MergeTreeBoundsSubscriptionPtr subscription;
     const StreamSettings stream_settings;
-    const ReadRoundContextPtr reading_context;
+    const ReadRoundContext reading_context;
     const LoggerPtr log;
 
     /// Runtime information
     ReadState read_state;
+    ReadBudget read_budget;
     ReadManager read_manager;
     int64_t finished_rounds = 0;
 

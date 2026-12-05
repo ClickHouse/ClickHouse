@@ -162,7 +162,7 @@ const ProjectionDescription * chooseCommitOrderProjection(const StorageInMemoryM
 
 }
 
-ReadRoundContextPtr makeReadRoundContext(
+ReadRoundContext makeReadRoundContext(
     const MergeTreeData & storage,
     const SelectQueryInfo & query_info,
     ContextPtr context,
@@ -181,17 +181,18 @@ ReadRoundContextPtr makeReadRoundContext(
     const auto streaming_metadata = extendMetadataWithStream(storage_metadata, stream_settings);
     const auto * projection = chooseCommitOrderProjection(*streaming_metadata, columns_to_read);
 
-    return std::make_shared<const ReadRoundContext>(
-        storage,
-        makeStreamingSelectQueryInfo(query_info),
-        stream_settings,
-        std::move(row_level_filter),
-        std::move(prewhere_filter),
-        makeStreamingContext(std::move(context), projection),
-        std::move(columns_to_read),
-        requested_num_streams,
-        max_block_size,
-        std::move(output_header));
+    return ReadRoundContext{
+        .storage = storage,
+        .query_info = makeStreamingSelectQueryInfo(query_info),
+        .stream_settings = stream_settings,
+        .row_level_filter = std::move(row_level_filter),
+        .prewhere_filter = std::move(prewhere_filter),
+        .context = makeStreamingContext(std::move(context), projection),
+        .columns_to_read = std::move(columns_to_read),
+        .requested_num_streams = requested_num_streams,
+        .max_block_size = max_block_size,
+        .output_header = std::move(output_header),
+    };
 }
 
 }

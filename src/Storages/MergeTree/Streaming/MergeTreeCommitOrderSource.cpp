@@ -27,6 +27,7 @@
 #include <Core/Streaming/CursorTree.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/DelayWithJitter.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Epoll.h>
@@ -42,6 +43,14 @@ namespace DB
 namespace
 {
 
+Int64 getReadLimitsCheckIntervalMs()
+{
+    static constexpr Int64 read_limits_check_interval_ms = 1000;
+    static constexpr Int64 read_limits_check_jitter_ms = 500;
+    static const DelayWithJitter interval(read_limits_check_interval_ms);
+    return interval.getDelayWithJitter(-read_limits_check_jitter_ms, read_limits_check_jitter_ms);
+}
+
 std::string explainPipeline(const Pipe & pipe)
 {
     WriteBufferFromOwnString buffer;
@@ -53,17 +62,22 @@ std::string explainPipeline(const Pipe & pipe)
 
 MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     SharedHeader header_,
-    ReadRoundContextPtr context_,
-    ReadBudgetPtr budget_,
+    const MergeTreeData & storage_,
+    const SelectQueryInfo & query_info_,
+    ContextPtr context_,
+    Names user_requested_columns_,
+    size_t requested_num_streams_,
+    UInt64 max_block_size_,
     MergeTreeBoundsSubscriptionPtr subscription_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
-    , stream_settings(context_->stream_settings)
-    , reading_context(std::move(context_))
+    , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
+    , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
     , log(getLogger(fmt::format("MergeTreeCommitOrderSource::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
-    , read_manager(reading_context, std::move(budget_))
+    , read_budget(reading_context.context, query_info_.storage_limits)
+    , read_manager(reading_context, read_budget)
 {
 }
 
@@ -167,16 +181,14 @@ IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(cons
 
 IProcessor::Status MergeTreeCommitOrderSource::handleUnboundedReconfiguration(const ClassifiedPartitions & partitions)
 {
-    const auto result = handleReconfiguration(partitions);
-
-    const bool is_read_exhausted = result == Status::Ready && read_manager.isReadExhausted();
+    const bool is_read_exhausted = !pending_round.has_value() && read_budget.isExhausted();
     if (is_read_exhausted)
     {
         outputs.front().finish();
         return Status::Finished;
     }
 
-    return result;
+    return handleReconfiguration(partitions);
 }
 
 void MergeTreeCommitOrderSource::startRound()
@@ -200,7 +212,7 @@ void MergeTreeCommitOrderSource::finishRound()
 
 void MergeTreeCommitOrderSource::surfaceFinalCursor()
 {
-    auto cursor = reading_context->context->getStreamingCursor();
+    auto cursor = reading_context.context->getStreamingCursor();
     if (!cursor)
         return;
 
@@ -284,10 +296,13 @@ void MergeTreeCommitOrderSource::work()
 
     auto [safe_block_numbers, was_updated] = subscription->snapshot();
     auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
-
     read_state.updatePartitionSet(classification);
-    pending_round = read_manager.build(read_state, std::move(classification), std::move(safe_block_numbers));
 
+    const bool has_work = read_state.hasWork(classification);
+    if (!has_work)
+        return;
+
+    pending_round = read_manager.build(read_state, std::move(classification), std::move(safe_block_numbers));
     if (!pending_round->pipeline.has_value())
     {
         startRound();
@@ -297,7 +312,17 @@ void MergeTreeCommitOrderSource::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeCommitOrderSource::scheduleForEvent()
 {
-    return {subscription->fd(), EPOLLIN | EPOLLERR, read_state.calculateTimeToNextIdle(stream_settings)};
+    Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
+
+    if (read_budget.hasLimits())
+    {
+        const Int64 read_limits_check_ms = getReadLimitsCheckIntervalMs();
+        const bool is_idle_later = timeout_ms < 0 || timeout_ms > read_limits_check_ms;
+        if (is_idle_later)
+            timeout_ms = read_limits_check_ms;
+    }
+
+    return {subscription->fd(), EPOLLIN | EPOLLERR, timeout_ms};
 }
 
 void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)

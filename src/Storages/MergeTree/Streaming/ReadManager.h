@@ -24,14 +24,13 @@ struct ReadRound
 class ReadManager
 {
 public:
-    ReadManager(ReadRoundContextPtr context_, ReadBudgetPtr budget_);
+    ReadManager(const ReadRoundContext & context_, ReadBudget & budget_);
 
-    [[nodiscard]] bool isReadExhausted() const;
     [[nodiscard]] ReadRound build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const;
 
 private:
-    const ReadRoundContextPtr context;
-    const ReadBudgetPtr budget;
+    const ReadRoundContext & context;
+    ReadBudget & budget;
 };
 
 }

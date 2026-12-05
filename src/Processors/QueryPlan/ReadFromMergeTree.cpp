@@ -11,9 +11,7 @@
 #include <Columns/ColumnSet.h>
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
-#include <Storages/MergeTree/Streaming/ReadBudget.h>
 #include <Access/ContextAccess.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -5369,8 +5367,7 @@ Pipe ReadFromMergeTree::groupPartitionsByStreams(AnalysisResult &)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 #else
     const size_t num_streams = std::max<size_t>(1, requested_num_streams);
-    const auto header = getOutputHeader();
-    const auto budget = tryCreateReadBudget(query_info, context);
+    const SharedHeader header = getOutputHeader();
 
     Pipes pipes;
     pipes.reserve(num_streams);
@@ -5381,8 +5378,12 @@ Pipe ReadFromMergeTree::groupPartitionsByStreams(AnalysisResult &)
         data.subscription_manager.registerSubscription(subscription);
         pipes.emplace_back(std::make_shared<MergeTreeCommitOrderSource>(
             header,
-            makeReadRoundContext(data, query_info, context, all_column_names, num_streams, block_size.max_block_size_rows, header),
-            budget,
+            data,
+            query_info,
+            context,
+            all_column_names,
+            num_streams,
+            block_size.max_block_size_rows,
             std::move(subscription)));
     }
 

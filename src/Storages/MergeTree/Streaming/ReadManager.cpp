@@ -70,8 +70,8 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
 
 void applyBudget(
     const MergeTreeData & storage,
-    const ReadBudgetPtr & budget,
     const ReadState & state,
+    ReadBudget & budget,
     std::map<String, Int64> & end_block_numbers)
 {
     MapWithMemoryTracking<String, Int64> allowed_block_numbers;
@@ -79,7 +79,7 @@ void applyBudget(
 
     for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, end_block_numbers))
     {
-        if (budget->tryAccount(ready_part.rows, ready_part.bytes))
+        if (budget.tryAccount(ready_part.rows, ready_part.bytes))
             allowed_block_numbers[ready_part.partition_id] = ready_part.part->info.max_block;
         else
             exhausted_partitions.insert(ready_part.partition_id);
@@ -103,15 +103,10 @@ void disableProgressReport(const Pipe & pipe)
 
 }
 
-ReadManager::ReadManager(ReadRoundContextPtr context_, ReadBudgetPtr budget_)
-    : context(std::move(context_))
-    , budget(std::move(budget_))
+ReadManager::ReadManager(const ReadRoundContext & context_, ReadBudget & budget_)
+    : context(context_)
+    , budget(budget_)
 {
-}
-
-bool ReadManager::isReadExhausted() const
-{
-    return budget && budget->isExhausted();
 }
 
 ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const
@@ -119,11 +114,10 @@ ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions parti
     auto end_block_numbers = std::move(safe_block_numbers);
     std::erase_if(end_block_numbers, [&](const auto & entry) { return !partitions.pending_partitions.contains(entry.first); });
 
-    if (budget)
-        applyBudget(context->storage, budget, state, end_block_numbers);
+    applyBudget(context.storage, state, budget, end_block_numbers);
 
-    auto pipeline = buildReadRoundPipeline(*context, state, partitions, end_block_numbers);
-    if (budget && pipeline.has_value())
+    auto pipeline = buildReadRoundPipeline(context, state, partitions, end_block_numbers);
+    if (pipeline.has_value())
         disableProgressReport(pipeline->pipe);
 
     return ReadRound{
