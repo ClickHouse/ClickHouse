@@ -18,6 +18,9 @@ disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 disk="disk(name = '${disk_name}', type = s3_plain_rewritable, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
 
 # The parts are wide and are not packed into one file, so that a mutation links the files that it does not change.
+# The files keep the names of their columns (`replace_long_file_name_to_hash`): the test finds the file of a column
+# by its name, and with the randomized `max_file_name_length = 0` every name is a hash. Both tables have it, because
+# parts are attached from one to the other.
 # The old parts of the `leader_election` table are removed soon, so that the blobs outlive the parts they were written
 # for; the ones of the other table are kept, so that the files of a mutated part and of its source exist at the same time.
 # The parts are not merged (`max_bytes_to_merge_at_max_space_in_pool`), so that only the mutations of the test replace
@@ -28,12 +31,12 @@ DROP TABLE IF EXISTS plain;
 
 CREATE TABLE elected (key Int32, value String, extra UInt64) ENGINE = MergeTree ORDER BY key PARTITION BY key % 2
 SETTINGS disk = ${disk}, leader_election = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
-    max_bytes_to_merge_at_max_space_in_pool = 1,
+    replace_long_file_name_to_hash = 0, max_bytes_to_merge_at_max_space_in_pool = 1,
     old_parts_lifetime = 1, cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0;
 
 CREATE TABLE plain (key Int32, value String, extra UInt64) ENGINE = MergeTree ORDER BY key PARTITION BY key % 2
 SETTINGS disk = ${disk}, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
-    max_bytes_to_merge_at_max_space_in_pool = 1, old_parts_lifetime = 600;
+    replace_long_file_name_to_hash = 0, max_bytes_to_merge_at_max_space_in_pool = 1, old_parts_lifetime = 600;
 "
 
 # Wait until the only node of the table becomes the leader.
