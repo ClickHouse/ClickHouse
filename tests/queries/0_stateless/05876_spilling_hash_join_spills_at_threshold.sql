@@ -1,3 +1,4 @@
+-- Tags: long
 -- Random settings limits: max_block_size=(65409, 65409); grace_hash_join_initial_buckets=(1, 1); query_plan_optimize_join_order_randomize=(0, 0); query_plan_read_in_order_through_join=(0, 0); enable_join_runtime_filters=(0, 0)
 
 -- A hash join that fits in `max_bytes_before_external_join` stays in memory, and one that does not switches to

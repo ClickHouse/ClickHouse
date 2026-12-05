@@ -9,7 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Two hash joins with a spill threshold run at once in one workload. Each fits under the soft limit alone, so neither spills by
 # its own check, but together their tables do not. The tables come in the last round, after the right side ended: the
 # scheduler must still be able to ask a join to spill then. Under a hard limit alone, neither query may be killed: the join
-# that finds no room for its tables spills instead.
+# that finds no room for its tables spills instead. The left side is small, so a query that built its tables in memory
+# allocates almost nothing after that, when the spilling join may have taken the rest of the limit.
 
 workload=w_$CLICKHOUSE_TEST_UNIQUE_NAME
 
@@ -27,10 +28,11 @@ settings=(
   --max_bytes_to_read 0
   --min_bytes_to_spill 5Mi
   --join_algorithm 'hash'
+  --query_plan_join_swap_table false
   --max_bytes_ratio_before_external_join 0
   --max_bytes_before_external_join 1Ti
 )
-query="SELECT count() FROM numbers(5e6) l INNER JOIN numbers(5e6) r USING (number)"
+query="SELECT count() FROM numbers(10) l INNER JOIN numbers(5e6) r USING (number)"
 
 function run_two()
 {
