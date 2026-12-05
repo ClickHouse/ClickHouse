@@ -932,6 +932,15 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+当第一个参数为常量数组、第二个参数为已建立索引的列时，`has` 会检查该列的值是否等于数组中的某个元素，此时索引的使用方式与 [`IN`](#functions-example-in) 相同。
+如果数组中包含 `NULL`，则不会使用索引。
+
+示例：
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` 和 `hasAll` {#functions-example-hasany-hasall}
 
 数组函数 [hasAny](/zh/reference/functions/regular-functions/array-functions#hasAny) 和 [hasAll](/zh/reference/functions/regular-functions/array-functions#hasAll) 用于测试已建立索引的数组列是否包含常量 needle 字符串集合中的任意字符串或全部字符串。
@@ -1439,8 +1448,8 @@ WHERE string_search_function(column_with_text_index)
 **支持的函数**
 
 直接读取优化支持 `hasToken`、`hasAllTokens` 和 `hasAnyTokens` 函数。
-如果文本索引是使用 `array` 分词器定义的，则直接读取还支持 `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey` 和 `mapContainsValue` 函数；对于 `IN`，左侧必须是被索引的列本身 (不能是元组，也不能是 `Nullable`) ，且集合必须是常量值列表。
-如果文本索引是使用 `keyValuePairs` 分词器定义的，则直接读取支持针对 map 元素的 `equals` 和 `IN` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`) ，以及 `mapContainsKeyValue`；对于 `IN`，集合必须是常量值列表。
+如果文本索引是使用 `array` 分词器定义的，则直接读取还支持 `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey` 和 `mapContainsValue` 函数；对于 `IN`，左侧必须是被索引的列本身 (不能是元组，也不能是 `Nullable`) ，且集合必须是常量值列表；对于 `has(['value1', 'value2'], column)`，第二个参数必须是被索引的列本身 (不能是 `FixedString`) 。
+如果文本索引是使用 `keyValuePairs` 分词器定义的，则直接读取支持针对 map 元素的 `equals`、`IN` 以及带常量数组的 `has` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`、`has(['value1', 'value2'], map['key'])`) ，以及 `mapContainsKeyValue`；对于 `IN`，集合必须是常量值列表。
 这些函数也可以通过 `AND`、`OR` 和 `NOT` 运算符进行组合。
 `WHERE` 或 `PREWHERE` 子句中也可以包含额外的非文本搜索函数过滤器 (针对文本列或其他列) ——在这种情况下，仍会使用直接读取优化，但效果会打一些折扣 (它仅适用于受支持的文本搜索函数) 。
 

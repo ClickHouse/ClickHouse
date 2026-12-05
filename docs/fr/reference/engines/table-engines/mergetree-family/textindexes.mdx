@@ -925,12 +925,21 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 
 #### `has` {#functions-example-has}
 
-La fonction de tableau [has](/fr/reference/functions/regular-functions/array-functions#has) permet de rechercher un seul token dans un tableau de chaînes.
+La fonction de tableau [has](/fr/reference/functions/regular-functions/array-functions#has) permet de rechercher un seul jeton dans un tableau de chaînes.
 
-Exemple :
+Exemple :
 
 ```sql
 SELECT count() FROM table WHERE has(array, 'clickhouse');
+```
+
+Lorsque le premier argument est un tableau constant et le second la colonne indexée, `has` vérifie si la valeur de la colonne est égale à l&#39;un des éléments du tableau, et l&#39;index est utilisé de la même manière que pour [`IN`](#functions-example-in).
+L&#39;index n&#39;est pas utilisé si le tableau contient `NULL`.
+
+Exemple :
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
 ```
 
 #### `hasAny` et `hasAll` {#functions-example-hasany-hasall}
@@ -1440,8 +1449,8 @@ La lecture directe est contrôlée par deux paramètres :
 **Fonctions prises en charge**
 
 L’optimisation de lecture directe prend en charge les fonctions `hasToken`, `hasAllTokens` et `hasAnyTokens`.
-Si l’index de texte est défini avec un tokenizer `array`, la lecture directe est également prise en charge pour les fonctions `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` et `mapContainsValue` ; pour `IN`, le membre de gauche doit être la colonne indexée elle-même (ni un tuple, ni `Nullable`) et le set doit être une liste de valeurs constantes.
-Si l’index de texte est défini avec un tokenizer `keyValuePairs`, la lecture directe est prise en charge pour `equals` et `IN` sur un élément de map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) et pour `mapContainsKeyValue` ; pour `IN`, le set doit être une liste de valeurs constantes.
+Si l’index de texte est défini avec un tokenizer `array`, la lecture directe est également prise en charge pour les fonctions `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` et `mapContainsValue` ; pour `IN`, le membre de gauche doit être la colonne indexée elle-même (ni un tuple, ni `Nullable`) et le set doit être une liste de valeurs constantes ; pour `has(['value1', 'value2'], column)`, le second argument doit être la colonne indexée elle-même (et non une colonne `FixedString`).
+Si l’index de texte est défini avec un tokenizer `keyValuePairs`, la lecture directe est prise en charge pour `equals`, `IN` et `has` avec un tableau constant sur un élément de map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`) et pour `mapContainsKeyValue` ; pour `IN`, le set doit être une liste de valeurs constantes.
 Ces fonctions peuvent également être combinées avec les opérateurs `AND`, `OR` et `NOT`.
 Les clauses `WHERE` ou `PREWHERE` peuvent également contenir des filtres supplémentaires autres que les fonctions de recherche textuelle (sur des colonnes de texte ou d’autres colonnes) - dans ce cas, l’optimisation de lecture directe sera tout de même utilisée, mais sera moins efficace (elle s’applique uniquement aux fonctions de recherche textuelle prises en charge).
 

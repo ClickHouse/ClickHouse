@@ -925,12 +925,21 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 
 #### `has` {#functions-example-has}
 
-Array関数 [has](/ja/reference/functions/regular-functions/array-functions#has) は、String の配列内の単一のトークン にマッチします。
+Array関数 [has](/ja/reference/functions/regular-functions/array-functions#has) は、文字列 の配列内の単一のトークン にマッチします。
 
 例:
 
 ```sql
 SELECT count() FROM table WHERE has(array, 'clickhouse');
+```
+
+第1引数に定数の配列、第2引数に索引付きカラムを指定した場合、`has` はカラムの値が配列要素のいずれかと等しいかどうかをチェックし、索引は [`IN`](#functions-example-in) の場合と同様に使用されます。
+配列に `NULL` が含まれている場合、索引は使用されません。
+
+例:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
 ```
 
 #### `hasAny` and `hasAll` {#functions-example-hasany-hasall}
@@ -1419,7 +1428,7 @@ SELECT id, text FROM tab WHERE hasPhrase(text, 'weather in New York');
 
 ### Direct read {#direct-read}
 
-一部の種類のテキスト検索クエリは、「direct read」と呼ばれる最適化によって大幅に高速化できます。
+一部の種類の全文検索クエリは、「direct read」と呼ばれる最適化によって大幅に高速化できます。
 
 例:
 
@@ -1440,10 +1449,10 @@ direct read は 2 つの設定で制御されます。
 **サポートされる関数**
 
 direct read 最適化は、`hasToken`、`hasAllTokens`、`hasAnyTokens` 関数をサポートします。
-テキスト索引が `array` トークナイザーで定義されている場合、direct read は `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey`、`mapContainsValue` 関数でもサポートされます。`IN` の場合、左辺は索引対象のカラムそのもの (タプルや `Nullable` ではないもの) である必要があり、集合は定数値のリストである必要があります。
-テキスト索引が `keyValuePairs` トークナイザーで定義されている場合、direct read は マップ要素に対する `equals` および `IN` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`) と、`mapContainsKeyValue` でサポートされます。`IN` の場合、集合は定数値のリストである必要があります。
+テキスト索引が `array` トークナイザーで定義されている場合、direct read は `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey`、`mapContainsValue` 関数でもサポートされます。`IN` の場合、左辺は索引対象のカラムそのもの (タプルや `Nullable` ではないもの) である必要があり、集合は定数値のリストである必要があります。`has(['value1', 'value2'], column)` の場合、第 2 引数は索引対象のカラムそのもの (`FixedString` ではないもの) である必要があります。
+テキスト索引が `keyValuePairs` トークナイザーで定義されている場合、direct read は マップ要素に対する `equals`、`IN`、および定数配列を指定した `has` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`、`has(['value1', 'value2'], map['key'])`) と、`mapContainsKeyValue` でサポートされます。`IN` の場合、集合は定数値のリストである必要があります。
 これらの関数は、`AND`、`OR`、`NOT` 演算子で組み合わせることもできます。
-`WHERE` 句または `PREWHERE` 句には、追加の非テキスト検索関数のフィルタ (テキストカラムまたは他のカラムに対するフィルタ) を含めることもできます。この場合でも direct read 最適化は使用されますが、効果はやや低下します (適用されるのはサポート対象のテキスト検索関数のみです) 。
+`WHERE` 句または `PREWHERE` 句には、追加の非全文検索関数のフィルタ (テキストカラムまたは他のカラムに対するフィルタ) を含めることもできます。この場合でも direct read 最適化は使用されますが、効果はやや低下します (適用されるのはサポート対象の全文検索関数のみです) 。
 
 クエリが direct read を利用しているか確認するには、`EXPLAIN PLAN actions = 1` を付けてクエリを実行します。
 例として、direct read を無効にしたクエリは
@@ -1493,7 +1502,7 @@ Positions:
 2 番目の EXPLAIN PLAN の出力には、仮想カラム `__text_index_<index_name>_<function_name>_<id>` が含まれます。
 このカラムが存在する場合、direct read が使用されています。
 
-WHERE フィルタ句にテキスト検索関数しか含まれていない場合、クエリはカラムデータをまったく読み取らずに済むため、direct read によるパフォーマンス上のメリットを最大限に得られます。
+WHERE フィルタ句に全文検索関数しか含まれていない場合、クエリはカラムデータをまったく読み取らずに済むため、direct read によるパフォーマンス上のメリットを最大限に得られます。
 ただし、クエリ内のほかの箇所でテキストカラムにアクセスしている場合でも、direct read によってパフォーマンス改善は得られます。
 
 **ヒントとしての直接読み取り**
@@ -1501,7 +1510,7 @@ WHERE フィルタ句にテキスト検索関数しか含まれていない場�
 ヒントとしての直接読み取りは、通常の direct read と同じ原理に基づきますが、基になるテキストカラムを除外する代わりに、テキスト索引データから構築した追加のフィルタを加えます。
 これは、テキスト索引だけを読み取ると偽陽性が発生する関数で使用されます。
 
-サポートされている関数は次のとおりです: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, `mapContainsValue`。
+サポートされている関数は、`like`、`startsWith`、`endsWith`、`equals`、`has`、`hasPhrase`、`mapContainsKey`、`mapContainsValue` です。
 
 この追加のフィルタは、他のフィルタと組み合わせることで選択度をさらに高めて結果セットを絞り込み、他のカラムから読み取るデータ量の削減に役立ちます。
 

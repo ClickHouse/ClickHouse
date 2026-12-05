@@ -933,6 +933,15 @@ Ejemplo:
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+Con un array constante como primer argumento y la columna indexada como segundo argumento, `has` comprueba si el valor de la columna es igual a alguno de los elementos del array, y el índice se utiliza del mismo modo que con [`IN`](#functions-example-in).
+El índice no se utiliza si el array contiene `NULL`.
+
+Ejemplo:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` y `hasAll` {#functions-example-hasany-hasall}
 
 Las funciones de array [hasAny](/es/reference/functions/regular-functions/array-functions#hasAny) y [hasAll](/es/reference/functions/regular-functions/array-functions#hasAll) comprueban si la columna de array indexada contiene alguna o todas las cadenas buscadas de un conjunto constante.
@@ -1432,16 +1441,16 @@ WHERE string_search_function(column_with_text_index)
 La optimización de lectura directa responde a la consulta exclusivamente mediante el índice de texto (es decir, búsquedas en el índice de texto), sin acceder a la columna de texto subyacente.
 Las búsquedas en el índice de texto leen relativamente pocos datos y, por tanto, son mucho más rápidas que los índices de omisión habituales en ClickHouse (que hacen una búsqueda en un índice de omisión, seguida de la carga y el filtrado de los gránulos restantes).
 
-Lectura directa se controla con dos ajustes:
+Lectura directa se controla con dos parámetros de configuración:
 
-* El ajuste [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/es/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (`true` de forma predeterminada) especifica si lectura directa está habilitado en general.
-* El ajuste [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/es/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read) era un requisito previo para lectura directa en las versiones de ClickHouse &lt; 26.4.
+* El parámetro de configuración [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/es/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (`true` de forma predeterminada) especifica si lectura directa está habilitado en general.
+* El parámetro de configuración [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/es/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read) era un requisito previo para lectura directa en las versiones de ClickHouse &lt; 26.4.
 
 **Funciones compatibles**
 
 La optimización de lectura directa admite las funciones `hasToken`, `hasAllTokens` y `hasAnyTokens`.
-Si el índice de texto se define con un tokenizador `array`, lectura directa también es compatible con las funciones `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` y `mapContainsValue`; para `IN`, el lado izquierdo debe ser la propia columna indexada (no una tupla, ni `Nullable`) y el conjunto debe ser una lista de valores constantes.
-Si el índice de texto se define con un tokenizador `keyValuePairs`, lectura directa es compatible con `equals` e `IN` sobre un elemento de un map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) y con `mapContainsKeyValue`; para `IN`, el conjunto debe ser una lista de valores constantes.
+Si el índice de texto se define con un tokenizador `array`, lectura directa también es compatible con las funciones `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` y `mapContainsValue`; para `IN`, el lado izquierdo debe ser la propia columna indexada (no una tupla, ni `Nullable`) y el conjunto debe ser una lista de valores constantes; para `has(['value1', 'value2'], column)`, el segundo argumento debe ser la propia columna indexada (no `FixedString`).
+Si el índice de texto se define con un tokenizador `keyValuePairs`, lectura directa es compatible con `equals`, `IN` y `has` con un array constante sobre un elemento de un map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`) y con `mapContainsKeyValue`; para `IN`, el conjunto debe ser una lista de valores constantes.
 Estas funciones también pueden combinarse mediante los operadores `AND`, `OR` y `NOT`.
 Las cláusulas `WHERE` o `PREWHERE` también pueden contener filtros adicionales distintos de las funciones de búsqueda de texto (para columnas de texto u otras columnas); en ese caso, la optimización de lectura directa seguirá utilizándose, pero será menos eficaz (solo se aplica a las funciones de búsqueda de texto compatibles).
 

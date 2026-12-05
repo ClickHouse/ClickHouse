@@ -933,6 +933,15 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+첫 번째 인수로 상수 배열을, 두 번째 인수로 인덱싱된 컬럼을 지정하면 `has`는 컬럼 값이 배열 원소 중 하나와 일치하는지 확인하며, 인덱스는 [`IN`](#functions-example-in)과 동일한 방식으로 사용됩니다.
+배열에 `NULL`이 포함되어 있으면 인덱스가 사용되지 않습니다.
+
+예시:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` 및 `hasAll` {#functions-example-hasany-hasall}
 
 배열 함수 [hasAny](/ko/reference/functions/regular-functions/array-functions#hasAny) 및 [hasAll](/ko/reference/functions/regular-functions/array-functions#hasAll)는 인덱스가 적용된 배열 컬럼에 상수 검색 문자열 집합의 일부 또는 전체가 포함되어 있는지 확인합니다.
@@ -1440,8 +1449,8 @@ WHERE string_search_function(column_with_text_index)
 **지원되는 함수**
 
 직접 읽기 최적화는 `hasToken`, `hasAllTokens`, `hasAnyTokens` 함수를 지원합니다.
-텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다. 단, `IN`의 경우 좌변은 인덱싱된 컬럼 자체여야 하며(튜플이나 `Nullable`이 아니어야 함), 집합은 상수 값 목록이어야 합니다.
-텍스트 인덱스가 `keyValuePairs` 토크나이저로 정의된 경우에는 맵 원소에 대한 `equals` 및 `IN`(`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`)과 `mapContainsKeyValue`에 직접 읽기가 지원됩니다. 단, `IN`에 사용하는 집합은 상수 값 목록이어야 합니다.
+텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다. 단, `IN`의 경우 좌변은 인덱싱된 컬럼 자체여야 하며(튜플이나 `Nullable`이 아니어야 함), 집합은 상수 값 목록이어야 합니다. 또한 `has(['value1', 'value2'], column)`의 경우 두 번째 인수는 인덱싱된 컬럼 자체여야 합니다(`FixedString`이 아니어야 함).
+텍스트 인덱스가 `keyValuePairs` 토크나이저로 정의된 경우에는 맵 원소에 대한 `equals`, `IN` 및 상수 배열을 사용하는 `has`(`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`)와 `mapContainsKeyValue`에 직접 읽기가 지원됩니다. 단, `IN`에 사용하는 집합은 상수 값 목록이어야 합니다.
 이 함수들은 `AND`, `OR`, `NOT` 연산자로 조합할 수도 있습니다.
 `WHERE` 또는 `PREWHERE` 절에는 추가적인 비텍스트 검색 함수 필터(텍스트 컬럼 또는 다른 컬럼에 대한 필터)도 포함될 수 있습니다. 이 경우에도 직접 읽기 최적화는 사용되지만 효과는 다소 떨어집니다(지원되는 텍스트 검색 함수에만 적용됩니다).
 

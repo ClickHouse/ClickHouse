@@ -885,6 +885,15 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+عند تمرير مصفوفة ثابتة كوسيطة أولى والعمود المفهرس كوسيطة ثانية، تتحقق `has` مما إذا كانت قيمة العمود تساوي أحد عناصر المصفوفة، ويُستخدم الفهرس كما هو الحال مع [`IN`](#functions-example-in).
+لا يُستخدم الفهرس إذا كانت المصفوفة تحتوي على `NULL`.
+
+مثال:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` و `hasAll` {#functions-example-hasany-hasall}
 
 تتحقق دوال المصفوفات [hasAny](/ar/reference/functions/regular-functions/array-functions#hasAny) و [hasAll](/ar/reference/functions/regular-functions/array-functions#hasAll) مما إذا كان عمود المصفوفة المفهرس يحتوي على أيٍّ من مجموعة ثابتة من سلاسل البحث أو عليها كلها.
@@ -1384,8 +1393,8 @@ WHERE string_search_function(column_with_text_index)
 **الدوال المدعومة**
 
 تدعم آلية تحسين `direct read` الدوال `hasToken` و`hasAllTokens` و`hasAnyTokens`.
-إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `array`، فإن `direct read` تدعم أيضًا الدوال `equals` و`IN` و`has` و`hasAny` و`hasAll` و`mapContainsKey` و`mapContainsValue`؛ وبالنسبة إلى `IN`، يجب أن يكون الطرف الأيسر هو الـcolumn المفهرس نفسه (وليس tuple، وليس `Nullable`) ويجب أن تكون المجموعة قائمة من القيم الثابتة.
-إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `keyValuePairs`، فإن `direct read` مدعومة للدالة `equals` و`IN` على عنصر في map (‏`map['key'] = 'value'`، `map['key'] IN ('value1', 'value2')`) وللدالة `mapContainsKeyValue`؛ وبالنسبة إلى `IN`، يجب أن تكون المجموعة قائمة من القيم الثابتة.
+إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `array`، فإن `direct read` تدعم أيضًا الدوال `equals` و`IN` و`has` و`hasAny` و`hasAll` و`mapContainsKey` و`mapContainsValue`؛ وبالنسبة إلى `IN`، يجب أن يكون الطرف الأيسر هو الـcolumn المفهرس نفسه (وليس tuple، وليس `Nullable`) ويجب أن تكون المجموعة قائمة من القيم الثابتة؛ وبالنسبة إلى `has(['value1', 'value2'], column)`، يجب أن تكون الوسيطة الثانية هي الـcolumn المفهرس نفسه (وليس `FixedString`).
+إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `keyValuePairs`، فإن `direct read` مدعومة للدوال `equals` و`IN` و`has` مع مصفوفة ثابتة على عنصر في map (‏`map['key'] = 'value'`، `map['key'] IN ('value1', 'value2')`، `has(['value1', 'value2'], map['key'])`) وللدالة `mapContainsKeyValue`؛ وبالنسبة إلى `IN`، يجب أن تكون المجموعة قائمة من القيم الثابتة.
 ويمكن أيضًا دمج هذه الدوال باستخدام معاملات `AND` و`OR` و`NOT`.
 كما يمكن أن تتضمن عبارتا `WHERE` أو `PREWHERE` عوامل تصفية إضافية لا تتعلق بدوال البحث النصي (لـcolumns النص أو الـcolumns الأخرى) - وفي هذه الحالة ستظل آلية تحسين `direct read` مستخدمة، ولكن بفعالية أقل (إذ إنها تنطبق فقط على دوال البحث النصي المدعومة).
 
@@ -1445,7 +1454,7 @@ Positions:
 تعتمد القراءة المباشرة كتلميح على المبادئ نفسها التي تعتمد عليها القراءة المباشرة العادية، لكنها تضيف بدلًا من ذلك عامل تصفية إضافيًا مُنشأً من بيانات الفهرس النصي، من دون الاستغناء عن الـcolumn النصي الأساسي.
 وتُستخدم مع الدوال التي قد تؤدي فيها القراءة من الفهرس النصي فقط إلى تطابقات إيجابية كاذبة.
 
-الدوال المدعومة هي: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, و `mapContainsValue`.
+الدوال المدعومة هي: `like` و`startsWith` و`endsWith` و`equals` و`has` و`hasPhrase` و`mapContainsKey` و`mapContainsValue`.
 
 يمكن أن يوفّر عامل التصفية الإضافي انتقائية إضافية تُضيّق مجموعة النتائج بدرجة أكبر عند اقترانه بعوامل التصفية الأخرى، مما يساعد على تقليل كمية البيانات المقروءة من الـcolumns الأخرى.
 
