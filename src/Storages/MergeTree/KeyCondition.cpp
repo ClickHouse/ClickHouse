@@ -753,6 +753,20 @@ static std::string_view reverseComparisonOperator(std::string_view op)
     return {};
 }
 
+static bool isComparison(std::string_view name) { return !reverseComparisonOperator(name).empty(); }
+
+/// Function `name` to replace `original`. A comparison captures its query's settings and keeps those of `original`, else nullptr.
+static FunctionOverloadResolverPtr getRelationLike(const IFunctionBase & original, const String & name, const ContextPtr & context)
+{
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&original); adaptor && original.getName() == name)
+        return std::make_shared<FunctionToOverloadResolverAdaptor>(adaptor->getFunction());
+    if (auto resolver = original.getComparisonWithSameSettings(name))
+        return resolver;
+    if (isComparison(original.getName()))
+        return nullptr;
+    return FunctionFactory::instance().get(name, context);
+}
+
 
 static bool isLogicalOperator(const String & func_name)
 {
@@ -1007,6 +1021,11 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     if (m == 0 && !has_trailing_const)
         return nullptr;
 
+    const String canonical_op_str{canonical_op};
+    auto op_func = getRelationLike(*node.function_base, canonical_op_str, context);
+    if (!op_func)
+        return nullptr;
+
     std::vector<const ActionsDAG::Node *> cloned_args;
     cloned_args.reserve(m + (has_trailing_const ? 1 : 0));
     for (const auto * y : normalized_args)
@@ -1015,8 +1034,6 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
         cloned_args.push_back(&cloneDAGWithInversionPushDown(*trailing_const, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false));
     const auto & const_cloned = cloneDAGWithInversionPushDown(*const_node, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false);
 
-    const String canonical_op_str{canonical_op};
-    auto op_func = FunctionFactory::instance().get(canonical_op_str, context);
     auto make_cmp = [&](const ActionsDAG::Node * lhs) -> const ActionsDAG::Node &
     {
         const auto & cmp_node = inverted_dag.addFunction(op_func, {lhs, &const_cloned}, "");
@@ -1382,7 +1399,7 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
     if (!sentinel_node->result_type->equals(*const_node->result_type) || !col_node->result_type->equals(*const_node->result_type) || sentinel_field == const_field)
         return nullptr;
 
-    auto function_builder = FunctionFactory::instance().get(String(canonical_op), context);
+    auto function_builder = getRelationLike(*node.function_base, String(canonical_op), context);
     if (!function_builder)
         return nullptr;
 
@@ -1606,13 +1623,17 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                if (it != inverse_relations.end()
+                FunctionOverloadResolverPtr inverse_builder;
+                if (need_inversion
+                    && it != inverse_relations.end()
                     && canFoldToInverseRelation(name, children)
-                    && !(need_inversion && isFloatComparison(name, children)))
+                    && !isFloatComparison(name, children))
+                    inverse_builder = getRelationLike(*node.function_base, it->second, context);
+
+                if (inverse_builder)
                 {
-                    const auto & func_name = need_inversion ? it->second : it->first;
-                    auto function_builder = FunctionFactory::instance().get(func_name, context);
-                    res = &inverted_dag.addFunction(function_builder, children, "");
+                    const auto & func_name = it->second;
+                    res = &inverted_dag.addFunction(inverse_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
                         if (const auto * rewritten_inverse

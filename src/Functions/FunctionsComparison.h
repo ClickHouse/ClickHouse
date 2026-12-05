@@ -1022,6 +1022,9 @@ struct ComparisonParams
     void updateHash(SipHash & hash) const;
 };
 
+/// One of the six comparisons by `name`, built with `params`; nullptr for any other name.
+FunctionOverloadResolverPtr createComparisonResolver(std::string_view name, const ComparisonParams & params);
+
 template <template <typename, typename> class Op, typename Name, bool is_null_safe_cmp_mode = false>
 class FunctionComparison final : public IFunction
 {
@@ -1839,6 +1842,14 @@ public:
         if (!left_domain.isValid() || left_domain != getComparisonOrderDomainForType(arguments[1]))
             return {};
         return left_domain;
+    }
+
+    [[nodiscard]] FunctionOverloadResolverPtr getComparisonWithSameSettings(const String & comparison_name) const override
+    {
+        if constexpr (is_null_safe_cmp_mode)
+            return nullptr;
+        else
+            return createComparisonResolver(comparison_name, params);
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }

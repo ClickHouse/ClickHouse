@@ -341,6 +341,9 @@ public:
         return {};
     }
 
+    /// For a comparison: the comparison `name` (`equals`, `less`, ...) built with the settings of this one, or nullptr.
+    virtual FunctionOverloadResolverPtr getComparisonWithSameSettings(const String & /*name*/) const { return nullptr; }
+
     /** Function is called "deterministic", if it returns same result for same values of arguments.
       * Most of functions are deterministic. Notable counterexample is rand().
       * Sometimes, functions are "deterministic" in scope of single query
@@ -789,6 +792,7 @@ public:
     {
         return {};
     }
+    [[nodiscard]] virtual FunctionOverloadResolverPtr getComparisonWithSameSettings(const String & /*name*/) const { return nullptr; }
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
