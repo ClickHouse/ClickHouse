@@ -682,8 +682,18 @@ if [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
     ln -sf $SRC_PATH/config.d/enable_parallel_replicas.xml $DEST_SERVER_PATH/config.d/
 fi
 
+# `users.d` is kept between installations into the same directory, so remove the profile of the other implementation:
+# loaded after this one in filename order, it would override `parallel_replicas_plan_based`.
 if [[ "$USE_PARALLEL_REPLICAS_PLAN_BASED" == "1" ]]; then
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
     ln -sf $SRC_PATH/users.d/enable_parallel_replicas_plan_based.xml $DEST_SERVER_PATH/users.d/
+elif [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
+    # The query-based parallel replicas job covers query-based parallel replicas and applies its blacklist, also when
+    # plan-based parallel replicas is the default. The automatic parallel replicas job runs with the default one.
+    rm -f $DEST_SERVER_PATH/users.d/enable_parallel_replicas_plan_based.xml
+    ln -sf $SRC_PATH/users.d/parallel_replicas_query_based.xml $DEST_SERVER_PATH/users.d/
+else
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
 fi
 
 # The `parallel_replicas` cluster this profile points at is defined in config.d/clusters.xml,
