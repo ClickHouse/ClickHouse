@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/IColumn_fwd.h>
 #include <Core/Names.h>
 #include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
@@ -44,7 +45,8 @@ private:
     /// Resolve a query parameter (name + declared type) into a concrete Field value.
     /// Shared by visitQueryParameter (which wraps it into an AST literal) and visitSettingsChanges
     /// (which stores it directly as a setting value).
-    Field resolveParameterValueAsField(const String & name, const String & type_name);
+    /// `value_not_read_back` is set to the parsed value when its printed text does not read back to it.
+    Field resolveParameterValueAsField(const String & name, const String & type_name, ColumnPtr * value_not_read_back = nullptr);
 };
 
 /// Resolve query parameters used as setting values in a SettingsChanges list, in place.
