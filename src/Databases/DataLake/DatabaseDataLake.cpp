@@ -724,15 +724,21 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
         catalog_type = DatabaseDataLakeCatalogType::ICEBERG_REST;
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
-    /// Catalogs report a `gs://` location as `S3` storage, but a native GCS disk is not an S3 backend:
-    /// the S3 configuration cannot be built from it, so an Iceberg table on such a disk uses the native
-    /// GCS configuration, like the `Iceberg` table engine does.
-    if (type == DatabaseDataLakeStorageType::S3 && table_format == DataLake::DataLakeTableFormat::ICEBERG
-        && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    /// Catalogs report a `gs://` location as `S3` storage, but a native GCS disk is not an S3 backend: only the
+    /// native GCS configuration can be built from it, and it reads Iceberg tables only, like the `Iceberg` table engine.
+    if (type != DatabaseDataLakeStorageType::Other && (*storage_settings)[DataLakeStorageSetting::disk].changed)
     {
-        auto disk = Context::getGlobalContextInstance()->getDisk((*storage_settings)[DataLakeStorageSetting::disk].value);
+        const auto & disk_name = (*storage_settings)[DataLakeStorageSetting::disk].value;
+        auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
         if (disk->getObjectStorage()->getType() == ObjectStorageType::GCS)
-            return std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
+        {
+            if (type == DatabaseDataLakeStorageType::S3 && table_format == DataLake::DataLakeTableFormat::ICEBERG)
+                return std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is a native Google Cloud Storage disk, which only Iceberg tables in Google Cloud Storage can use, "
+                "while the catalog reports table format {} and storage type {}",
+                disk_name, table_format, type);
+        }
     }
 #endif
 
@@ -1568,7 +1574,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
             disk_check_context->getDisk(disk_setting.value), disk_check_context, /* check_remote_hosts */ true);
     }
 
-    const auto configuration = getConfiguration(storage_type, storage_settings, table_metadata.getTableFormat());
+    const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
     /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
