@@ -573,18 +573,25 @@ def _run(prompt, flagged_sessions):
 
 def _already_reviewed_commit(info):
     """True if the AI review bot already produced output for the current head
-    commit: an app review recorded on this SHA, or an inline review comment
-    whose `commit_id` is this SHA. On such a re-run (the reconciliation workflow
-    re-running the pipeline, or a manual re-run) the codex pass is skipped and
-    only the live blocking-thread verdict is evaluated. Checked against GitHub
-    rather than the run attempt so that re-running a run whose first attempt
-    never reached the review (e.g. an infra failure earlier in the pipeline)
-    still reviews the commit. Raises on API failure."""
+    commit: an app review recorded on this SHA, or an inline review comment made
+    on this SHA. On such a re-run (the reconciliation workflow re-running the
+    pipeline, or a manual re-run) the codex pass is skipped and only the live
+    blocking-thread verdict is evaluated. Checked against GitHub rather than the
+    run attempt so that re-running a run whose first attempt never reached the
+    review (e.g. an infra failure earlier in the pipeline) still reviews the
+    commit. Raises on API failure.
+
+    An inline comment's commit is read from `original_commit_id`, not
+    `commit_id`: `commit_id` is the comment's *current* diff association, which
+    GitHub migrates to the new head on a later push even without a new review,
+    so it would report a not-yet-reviewed head as reviewed. `original_commit_id`
+    (and a submitted review's `commit_id`) stay pinned to the reviewed commit.
+    """
     repo = _pr_repository(info)
-    for endpoint in ("comments", "reviews"):
+    for endpoint, field in (("comments", "original_commit_id"), ("reviews", "commit_id")):
         out = GH.get_output_with_retries(
             f"gh api repos/{repo}/pulls/{info.pr_number}/{endpoint} --paginate "
-            "--jq '.[] | \"\\(.user.login) \\(.commit_id)\"'",
+            f"--jq '.[] | \"\\(.user.login) \\(.{field})\"'",
             verbose=True,
             strict=True,
         )
@@ -609,13 +616,47 @@ def _review_threads_gate(info):
     return False, "all review threads resolved"
 
 
+def _is_empty_merge_commit(info):
+    """True if the head is a merge commit (>=2 parents) whose diff against its
+    first parent is empty - the base branch merged in with no net change (e.g.
+    the GitHub "Update branch" button). The reviewed code is then identical to
+    the previous head, so re-reviewing it would only repeat the previous review.
+
+    Resolved via the GitHub API, not local git: the CI checkout may be a shallow
+    clone lacking the merge commit's parents, and the commits endpoint reports
+    `.files` relative to the first parent. Returns False on any uncertainty, so
+    an API hiccup reviews the code rather than skipping the model pass."""
+    try:
+        out = GH.get_output_with_retries(
+            f"gh api repos/{_pr_repository(info)}/commits/{info.sha} "
+            "--jq '\"\\(.parents | length) \\(.files | length)\"'",
+            verbose=True,
+            strict=True,
+        ).split()
+    except Exception as e:  # noqa: BLE001 - uncertainty must not skip the review
+        print(f"WARNING: could not determine parents/files for commit {info.sha}: {e}")
+        return False
+    if len(out) != 2 or not all(s.isdigit() for s in out):
+        print(f"WARNING: could not determine parents/files for commit {info.sha}")
+        return False
+    num_parents, num_files = int(out[0]), int(out[1])
+    return num_parents >= 2 and num_files == 0
+
+
 def review(info):
     """Run the codex review for the current head commit, unless it was already
-    reviewed (a re-run), in which case only the thread gate below applies."""
+    reviewed or is an empty merge commit, in which case the code is unchanged and
+    only the thread gate below applies."""
     os.makedirs("./ci/tmp", exist_ok=True)
     if _already_reviewed_commit(info):
         print(
             f"Commit {info.sha} was already reviewed - skipping the codex pass, "
+            "evaluating the review threads only"
+        )
+        return
+    if _is_empty_merge_commit(info):
+        print(
+            f"Commit {info.sha} is an empty merge commit - skipping the codex pass, "
             "evaluating the review threads only"
         )
         return
@@ -634,10 +675,13 @@ def review(info):
 if __name__ == "__main__":
     status = Result.Status.OK
     info_str = ""
-    # `do_not_block_pipeline_on_failure` keeps `pipeline_status` at "success" so a
-    # failed review does not drop the jobs that `run_after` it. Left off for a real
-    # blocking verdict (so the downstream matrix is dropped and the merge blocked),
-    # on for an infrastructure failure (fail open: the build/test jobs still run).
+    # The job is not `allow_failure` (see `job_configs.py`), so any non-OK status
+    # turns `Mergeable Check` red and blocks the merge - a PR cannot be merged
+    # without a passing review. `do_not_block_pipeline_on_failure` is a separate
+    # axis: it keeps `pipeline_status` at "success" so the failure does not drop
+    # the jobs that `run_after` this one. Left off for a real blocking verdict (so
+    # the downstream matrix is dropped too), on for an infrastructure failure (the
+    # build/test matrix still runs while the merge stays blocked).
     do_not_block = False
     pr_info = Info()
     if not pr_info.pr_number:
@@ -652,8 +696,9 @@ if __name__ == "__main__":
                 info_str = description
         except Exception as e:
             # An infrastructure failure (the model/provider or a GitHub API error)
-            # must not drop the downstream matrix; the review is re-run on the next
-            # push, and `retry_infra_failures.yml` leaves a genuine block alone.
+            # blocks the merge but must not drop the downstream matrix; the review
+            # is re-run on the next push or by the reconciliation workflow, and
+            # `retry_infra_failures.yml` leaves this failure alone.
             info_str = f"ERROR: {e}"
             print(info_str)
             traceback.print_exc()
@@ -662,7 +707,7 @@ if __name__ == "__main__":
 
     # `complete_job` exits non-zero on any non-OK status, so the GH check is red on
     # both a block and an infra error; only the `do_not_block` flag above decides
-    # whether that failure propagates to the downstream jobs.
+    # whether that failure also drops the downstream jobs.
     Result.create_from(status=status, info=info_str).complete_job(
         do_not_block_pipeline_on_failure=do_not_block
     )
