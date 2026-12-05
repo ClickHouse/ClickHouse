@@ -46,11 +46,27 @@ public:
     /// The virtual columns are resolved from per-mark posting lists addressed
     /// by absolute row number, so a read may start or stop inside a mark.
     [[nodiscard]] bool canReadIncompleteGranules() const override { return can_read_incomplete_granules; }
+
+    /// Only the columns `fallback_reader` reads: the posting lists are not counted.
+    void registerReadRanges() override
+    {
+        if (fallback_reader)
+            fallback_reader->registerReadRanges();
+    }
+
+    void setReadRangesRegistry(ReadRangesRegistryPtr registry) override
+    {
+        if (fallback_reader)
+            fallback_reader->setReadRangesRegistry(registry);
+        IMergeTreeReader::setReadRangesRegistry(std::move(registry));
+    }
+
     void updateAllMarkRanges(const MarkRanges & ranges) override;
     void updateReadRequestMap(MarkRangesPtr request_map) override;
 
     /// Sets a pre-computed granule from the skip index reader (Path 2: use_skip_indexes_on_data_read = 1).
-    /// Looks up its own index name in the map.
+    /// Looks up its own index name in the map. A read task also calls it for a reader that it took over from
+    /// the previous task: the granule that the reader already holds leaves the state of the reader as it is.
     void setPrecomputedGranule(const IndexGranulesMap & granules);
 
 private:
@@ -179,6 +195,14 @@ private:
 
     /// Per-column phrase search, built on the first window. Dropped together with `lazy_cursors`.
     std::vector<std::shared_ptr<PhraseStream>> phrase_streams;
+
+    /// Per-column phrase result of the last chunk, so the postings cache is looked up once per chunk.
+    struct PhraseChunk
+    {
+        size_t begin = 0;
+        PaddedPODArrayPtr matching;
+    };
+    std::vector<PhraseChunk> phrase_chunks;
 
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;

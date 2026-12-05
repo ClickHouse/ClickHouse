@@ -7,6 +7,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sleep.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -135,7 +136,12 @@ public:
             if (!dry_run)
             {
                 UInt64 count = (variant == FunctionSleepVariant::PerBlock ? 1 : size);
-                microseconds *= count;
+                if (common::mulOverflow(microseconds, count, microseconds))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot sleep for {} seconds for each of {} rows: the total sleep time is too large",
+                        seconds,
+                        size);
 
                 if (max_microseconds && microseconds > max_microseconds)
                     throw Exception(

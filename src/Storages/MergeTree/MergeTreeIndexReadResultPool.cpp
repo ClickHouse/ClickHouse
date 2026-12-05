@@ -17,6 +17,8 @@
 #include <Common/FailPoint.h>
 #include <base/sleep.h>
 
+#include <algorithm>
+
 namespace CurrentMetrics
 {
     extern const Metric FilteringMarksWithSecondaryKeys;
@@ -48,6 +50,7 @@ namespace FailPoints
 
 MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UsefulSkipIndexes skip_indexes_,
+    IndexReadTasks index_read_tasks_,
     ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template_,
     bool use_for_disjunctions_,
     MarkCachePtr mark_cache_,
@@ -61,6 +64,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     ContextPtr context_,
     LoggerPtr log_)
     : skip_indexes(std::move(skip_indexes_))
+    , index_read_tasks(std::move(index_read_tasks_))
     , key_condition_rpn_template(std::move(key_condition_rpn_template_))
     , use_for_disjunctions(use_for_disjunctions_)
     , mark_cache(std::move(mark_cache_))
@@ -119,7 +123,16 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
     auto ranges = input.ranges;
-    [[maybe_unused]] size_t total_granules = ranges.getNumberOfMarks();
+    size_t total_granules = ranges.getNumberOfMarks();
+
+    /// index analysis lists only the indexes that it applies itself
+    auto add_used_index = [&](const String & index_name)
+    {
+        /// a borrowed part on a stateless worker has no data part
+        auto data_part = part_info->getDataPart();
+        if (data_part && context->hasQueryContext())
+            context->getQueryContext()->addUsedDataSkippingIndex(data_part->storage.getStorageID(), index_name);
+    };
 
     IndexGranulesMap index_granules;
 
@@ -129,6 +142,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     MergeTreeDataSelectExecutor::PartialDisjunctionResult partial_eval_results;
     if (rpn_template_for_part)
         partial_eval_results.resize(part_info->getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+
+    /// in a disjunction the indexes exclude granules together in the merge below
+    Names indexes_without_own_drops;
 
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
@@ -149,6 +165,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
             index_and_condition.condition_template->generateForPart(*part_info),
+            tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
             rpn_template_for_part,
             part_info,
             ranges,
@@ -159,9 +176,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get(),
             use_for_disjunctions,
             partial_eval_results,
+            context->getProcessListElementSafe(),
             log);
 
         ranges = std::move(filtered_ranges);
+        if (ranges.getNumberOfMarks() < total_granules)
+            add_used_index(index_and_condition.index->index.name);
+        else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
+            indexes_without_own_drops.push_back(index_and_condition.index->index.name);
 
         for (auto & [name, granule] : filtered_hints.index_granules)
             index_granules[name] = std::move(granule);
@@ -176,6 +198,10 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         ranges = MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
                             partial_eval_results, reader_settings, log);
+
+        if (ranges.getNumberOfMarks() < total_granules)
+            for (const auto & index_name : indexes_without_own_drops)
+                add_used_index(index_name);
 
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
@@ -242,6 +268,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
                     log);
+                total_granules = ranges.getNumberOfMarks();
             }
 
             MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
@@ -261,6 +288,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
                     index_helper,
                     condition,
+                    /*index_read_task=*/ nullptr,
                     /*key_condition_rpn_template=*/nullptr,
                     part_info,
                     ranges,
@@ -271,8 +299,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     vector_similarity_index_cache.get(),
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
+                    context->getProcessListElementSafe(),
                     log);
                 ranges = std::move(filtered_ranges);
+                if (ranges.getNumberOfMarks() < total_granules)
+                    add_used_index(index_helper->index.name);
+                total_granules = ranges.getNumberOfMarks();
             }
 
             const size_t granules_after = ranges.getNumberOfMarks();
@@ -322,6 +354,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get());
 
         res->threshold_tracker = skip_indexes.threshold_tracker;
+        if (res->min_max_index_for_top_k && !ranges.empty())
+            add_used_index(skip_indexes.skip_index_for_top_k_filtering->index.name);
     }
 
     res->may_skip_granules_besides_top_k_primary_key
@@ -627,39 +661,49 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
 
     /// Start reading chunks from the projection index reader.
     /// Each chunk contains a column of UInt64 offsets that we insert into the bitmap.
-    while (!processor->is_cancelled && !task->isFinished())
+    try
     {
-        auto chunk = processor->readCurrentTask(*task, algorithm);
-        if (chunk.chunk)
+        while (!processor->is_cancelled && !task->isFinished())
         {
-            if (chunk.chunk.getNumRows() > 0)
+            auto chunk = processor->readCurrentTask(*task, algorithm);
+            if (chunk.chunk)
             {
-                chassert(chunk.chunk.getColumns().size() == 1);
-                auto offset_column = chunk.chunk.getColumns()[0]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-                const auto & offsets = assert_cast<const ColumnUInt64 &>(*offset_column);
-
-                auto add_offsets = [&]<typename Offset>(Offset)
+                if (chunk.chunk.getNumRows() > 0)
                 {
-                    if (ranges.parent_ranges.isContiguousFullRange())
+                    chassert(chunk.chunk.getColumns().size() == 1);
+                    auto offset_column = chunk.chunk.getColumns()[0]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+                    const auto & offsets = assert_cast<const ColumnUInt64 &>(*offset_column);
+
+                    auto add_offsets = [&]<typename Offset>(Offset)
                     {
-                        for (auto offset : offsets.getData())
-                            res->add<Offset>(static_cast<Offset>(offset));
-                    }
-                    else
-                    {
-                        for (auto offset : offsets.getData())
+                        if (ranges.parent_ranges.isContiguousFullRange())
                         {
-                            if (ranges.parent_ranges.contains(offset))
+                            for (auto offset : offsets.getData())
                                 res->add<Offset>(static_cast<Offset>(offset));
                         }
-                    }
-                };
-                if (can_use_32bit_part_offset)
-                    add_offsets(UInt32{});
-                else
-                    add_offsets(UInt64{});
+                        else
+                        {
+                            for (auto offset : offsets.getData())
+                            {
+                                if (ranges.parent_ranges.contains(offset))
+                                    res->add<Offset>(static_cast<Offset>(offset));
+                            }
+                        }
+                    };
+                    if (can_use_32bit_part_offset)
+                        add_offsets(UInt32{});
+                    else
+                        add_offsets(UInt64{});
+                }
             }
         }
+    }
+    catch (const Exception & e)
+    {
+        /// The filter also runs on rows the query does not read, so a failure only disables the projection index for this part.
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return nullptr;
     }
 
     /// If the read was cancelled, return nullptr to avoid using an incomplete index bitmap.
@@ -681,26 +725,31 @@ MergeTreeProjectionIndexReader::MergeTreeProjectionIndexReader(ProjectionIndexRe
 
 ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::read(const RangesInDataParts & projection_parts)
 {
-    ProjectionIndexBitmaps bitmaps;
+    /// Fewest rows first, so the intersection becomes empty sooner.
+    std::vector<const RangesInDataPart *> projection_parts_by_rows;
+    projection_parts_by_rows.reserve(projection_parts.size());
     for (const auto & ranges : projection_parts)
-    {
-        const auto & proj_name = ranges.data_part->name;
-        auto & reader = projection_index_readers.at(proj_name);
-        auto res = reader.read(ranges);
+        projection_parts_by_rows.push_back(&ranges);
+    std::ranges::stable_sort(projection_parts_by_rows, {}, [](const RangesInDataPart * ranges) { return ranges->getRowsCount(); });
 
-        /// If any bitmap is incomplete (due to cancellation), the projection index becomes invalid.
+    ProjectionIndexBitmapPtr projection_index_bitmap;
+    for (const auto * ranges : projection_parts_by_rows)
+    {
+        const auto & proj_name = ranges->data_part->name;
+        auto & reader = projection_index_readers.at(proj_name);
+        auto res = reader.read(*ranges);
+
+        /// If any bitmap is missing (cancellation, or a filter the projection cannot evaluate), the projection index becomes invalid.
         if (!res)
             return nullptr;
 
-        bitmaps.emplace_back(res);
-    }
+        if (projection_index_bitmap)
+            projection_index_bitmap->intersectWith(*res);
+        else
+            projection_index_bitmap = std::move(res);
 
-    ProjectionIndexBitmapPtr projection_index_bitmap;
-    if (!bitmaps.empty())
-    {
-        projection_index_bitmap = std::move(bitmaps[0]);
-        for (size_t i = 1; i < bitmaps.size(); ++i)
-            projection_index_bitmap->intersectWith(*bitmaps[i]);
+        if (projection_index_bitmap->empty())
+            break;
     }
 
     return projection_index_bitmap;
@@ -798,7 +847,10 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                 }
             }
 
-            if (projection_index_reader)
+            const bool part_excluded_by_skip_indexes = res
+                && std::ranges::find(res->skip_index_read_result->granules_selected, true) == res->skip_index_read_result->granules_selected.end();
+
+            if (projection_index_reader && !part_excluded_by_skip_indexes)
             {
                 auto projection_index_res = projection_index_reader->read(projection_parts);
                 if (projection_index_res)

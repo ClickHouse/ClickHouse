@@ -4,14 +4,14 @@
 pub use _ch_rust_chdig;
 #[cfg(feature = "delta_kernel")]
 pub use _ch_rust_delta_kernel;
+#[cfg(feature = "dwarf")]
+pub use _ch_rust_dwarf;
 #[cfg(feature = "pco")]
 pub use _ch_rust_pco;
 #[cfg(feature = "polyglot")]
 pub use _ch_rust_polyglot;
 #[cfg(feature = "prql")]
 pub use _ch_rust_prql;
-#[cfg(feature = "skim")]
-pub use _ch_rust_skim_rust;
 #[cfg(feature = "vortex")]
 pub use _ch_rust_vortex;
 #[cfg(feature = "wasmtime")]
