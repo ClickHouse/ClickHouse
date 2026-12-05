@@ -1,6 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
+#include <Core/Names.h>
 
 namespace DB
 {
@@ -19,6 +20,21 @@ namespace DB
   * From type Decimal(38, 0) to type Decimal(38, 30) returns false: 10^9 does not fit at scale 30.
   */
 bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type);
+
+/** Drop the given leaf substream paths from a named-Tuple-shaped type, recursing through
+  * Array / Nullable / Map / nested Tuple wrappers. Returns the narrowed type.
+  *
+  * `expired_substreams` contains dotted storage names rooted at `column_name`
+  * (e.g. for `column_name = "data"`, an entry like "data.c2s.gold" drops `gold`
+  * from inside `data.c2s`).
+  *
+  * Returns nullptr if every leaf of the type is in `expired_substreams` — caller treats
+  * this as "the entire column is expired" and removes it.
+  */
+DataTypePtr narrowDataTypeByExpiredSubstreams(
+    const DataTypePtr & full_type,
+    const String & column_name,
+    const NameSet & expired_substreams);
 
 /** Returns true if converting a column from `from` to `to` keeps the order of its values AND maps distinct
   * values to distinct ones. A stream sorted by the `from` column is still sorted after the conversion, and

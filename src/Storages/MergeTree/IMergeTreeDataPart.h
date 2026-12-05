@@ -489,6 +489,13 @@ public:
     /// (e.g. added by `ADD COLUMN` without a default and never written).
     NameSet expired_columns;
 
+    /// Per-column dotted subfield paths that are entirely type-default and should be
+    /// pruned at finalize time, narrowing the column's named-`Tuple` type. Keyed by the
+    /// owning top-level column name so we never have to re-derive ownership from a
+    /// flat dotted-name set (which is ambiguous when two columns share a dotted prefix —
+    /// e.g. column `data` Tuple(deeper Tuple(y)) vs column `data.deeper` Tuple(y)).
+    std::map<String, NameSet> expired_subfields_by_column;
+
     NameSet invalidated_system_columns;
     bool isSystemColumnInvalidated(const String & column_name) const;
     static NameSet getSystemColumnsToInvalidate(const MergeTreePartInfo & part_info);
