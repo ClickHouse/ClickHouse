@@ -12,6 +12,7 @@
 #include <Common/RegexpUtils.h>
 #include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -39,8 +40,13 @@
 #include <absl/container/inlined_vector.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeMap.h>
+#include <Common/FieldVisitorToString.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
@@ -256,11 +262,14 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     ContextPtr context_,
     const Block & index_sample_block,
     const std::optional<String> & normalized_index_column_name_,
+    const std::optional<String> & map_element_subcolumn_name_,
+    const std::optional<String> & tuple_element_subcolumn_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
+    NamesAndTypesList index_required_columns_,
     JSONIndexArgumentTypes json_argument_types_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
@@ -268,7 +277,10 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , json_argument_types(std::move(json_argument_types_))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
+    , map_element_subcolumn_name(map_element_subcolumn_name_)
+    , tuple_element_subcolumn_name(tuple_element_subcolumn_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
+    , index_required_columns(std::move(index_required_columns_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
@@ -319,7 +331,11 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
         context_,
         [&](const RPNBuilderTreeNode & node, RPNElement & out)
         {
-            return this->traverseAtomNode(node, out);
+            const bool result = this->traverseAtomNode(node, out);
+            /// This query only rewrites the function, there is nothing to analyze.
+            if (out.function == RPNElement::FUNCTION_UNKNOWN)
+                out.text_search_queries.clear();
+            return result;
         }).extractRPN());
 
     NameSet all_search_tokens_set;
@@ -389,6 +405,9 @@ bool MergeTreeIndexConditionText::isSupportedFunction(const String & function_na
         || function_name == "hasAnyTokens"
         || function_name == "hasAllTokens"
         || function_name == "hasPhrase"
+        || function_name == "hasTokenPrefix"
+        || function_name == "hasTokenLike"
+        || function_name == "hasTokenMatch"
         || function_name == "equals"
         || function_name == "mapContainsKey"
         || function_name == "mapContainsKeyLike"
@@ -411,10 +430,17 @@ bool MergeTreeIndexConditionText::isSupportedFunction(const String & function_na
         || function_name == "multiMatchAny";
 }
 
+/// `hasTokenPrefix`, `hasTokenLike` and `hasTokenMatch` apply their needle to each token separately.
+bool MergeTreeIndexConditionText::isPerTokenPatternFunction(const String & function_name)
+{
+    return function_name == "hasTokenPrefix" || function_name == "hasTokenLike" || function_name == "hasTokenMatch";
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
-    if (function_name != "hasAnyTokens" && function_name != "hasAllTokens" && function_name != "hasPhrase")
+    if (function_name != "hasAnyTokens" && function_name != "hasAllTokens" && function_name != "hasPhrase"
+        && !isPerTokenPatternFunction(function_name))
         return false;
 
     Field const_value;
@@ -451,7 +477,8 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
 
     if (function_name == "hasToken"
         || function_name == "hasAnyTokens"
-        || function_name == "hasAllTokens")
+        || function_name == "hasAllTokens"
+        || isPerTokenPatternFunction(function_name))
     {
         return TextIndexDirectReadMode::Exact;
     }
@@ -1038,22 +1065,6 @@ bool isInfixPattern(const String & pattern)
     return pattern.starts_with('%') && pattern.ends_with('%');
 }
 
-/// Escapes the LIKE metacharacters so that `needle` is matched literally.
-String escapeForLikePattern(std::string_view needle)
-{
-    String pattern;
-    pattern.reserve(needle.size());
-
-    for (char c : needle)
-    {
-        if (c == '%' || c == '_' || c == '\\')
-            pattern += '\\';
-        pattern += c;
-    }
-
-    return pattern;
-}
-
 /// Whether comparing a search result with `bound` means "found": `> 0`, `!= 0` or `>= 1`.
 /// `search_is_left` is false for the swapped form, e.g. `0 < position(s, 'x')`.
 inline bool isOccurrenceComparison(std::string_view comparison_name, UInt64 bound, bool search_is_left)
@@ -1310,6 +1321,12 @@ static bool isDefaultValue(std::string_view value, const Block & header)
     return value.empty() || (isFixedString(value_type) && value.find_first_not_of('\0') == std::string_view::npos);
 }
 
+static bool hasLambda(const ActionsDAG::Node * node)
+{
+    return WhichDataType(node->result_type).isFunction()
+        || std::ranges::any_of(node->children, [](const auto * child) { return hasLambda(child); });
+}
+
 bool MergeTreeIndexConditionText::traverseFunctionNode(
     const RPNBuilderFunctionTreeNode & function_node,
     const String & function_name,
@@ -1339,6 +1356,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     auto index_column_name = index_column_node.getColumnName();
     bool has_index_column = hasIndexForColumn(index_column_name);
+    /// hasTokenPrefix/Like/Match take the tokenizer of the index on their input, so `m['key']` and `m.key_<key>` (or
+    /// `tupleElement(t, 'a')` and `t.a`) must find the same index. Otherwise `optimize_functions_to_subcolumns` changes their result.
+    if (!has_index_column && isPerTokenPatternFunction(function_name))
+        has_index_column = hasIndexForElementSubcolumn(index_column_node);
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
@@ -1977,6 +1998,50 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
         return true;
     }
+    if (isPerTokenPatternFunction(function_name))
+    {
+        /// A NULL needle gives NULL. A map element or a JSON path is not the indexed column, so it is not rewritten.
+        if (!value_data_type.isString() || !candidate_for_exact_mode)
+            return false;
+
+        /// The function is rewritten even when the index is not used, so these cases return a query without patterns.
+        auto rewrite_only = [&]
+        {
+            out.function = RPNElement::FUNCTION_UNKNOWN;
+            out.text_search_queries.emplace_back(
+                std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>()));
+            return true;
+        };
+
+        const auto & needle = value_field.safeGet<String>();
+
+        /// Compile like the function does, so an invalid pattern always throws.
+        /// A prefix becomes `prefix%`, so the dictionary scan can seek to it.
+        std::vector<OptimizedRegularExpression> patterns;
+        if (function_name == "hasTokenPrefix")
+            patterns.emplace_back(Regexps::createRegexp</*like*/ true, /*similar_to*/ false, /*no_capture*/ true, /*case_insensitive*/ false>(escapeForLikePattern(needle) + "%"));
+        else if (function_name == "hasTokenLike")
+            patterns.emplace_back(Regexps::createRegexp</*like*/ true, /*similar_to*/ false, /*no_capture*/ true, /*case_insensitive*/ false>(needle));
+        else
+            patterns.emplace_back(Regexps::createRegexp</*like*/ false, /*similar_to*/ false, /*no_capture*/ true, /*case_insensitive*/ false>(needle));
+
+        /// The index answer is exact only if the function sees the stored tokens: no preprocessor, no postprocessor.
+        /// An empty needle matches everything, so the index does not help.
+        if (has_preprocessor || has_postprocessor || needle.empty()
+            || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+            return rewrite_only();
+
+        /// Direct read returns UInt8 and loses a NULL result, which `NOT` would turn into true.
+        /// Its row fallback cannot rebuild a lambda, so an expression with one is not read directly.
+        const auto pattern_read_mode = affix_patterns_allowed && !hasLambda(index_column_dag_node) ? direct_read_mode : TextIndexDirectReadMode::None;
+
+        out.function = RPNElement::FUNCTION_LIKE;
+        out.text_search_queries.emplace_back(
+            std::make_shared<TextSearchQuery>(
+                function_name, TextSearchMode::Any, pattern_read_mode,
+                VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+        return true;
+    }
     if (function_name == "has")
     {
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
@@ -2128,6 +2193,21 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
     return true;
 }
 
+/// Whether the value has no tokens with any tokenizer: `forEachToken` finds none in an empty string.
+static bool hasNoTokensWithAnyTokenizer(const Field & value)
+{
+    if (value.isNull())
+        return true;
+
+    if (value.getType() == Field::Types::String)
+        return value.safeGet<String>().empty();
+
+    if (value.getType() == Field::Types::Array)
+        return std::ranges::all_of(value.safeGet<Array>(), [](const Field & element) { return hasNoTokensWithAnyTokenizer(element); });
+
+    return false;
+}
+
 /// Whether the predicate of the sub-DAG may be true on the default value of its single input column,
 /// i.e. for a row with a missing map key or JSON path. Unknown if the predicate throws on the default value,
 /// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN.
@@ -2137,17 +2217,35 @@ static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
     ActionsDAG::IntermediateExecutionResult default_input;
     default_input.emplace(input, ColumnWithTypeAndName(input->result_type->createColumnConstWithDefaultValue(1), input->result_type, input->result_name));
 
+    /// hasTokenPrefix/Like/Match without a tokenizer argument are evaluated here with `splitByNonAlpha`, but the query plan
+    /// gives them the tokenizer of a text index on their input (see `TextIndexDAGReplacer`), which this index does not know.
+    /// That tokenizer can find a token in the default value, e.g. in the NUL bytes of a `FixedString`. So the result is
+    /// known only if their input has no tokens with any tokenizer.
+    ActionsDAG::NodeRawConstPtrs outputs = subdag.getOutputs();
+    for (const auto & node : subdag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.children.size() == 2
+            && MergeTreeIndexConditionText::isPerTokenPatternFunction(node.function_base->getName()))
+            outputs.push_back(node.children.front());
+    }
+
     ColumnsWithTypeAndName result;
     try
     {
-        result = ActionsDAG::evaluatePartialResult(default_input, subdag.getOutputs(), /*input_rows_count=*/ 1);
+        result = ActionsDAG::evaluatePartialResult(default_input, outputs, /*input_rows_count=*/ 1);
     }
     catch (const Exception &)
     {
         return true;
     }
 
-    return !result.front().column || result.front().column->getBool(0);
+    if (!result.front().column || result.front().column->getBool(0))
+        return true;
+
+    return std::ranges::any_of(result.begin() + 1, result.end(), [](const ColumnWithTypeAndName & per_token_function_input)
+    {
+        return !per_token_function_input.column || !hasNoTokensWithAnyTokenizer((*per_token_function_input.column)[0]);
+    });
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
@@ -2474,6 +2572,181 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementValue(const RPNBuilderTre
         return false;
     auto & [map_column_name, serialized_key] = *parsed;
     return hasIndexForColumn(fmt::format("mapValues({})", map_column_name));
+}
+
+bool MergeTreeIndexConditionText::hasIndexForMapElementSubcolumn(const String & column_name) const
+{
+    auto parsed = tryParseMapSubcolumnName(column_name, is_column_shadowing_map_subcolumn);
+    if (!parsed)
+        return false;
+
+    /// `serializeText` is the identity for a String key, which the index expression names as a quoted literal.
+    /// Same assumption as traverseMapElementKeyNode.
+    const auto & [map_column_name, serialized_key] = *parsed;
+    if (hasIndexForColumn(fmt::format("arrayElement({}, {})", map_column_name, quoteString(serialized_key))))
+        return true;
+
+    /// An Enum key is serialized as its name, but `m[1]` names the numeric value in the index expression.
+    if (const auto map_column = index_required_columns.tryGetByName(map_column_name))
+    {
+        if (const auto * map_type = typeid_cast<const DataTypeMap *>(map_column->type.get()))
+        {
+            if (const auto * enum_type = dynamic_cast<const IDataTypeEnum *>(map_type->getKeyType().get()))
+            {
+                const auto value = enum_type->castToValue(Field(serialized_key));
+                return hasIndexForColumn(fmt::format("arrayElement({}, {})", map_column_name, applyVisitor(FieldVisitorToString(), value)));
+            }
+        }
+    }
+
+    /// An integer key is named as a number literal, e.g. `arrayElement(m, 1)` for `m[1]`.
+    std::string_view digits = serialized_key;
+    if (digits.starts_with('-'))
+        digits.remove_prefix(1);
+    if (digits.empty() || !std::ranges::all_of(digits, [](char c) { return isNumericASCII(c); }))
+        return false;
+    return hasIndexForColumn(fmt::format("arrayElement({}, {})", map_column_name, serialized_key));
+}
+
+/// Returns the subcolumn `m.key_<key>` that `optimize_functions_to_subcolumns` reads for `m[key]`, or `std::nullopt`.
+static std::optional<String> getMapElementSubcolumnName(const String & map_column_name, const DataTypeMap & map_type, Field key)
+{
+    /// An Enum key is written either as its name or as its number, the subcolumn always has the name.
+    const auto & key_type = map_type.getKeyType();
+    if (isEnum(key_type))
+        key = tryConvertFieldToType(key, *key_type);
+
+    /// A short `FixedString` key would be padded here, but the lookup compares it unpadded.
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(key_type).get());
+        fixed_string_type && key.getType() == Field::Types::String && key.safeGet<String>().size() != fixed_string_type->getN())
+        return {};
+
+    auto key_column = key_type->createColumn();
+    if (key.isNull() || !key_column->tryInsert(key))
+        return {};
+
+    WriteBufferFromOwnString buf;
+    key_type->getDefaultSerialization()->serializeText(*key_column, 0, buf, FormatSettings());
+    return fmt::format("{}.{}{}", map_column_name, DataTypeMap::KEY_SUBCOLUMN_PREFIX, buf.str());
+}
+
+std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_name, const DataTypeTuple & tuple_type, const Field & element)
+{
+    const auto & names = tuple_type.getElementNames();
+    String name;
+    if (element.getType() == Field::Types::String && tuple_type.tryGetPositionByName(element.safeGet<String>()))
+        name = element.safeGet<String>();
+    else if (element.getType() == Field::Types::UInt64 && element.safeGet<UInt64>() >= 1 && element.safeGet<UInt64>() <= names.size())
+        name = names[element.safeGet<UInt64>() - 1];
+    else if (element.getType() == Field::Types::Int64)
+    {
+        /// A negative position counts from the end of the tuple.
+        const Int64 index = element.safeGet<Int64>();
+        const Int64 size = names.size();
+        if (index >= 1 && index <= size)
+            name = names[index - 1];
+        else if (index < 0 && index >= -size)
+            name = names[size + index];
+    }
+
+    /// A dotted element name can also be read as a nested path.
+    if (name.empty() || name.contains('.'))
+        return {};
+
+    return tuple_column_name + "." + name;
+}
+
+std::optional<String> getElementChainSubcolumnName(const ActionsDAG::Node & node, const IsShadowingColumn & is_shadowing_column)
+{
+    const auto * function = node.getWithoutAlias();
+    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base || function->children.size() != 2)
+        return {};
+
+    const auto function_name = function->function_base->getName();
+    const auto * parent = function->children[0]->getWithoutAlias();
+    const auto * element = function->children[1]->getWithoutAlias();
+    if ((function_name != "tupleElement" && function_name != "arrayElement") || parent->column || !element->column)
+        return {};
+
+    auto parent_name = parent->type == ActionsDAG::ActionType::INPUT ? std::optional<String>(parent->result_name)
+                                                                      : getElementChainSubcolumnName(*parent, is_shadowing_column);
+    if (!parent_name)
+        return {};
+
+    std::optional<String> name;
+    if (function_name == "arrayElement")
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(parent->result_type.get());
+        name = map_type ? getMapElementSubcolumnName(*parent_name, *map_type, element->column->getField()) : std::nullopt;
+    }
+    else
+    {
+        /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
+        if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+            return {};
+
+        name = getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField());
+        /// An element of a column or of its regular subcolumn is a regular subcolumn too.
+        if (is_shadowing_column(*parent_name))
+            return name;
+    }
+
+    /// Below a map element no subcolumn is regular, so a regular column or subcolumn of that name is another column.
+    if (name && is_shadowing_column(*name))
+        return {};
+    return name;
+}
+
+bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTreeNode & node) const
+{
+    /// A column of that name cannot be created next to the tuple, so it is the element subcolumn.
+    String column_name = node.getColumnName();
+    if (tuple_element_subcolumn_name && column_name == *tuple_element_subcolumn_name)
+        return true;
+
+    /// A physical column of that name shadows the subcolumn.
+    if (map_element_subcolumn_name && column_name == *map_element_subcolumn_name)
+        return !is_column_shadowing_map_subcolumn(column_name);
+
+    auto function = node.toFunctionNodeOrNull();
+    if (!function)
+        return hasIndexForMapElementSubcolumn(column_name);
+
+    const auto function_name = function->getFunctionName();
+    if (function->getArgumentsSize() != 2 || (function_name != "arrayElement" && function_name != "tupleElement"))
+        return false;
+
+    auto parent_node = function->getArgumentAt(0);
+    const auto * parent_dag_node = parent_node.getDAGNode();
+    Field key;
+    DataTypePtr key_type;
+    if (!parent_dag_node || parent_node.isConstant() || !function->getArgumentAt(1).tryGetConstant(key, key_type))
+        return false;
+
+    /// An index built on the subcolumn itself serves the same element of a table column.
+    const auto * parent_column = parent_dag_node;
+    while (parent_column->type == ActionsDAG::ActionType::ALIAS)
+        parent_column = parent_column->children.front();
+    const bool is_table_column = parent_column->type == ActionsDAG::ActionType::INPUT;
+
+    if (function_name == "arrayElement")
+    {
+        /// `m[1]` and `m['k']` are the same element of a map with the key `Enum8('k' = 1)`.
+        const auto * map_type = typeid_cast<const DataTypeMap *>(parent_dag_node->result_type.get());
+        /// The map `tupleElement(t, 'n')` of `tupleElement(t, 'n')['k']` is the subcolumn `t.n` of a table column.
+        const auto chain_name = is_table_column ? std::nullopt : getElementChainSubcolumnName(*parent_dag_node, is_column_shadowing_map_subcolumn);
+        auto subcolumn_name = map_type ? getMapElementSubcolumnName(chain_name.value_or(parent_node.getColumnName()), *map_type, key) : std::nullopt;
+        if (!subcolumn_name)
+            return false;
+
+        return subcolumn_name == map_element_subcolumn_name || hasIndexForMapElementSubcolumn(*subcolumn_name)
+            || ((is_table_column || chain_name) && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
+    }
+
+    /// A chain such as `tupleElement(tupleElement(t, 'n'), 'k')` reads the subcolumn `t.n.k` of a table column.
+    auto subcolumn_name = getElementChainSubcolumnName(*node.getDAGNode(), is_column_shadowing_map_subcolumn);
+    return subcolumn_name && (subcolumn_name == tuple_element_subcolumn_name || hasIndexForColumn(*subcolumn_name));
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementValueNode(
