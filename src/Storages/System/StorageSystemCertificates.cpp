@@ -95,10 +95,10 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
         /// A hash-named entry that cannot be parsed - a stale symlink, a zero-byte placeholder -
         /// must not make the whole table unreadable: this table exists to show what the trust store
         /// contains, and a single unreadable file would otherwise hide all of it.
+        std::optional<X509Certificate> cert;
         try
         {
-            X509Certificate cert(dir_entry.path());
-            populateTable(cert, res_columns, dir_entry.path(), def, protocol);
+            cert.emplace(dir_entry.path());
         }
         catch (...)
         {
@@ -107,7 +107,10 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
                 "Cannot read the certificate {}: {}",
                 dir_entry.path().string(),
                 getCurrentExceptionMessage(false));
+            continue;
         }
+
+        populateTable(*cert, res_columns, dir_entry.path(), def, protocol);
     }
 }
 
