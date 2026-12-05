@@ -72,6 +72,12 @@ Int64 floorDivide(Int64 value, Int64 divisor)
     return quotient;
 }
 
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwRoundedDownOverflow(Int64 value)
+{
+    throw Exception(ErrorCodes::DECIMAL_OVERFLOW,
+        "The result of function toStartOfInterval for {} does not fit into the DateTime64 result", value);
+}
+
 Int64 multiplyToResultScale(Int64 value, Int64 multiplier)
 {
     Int64 result = 0;
@@ -490,8 +496,7 @@ private:
                     Int64 res = value / divider * divisor_in_scale;
                     /// Rounding a negative value down can step below the range of Int64, then it throws as the scaling does.
                     if (value < 0 && res != value && unlikely(common::subOverflow(res, divisor_in_scale, res)))
-                        throw Exception(ErrorCodes::DECIMAL_OVERFLOW,
-                            "The result of function toStartOfInterval for {} does not fit into the DateTime64 result", value);
+                        throwRoundedDownOverflow(value);
                     /// A `DateTime64(0)` argument has equal scales even for the legacy `DateTime` result, which saturates.
                     result_data[i] = saturatingResultCast<saturate, ResultFieldType>(res);
                 }

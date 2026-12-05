@@ -58,77 +58,83 @@ private:
     size_t nested_size_of_data = 0;
     size_t num_arguments;
 
+    /// Ensure we have aggregate states for new_size elements.
     AggregateFunctionForEachData & ensureAggregateData(AggregateDataPtr __restrict place, size_t new_size, Arena & arena) const
     {
         AggregateFunctionForEachData & state = data(place);
+        if (state.dynamic_array_size < new_size)
+            growAggregateData(state, new_size, arena);
+        return state;
+    }
 
-        /// Ensure we have aggregate states for new_size elements, allocate
-        /// from arena if needed. When reallocating, we can't copy the
-        /// states to new buffer with memcpy, because they may contain pointers
-        /// to themselves. In particular, this happens when a state contains
-        /// a PODArrayWithStackMemory, which stores small number of elements
-        /// inline. This is why we create new empty states in the new buffer,
-        /// and merge the old states to them.
+    /// Allocate the states for new_size elements from arena. When reallocating, we can't copy the
+    /// states to new buffer with memcpy, because they may contain pointers
+    /// to themselves. In particular, this happens when a state contains
+    /// a PODArrayWithStackMemory, which stores small number of elements
+    /// inline. This is why we create new empty states in the new buffer,
+    /// and merge the old states to them.
+    NO_INLINE void growAggregateData(AggregateFunctionForEachData & state, size_t new_size, Arena & arena) const
+    {
         size_t old_size = state.dynamic_array_size;
-        if (old_size < new_size)
+        static constexpr size_t MAX_ARRAY_SIZE = 100_GiB;
+        if (new_size > MAX_ARRAY_SIZE)
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Suspiciously large array size ({}) in -ForEach aggregate function", new_size);
+
+        size_t allocation_size = 0;
+        if (common::mulOverflow(new_size, nested_size_of_data, allocation_size))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Allocation size ({} * {}) overflows in -ForEach aggregate function, but it should've been prevented by previous checks", new_size, nested_size_of_data);
+
+        char * old_state = state.array_of_aggregate_datas;
+
+        char * new_state = arena.alignedAlloc(allocation_size, nested_func->alignOfData());
+
+        nested_func->createNestedStates(new_state, new_size, nested_size_of_data);
+
+        size_t i = 0;
+
+        /// Zero-sized nested state (aggregate over Nothing): the zero-byte arena
+        /// allocation does not advance, so new_state aliases old_state. There is no
+        /// data to migrate, and merge() with aliasing source/destination is undefined.
+        if (nested_size_of_data != 0)
         {
-            static constexpr size_t MAX_ARRAY_SIZE = 100_GiB;
-            if (new_size > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Suspiciously large array size ({}) in -ForEach aggregate function", new_size);
-
-            size_t allocation_size = 0;
-            if (common::mulOverflow(new_size, nested_size_of_data, allocation_size))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Allocation size ({} * {}) overflows in -ForEach aggregate function, but it should've been prevented by previous checks", new_size, nested_size_of_data);
-
-            char * old_state = state.array_of_aggregate_datas;
-
-            char * new_state = arena.alignedAlloc(allocation_size, nested_func->alignOfData());
-
-            nested_func->createNestedStates(new_state, new_size, nested_size_of_data);
-
-            size_t i = 0;
-
-            /// Zero-sized nested state (aggregate over Nothing): the zero-byte arena
-            /// allocation does not advance, so new_state aliases old_state. There is no
-            /// data to migrate, and merge() with aliasing source/destination is undefined.
-            if (nested_size_of_data != 0)
-            {
-                try
-                {
-                    for (i = 0; i < old_size; ++i)
-                    {
-                        nested_func->merge(&new_state[i * nested_size_of_data],
-                                &old_state[i * nested_size_of_data],
-                                &arena);
-                    }
-                }
-                catch (...)
-                {
-                    for (i = 0; i < new_size; ++i)
-                    {
-                        nested_func->destroy(&new_state[i * nested_size_of_data]);
-                    }
-
-                    throw;
-                }
-            }
-
-            state.array_of_aggregate_datas = new_state;
-            state.dynamic_array_size = new_size;
-
-            /// The old states are unreachable after the swap (`destroyImpl` walks only
-            /// `array_of_aggregate_datas`), so free what they own here. `destroy` is noexcept,
-            /// and for a zero-sized nested state `new_state` aliases them - see above.
-            if (nested_size_of_data != 0)
+            try
             {
                 for (i = 0; i < old_size; ++i)
                 {
-                    nested_func->destroy(&old_state[i * nested_size_of_data]);
+                    nested_func->merge(&new_state[i * nested_size_of_data],
+                            &old_state[i * nested_size_of_data],
+                            &arena);
                 }
+            }
+            catch (...)
+            {
+                for (i = 0; i < new_size; ++i)
+                {
+                    nested_func->destroy(&new_state[i * nested_size_of_data]);
+                }
+
+                throw;
             }
         }
 
-        return state;
+        state.array_of_aggregate_datas = new_state;
+        state.dynamic_array_size = new_size;
+
+        /// The old states are unreachable after the swap (`destroyImpl` walks only
+        /// `array_of_aggregate_datas`), so free what they own here. `destroy` is noexcept,
+        /// and for a zero-sized nested state `new_state` aliases them - see above.
+        if (nested_size_of_data != 0)
+        {
+            for (i = 0; i < old_size; ++i)
+            {
+                nested_func->destroy(&old_state[i * nested_size_of_data]);
+            }
+        }
+    }
+
+    [[noreturn]] [[gnu::cold]] NO_INLINE void throwArraySizesDontMatch() const
+    {
+        throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
     }
 
 public:
@@ -230,7 +236,7 @@ public:
             const IColumn::Offsets & ith_offsets = ith_column.getOffsets();
 
             if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
-                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
+                throwArraySizesDontMatch();
         }
 
         /// An empty array adds nothing and needs no nested states.
@@ -263,9 +269,7 @@ public:
     {
         for (const auto * offsets : trailing_offsets)
             if ((*offsets)[row] != end || (row != 0 && (*offsets)[static_cast<ssize_t>(row) - 1] != begin))
-                throw Exception(
-                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "Arrays passed to {} aggregate function have different sizes", getName());
+                throwArraySizesDontMatch();
     }
 
     /// The per-row body shared by the batch paths. `place` already includes any place offset.

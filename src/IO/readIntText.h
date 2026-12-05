@@ -11,11 +11,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int CANNOT_PARSE_NUMBER;
-}
-
 enum class ReadIntTextCheckOverflow : uint8_t
 {
     DO_NOT_CHECK_OVERFLOW,
@@ -25,6 +20,9 @@ enum class ReadIntTextCheckOverflow : uint8_t
 void assertEOF(ReadBuffer & buf);
 [[noreturn]] void throwReadAfterEOF();
 [[noreturn]] void throwNumberWithoutDigits();
+[[noreturn]] void throwNumberWithMultipleSigns();
+[[noreturn]] void throwMinusInUnsignedNumber();
+[[noreturn]] void throwNumberParsingOverflow();
 [[noreturn]] void throwIntegerTextOverflow();
 
 /// Without `CHECK_OVERFLOW` the accumulation of the digits, and the negation of the result for a
@@ -65,7 +63,7 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
                 if (has_sign)
                 {
                     if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
+                        throwNumberWithMultipleSigns();
                     else
                         return ReturnType(false);
                 }
@@ -81,7 +79,7 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
                 if (has_sign)
                 {
                     if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
+                        throwNumberWithMultipleSigns();
                     else
                         return ReturnType(false);
                 }
@@ -91,7 +89,7 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
                 else
                 {
                     if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unsigned type must not contain '-' symbol");
+                        throwMinusInUnsignedNumber();
                     else
                         return ReturnType(false);
                 }
@@ -170,7 +168,7 @@ handle_digit:
                     if (res > bound_div || static_cast<UnsignedT>(digit) > bound_mod)
                     {
                         if constexpr (throw_exception)
-                            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
+                            throwNumberParsingOverflow();
                         else
                             return ReturnType(false);
                     }
@@ -185,7 +183,7 @@ end:
     if (has_sign && !has_number)
     {
         if constexpr (throw_exception)
-            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number without any digits");
+            throwNumberWithoutDigits();
         else
             return ReturnType(false);
     }
@@ -285,7 +283,7 @@ ReturnType readIntText128Saturating(Int128 & x, ReadBuffer & buf)
     if (!has_number)
     {
         if constexpr (throw_exception)
-            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number without any digits");
+            throwNumberWithoutDigits();
         else
             return ReturnType(false);
     }

@@ -540,6 +540,24 @@ bool isInvisible(const InvisibleRowsMask * mask, size_t i)
     return mask && (*mask)[i];
 }
 
+/// Checks that the `rows + 1` offsets of a string column do not decrease and do not exceed the size of the data.
+template <typename Offset>
+void checkStringOffsets(const Offset * offsets, size_t rows, Int64 data_size)
+{
+    bool valid = true;
+    for (size_t i = 0; i < rows; ++i)
+        valid &= (offsets[i] <= offsets[i + 1]) & (offsets[i + 1] <= data_size);
+    if (valid)
+        return;
+
+    for (size_t i = 0; i < rows; ++i)
+        if (offsets[i + 1] < offsets[i] || offsets[i + 1] > data_size)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Arrow IPC string column has a corrupted offset (prev {}, end {}, data size {})",
+                static_cast<Int64>(offsets[i]), static_cast<Int64>(offsets[i + 1]), data_size);
+}
+
 const InvisibleRowsMask * maskPtr(const std::optional<InvisibleRowsMask> & mask)
 {
     return mask ? &*mask : nullptr;
@@ -1228,38 +1246,36 @@ ColumnPtr RecordBatchDecoder::decodeInner(
             string_column.reserve(rows);
             string_column.getChars().reserve(static_cast<size_t>(data_slice.length) + rows);
 
-            auto read_offset = [&](size_t i) -> Int64
-            {
-                if (large)
-                    return reinterpret_cast<const Int64 *>(offsets_slice.ptr)[i];
-                return reinterpret_cast<const Int32 *>(offsets_slice.ptr)[i];
-            };
-
             /// A sliced Arrow string array can begin at a non-negative first offset; the value bytes are
             /// read directly from `data[offset[i], offset[i + 1])`, so any base offset works as long as the
             /// offsets stay monotonic and within the data buffer (matching the Apache Arrow library reader).
-            Int64 prev = read_offset(0);
-            if (prev < 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC string column has a negative first offset {}", prev);
-            for (size_t i = 0; i < rows; ++i)
+            auto insert_strings = [&](const auto * offsets)
             {
-                const Int64 end = read_offset(i + 1);
-                if (end < prev || end > data_slice.length)
+                if (offsets[0] < 0)
                     throw Exception(
-                        ErrorCodes::INCORRECT_DATA,
-                        "Arrow IPC string column has a corrupted offset (prev {}, end {}, data size {})",
-                        prev, end, data_slice.length);
-                /// A valid all-empty string array has a zero-length (hence `nullptr`) data buffer; forming
-                /// `data_slice.ptr + prev` would be undefined pointer arithmetic on null even though no bytes
-                /// are read. Insert the empty value without touching the data pointer. An invisible slot's
-                /// bytes are undefined, so they are not copied either (the offsets themselves stay validated
-                /// above: monotonicity and the data bound are structural, not value-level, properties).
-                if (end == prev || isInvisible(invisible_rows, i))
-                    string_column.insertData("", 0);
-                else
-                    string_column.insertData(data_slice.ptr + prev, static_cast<size_t>(end - prev));
-                prev = end;
-            }
+                        ErrorCodes::INCORRECT_DATA, "Arrow IPC string column has a negative first offset {}", static_cast<Int64>(offsets[0]));
+                checkStringOffsets(offsets, rows, data_slice.length);
+
+                for (size_t i = 0; i < rows; ++i)
+                {
+                    const Int64 begin = offsets[i];
+                    const Int64 end = offsets[i + 1];
+                    /// A valid all-empty string array has a zero-length (hence `nullptr`) data buffer; forming
+                    /// `data_slice.ptr + begin` would be undefined pointer arithmetic on null even though no bytes
+                    /// are read. Insert the empty value without touching the data pointer. An invisible slot's
+                    /// bytes are undefined, so they are not copied either (the offsets themselves stay validated
+                    /// above: monotonicity and the data bound are structural, not value-level, properties).
+                    if (end == begin || isInvisible(invisible_rows, i))
+                        string_column.insertData("", 0);
+                    else
+                        string_column.insertData(data_slice.ptr + begin, static_cast<size_t>(end - begin));
+                }
+            };
+
+            if (large)
+                insert_strings(reinterpret_cast<const Int64 *>(offsets_slice.ptr));
+            else
+                insert_strings(reinterpret_cast<const Int32 *>(offsets_slice.ptr));
             /// A type hint can request the raw bytes as an IPv6 or big integer (how the ClickHouse
             /// writer stores those types); convert here, where the invisible-rows mask still exempts
             /// hidden bytes from the width sniff (see `rawByteTargetType`).

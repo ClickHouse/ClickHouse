@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
@@ -427,7 +428,7 @@ bool SerializationArray::deserializeOffsetsBinaryBulk(
         {
             const auto & offsets = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
             const auto * const scan_begin = offsets.begin() + (prev_size ? prev_size - 1 : 0);
-            const auto * const it = std::adjacent_find(scan_begin, offsets.end(), std::greater<>());
+            const auto * const it = findFirstDecrease(scan_begin, offsets.end());
             if (it != offsets.end())
             {
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Arrays offsets are not monotonically increasing (starting at {}, value {})",

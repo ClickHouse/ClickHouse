@@ -353,7 +353,22 @@ struct BinaryOperation
             }
             else
             {
-                if constexpr (disable_vectorization)
+                if constexpr (requires (B x) { Op::isValidSecondArgument(x); })
+                {
+                    /// The second argument is checked after the loop.
+                    bool all_valid = true;
+                    for (size_t i = 0; i < size; ++i)
+                    {
+                        all_valid &= Op::isValidSecondArgument(b[i]);
+                        if constexpr (op_case == OpCase::Vector)
+                            c[i] = Op::template applyUnchecked<ResultType>(a[i], b[i]);
+                        else
+                            c[i] = Op::template applyUnchecked<ResultType>(*a, b[i]);
+                    }
+                    if (!all_valid)
+                        Op::throwInvalidSecondArgument();
+                }
+                else if constexpr (disable_vectorization)
                 {
                     #pragma clang loop vectorize(disable)
                     for (size_t i = 0; i < size; ++i)
@@ -372,7 +387,7 @@ struct BinaryOperation
 
 private:
     template <OpCase op_case>
-    static void apply(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t i)
+    static ALWAYS_INLINE void apply(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t i)
     {
         if constexpr (op_case == OpCase::Vector)
             c[i] = Op::template apply<ResultType>(a[i], b[i]);
@@ -620,6 +635,14 @@ private:
 
 template <typename A, typename B, typename Op, typename ResultType = typename Op::ResultType, bool can_have_division_by_nullable = true>
 struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_division_by_nullable> { };
+
+[[noreturn]] [[gnu::cold]] NO_INLINE inline void throwDecimalOperandDoesNotFitIntoResult(size_t bits)
+{
+    throw Exception(
+        ErrorCodes::DECIMAL_OVERFLOW,
+        "Decimal math overflow: the operand does not fit into the {} bits of the result",
+        bits);
+}
 
 /** The loops of a binary operation over a pair of numeric columns, with the types of their elements erased.
   *
@@ -1062,10 +1085,7 @@ private:
             && (sizeof(Value) > sizeof(NativeResultType) || is_signed_v<Value> != is_signed_v<NativeResultType>))
         {
             if (!accurate::equalsOp(value, result))
-                throw Exception(
-                    ErrorCodes::DECIMAL_OVERFLOW,
-                    "Decimal math overflow: the operand does not fit into the {} bits of the result",
-                    sizeof(NativeResultType) * 8);
+                throwDecimalOperandDoesNotFitIntoResult(sizeof(NativeResultType) * 8);
         }
 
         return result;
@@ -1078,7 +1098,7 @@ private:
         {
             NativeResultType res;
             if (Op::template apply<NativeResultType>(a, b, res))
-                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+                DecimalUtils::throwDecimalMathOverflow();
             return res;
         }
         else
@@ -1106,7 +1126,7 @@ private:
                 res = Op::template apply<NativeResultType>(a, b);
 
             if (overflow)
-                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+                DecimalUtils::throwDecimalMathOverflow();
         }
         else
         {
@@ -1132,7 +1152,7 @@ private:
                     overflow |= common::mulOverflow(scale, scale, scale);
                 overflow |= common::mulOverflow(a, scale, a);
                 if (overflow)
-                    throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+                    DecimalUtils::throwDecimalMathOverflow();
             }
             else
             {

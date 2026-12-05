@@ -65,31 +65,38 @@ public:
 
         const Int32 scale_diff = static_cast<Int32>(typeid_cast<const DataTypeDateTime64 &>(*src.type).getScale())
             - static_cast<Int32>(target_scale);
+        const size_t rows = result_data.size();
         if (scale_diff == 0)
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
+            for (size_t i = 0; i < rows; ++i)
                 result_data[i] = source_data[i];
         }
         else if (scale_diff < 0)
         {
             const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(-scale_diff);
-            for (size_t i = 0; i < input_rows_count; ++i)
+            const DateTime64 * source = source_data.data();
+            Int64 * result = result_data.data();
+            for (size_t i = 0; i < rows; ++i)
             {
-                Int64 result_value = source_data[i];
+                Int64 result_value = source[i];
                 if (common::mulOverflow(result_value, scale_multiplier, result_value))
-                    throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal overflow in {}", getName());
-
-                result_data[i] = result_value;
+                    throwDecimalOverflow();
+                result[i] = result_value;
             }
         }
         else
         {
             const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(scale_diff);
-            for (size_t i = 0; i < input_rows_count; ++i)
+            for (size_t i = 0; i < rows; ++i)
                 result_data[i] = Int64(source_data[i]) / scale_multiplier;
         }
 
         return res_column;
+    }
+
+    [[noreturn]] [[gnu::cold]] NO_INLINE void throwDecimalOverflow() const
+    {
+        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal overflow in {}", getName());
     }
 
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override { return true; }

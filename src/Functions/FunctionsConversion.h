@@ -2314,13 +2314,75 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
         return std::move(col_to);
     }
 
+    constexpr bool is_float_to_int = is_floating_point<FromFieldType> && !is_floating_point<ToFieldType>;
+
+    /// For the plain conversion from float to integer, the range of the values is checked for the whole column
+    /// after the loop, so that the loop has no early exit and can be vectorized.
+    /// The conversion of a value outside the range of the result type (including inf and nan) is undefined, so this loop
+    /// stores zero in its place, and a column with such a value is converted again by the code below, which reports
+    /// inf and nan. The code below converts the finite values outside the range one by one, so that they are converted
+    /// the same way in every row: the vectorized code would convert them differently, for example, 5e9 becomes 2147483648
+    /// or 705032704 in `UInt32`, depending on the position of the row in the block.
+    /// Not for `Float64` to 32-bit integers on aarch64: the clamping loop below is faster there (`intDiv` #2).
+#if defined(__aarch64__)
+    constexpr bool is_clamped_below = std::is_same_v<FromFieldType, Float64> && is_any_of<ToFieldType, Int32, UInt32>;
+#else
+    constexpr bool is_clamped_below = false;
+#endif
+    if constexpr (is_float_to_int && !is_big_int_v<ToFieldType> && !is_clamped_below
+        && !std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>
+        && !std::is_same_v<Additions, AccurateConvertStrategyAdditions>)
+    {
+        /// `BFloat16` is converted to an integer through `Float32`.
+        using CompareType = std::conditional_t<std::is_same_v<FromFieldType, BFloat16>, Float32, FromFieldType>;
+        /// The values with the integer part in the range of the result type, exclusive: (-129, 128) for `Int8`, (-1, 2^32) for `UInt32`.
+        /// When a bound is not representable in `CompareType`, the rounding can only make the range narrower.
+        constexpr auto lower_bound = static_cast<CompareType>(std::numeric_limits<ToFieldType>::lowest()) - 1;
+        constexpr auto upper_bound = static_cast<CompareType>(std::numeric_limits<ToFieldType>::max()) + 1;
+
+        const auto * from = vec_from.data();
+        auto * to = vec_to.data();
+        bool all_in_range = true;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            const auto value = static_cast<CompareType>(from[i]);
+            const bool in_range = value > lower_bound && value < upper_bound;
+            all_in_range &= in_range;
+            /// Not `static_cast<ToFieldType>(in_range ? value : 0)`: the conversion to a 64-bit integer is scalar,
+            /// and it would have to extract every value from a vector register instead of loading it from memory.
+            to[i] = in_range ? static_cast<ToFieldType>(value) : ToFieldType(0);
+        }
+        if (all_in_range)
+            return std::move(col_to);
+    }
+
+    /// `accurateCast` between integer types: a value is in the range of the result type if and only if it is equal
+    /// to its conversion. Otherwise the loop below reports the first value out of range. Not from 64-bit to 8-bit and
+    /// 16-bit types: their vectorized narrowing is slower than the scalar loop.
+    if constexpr (std::is_same_v<Additions, AccurateConvertStrategyAdditions>
+        && is_integer<FromFieldType> && is_integer<ToFieldType>
+        && !is_big_int_v<FromFieldType> && !is_big_int_v<ToFieldType>
+        && !(sizeof(FromFieldType) == 8 && sizeof(ToFieldType) <= 2))
+    {
+        const auto * from = vec_from.data();
+        auto * to = vec_to.data();
+        bool all_converted = true;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            const auto value = static_cast<ToFieldType>(from[i]);
+            all_converted &= accurate::equalsOp(from[i], value);
+            to[i] = value;
+        }
+        if (all_converted)
+            return std::move(col_to);
+    }
+
     /// NaN/Inf cannot be converted from float to integer. Unless they become NULL, look for them in a separate
     /// pass over the column: the check is then a reduction without a branch, and the conversion loop below
     /// has neither a check nor an exit per row (`intDiv` #2, `toUInt32` of `Float64`).
     /// Not for the result types narrower than 32 bits: the conversion of a value outside of their range is undefined,
     /// and without the check per row clang 23 lowers it differently, so `toInt16` of a big `Float64` would return
     /// another value than before (`00950_test_double_delta_codec`).
-    constexpr bool is_float_to_int = is_floating_point<FromFieldType> && !is_floating_point<ToFieldType>;
     constexpr bool check_finite_in_separate_pass = is_float_to_int && sizeof(ToFieldType) >= 4
         && !std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>;
 

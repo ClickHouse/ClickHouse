@@ -13,6 +13,11 @@ namespace ErrorCodes
 namespace
 {
 
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwNegativeShift()
+{
+    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The number of shift positions needs to be a non-negative value");
+}
+
 #if USE_EMBEDDED_COMPILER
 /// The code of the JIT of `BitShiftLeftImpl`. It is not in the method of the struct, which is a function for every pair
 /// of types of the arguments: the code depends only on the width of the left one, and the linker does not fold
@@ -57,9 +62,23 @@ struct BitShiftLeftImpl
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftLeft is not implemented for big integers as second argument");
-        else if (b < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The number of shift positions needs to be a non-negative value");
-        else if (static_cast<UInt256>(b) >= 8 * sizeof(A))
+        else
+        {
+            if (!isValidSecondArgument(b))
+                throwInvalidSecondArgument();
+            return applyUnchecked<Result>(a, b);
+        }
+    }
+
+    static bool isValidSecondArgument(B b) requires (!is_big_int_v<B>) { return b >= 0; }
+
+    [[noreturn]] static void throwInvalidSecondArgument() requires (!is_big_int_v<B>) { throwNegativeShift(); }
+
+    /// A negative shift count gives 0.
+    template <typename Result = ResultType>
+    static NO_SANITIZE_UNDEFINED Result applyUnchecked(A a, B b) requires (!is_big_int_v<B>)
+    {
+        if (static_cast<UInt256>(b) >= 8 * sizeof(A))
             return static_cast<Result>(0);
         else if constexpr (is_big_int_v<A>)
             return static_cast<Result>(a) << static_cast<UInt32>(b);
