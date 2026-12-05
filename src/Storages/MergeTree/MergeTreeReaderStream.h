@@ -27,12 +27,14 @@ class CachedCompressedReadBuffer;
 
 struct RuntimeDataflowStatisticsBlock;
 
-/// The ranges of the files the readers of a read load, counted into its statistics, each range once however many readers
-/// load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it grows, and
-/// given back when they are freed. The ranges grow only while the charge, with the growth, is within the limit, or within
-/// twice the limit while a sweep frees them; past it, the bytes of the ranges of every registry of the statistics are counted and the
-/// ranges are freed first, so a block loaded both before and after is counted twice. The bytes of the
-/// ranges left are counted when the registry is destroyed, before the statistics are, since it holds them.
+/// The ranges of the files the readers of a read load, counted into its statistics, each range once however many
+/// readers load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it
+/// grows, and given back when they are freed. The ranges grow only while the charge, with the growth, is within the
+/// limit, or within twice the limit while a sweep frees them; past it, the bytes of the ranges of every registry of the
+/// statistics are counted and the ranges are freed first, so a block loaded both before and after is counted twice. The
+/// limit is checked before the charge, not with it, so the readers growing their ranges at once may each exceed it by
+/// their growth. The bytes of the ranges left are counted when the registry is destroyed, before the statistics are,
+/// since it holds them.
 class ReadRangesRegistry
 {
 public:
