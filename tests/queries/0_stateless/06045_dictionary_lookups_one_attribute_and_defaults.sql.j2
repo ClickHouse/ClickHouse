@@ -75,6 +75,10 @@ SOURCE(CLICKHOUSE(TABLE 'src'))
 LAYOUT({{ layout }})
 LIFETIME(0);
 
+-- A read of the keys alone does not look the keys up, so the dictionary counts no queries.
+SELECT '{{ layout }}', 'the keys alone are read', count() FROM {{ d }} WHERE NOT ignore({{ "k" if complex_key else "id" }});
+SELECT '{{ layout }}', 'queries of the keys', query_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '{{ d }}';
+
 -- The numbers of rows where the values differ from the expected ones: there must be none.
 -- All keys are in the dictionary: several attributes at once, and some of them one by one.
 SELECT '{{ layout }}', 'all keys are found',

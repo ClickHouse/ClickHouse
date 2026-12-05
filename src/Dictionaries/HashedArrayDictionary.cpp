@@ -314,6 +314,15 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
 
     const size_t keys_size = extractor.getKeysSize();
 
+    /// A read of the keys alone asks for no attributes (see `DictionarySource`): no key is looked up then,
+    /// and only the mask of the default values gets its size.
+    if (attribute_names.empty())
+    {
+        if (is_short_circuit)
+            std::get<RefFilter>(defaults_or_filter).get().resize(keys_size);
+        return {};
+    }
+
     /// With the short circuit evaluation the states of the keys are the mask of the default values.
     PaddedPODArray<UInt8> states_holder;
     PaddedPODArray<UInt8> & states = is_short_circuit ? std::get<RefFilter>(defaults_or_filter).get() : states_holder;
