@@ -389,8 +389,22 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
         removeStorageScheme(metadata_location, storage_type_str);
-        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty() && data_location.starts_with(endpoint))
-            data_location = data_location.substr(endpoint.size());
+        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty())
+        {
+            std::string_view normalized_endpoint = endpoint;
+            if (normalized_endpoint.ends_with('/'))
+                normalized_endpoint.remove_suffix(1);
+
+            if (data_location.starts_with(normalized_endpoint))
+            {
+                data_location.erase(0, normalized_endpoint.size());
+                /// `getLocation` joins the endpoint and the path with '/', e.g. "http://host:port/bucket/path/".
+                /// Without this, "/bucket/path/" never prefixes "bucket/path/metadata/..." (the metadata location
+                /// with its scheme removed), the metadata path stays absolute, and the table path is prepended to it again.
+                if (azure_account_with_suffix.empty() && data_location.starts_with('/'))
+                    data_location.erase(0, 1);
+            }
+        }
 
         if (metadata_location.starts_with(data_location))
         {
