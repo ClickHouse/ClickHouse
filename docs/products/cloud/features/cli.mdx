@@ -46,7 +46,7 @@ clickhousectl cloud auth login --interactive
 clickhousectl cloud auth login --api-key <key> --api-secret <secret>
 ```
 
-Login verifies the credentials and prints the identity. Check it any time with `clickhousectl cloud auth whoami`. If you belong to several organizations, add `--org-id <org-id>` (or `--org-name <name>`) to Cloud commands. In CI, set `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` instead of logging in. See [Authentication](/concepts/features/interfaces/cli#authentication) for credential precedence and logout.
+Login verifies the credentials and prints the identity. Check it any time with `clickhousectl cloud auth whoami`. If you belong to several organizations, pin one for your project with `clickhousectl cloud use --org-name <name>` (or `--org-id <org-id>`), or pass `--org-id` / `--org-name` per command. In CI, set `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` instead of logging in. See [Authentication](/concepts/features/interfaces/cli#authentication) for credential precedence, organization pinning and logout.
 
 ## Examples {#examples}
 
