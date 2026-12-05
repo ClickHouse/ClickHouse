@@ -151,6 +151,9 @@ def test_ignores_victoriametrics_and_thanos_parameters(endpoint, params):
         "histogram_quantile(scalar(up), up)",
         "max_over_time(quantile(scalar(up), up)[5m:1m])",
         "max_over_time(quantile_over_time(scalar(up), up[5m] @ 100)[10m:1m])",
+        # The `@` timestamp can have a sign.
+        "up @ +1700000000",
+        "up @ -1",
     ],
 )
 def test_query_exemplars_valid_query(query):
@@ -196,6 +199,8 @@ def test_query_exemplars_post():
         ("query_exemplars", {}),
         ("query_exemplars", {"query": "up{"}),
         ("query_exemplars", {"query": "rate(up)"}),
+        ("query_exemplars", {"query": "rate(up[0s])"}),
+        ("query_exemplars", {"query": "up[0s:1s]"}),
         ("query_exemplars", {"query": "abs()"}),
         ("query_exemplars", {"query": "sort()"}),
         ("query_exemplars", {"query": "sort(up, up)"}),
