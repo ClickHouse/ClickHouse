@@ -335,19 +335,25 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
-            if (auto lookup_set = tryGetLookupSetFromTableExpression(in_second_argument, planner_context))
-            {
-                auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
-                if (sets.findStorage(set_key))
-                    return;
+            const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
-                auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-                sets.addFromStorage(set_key, std::move(ast), std::move(lookup_set->set), lookup_set->storage_id);
-                return;
+            /// `GLOBAL IN` ships the set built on the initiator to the shards as an external table,
+            /// which only works for a subquery-backed set, so the lookup index is not used for it.
+            if (!external_table_expected)
+            {
+                if (auto lookup_set = tryGetLookupSetFromTableExpression(in_second_argument, planner_context))
+                {
+                    auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+                    if (sets.findStorage(set_key))
+                        return;
+
+                    auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
+                    sets.addFromStorage(set_key, std::move(ast), std::move(lookup_set->set), lookup_set->storage_id);
+                    return;
+                }
             }
 
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
-            const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
             if (auto subquery_set = sets.findSubquery(set_key))
             {
