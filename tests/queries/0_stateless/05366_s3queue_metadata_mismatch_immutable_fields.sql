@@ -179,7 +179,7 @@ ALTER TABLE tq_p MODIFY SETTING parallel_inserts = 1, polling_max_timeout_ms = 2
 SELECT create_table_query LIKE '%parallel_inserts = 1%polling_max_timeout_ms = 2000%' FROM system.tables WHERE database = currentDatabase() AND name = 'tq_p';
 DROP TABLE tq_p;
 
--- `after_processing` is still checked when a table is attached, as on master. A table that fails to attach cannot be
+-- A stored definition takes `after_processing` from keeper when it is attached. A table that fails to attach cannot be
 -- detached again in a `Replicated` database, so this uses an `Atomic` one.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_stale/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_stale', after_processing = 'keep';
@@ -187,9 +187,9 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s2 (x String) ENGINE = S3Queu
 -- After the `ALTER` of `tq_s1`, `tq_s2` still has `keep` in its definition and keeper has `delete`.
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 MODIFY SETTING after_processing = 'delete';
 DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s2;
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s2; -- { serverError METADATA_MISMATCH }
-ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 MODIFY SETTING after_processing = 'keep';
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s2;
+SELECT table, value FROM system.s3_queue_settings WHERE database = currentDatabase() || '_1' AND table IN ('tq_s1', 'tq_s2') AND name = 'after_processing' ORDER BY table;
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 MODIFY SETTING after_processing = 'keep';
 SELECT table, value FROM system.s3_queue_settings WHERE database = currentDatabase() || '_1' AND table IN ('tq_s1', 'tq_s2') AND name = 'after_processing' ORDER BY table;
 
 -- Set `after_processing` to `keep` directly in keeper, as another server would, while the copy of this server has `delete`.
