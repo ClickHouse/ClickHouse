@@ -333,6 +333,7 @@ void LazyReadFromObjectStorageSource::updatePipeline(PipelineUpdate & update)
             parser_shared_resources,
             format_filter_info,
             /*need_only_count_=*/ false);
+        source->keepReadingOnPartialResult();
 
         sources.push_back(source);
         auto & source_output = source->getOutputs().front();
