@@ -237,13 +237,15 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 # and it is reported instead of being read as "nothing is detached".
 echo "Restart the server if the stress phase left detached databases or tables"
 
-# The previous release's copy of `05816_kafka_server_local_file_properties` detaches its Kafka tables without
-# `PERMANENTLY`, and an interrupted run leaves one that the old server cannot attach, either detached itself or in a
-# database that could not be attached again. Its failed load at the restart below would fail every query over the
-# tables of its database (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as
-# the test does on master. Removable once the previous release's copy of the test does it.
+# The previous release's copies of `05816_kafka_server_local_file_properties` and
+# `05998_kafka_keeper_offsets_from_named_collection` detach their Kafka tables without `PERMANENTLY`, and an
+# interrupted run leaves one that the old server cannot attach, either detached itself or in a database that could
+# not be attached again. Its failed load at the restart below would fail every query over the tables of its database
+# (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as the tests do on master.
+# Removable once the previous release's copies of the tests do it.
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
-    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \) -exec touch {}.detached \; ||:
+    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \
+    -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) -exec touch {}.detached \; ||:
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
