@@ -264,8 +264,8 @@ using DelayedBlocksTaskPtr = std::shared_ptr<const DelayedBlocksTask>;
 ///
 /// It gives the same task to every `DelayedJoinedBlocksWorkerTransform` and waits until all of them are idle again
 /// before the next task. When the join has a build that the workers can share (`IJoin::getDelayedBlocksBuild`), the
-/// workers first get that build as a task, and the delayed blocks after it. This way the build runs on the threads
-/// of the pipeline, as many as the executor gives to the workers.
+/// workers first get each part of that build as a task, and the delayed blocks after it. This way the build runs on
+/// the threads of the pipeline, as many as the executor gives to the workers.
 class DelayedJoinedBlocksTransform final : public IProcessor
 {
 public:
@@ -284,8 +284,6 @@ private:
 
     /// The build to send to the workers.
     DelayedBlocksBuildPtr build = nullptr;
-    /// The workers have done the build of the delayed blocks that come next.
-    bool build_done = false;
     IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;
 };

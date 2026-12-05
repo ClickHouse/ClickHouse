@@ -253,9 +253,9 @@ public:
 
     /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
     /// build of the next delayed blocks when these streams can do it together. The caller then calls
-    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
-    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
-    /// does the build that it needs by itself.
+    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and asks again: a build can come in
+    /// several parts. It calls `getDelayedBlocks` once this returns nullptr. Returns nullptr when there is nothing
+    /// to share, and for a caller that does not ask: `getDelayedBlocks` then does the build that it needs by itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }

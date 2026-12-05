@@ -46,7 +46,8 @@ class TableJoin;
  * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
  * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
  * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
- * and @getDelayedBlocks then finishes the bucket. The join starts no threads for it.
+ * then the waves of the last round of the bucket, and @getDelayedBlocks then finishes the bucket. The join starts no
+ * threads for it.
  *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
  * Note that non-joined rows are processed in multiple threads, unlike MergeJoin.
@@ -56,6 +57,7 @@ class GraceHashJoin final : public IJoin
     class FileBucket;
     class DelayedBlocks;
     class BucketLoad;
+    class BucketWave;
 
     using InMemoryJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -125,7 +127,8 @@ public:
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
     /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    /// or nullptr when `getDelayedBlocks` loads the bucket itself. Asked again after that load, returns the waves
+    /// of the bucket's last round, and nullptr once the bucket is built.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
@@ -181,6 +184,10 @@ private:
 
     /// Runs the rounds of the bucket in memory and seals it for probing.
     void finishBucketBuild();
+    /// The rounds of `finishBucketBuild` one wave at a time: returns how many streams call `runBucketWave` next, or 0 once
+    /// the bucket is sealed.
+    size_t beginNextBucketWave();
+    void runBucketWave(size_t stream);
     /// Records the active exception under `hash_join_mutex` so subsequent calls fail deterministically.
     void recordFailureFromCurrentException();
     void throwIfFailed() const;
@@ -263,6 +270,8 @@ private:
     static constexpr UInt64 no_in_memory_rows = std::numeric_limits<UInt64>::max();
     static constexpr UInt64 mixed_in_memory_hashes = no_in_memory_rows - 1;
     std::atomic<UInt64> in_memory_hash{no_in_memory_rows};
+    /// The streams that run the open wave of the last round of `hash_join`, 0 without one. Under `hash_join_mutex`.
+    size_t bucket_wave_workers = 0;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
