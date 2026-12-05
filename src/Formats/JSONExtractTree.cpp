@@ -1508,11 +1508,11 @@ public:
 
             size_t row = 0;
             const IDataType * type = nullptr;
-            if (const auto * stored = getStoredValue<ColumnDateTime64, JSONParser>(element, TypeIndex::DateTime64, row, &type);
-                stored && assert_cast<const DataTypeDateTime64 &>(*type).getScale() == scale)
+            if (const auto * stored = getStoredValue<ColumnDateTime64, JSONParser>(element, TypeIndex::DateTime64, row, &type))
             {
                 /// The text has the whole seconds rounded down and a fraction that is not negative.
-                const auto multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(scale);
+                const UInt32 stored_scale = assert_cast<const DataTypeDateTime64 &>(*type).getScale();
+                const auto multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(stored_scale);
                 const auto stored_value = stored->getData()[row].value;
                 auto whole = stored_value / multiplier;
                 auto fraction = stored_value % multiplier;
@@ -1521,6 +1521,11 @@ public:
                     --whole;
                     fraction += multiplier;
                 }
+                /// The parser of the text pads the fraction with zeros up to the result scale or drops its extra digits.
+                if (stored_scale < scale)
+                    fraction *= DecimalUtils::scaleMultiplier<DateTime64::NativeType>(scale - stored_scale);
+                else if (stored_scale > scale)
+                    fraction /= DecimalUtils::scaleMultiplier<DateTime64::NativeType>(stored_scale - scale);
                 const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
                 whole = readDateTimeInTimeZone(whole, assert_cast<const DataTypeDateTime64 &>(*type), parse_time_zone);
                 if (!DecimalUtils::tryGetDateTimeFromComponents(whole, fraction, scale, value))
@@ -1682,9 +1687,17 @@ public:
 
             size_t row = 0;
             const IDataType * type = nullptr;
-            if (const auto * stored = getStoredValue<ColumnTime64, JSONParser>(element, TypeIndex::Time64, row, &type);
-                stored && assert_cast<const DataTypeTime64 &>(*type).getScale() == scale)
+            if (const auto * stored = getStoredValue<ColumnTime64, JSONParser>(element, TypeIndex::Time64, row, &type))
+            {
+                /// The text has the sign and the magnitude, so the parser of the text pads the fraction of the
+                /// magnitude with zeros up to the result scale or drops its extra digits: towards zero.
+                const UInt32 stored_scale = assert_cast<const DataTypeTime64 &>(*type).getScale();
                 value = stored->getData()[row];
+                if (stored_scale < scale)
+                    value.value *= DecimalUtils::scaleMultiplier<Time64::NativeType>(scale - stored_scale);
+                else if (stored_scale > scale)
+                    value.value /= DecimalUtils::scaleMultiplier<Time64::NativeType>(stored_scale - scale);
+            }
             else if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
                 error = fmt::format("cannot parse Time64 value here: {}", element.getString());
