@@ -2,6 +2,7 @@
 #include <Processors/Sources/ArrowFlightSource.h>
 
 #if USE_ARROWFLIGHT
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
@@ -158,28 +159,32 @@ void ArrowFlightSource::initializeEndpoints(const String & dataset_name_)
 {
     auto stub = connection->getStub(request_timeout_sec);
 
-    arrow::flight::protocol::FlightDescriptor descriptor;
-    if (context && context->getSettingsRef()[Setting::arrow_flight_request_descriptor_type] == ArrowFlightDescriptorType::Command)
-    {
-        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::CMD);
-        descriptor.set_cmd("SELECT * FROM " + dataset_name_);
-    }
-    else
-    {
-        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::PATH);
-        descriptor.add_path(dataset_name_);
-    }
-
-    grpc::ClientContext call;
-    connection->prepareCall(call, request_timeout_sec);
     arrow::flight::protocol::FlightInfo flight_info;
-    auto status = stub->GetFlightInfo(&call, descriptor, &flight_info);
-    if (!status.ok())
     {
-        throw Exception(
-            ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR,
-            "Failed to get FlightInfo from Arrow Flight server: {}",
-            ArrowFlightConnection::formatError(status, call));
+        /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        arrow::flight::protocol::FlightDescriptor descriptor;
+        if (context && context->getSettingsRef()[Setting::arrow_flight_request_descriptor_type] == ArrowFlightDescriptorType::Command)
+        {
+            descriptor.set_type(arrow::flight::protocol::FlightDescriptor::CMD);
+            descriptor.set_cmd("SELECT * FROM " + dataset_name_);
+        }
+        else
+        {
+            descriptor.set_type(arrow::flight::protocol::FlightDescriptor::PATH);
+            descriptor.add_path(dataset_name_);
+        }
+
+        grpc::ClientContext call;
+        connection->prepareCall(call, request_timeout_sec);
+        auto status = stub->GetFlightInfo(&call, descriptor, &flight_info);
+        if (!status.ok())
+        {
+            throw Exception(
+                ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR,
+                "Failed to get FlightInfo from Arrow Flight server: {}",
+                ArrowFlightConnection::formatError(status, call));
+        }
     }
 
     if (flight_info.endpoint().empty())
@@ -192,6 +197,7 @@ void ArrowFlightSource::initializeEndpoints(const String & dataset_name_)
 
 bool ArrowFlightSource::nextEndpoint()
 {
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     /// A loop, not recursion: the server decides how many endpoints there are, and each of them may be empty.
     /// Everything that belongs to a finished call is destroyed before the next one is opened.
     while (current_endpoint < tickets.size())
@@ -248,6 +254,7 @@ bool ArrowFlightSource::nextEndpoint()
         auto * call_ptr = new_call_context.get();
         startReading([reader_ptr, call_ptr, first, this](ArrowIPC::IPCMessage & message) mutable
         {
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             if (first)
             {
                 message.header = std::move(*first->mutable_data_header());
