@@ -4,6 +4,9 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Client/AI/AIConfiguration.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <string_view>
 
 namespace DB
 {
@@ -15,10 +18,11 @@ struct AIClientResult
     bool inferred_from_env = false;
     std::string provider;
     bool no_configuration_found = false;
-    /// When the provider was inferred from the environment and the API key of another
-    /// provider is also set, the name of that other environment variable. Used to tell
-    /// the user how to switch when the automatic choice is not the one they meant.
-    std::string unused_environment_key;
+    /// When the provider was inferred from the environment and the credentials of other
+    /// providers are also set, the names of those other environment variables: for each of
+    /// the other providers, the one that would be used. Used to tell the user how to switch
+    /// when the automatic choice is not the one they meant.
+    VectorWithMemoryTracking<std::string> unused_environment_keys;
     /// The environment variable the credential is taken from, when `inferred_from_env`.
     std::string environment_variable;
     /// Where the requests go, when it is not the default endpoint of the provider.
@@ -44,8 +48,9 @@ public:
     /// version (`/v1/chat/completions`, `/v1/messages`) to the base URL, while a base URL is
     /// commonly written with the version (the API of OpenRouter is documented as `.../api/v1`, and
     /// the `OPENAI_BASE_URL` environment variable holds it this way). So a trailing `/v1` is
-    /// removed, instead of sending the requests to `/v1/v1/...`.
-    static std::string normalizeBaseURL(std::string base_url);
+    /// removed, instead of sending the requests to `/v1/v1/...`. `version` is that part of the
+    /// path for the provider: the Gemini API of the `google` provider is under `/v1beta`.
+    static std::string normalizeBaseURL(std::string base_url, std::string_view version = "/v1");
 
     /// Whether the base URL of the `openai` provider (normalized; empty by default) is the API of
     /// OpenAI itself, and not of a compatible service, a model server or a gateway.
