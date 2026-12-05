@@ -198,20 +198,44 @@ target_compile_definitions(_ai-sdk-cpp-google
 # only together with the AWS SDK. `contrib/aws-cmake` builds the core of the AWS SDK and the
 # clients of the services that the server uses; the clients of Bedrock are needed only here: the
 # runtime (the Converse API), the control plane (the list of the models) and STS (a role to assume).
-# The operations of a client of the AWS SDK are virtual functions, so the linker keeps all of them,
-# with the requests and the responses that they take and return, and not only the few that the
-# provider calls: the control plane, with its 108 operations, is the largest part of what this adds
-# to the binary.
 if (TARGET ch_contrib::aws_s3)
     set(AI_SDK_AWS_GENERATED_DIR "${ClickHouse_SOURCE_DIR}/contrib/aws/generated/src")
 
     file(GLOB AI_SDK_AWS_BEDROCK_SOURCES
         "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/*.cpp"
         "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock-runtime/source/model/*.cpp"
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/*.cpp"
-        "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source/model/*.cpp"
         "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/*.cpp"
         "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-sts/source/model/*.cpp"
+    )
+
+    # The control plane of Bedrock only lists the models, with two operations out of more than a
+    # hundred. The operations of a client of the AWS SDK are virtual functions, so the linker would
+    # keep all of them, with their requests and responses: the client `BedrockClient.cpp` is not
+    # built, the provider has a client of its own with these two operations, and only what they
+    # take and return is built.
+    set(AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR "${AI_SDK_AWS_GENERATED_DIR}/aws-cpp-sdk-bedrock/source")
+    list(APPEND AI_SDK_AWS_BEDROCK_SOURCES
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockClientConfiguration.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockEndpointProvider.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockEndpointRules.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockErrorMarshaller.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockErrors.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/BedrockRequest.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelLifecycle.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelLifecycleStatus.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/FoundationModelSummary.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileModel.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileStatus.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileSummary.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceProfileType.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/InferenceType.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListFoundationModelsRequest.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListFoundationModelsResult.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListInferenceProfilesRequest.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ListInferenceProfilesResult.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ModelCustomization.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/ModelModality.cpp"
+        "${AI_SDK_AWS_BEDROCK_CONTROL_PLANE_DIR}/model/TooManyTagsException.cpp"
     )
 
     add_library(_ai-sdk-cpp-aws-bedrock ${AI_SDK_AWS_BEDROCK_SOURCES})

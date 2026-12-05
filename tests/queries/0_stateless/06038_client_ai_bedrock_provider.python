@@ -90,6 +90,9 @@ POINTER = "❯"
 ENTER = "\r"
 CTRL_C = "\x03"
 BACKSPACE = "\x7f"
+
+# The prompt of the AI chat mode, as it is read on the screen.
+AI_PROMPT = ":? "
 DOWN = "\x1b[B"
 
 # The size of the terminal: wide enough for no line to be cut, whatever the length of the path of
@@ -424,11 +427,12 @@ class Session:
         self.debug_log_fd = open(DEBUG_LOG, "a")
         self.expect(":)")
 
-    def expect(self, *markers):
+    def expect(self, *markers, since=None):
         """Read until one of the markers shows up, and return what was read since the last call
         as the user reads it. A marker that does not show up is reported, so it is seen in the
-        diff of the failure."""
-        start = len(self.output)
+        diff of the failure. With `since`, a position in the output, the markers are looked for
+        from there: in what was read already as well."""
+        start = len(self.output) if since is None else since
         deadline = time.time() + TIMEOUT_SECONDS
 
         def found():
@@ -513,7 +517,11 @@ class Session:
         is shut down, with the threads that it has started: a client whose terminal is closed,
         which is how `close` ends it, does not get there."""
         # After a `?` the client is in the AI chat mode, where `exit` is a question as well:
-        # Backspace on the empty line leaves the mode.
+        # Backspace on the empty line leaves the mode. The key is for the line editor: until the
+        # prompt is drawn, the terminal is not in the raw mode yet, and erases a character of a
+        # line that has none by itself, so the client never reads the key. The prompt may have
+        # been read together with the answer, so it is looked for from the last answer on.
+        self.expect(AI_PROMPT, since=self.output.rfind(ANSWER))
         self.press(BACKSPACE)
         self.expect(":)")
         self.send("exit")
