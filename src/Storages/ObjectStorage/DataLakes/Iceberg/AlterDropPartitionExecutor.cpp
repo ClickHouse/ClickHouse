@@ -314,7 +314,6 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
         components.metadata_cache,
         context,
         log,
-        compression_method,
         components.table_uuid));
 
     const auto format_version = metadata_object->getValue<Int32>(f_format_version);
