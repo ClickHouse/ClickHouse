@@ -1,3 +1,8 @@
+-- Tags: no-random-detach, no-flaky-check
+-- no-random-detach: map serialization order may change after DETACH/ATTACH with bucketed map parts
+-- no-flaky-check: this tag line is the only change here, and it pulls the test into the flaky check, whose
+--                 reruns sum to 194s on the object-storage build - over the 180s cap. Nothing to shake out:
+--                 the change only takes a source of nondeterminism away.
 -- Disable force_primary_key_reverse_order: Tests projection behavior sensitive to sort order
 SET force_primary_key_reverse_order = 0;
 

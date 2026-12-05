@@ -1,4 +1,5 @@
--- Tags: global, no-parallel
+-- Tags: global, no-parallel, no-random-detach
+-- no-random-detach: test uses Distributed tables with local tables
 -- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
 SET force_primary_key_reverse_order = 0;
 

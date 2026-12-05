@@ -1,4 +1,4 @@
--- Tags: no-parallel, no-shared-merge-tree, no-parallel-replicas
+-- Tags: no-parallel, no-shared-merge-tree, no-parallel-replicas, no-random-detach
 -- Random settings limits: use_columns_cache=(0, 0)
 
 DROP TABLE IF EXISTS t_prewarm_idx_cache_1;

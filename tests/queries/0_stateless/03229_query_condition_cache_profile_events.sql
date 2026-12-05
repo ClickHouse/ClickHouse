@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 -- Tag no-parallel: Messes with internal cache
 -- add_minmax_index_for_numeric_columns=0: Would use the index instead (used before the QueryConditionCache)
 

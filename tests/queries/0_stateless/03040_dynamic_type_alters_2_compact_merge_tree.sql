@@ -1,3 +1,5 @@
+-- Tags: no-random-detach
+-- no-random-detach: test checks mutation state
 set use_variant_as_common_type = 1;
 
 drop table if exists test;
