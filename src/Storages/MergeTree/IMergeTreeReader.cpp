@@ -110,8 +110,10 @@ IMergeTreeReader::IMergeTreeReader(
                     column_to_read.getNameInStorage(), frozen_type, column_and_serialization_in_part.frozen_default_expression);
             if (column_to_read.isSubcolumn())
                 default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
+            const auto & frozen_leaf_name = column_and_serialization_in_part.frozen_leaf_name;
             frozen_columns.push_back(
-                {columns_to_read.size() - 1, column.getNameInStorage(), default_row->convertToFullColumnIfConst(), isOncePerBlockSubcolumn(column_to_read)});
+                {columns_to_read.size() - 1, frozen_leaf_name.empty() ? column.getNameInStorage() : frozen_leaf_name,
+                 default_row->convertToFullColumnIfConst(), isOncePerBlockSubcolumn(column_to_read)});
         }
 
         if (data_part_info_for_read->isCompactPart()
@@ -549,6 +551,38 @@ String IMergeTreeReader::getColumnNameInPart(const NameAndTypePair & required_co
     return Nested::concatenateName(name_pair.first, name_pair.second);
 }
 
+/// A leaf of a `Nested` column is requested as a subcolumn of its parent (`n.z` becomes the subcolumn `z` of `n`, see
+/// `Nested::convertToSubcolumns`). Returns the name of the leaf as a column of the table (`n.z`) and the subcolumn
+/// of the leaf that is requested (`size0`, `null`), if any.
+/// The leaf name may itself contain dots (`n.b.c` is the leaf `b.c` of `n`, see `Nested::splitName`), so the leaf is
+/// found among the elements of the `Nested` type in the current metadata. The longest matching element wins: the
+/// leaves `x` and `x.y` may coexist, and a read of `x.y` must not be taken for the subcolumn `y` of the leaf `x`.
+static std::optional<std::pair<String, String>> trySplitNestedLeaf(const NameAndTypePair & required_column)
+{
+    const auto subcolumn_name = required_column.getSubcolumnName();
+    if (subcolumn_name.empty() || !isNested(required_column.getTypeInStorage()))
+        return {};
+
+    const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*required_column.getTypeInStorage()->getCustomName()).getNames();
+
+    std::optional<size_t> leaf_length;
+    for (const auto & element_name : nested_names)
+    {
+        bool is_prefix = subcolumn_name.starts_with(element_name)
+            && (subcolumn_name.size() == element_name.size() || subcolumn_name[element_name.size()] == '.');
+
+        if (is_prefix && (!leaf_length || element_name.size() > *leaf_length))
+            leaf_length = element_name.size();
+    }
+
+    if (!leaf_length)
+        return {};
+
+    return std::pair{
+        Nested::concatenateName(required_column.getNameInStorage(), subcolumn_name.substr(0, *leaf_length)),
+        *leaf_length < subcolumn_name.size() ? subcolumn_name.substr(*leaf_length + 1) : String{}};
+}
+
 std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(const NameAndTypePair & required_column) const
 {
     auto name_in_storage = required_column.getNameInStorage();
@@ -558,44 +592,24 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(con
     {
         name_in_storage = alter_conversions->getColumnOldName(name_in_storage);
     }
-    else if (!subcolumn_name.empty() && isNested(required_column.getTypeInStorage()))
+    else if (const auto leaf = trySplitNestedLeaf(required_column))
     {
         /** A leaf of a Nested column is requested as a subcolumn of its parent (`n.z` becomes the
           * subcolumn `z` of `n`, see `Nested::convertToSubcolumns`), while a pending rename of that
           * leaf is recorded under the flattened name `n.z`. The lookup above asks for the parent and
           * misses it, so the part is searched for a column that only exists there under its old name
           * and the values are read as defaults while the mutation is pending.
+          * The leaf is found by its longest name (see `trySplitNestedLeaf`): a shorter leaf could have
+          * a pending rename of its own.
           */
-        /// The leaf name may itself contain dots (`n.b.c` is the leaf `b.c` of `n`, see `Nested::splitName`),
-        /// and it may be followed by a real subcolumn of the leaf (`.size0`, `.null`), so the leaf is found
-        /// among the elements of the Nested type in the current metadata. The longest matching element wins:
-        /// the leaves `x` and `x.y` may coexist, and a read of `x.y` must not be taken for the subcolumn `y`
-        /// of the leaf `x`, which could have a pending rename of its own.
-        const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*required_column.getTypeInStorage()->getCustomName()).getNames();
-
-        std::optional<size_t> leaf_length;
-        for (const auto & element_name : nested_names)
+        const auto & [leaf_name, leaf_subcolumn_name] = *leaf;
+        if (alter_conversions->isColumnRenamed(leaf_name))
         {
-            bool is_prefix = subcolumn_name.starts_with(element_name)
-                && (subcolumn_name.size() == element_name.size() || subcolumn_name[element_name.size()] == '.');
+            /// A rename cannot move a leaf to another Nested column, so the parent stays the same.
+            auto old_leaf_split = Nested::splitName(alter_conversions->getColumnOldName(leaf_name));
 
-            if (is_prefix && (!leaf_length || element_name.size() > *leaf_length))
-                leaf_length = element_name.size();
-        }
-
-        if (leaf_length)
-        {
-            auto leaf_name = Nested::concatenateName(name_in_storage, subcolumn_name.substr(0, *leaf_length));
-
-            if (alter_conversions->isColumnRenamed(leaf_name))
-            {
-                /// A rename cannot move a leaf to another Nested column, so the parent stays the same.
-                auto old_leaf_split = Nested::splitName(alter_conversions->getColumnOldName(leaf_name));
-                auto leaf_subcolumn_name = *leaf_length < subcolumn_name.size() ? subcolumn_name.substr(*leaf_length + 1) : String{};
-
-                name_in_storage = old_leaf_split.first;
-                subcolumn_name = Nested::concatenateName(old_leaf_split.second, leaf_subcolumn_name);
-            }
+            name_in_storage = old_leaf_split.first;
+            subcolumn_name = Nested::concatenateName(old_leaf_split.second, leaf_subcolumn_name);
         }
     }
 
@@ -675,10 +689,45 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     if (!column_in_part || dropped_in_part)
     {
         /// A subcolumn the frozen type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        const auto frozen_default = tryGetFrozenColumnDefault(
-            infos, alter_conversions.get(), name_pair.first, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
+        String frozen_name = name_pair.first;
+        String frozen_subcolumn_name = name_pair.second;
+        String frozen_leaf_name;
+        auto frozen_default = tryGetFrozenColumnDefault(
+            infos, alter_conversions.get(), frozen_name, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
 
         DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
+
+        /// An array of a `Nested` data structure is requested here as a subcolumn of the structure (`a` of `n`), while a
+        /// frozen default is recorded under the name of the column (`n.a`). A default that was frozen while the column
+        /// was not an array (`MODIFY COLUMN n.a` from `String` to `Array(UInt8)` came later) is a constant like any
+        /// other, and stands for the values of the column the same way as the values in the previous type that the
+        /// part would store: the column is read from it under its own name and converted.
+        /// The default that the part records for a column that was an array already is not taken: the sizes of such
+        /// arrays follow the other arrays of the structure, see `injectRequiredColumnsRecursively`.
+        if (!frozen_default)
+        {
+            if (const auto leaf = trySplitNestedLeaf(required_column))
+            {
+                const auto & [leaf_name, leaf_subcolumn_name] = *leaf;
+                const auto leaf_name_in_part = alter_conversions && alter_conversions->isColumnRenamed(leaf_name)
+                    ? alter_conversions->getColumnOldName(leaf_name)
+                    : leaf_name;
+
+                auto leaf_default = tryGetFrozenColumnDefault(
+                    infos, alter_conversions.get(), leaf_name_in_part, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
+
+                if (auto leaf_type = leaf_default ? DataTypeFactory::instance().get(leaf_default->type_name) : nullptr;
+                    leaf_type && !isArray(leaf_type))
+                {
+                    frozen_default = std::move(leaf_default);
+                    frozen_type = std::move(leaf_type);
+                    frozen_name = leaf_name_in_part;
+                    frozen_subcolumn_name = leaf_subcolumn_name;
+                    frozen_leaf_name = leaf_name;
+                }
+            }
+        }
+
         ColumnPtr frozen_default_row;
 
         /// The conversion of a `Nullable` column to a column that is not `Nullable` replaces NULL with the current
@@ -689,7 +738,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         /// value: it is a value of the nested type, which is converted without the default.
         if (frozen_type && isFrozenDefaultConvertedFromNullable(*frozen_type, *required_column.getTypeInStorage()))
         {
-            auto row = getFrozenDefaultRow(name_pair.first, frozen_type, frozen_default->default_expression);
+            auto row = getFrozenDefaultRow(frozen_name, frozen_type, frozen_default->default_expression);
             if (row->isNullAt(0))
             {
                 frozen_type = nullptr;
@@ -697,16 +746,16 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             else
             {
                 auto nested_type = removeNullableOrLowCardinalityNullable(frozen_type);
-                frozen_default_row = castColumn({row, frozen_type, name_pair.first}, nested_type);
+                frozen_default_row = castColumn({row, frozen_type, frozen_name}, nested_type);
                 frozen_type = std::move(nested_type);
             }
         }
 
-        if (frozen_type && (name_pair.second.empty() || frozen_type->tryGetSubcolumnType(name_pair.second)))
+        if (frozen_type && (frozen_subcolumn_name.empty() || frozen_type->tryGetSubcolumnType(frozen_subcolumn_name)))
         {
-            DataTypePtr requested_frozen_type = name_pair.second.empty() ? frozen_type : frozen_type->getSubcolumnType(name_pair.second);
-            NameAndTypePair frozen_column{name_pair.first, name_pair.second, frozen_type, requested_frozen_type};
-            return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression, frozen_default_row};
+            DataTypePtr requested_frozen_type = frozen_subcolumn_name.empty() ? frozen_type : frozen_type->getSubcolumnType(frozen_subcolumn_name);
+            NameAndTypePair frozen_column{frozen_name, frozen_subcolumn_name, frozen_type, requested_frozen_type};
+            return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression, frozen_default_row, frozen_leaf_name};
         }
 
         if (!column_in_part)

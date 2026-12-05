@@ -117,9 +117,11 @@ bool injectRequiredColumnsRecursively(
 
         /// The reader of a `Wide` part reads an array of a `Nested` data structure with shared offsets as a subcolumn
         /// of the structure (see `Nested::convertToSubcolumns` in `IMergeTreeReader`) and looks for the frozen default
-        /// of the structure, so it does not find the one of the array: the array is calculated from its current
-        /// default expression, and the columns that the expression reads are needed.
-        const bool reader_may_ignore_frozen_default = share_nested && data_part_info_for_reader.isWidePart()
+        /// of the structure, so it does not find the one that the part records for the array: the array is calculated
+        /// from its current default expression, and the columns that the expression reads are needed.
+        /// It does take a default that was frozen while the column was not an array yet, see
+        /// `IMergeTreeReader::getColumnAndSerializationInPart`.
+        const bool reader_reads_nested_array = share_nested && data_part_info_for_reader.isWidePart()
             && isArray(column_in_storage->getTypeInStorage())
             && !Nested::splitName(column_in_storage->getNameInStorage()).second.empty();
 
@@ -158,6 +160,7 @@ bool injectRequiredColumnsRecursively(
             share_nested, /*with_pending_freezes=*/ !data_part_info_for_reader.isProjectionPart()))
         {
             auto frozen_type = DataTypeFactory::instance().get(frozen->type_name);
+            const bool reader_may_ignore_frozen_default = reader_reads_nested_array && isArray(frozen_type);
 
             /// The reader finds by the frozen value what the conversion of a `Nullable` frozen default to a column
             /// that is not `Nullable` gives (see `IMergeTreeReader::getColumnAndSerializationInPart`): the value in

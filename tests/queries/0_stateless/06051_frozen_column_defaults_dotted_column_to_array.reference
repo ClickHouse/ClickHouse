@@ -1,0 +1,39 @@
+-- A Wide part
+1	[1,2]
+2	[9]
+1	[1,2]
+2	[9]
+1	[1,2]
+2	[9]
+-- A Compact part
+1	[1,2]
+-- A Wide part with share_nested_offsets = 0
+1	[1,2]
+-- Reads while the mutation that changes the type is pending
+all columns	1	[1,2]
+the column	[1,2]
+the sizes	2
+WHERE	1	[1,2]
+PREWHERE	1
+PREWHERE, the current default	0
+mutations in progress	1
+the mutation is done	1	[1,2]
+-- Another array of the structure is stored in the part
+pending	1	[7,8]	[1,2]
+pending	[1,2]
+the mutation is done	1	[7,8]	[1,2]
+-- A recorded default of a Nullable column
+1	[1,2]
+-- The column is renamed before the type is changed
+pending	1	[1,2]
+pending	[1,2]	2
+the mutation is done	1	[1,2]
+-- The name of the array in the structure has a dot
+pending	1	[1,2]	[3,4]
+pending	[1,2]	2
+the mutation is done	1	[1,2]	[3,4]
+both are arrays	1	[1,2]	[3,4]
+-- The default of another column reads the array
+pending	102
+pending	1	[1,2]	102
+materialized	1	[1,2]	102

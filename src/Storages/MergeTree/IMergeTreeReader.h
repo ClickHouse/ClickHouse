@@ -346,6 +346,7 @@ private:
         bool frozen = false; /// not provided by the part, which has a frozen default for it (see `tryGetFrozenColumnDefault`): the type is the frozen one
         String frozen_default_expression = {}; /// the frozen default expression, empty for the default of the type
         ColumnPtr frozen_default_row = {}; /// one row with the frozen default in the type of `column` in storage, when it was calculated to find that type
+        String frozen_leaf_name = {}; /// the current name of the column with the frozen default, when it is not the column in storage of the requested one: an array of a `Nested` data structure that is requested as a subcolumn of the structure
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
