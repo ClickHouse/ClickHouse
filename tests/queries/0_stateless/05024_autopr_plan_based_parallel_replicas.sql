@@ -8,6 +8,10 @@
 -- first query finds an empty cache and collects statistics, the second one reuses them and enables
 -- parallel replicas.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t;
 
 -- The cost model weighs the compressed bytes read against what the replicas would send. `WatchID` is stored

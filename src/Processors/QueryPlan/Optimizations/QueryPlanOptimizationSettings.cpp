@@ -151,7 +151,6 @@ namespace Setting
     extern const SettingsBool automatic_parallel_replicas_remember_boundary;
     extern const SettingsUInt64 automatic_parallel_replicas_undecided_retry_after_executions;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
-    extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
@@ -495,7 +494,13 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_threads = from[Setting::max_threads];
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
+    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
     automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    /// 0 is automatic. What a read has to give a replica grows with the threads the replica reads with: below about
+    /// this much for each of them, distributing the read costs more than it saves.
+    if (automatic_parallel_replicas_min_bytes_per_replica == 0 && !automatic_parallel_replicas_ignore_thresholds)
+        automatic_parallel_replicas_min_bytes_per_replica
+            = automatic_parallel_replicas_min_bytes_per_replica_thread * std::max<size_t>(max_threads, 1);
     automatic_parallel_replicas_max_duplicated_read_ratio = from[Setting::automatic_parallel_replicas_max_duplicated_read_ratio];
     automatic_parallel_replicas_statistics_drift_ratio = from[Setting::automatic_parallel_replicas_statistics_drift_ratio];
     automatic_parallel_replicas_remember_boundary = from[Setting::automatic_parallel_replicas_remember_boundary];
@@ -503,10 +508,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// The hash is read only when the mode is on.
     if (automatic_parallel_replicas_mode)
         parallel_replicas_boundary_settings_hash = parallelReplicasBoundarySettingsHash(from);
-
-    // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
-    min_bytes_per_task_for_reading = from[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
-    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
 }
 
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)

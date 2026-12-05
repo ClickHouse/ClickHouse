@@ -25,7 +25,7 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_rep
     cluster_for_parallel_replicas='test_cluster_one_shard_three_replicas_localhost';
 
 SET max_threads=4;
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 INSERT INTO t_autopr_chain SELECT number, number * 2 FROM numbers(1e6);
 INSERT INTO t_autopr_chain_set SELECT number FROM numbers(1000);

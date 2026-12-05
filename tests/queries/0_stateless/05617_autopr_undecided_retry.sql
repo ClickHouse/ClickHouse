@@ -23,7 +23,7 @@ INSERT INTO t_undecided_wt SELECT number, 10000 + number % 20000, number FROM nu
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0,
+    automatic_parallel_replicas_ignore_thresholds = 1, serialize_query_plan = 0,
     automatic_parallel_replicas_undecided_retry_after_executions = 3;
 -- What the joins below are ordered by, and whether their hash tables are measured, must not vary.
 SET join_algorithm = 'parallel_hash', collect_hash_table_stats_during_joins = 1, use_hash_table_stats_for_join_reordering = 1,
@@ -81,7 +81,8 @@ FORMAT Null SETTINGS log_comment = 'undecided_no_rows_4', automatic_parallel_rep
 -- statistics. The third decides from them: the read is too small to occupy more threads, so it declines. The CI
 -- profile with automatic parallel replicas ignores that cap.
 SET use_statistics = 1, enable_join_runtime_filters = 0, query_plan_propagate_predicate_across_join = 0,
-    parallel_replicas_plan_based = 0, optimize_move_to_prewhere = 1, automatic_parallel_replicas_ignore_thresholds = 0;
+    parallel_replicas_plan_based = 0, optimize_move_to_prewhere = 1, automatic_parallel_replicas_ignore_thresholds = 0,
+    automatic_parallel_replicas_min_bytes_per_replica = 1;
 SELECT count(), sum(d.v), sum(a.v), sum(b.v)
 FROM t_undecided_wd AS d
 INNER JOIN (SELECT id, k, v FROM t_undecided_wt WHERE id < 20000) AS a ON d.id = a.id

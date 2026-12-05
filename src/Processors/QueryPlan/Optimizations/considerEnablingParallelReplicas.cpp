@@ -1116,7 +1116,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1457,18 +1457,17 @@ static bool decideAtBoundary(
         if (apply_plan_with_parallel_replicas)
         {
             const auto max_threads = optimization_settings.max_threads;
-            // This value is an upper bound on the number of threads that can be used for reading (we simply don't have enough data to utilize more threads).
-            // Since the Auto PR optimization is currently estimates only reading, it is better to use this value to avoid overestimating the benefits of PRs.
-            /// Ignoring the cap makes both sides of the comparison divide by the real thread counts.
-            /// Otherwise a read too small to occupy `max_threads` clamps both sides to the same value,
-            /// the comparison collapses to `0 > output_bytes / replicas`, and the query is decided here
-            /// rather than by the cost model - which is the point of the cap outside of testing.
-            const auto effective_max_reading_threads
-                = (optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                   || !optimization_settings.min_bytes_per_task_for_reading)
-                ? SIZE_MAX
-                : stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
+            /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
+            /// least one task per thread: a stream reads at least `min_marks_per_task` marks at a time, and a
+            /// replica asks the coordinator for that many per stream at once. This is only a sanity check of that
+            /// premise; which reads are too small to be worth distributing is decided by
+            /// `automatic_parallel_replicas_min_bytes_per_replica`.
+            const size_t min_marks_per_task = std::max<size_t>(
+                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
+            const size_t tasks = analysis->selected_marks / min_marks_per_task;
+            const bool enough_tasks
+                = optimization_settings.automatic_parallel_replicas_ignore_thresholds || tasks / num_replicas >= max_threads;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1483,9 +1482,9 @@ static bool decideAtBoundary(
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
             const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            const auto local_plan_cost_estimation = stats->input_bytes / std::min<size_t>(max_threads, effective_max_reading_threads);
+            const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation
-                = (stats->input_bytes / std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads)) + stats->output_bytes / output_replicas_divisor;
+                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1497,7 +1496,7 @@ static bool decideAtBoundary(
             const auto total_read_bytes = stats->input_bytes + stats->duplicated_bytes;
             const double duplicated_read_ratio
                 = total_read_bytes ? static_cast<double>(stats->duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
-            const bool replicas_plan_is_cheaper = local_plan_cost_estimation > replicas_plan_cost_estimation;
+            const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
             const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
                 && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
             const bool rejected_by_threshold = replicas_plan_is_cheaper
@@ -1521,11 +1520,20 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
+                "The read has {} tasks ({} marks in tasks of at least {}) for {} threads on each of {} replicas{}",
+                tasks,
+                analysis->selected_marks,
+                min_marks_per_task,
+                max_threads,
+                num_replicas,
+                enough_tasks ? "" : ", fewer than one per thread: not distributing it");
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
                 stats->input_bytes,
-                std::min<size_t>(max_threads, effective_max_reading_threads),
+                max_threads,
                 stats->input_bytes,
-                std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads),
+                max_threads * num_replicas,
                 stats->output_bytes,
                 output_replicas_divisor,
                 local_plan_cost_estimation,
@@ -1555,7 +1563,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);

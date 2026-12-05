@@ -19,7 +19,7 @@ SETTINGS="
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
     automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_remember_boundary = 1,
-    automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, serialize_query_plan = 0,
     query_plan_join_swap_table = 0, enable_join_runtime_filters = 0,
     query_plan_optimize_join_order_randomize = 0"
 QUERY="SELECT sum(a.id + b.id) FROM t_sj AS a INNER JOIN t_sj AS b ON a.id = b.id FORMAT Null"

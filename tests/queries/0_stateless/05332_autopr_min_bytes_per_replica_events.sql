@@ -8,6 +8,10 @@
 -- The second needs a read that looks large on disk but reads little: `PREWHERE` matches one row, so
 -- only its granule of `payload` is read, while the early estimate counts the whole column.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_autopr_min_bytes;
 
 -- Wide parts, so that the early estimate knows the size of every column; small granules, so that the

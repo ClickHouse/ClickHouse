@@ -11,6 +11,10 @@
 -- of the table. Measuring the wrong one is therefore not a rounding error - before the fix the forced-swap
 -- run recorded 25 KB where the coordinated read was 2.4 MB.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_self_coord;
 DROP TABLE IF EXISTS t_self_coord_baseline;
 

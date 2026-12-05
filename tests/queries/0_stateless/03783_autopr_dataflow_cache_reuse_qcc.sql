@@ -3,6 +3,10 @@
 -- long: for flaky check
 -- no-parallel: Depends on the query condition cache content (queries executed in parallel may overflow the cache size or straight away call "clear cache")
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 SET use_statistics_for_sum_avg_aggregation = 0;
 DROP TABLE IF EXISTS t;
 

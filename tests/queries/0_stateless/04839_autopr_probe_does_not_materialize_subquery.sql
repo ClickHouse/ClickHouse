@@ -21,7 +21,7 @@ SELECT count(), sum(l.k) FROM t_04839_left AS l GLOBAL JOIN t_04839_right AS r O
 SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SELECT count(), sum(l.k) FROM t_04839_left AS l GLOBAL JOIN t_04839_right AS r ON l.k = r.k
-SETTINGS automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 0;
+SETTINGS automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 1;
 
 -- ... and must not read more than the single-node plan does. These read columns rather than wrap the
 -- join in an aggregate, because the probe skips the plan entirely for a bare `count()`, which would
@@ -30,7 +30,7 @@ SELECT l.k, l.v FROM t_04839_left AS l GLOBAL JOIN t_04839_right AS r ON l.k = r
 SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, log_comment = '04839_single';
 
 SELECT l.k, l.v FROM t_04839_left AS l GLOBAL JOIN t_04839_right AS r ON l.k = r.k FORMAT Null
-SETTINGS automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '04839_auto';
+SETTINGS automatic_parallel_replicas_mode = 1, automatic_parallel_replicas_min_bytes_per_replica = 1, log_comment = '04839_auto';
 
 SYSTEM FLUSH LOGS query_log;
 

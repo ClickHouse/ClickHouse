@@ -175,9 +175,9 @@ flowchart TD
     M -- yes --> P[Run on all replicas]
 ```
 
-1. **Size check.** ClickHouse estimates how much the query will read. Under N MiB per replica
-   (`automatic_parallel_replicas_min_bytes_per_replica`, 1 MiB by default), parallel
-   replicas can't pay off, and the query runs on one replica without further work.
+1. **Size check.** ClickHouse estimates how much the query will read. Under a threshold per replica
+   (`automatic_parallel_replicas_min_bytes_per_replica`, by default 16 MiB for each of the `max_threads`
+   threads of a replica), parallel replicas can't pay off, and the query runs on one replica without further work.
 2. **Statistics.** If there are no statistics for this query yet, it runs on one replica and ClickHouse
    records two numbers: the compressed bytes it reads, and the compressed bytes replicas would have to
    send back.
@@ -209,7 +209,7 @@ The defaults suit most workloads.
 | Setting | Default | What it controls |
 |---|---|---|
 | [`automatic_parallel_replicas_mode`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode) | `0` | Turns the automatic decision on (`1`), off (`0`), or to statistics collection only (`2`). |
-| [`automatic_parallel_replicas_min_bytes_per_replica`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica) | 1 MiB | Queries that read less than this per replica always run on one replica. Raise it to keep more small queries on one replica; `0` removes the limit. |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica) | `0` | Queries that read less than this per replica always run on one replica. `0` chooses the threshold automatically: 16 MiB for each of the `max_threads` threads, so larger replicas get a higher threshold. Set a value to override it. |
 | [`automatic_parallel_replicas_max_duplicated_read_ratio`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5` | The largest share of a query's reading that may be repeated on every replica. `1` accepts any amount. |
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio) | `1.5` | How much the amount of data a query reads may change before its statistics are collected again. |
 | [`automatic_parallel_replicas_remember_boundary`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary) | `1` | Remembers queries already decided to stay on one replica, so they don't pay for the decision again. |

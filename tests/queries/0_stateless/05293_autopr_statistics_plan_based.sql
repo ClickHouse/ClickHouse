@@ -18,6 +18,10 @@
 -- reaches the cost model on them and adopts parallel replicas, and the adopted plan answers the query the
 -- way the same query answers it without parallel replicas.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_plan_based_big;
 DROP TABLE IF EXISTS t_plan_based_small;
 DROP TABLE IF EXISTS t_plan_based_baseline;
