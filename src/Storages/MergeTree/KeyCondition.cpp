@@ -5923,6 +5923,18 @@ void KeyCondition::extractBinaryComparisonAtoms(
         normalized_func_name = reversed;
     }
 
+    /// Row comparisons between `Decimal` and floating-point values promote both operands to `Float64`.
+    /// Normalize the constant before key transforms can round it to the key type.
+    if (isDecimal(removeLowCardinalityAndNullable(constant.type))
+        && isFloat(removeLowCardinalityAndNullable(key_arg.getDAGNode()->result_type)))
+    {
+        const auto comparison_type = std::make_shared<DataTypeFloat64>();
+        /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
+        constant.column = constant.column->cloneResized(1);
+        constant.column = castColumn(constant, comparison_type);
+        constant.type = comparison_type;
+    }
+
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
 }
 
