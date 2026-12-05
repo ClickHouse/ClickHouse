@@ -12,15 +12,22 @@
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
 #include <base/types.h>
 
 #include <benchmark/benchmark.h>
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
+#include <barrier>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -803,3 +810,145 @@ BENCHMARK(BM_RuntimeFilterAdaptiveBuildTransformInsertOnlyUInt64)
 BENCHMARK(BM_RuntimeFilterAdaptiveBuildTransformInsertOnlyCastUInt32ToUInt64)
     ->Args({/*rows=*/10000, /*chunk_rows=*/8192})
     ->Args({/*rows=*/100000, /*chunk_rows=*/8192});
+
+constexpr size_t LOOKUP_CONTENTION_PARTIALS = 8;
+constexpr size_t LOOKUP_CONTENTION_PROBE_THREADS = 16;
+
+static RuntimeFilterGeometry makeContentionBloomGeometry(UInt64 bloom_bytes)
+{
+    return RuntimeFilterGeometry{
+        .exact_values_limit = 1,
+        .exact_bytes_limit = bloom_bytes,
+        .bloom_filter_bytes = bloom_bytes,
+        .bloom_filter_hash_functions = BLOOM_FILTER_HASH_FUNCTIONS,
+        .pass_ratio_threshold_for_disabling = DISABLE_ADAPTIVE_SKIP_THRESHOLD,
+        .blocks_to_skip_before_reenabling = BLOCKS_TO_SKIP_BEFORE_REENABLING,
+        .max_ratio_of_set_bits_in_bloom_filter = DISABLE_BLOOM_FULLNESS_CHECK,
+    };
+}
+
+static RuntimeFilterConfig makeContentionConfig()
+{
+    return RuntimeFilterConfig{DISABLE_ADAPTIVE_SKIP_THRESHOLD, BLOCKS_TO_SKIP_BEFORE_REENABLING};
+}
+
+static ColumnPtr makeSingleUInt64(UInt64 value)
+{
+    auto column = ColumnUInt64::create();
+    column->insertValue(value);
+    return column;
+}
+
+/// Two inserts: the second distinct key overflows the exact limit and switches the filter to the bloom.
+static UniqueRuntimeFilterPtr makeContentionBloomPartial(const DataTypePtr & type, UInt64 bloom_bytes, size_t filters_to_merge)
+{
+    auto filter = std::make_unique<RuntimeFilter>(
+        filters_to_merge,
+        makeContentionConfig(),
+        RuntimeFilter::Adaptive(type, makeContentionBloomGeometry(bloom_bytes), std::nullopt, false));
+    filter->insert(makeSingleUInt64(1));
+    filter->insert(makeSingleUInt64(2));
+    return filter;
+}
+
+static void requireContentionBloomIsBuilt(const DataTypePtr & type, UInt64 bloom_bytes)
+{
+    auto sample = makeContentionBloomPartial(type, bloom_bytes, /*filters_to_merge=*/0);
+    sample->finishInsert();
+    const auto description = sample->describe();
+    if (description.kind != RuntimeFilterKind::BloomFilter || !description.bytes || *description.bytes < bloom_bytes)
+        throw std::runtime_error("lookup contention benchmark did not build the requested bloom filter");
+}
+
+/// `__applyFilter` while another key is merging a bloom filter.
+/// Probe throughput during the merge is the signal: the lookup mutex used to be held for the whole OR.
+static void BM_ApplyFilterDuringOtherBloomMerge(benchmark::State & state)
+{
+    ensureFunctionsRegistered();
+    const auto bloom_bytes = static_cast<UInt64>(state.range(0));
+    const auto type = uint64Type();
+    requireContentionBloomIsBuilt(type, bloom_bytes);
+    const auto probe_argument = makeArgument(makeSingleUInt64(1), type);
+
+    uint64_t probes = 0;
+    for (auto _ [[maybe_unused]] : state)
+    {
+        std::vector<UniqueRuntimeFilterPtr> partials;
+        partials.reserve(LOOKUP_CONTENTION_PARTIALS);
+        for (size_t index = 0; index < LOOKUP_CONTENTION_PARTIALS; ++index)
+            partials.push_back(makeContentionBloomPartial(type, bloom_bytes, index == 0 ? LOOKUP_CONTENTION_PARTIALS - 1 : 0));
+
+        auto lookup = createRuntimeFilterLookup();
+        auto probe = std::make_unique<RuntimeFilter>(
+            /*filters_to_merge_=*/0,
+            makeContentionConfig(),
+            RuntimeFilter::ExactContains(type, EXACT_VALUES_BYTES_LIMIT, EXACT_VALUES_LIMIT_FOR_EXACT_FILTER));
+        probe->insert(makeSingleUInt64(1));
+        lookup->add("probe", "probe", std::move(probe));
+
+        std::atomic<bool> measure{false};
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> local_probes{0};
+        std::barrier<> start(LOOKUP_CONTENTION_PROBE_THREADS + 1);
+        bool barrier_passed = false;
+        std::vector<std::thread> threads;
+        threads.reserve(LOOKUP_CONTENTION_PROBE_THREADS);
+        SCOPE_EXIT({
+            measure.store(false, std::memory_order_relaxed);
+            stop.store(true, std::memory_order_relaxed);
+            if (!barrier_passed)
+            {
+                for (size_t unstarted = threads.size(); unstarted < LOOKUP_CONTENTION_PROBE_THREADS + 1; ++unstarted)
+                    start.arrive_and_drop();
+            }
+            for (auto & thread : threads)
+                if (thread.joinable())
+                    thread.join();
+        });
+
+        for (size_t thread_index = 0; thread_index < LOOKUP_CONTENTION_PROBE_THREADS; ++thread_index)
+        {
+            threads.emplace_back(
+                [&]
+                {
+                    start.arrive_and_wait();
+                    uint64_t seen = 0;
+                    while (!stop.load(std::memory_order_relaxed))
+                    {
+                        auto filter = lookup->find("probe");
+                        if (!filter || !filter->isReady())
+                            continue;
+                        auto result = filter->find(probe_argument);
+                        if (measure.load(std::memory_order_relaxed))
+                            seen += result->getUInt(0);
+                    }
+                    local_probes.fetch_add(seen, std::memory_order_relaxed);
+                });
+        }
+
+        start.arrive_and_wait();
+        barrier_passed = true;
+        const auto started_at = std::chrono::steady_clock::now();
+        measure.store(true, std::memory_order_relaxed);
+        for (auto & partial : partials)
+            lookup->add("bloom", "bloom", std::move(partial));
+        const auto elapsed = std::chrono::steady_clock::now() - started_at;
+        measure.store(false, std::memory_order_relaxed);
+        stop.store(true, std::memory_order_relaxed);
+
+        state.SetIterationTime(std::chrono::duration<double>(elapsed).count());
+        for (auto & thread : threads)
+            thread.join();
+        probes += local_probes.load(std::memory_order_relaxed);
+    }
+
+    state.counters["probes_during_merge"] = benchmark::Counter(static_cast<double>(probes), benchmark::Counter::kAvgIterations);
+    state.SetItemsProcessed(static_cast<int64_t>(probes));
+}
+
+BENCHMARK(BM_ApplyFilterDuringOtherBloomMerge)
+    ->Arg(BLOOM_FILTER_BYTES)
+    ->Arg(8 * 1024 * 1024)
+    ->UseManualTime()
+    ->Unit(benchmark::kMillisecond)
+    ->MinTime(0.5);

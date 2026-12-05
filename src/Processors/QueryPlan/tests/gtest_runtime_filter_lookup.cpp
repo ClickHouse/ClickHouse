@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace ProfileEvents
 {
@@ -986,6 +987,68 @@ TEST(RuntimeFilterLookup, ReplacementKeepsStatsAndNamesTheReplacedFilter)
     EXPECT_EQ(filter->getStats().blocks_processed.load(), 2);
     EXPECT_EQ(filter->getStats().rows_checked.load(), 5);
     EXPECT_EQ(filter->getStats().rows_passed.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, ConcurrentAddsPublishTheUnion)
+{
+    const auto type = makeUInt64Type();
+    auto lookup = createRuntimeFilterLookup();
+
+    /// Every partial carries the full merge count. The first object to win the lookup slot is the
+    /// destination, so a partial constructed with zero pending merges would finish before the union.
+    /// `LookupMergesExactContainsFilters` only covers the sequential case, where the first `add` is
+    /// always the destination.
+    constexpr size_t partial_count = 8;
+    std::vector<UniqueRuntimeFilterPtr> partials;
+    partials.reserve(partial_count);
+    for (size_t index = 0; index < partial_count; ++index)
+    {
+        auto partial = std::make_unique<RuntimeFilter>(
+            /*filters_to_merge_=*/partial_count - 1,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::ExactContains(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/100));
+        partial->insert(makeUInt64Column({index}));
+        partials.push_back(std::move(partial));
+    }
+
+    std::barrier<> start(partial_count);
+    std::array<std::exception_ptr, partial_count> exceptions;
+    std::vector<std::thread> writers;
+    writers.reserve(partial_count);
+    SCOPE_EXIT({
+        for (size_t unstarted = writers.size(); unstarted < partial_count; ++unstarted)
+            start.arrive_and_drop();
+        for (auto & writer : writers)
+            if (writer.joinable())
+                writer.join();
+    });
+
+    for (size_t index = 0; index < partial_count; ++index)
+    {
+        writers.emplace_back(
+            [&, index]
+            {
+                start.arrive_and_wait();
+                try
+                {
+                    lookup->add("runtime_filter", "runtime_filter", std::move(partials[index]));
+                }
+                catch (...)
+                {
+                    exceptions[index] = std::current_exception();
+                }
+            });
+    }
+    for (auto & writer : writers)
+        writer.join();
+
+    for (const auto & exception : exceptions)
+        if (exception)
+            std::rethrow_exception(exception);
+    auto merged = lookup->find("runtime_filter");
+    ASSERT_TRUE(merged);
+    EXPECT_TRUE(merged->isReady());
+    expectMask(merged->find(makeUInt64ColumnWithType({0, 1, 2, 3, 4, 5, 6, 7, 100}, type)), {1, 1, 1, 1, 1, 1, 1, 1, 0});
 }
 
 }
