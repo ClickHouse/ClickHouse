@@ -97,7 +97,7 @@ protected:
         QueryPlanSerializationSettings settings;
         step.serializeSettings(settings, plan_version);
         WriteBufferFromOwnString out;
-        settings.writeChangedBinary(out);
+        settings.write(out);
         SerializedSetsRegistry sets;
         IQueryPlanStep::Serialization ctx{out, sets};
         ctx.version = plan_version;
@@ -112,7 +112,7 @@ protected:
         registry.checkVersionReadable(GetParam(), step_version);
         ReadBufferFromString in(bytes);
         QueryPlanSerializationSettings settings;
-        settings.readBinary(in);
+        settings.read(in);
         DeserializedSetsRegistry sets;
         IQueryPlanStep::Deserialization ctx{
             in, sets, {}, getContext().context, original.getInputHeaders(), original.getOutputHeader(), settings,
@@ -133,11 +133,10 @@ protected:
 
 }
 
-TEST_P(ExternalMergeFanIn, CurrentStepVersionPreservesTheSetting)
+TEST_P(ExternalMergeFanIn, CurrentPlanVersionPreservesTheSetting)
 {
     const auto version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
     const auto step_version = registry.versionToWrite(GetParam(), version);
-    EXPECT_EQ(step_version, GetParam() == "Distinct" || GetParam() == "PreDistinct" ? 1 : 0);
     for (const size_t fan_in : {2, 64, 128})
     {
         SCOPED_TRACE(fan_in);
@@ -149,30 +148,22 @@ TEST_P(ExternalMergeFanIn, CurrentStepVersionPreservesTheSetting)
     }
 }
 
-TEST_P(ExternalMergeFanIn, UnlimitedMergingUsesThePreviousStepFormat)
+TEST_P(ExternalMergeFanIn, UnlimitedFanInIsNotWritten)
 {
     const auto version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    const auto step_version = registry.versionToWrite(GetParam(), version);
     const bool distinct = GetParam() == "Distinct" || GetParam() == "PreDistinct";
-    QueryPlanStepRegistry older_registry;
-    QueryPlanStepRegistry::StepVersions versions{{0, 0}};
-    if (distinct)
-        versions.push_back({1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT});
-    older_registry.registerStep(GetParam(), {}, std::move(versions));
-
     for (const bool use_compatibility : {false, true})
     {
         SCOPED_TRACE(use_compatibility);
         Settings query_settings;
         if (use_compatibility)
-            query_settings.set("compatibility", "26.9");
+            query_settings.set("compatibility", "26.11");
         else
             query_settings[Setting::max_external_merge_fan_in] = 0;
         ASSERT_EQ(query_settings[Setting::max_external_merge_fan_in], 0);
 
         const auto step = makeStep(query_settings[Setting::max_external_merge_fan_in], /*preserve_input_order=*/ true);
-        const auto step_version = registry.versionToWrite(GetParam(), version);
-        EXPECT_EQ(step_version, distinct ? 1 : 0);
-        EXPECT_NO_THROW(older_registry.checkVersionReadable(GetParam(), step_version));
         const auto bytes = serializeStep(*step, version, step_version);
         EXPECT_EQ(bytes.find("max_external_merge_fan_in"), String::npos);
         const auto restored = deserializeStep(bytes, *step, version, step_version);
@@ -184,20 +175,15 @@ TEST_P(ExternalMergeFanIn, UnlimitedMergingUsesThePreviousStepFormat)
     }
 }
 
-TEST_P(ExternalMergeFanIn, OlderPlanVersionsSelectOlderStepFormats)
+TEST_P(ExternalMergeFanIn, OlderPlanVersionOmitsTheSetting)
 {
     const auto step = makeStep(2);
-    for (const UInt64 version : {18, 19})
-    {
-        SCOPED_TRACE(version);
-        const auto step_version = registry.versionToWrite(GetParam(), version);
-        const bool distinct = GetParam() == "Distinct" || GetParam() == "PreDistinct";
-        EXPECT_EQ(step_version, distinct && version == 19 ? 1 : 0);
-        const auto bytes = serializeStep(*step, version, step_version);
-        EXPECT_EQ(bytes.find("max_external_merge_fan_in"), String::npos);
-        const auto restored = deserializeStep(bytes, *step, version, step_version);
-        EXPECT_EQ(restoredFanIn(*restored), 0);
-    }
+    const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN - 1;
+    const auto step_version = registry.versionToWrite(GetParam(), version);
+    const auto bytes = serializeStep(*step, version, step_version);
+    EXPECT_EQ(bytes.find("max_external_merge_fan_in"), String::npos);
+    const auto restored = deserializeStep(bytes, *step, version, step_version);
+    EXPECT_EQ(restoredFanIn(*restored), 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(

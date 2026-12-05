@@ -31,10 +31,10 @@ command = shlex.split(os.environ['CLICKHOUSE_LOCAL']) + [
 with (root / 'settings.log').open('w') as stderr:
     result = subprocess.run(command + ['--multiquery', '--query', """
         SELECT getSetting('max_external_merge_fan_in');
-        SELECT getSetting('max_external_merge_fan_in') SETTINGS compatibility = '26.9';
-        SELECT getSetting('max_external_merge_fan_in') SETTINGS compatibility = '26.10';
+        SELECT getSetting('max_external_merge_fan_in') SETTINGS compatibility = '26.11';
+        SELECT getSetting('max_external_merge_fan_in') SETTINGS compatibility = '26.12';
         SELECT getSetting('max_external_merge_fan_in')
-            SETTINGS compatibility = '26.9', max_external_merge_fan_in = 2;
+            SETTINGS compatibility = '26.11', max_external_merge_fan_in = 2;
         """], stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=30)
 assert result.returncode == 0, (root / 'settings.log').read_text()
 assert result.stdout.splitlines() == ['64', '0', '64', '2'], result.stdout
@@ -57,7 +57,7 @@ queries = [
         """, '8192\t1'),
 ]
 for mode, setting in (('explicit', 'max_external_merge_fan_in = 0'),
-                      ('compatibility', "compatibility = '26.9'")):
+                      ('compatibility', "compatibility = '26.11'")):
     for shape, query, expected in queries:
         name = f'{mode}_{shape}'
         log = root / (name + '.log')
