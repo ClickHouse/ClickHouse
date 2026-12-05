@@ -387,6 +387,9 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     /// Defaults to false for backwards compatibility — some deployments create SQL policies targeting `default`.
     setForbidSQLAccessEntitiesTargetingUsersConfig(config_.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
 
+    /// Defaults to false for backwards compatibility: such dictionaries used to read as the `default` user with an empty password.
+    setDictionariesWithoutCredentialsUseSQLSecurity(config_.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
+
     ServerSettings server_settings;
     server_settings.loadSettingsFromConfig(config_);
     if (server_settings[ServerSetting::totp_track_used_codes_in_keeper])
