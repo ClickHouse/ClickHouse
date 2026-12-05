@@ -2,9 +2,10 @@
 
 # A line typed after a leading `?` is a question for the AI chat, never SQL. In a client built with
 # the AI chat the `?` switches the line editor into the AI-chat mode (no provider is configured here,
-# so the question is answered with a complaint about that). A client built without it has no such
-# mode: there the `?` must stay a part of the line, which then fails to parse as SQL - it used to be
-# swallowed as a mode switch, and the rest of the line ran as SQL. This test runs in both builds.
+# so the question is answered with an offer to set one up, which is declined). A client built
+# without it has no such mode: there the `?` must stay a part of the line, which then fails to parse
+# as SQL - it used to be swallowed as a mode switch, and the rest of the line ran as SQL. This test
+# runs in both builds.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]
@@ -24,7 +25,9 @@ expect_after {
     -i $any_spawn_id timeout { exit 1 }
 }
 
-spawn bash -c "source $basedir/../shell_config.sh ; unset OPENAI_API_KEY ANTHROPIC_API_KEY ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file"
+# No provider of the machine the test runs on: neither a credential in the environment, nor a
+# provider that was saved there with `? login`.
+spawn bash -c "source $basedir/../shell_config.sh ; unset OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY ; export XDG_CONFIG_HOME=$CLICKHOUSE_TMP/$basename.config ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file"
 expect ":) "
 
 # The result of the query would be `marker42`; its text never is, so seeing it means it ran.
@@ -35,8 +38,9 @@ send -- "SELECT 'mark' || 'er42'"
 expect -ex "er42'"
 send -- "\r"
 expect {
-    -ex "marker42" { exit 1 }
-    -re {:[)?] }   {}
+    -ex "marker42"    { exit 1 }
+    -ex "Esc to cancel" { send -- "\033" ; exp_continue }
+    -re {:[)?] }      {}
 }
 
 # Back to the SQL mode, if the client has one to leave: a backspace on the empty `:?` line. On an

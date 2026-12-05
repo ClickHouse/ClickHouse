@@ -8,6 +8,73 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int ILLEGAL_COLUMN;
+}
+
+namespace
+{
+
+template <typename ScaleType>
+bool tryGetRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales)
+{
+    const auto * scale_column_typed = checkAndGetColumn<ColumnVector<ScaleType>>(&scale_column);
+    if (!scale_column_typed)
+        return false;
+
+    const auto & data = scale_column_typed->getData();
+    const size_t rows = data.size();
+    scales.resize(rows);
+
+    bool is_out_of_range = false;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        is_out_of_range |= accurate::greaterOp(data[i], std::numeric_limits<Scale>::max())
+            || accurate::lessOp(data[i], std::numeric_limits<Scale>::min());
+        scales[i] = static_cast<Scale>(data[i]);
+    }
+
+    if (is_out_of_range)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale argument for rounding function is too large");
+
+    return true;
+}
+
+}
+
+bool isRoundingScaleType(TypeIndex type_index)
+{
+    return callOnBasicType<void, true, false, false, false>(type_index, [](const auto &) { return true; });
+}
+
+void getRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales)
+{
+    if (tryGetRoundingScales<UInt8>(scale_column, scales)
+        || tryGetRoundingScales<UInt16>(scale_column, scales)
+        || tryGetRoundingScales<UInt32>(scale_column, scales)
+        || tryGetRoundingScales<UInt64>(scale_column, scales)
+        || tryGetRoundingScales<UInt128>(scale_column, scales)
+        || tryGetRoundingScales<UInt256>(scale_column, scales)
+        || tryGetRoundingScales<Int8>(scale_column, scales)
+        || tryGetRoundingScales<Int16>(scale_column, scales)
+        || tryGetRoundingScales<Int32>(scale_column, scales)
+        || tryGetRoundingScales<Int64>(scale_column, scales)
+        || tryGetRoundingScales<Int128>(scale_column, scales)
+        || tryGetRoundingScales<Int256>(scale_column, scales))
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the scale argument of a rounding function", scale_column.getName());
+}
+
+Scale getRoundingScale(const ColumnConst & scale_column)
+{
+    PaddedPODArray<Scale> scales;
+    getRoundingScales(scale_column.getDataColumn(), scales);
+    return scales[0];
+}
+
 const ScaledExp10 & scaledExp10(int n)
 {
     static const auto powers = []
