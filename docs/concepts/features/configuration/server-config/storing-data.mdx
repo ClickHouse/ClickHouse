@@ -506,6 +506,43 @@ Gen2 endpoints (such as OneLake) the snapshot is neither written nor read, and
 the disks list the object storage as without the snapshot; a snapshot left
 there from before is removed by the writer on startup.
 
+A disk with `MergeTree` tables that have the `leader_election` setting is
+written by several servers. Each of them replaces the snapshot only with a
+state that is known to be not older than it: its own previous snapshot, or a
+snapshot that it saw before it listed the whole object storage. The write is
+conditional on the ETag of the snapshot, so of two servers that write it at the
+same time, one does not. Every snapshot of such a disk has a unique identifier
+in it, so it never has the ETag of an earlier snapshot, even of one with the
+same state. That server replaces the snapshot with a file that
+tells the read-only disks to list the object storage, and writes the snapshot
+after it has listed the object storage again. So while one server makes all the
+changes, the snapshot is kept up to date as usual. When several servers make
+changes at the same time (they lead different tables on the same disk), the
+snapshot is not up to date most of the time, and the read-only disks list the
+object storage. The snapshots of such a disk have format versions of their
+own, so a read-only disk of a version that does not know them reports a
+snapshot of an unknown format version, and lists the object storage as well.
+
+A server with `metadata_snapshot_enabled = false` does not write the snapshot of
+such a disk, but another server may, so after its changes it replaces the
+snapshot with the same file that tells the read-only disks to list the object
+storage. So the setting may differ between the servers. The servers never
+remove the snapshot of such a disk: when everything is removed from the disk,
+the snapshot stays there with an empty state.
+
+A server that starts writes what it has listed to the snapshot, as a server
+that takes over the writes of a table does. So the changes that a server made
+within `metadata_snapshot_write_delay_ms` before it was killed (and so did not
+write to the snapshot) get into the snapshot when that server starts again, or
+when another server takes over.
+
+An operation in the directory of such a table that was interrupted (a removal
+of a part or a replacement of a file, when the server was killed in the middle
+of it) is rolled back or finished by the server that takes over the writes of
+the table, and not by a server that starts: the operation may be running on
+the server that writes the table at that moment. Until then the other servers
+ignore what the operation has left on the object storage.
+
 | Setting                             | Description                                                                                                                                                                                                                  | Default |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | `metadata_snapshot_enabled`         | Write the snapshot after modifications (if the object storage is writable), or load the state from it instead of listing the object storage (if the object storage is read-only).                                            | `true`  |

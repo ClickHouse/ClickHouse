@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/logger_useful.h>
 #include <Disks/IDiskTransaction.h>
 #include <string>
 #include <cerrno>
@@ -141,8 +142,20 @@ void Backup(
     std::optional<size_t> max_level,
     bool copy_instead_of_hardlinks,
     const NameSet & files_to_copy_intead_of_hardlinks,
-    DiskTransactionPtr disk_transaction)
+    DiskTransactionPtr disk_transaction,
+    const std::function<bool()> & may_remove_after_failure)
 {
+    /// The destination of a failed copy is removed by its name. See `MergeTreeData::getRemovalGuardOfFailedCopy`.
+    auto may_remove_destination = [&]
+    {
+        if (!may_remove_after_failure || may_remove_after_failure())
+            return true;
+
+        LOG_WARNING(getLogger("Backup"), "Keeping directory {} after a failed copy: it may no longer be ours to remove",
+            DB::fullPath(dst_disk, destination_path));
+        return false;
+    };
+
     if (dst_disk->existsFileOrDirectory(destination_path) && !dst_disk->isDirectoryEmpty(destination_path))
     {
         throw DB::Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS, "Directory {} already exists and is not empty.",
@@ -179,7 +192,11 @@ void Backup(
             }
             else if (copy_instead_of_hardlinks)
             {
-                CleanupOnFail cleanup([dst_disk, destination_path]() { dst_disk->removeRecursive(destination_path); });
+                CleanupOnFail cleanup([&]()
+                {
+                    if (may_remove_destination())
+                        dst_disk->removeRecursive(destination_path);
+                });
                 src_disk->copyDirectoryContent(source_path, dst_disk, destination_path, read_settings, write_settings, /*cancellation_hook=*/{});
                 cleanup.success();
             }
@@ -189,9 +206,17 @@ void Backup(
                 if (dst_disk->supportZeroCopyReplication())
                     /// Note: this code will create garbage on s3. We should always remove `copy_instead_of_hardlinks` files.
                     /// The third argument should be a list of exceptions, but (looks like) it is ignored for keep_all_shared_data = true.
-                    cleaner = [dst_disk, destination_path]() { dst_disk->removeSharedRecursive(destination_path, /*keep_all_shared_data*/ true, {}); };
+                    cleaner = [&]()
+                    {
+                        if (may_remove_destination())
+                            dst_disk->removeSharedRecursive(destination_path, /*keep_all_shared_data*/ true, {});
+                    };
                 else
-                    cleaner = [dst_disk, destination_path]() { dst_disk->removeRecursive(destination_path); };
+                    cleaner = [&]()
+                    {
+                        if (may_remove_destination())
+                            dst_disk->removeRecursive(destination_path);
+                    };
 
                 CleanupOnFail cleanup(std::move(cleaner));
                 BackupImpl(

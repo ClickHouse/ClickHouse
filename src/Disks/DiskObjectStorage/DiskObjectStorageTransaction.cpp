@@ -652,7 +652,19 @@ void DiskObjectStorageTransaction::commit()
     }
     catch (...)
     {
-        undo();
+        if (metadata_transaction->hasAbandonedRollback())
+        {
+            /// The metadata keeps a part of the transaction, which may refer to the blobs, and another server may have
+            /// read it and may be using them. They stay as after a server that stopped in the middle of the commit.
+            LOG_WARNING(
+                getLogger("DiskObjectStorageTransaction"),
+                "Keeping the blobs written by the failed transaction: its changes of the metadata under a path "
+                "shared with other servers were not reversed");
+            operations_to_execute.clear();
+            written_blobs.clear();
+        }
+        else
+            undo();
         throw;
     }
 

@@ -1,6 +1,11 @@
 #pragma once
 
+#include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
+
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <boost/noncopyable.hpp>
 
 #include <functional>
 #include <string_view>
@@ -20,7 +25,69 @@ namespace DB
   * throws `CORRUPTED_DATA` when the blob it has to restore exists nowhere; `MetadataOperationsHolder::rollback` then
   * stops, and the operations below it keep their writes. `READONLY` comes from an object storage that refuses every
   * write for its whole life, so the transaction wrote nothing there to reverse.
+  *
+  * A stage is not started, and `ABORTED` is thrown instead, once the `UndoFence` of the thread refuses the reversal.
+  * The rollback stops then in the same way.
   */
 void undoWithRetries(const LoggerPtr & log, std::string_view description, const std::function<void()> & stage);
+
+/** Tells the stages of an `undo` whether they may still change the object storage.
+  *
+  * Under a path that this server shares with other servers, a reversal is a write that may land on what another
+  * server has done since the failure (see `ISharedPathWriter`). The fence holds the writers of the paths that a
+  * transaction changes, each with its epoch as of the moment when the transaction started to change the storage, and
+  * allows the reversal only while this server is the writer of every such path in that epoch. It is asked before
+  * every attempt of every stage, because a stage can be repeated for longer than a server stays the writer.
+  *
+  * A check before a request does not tell when the request reaches the object storage: the request can stall on its
+  * way for longer than this server stays the writer. That matters for a directory that the transaction has renamed.
+  * Under its new name the directory can be all that another server needs to take it for good: a data part under its
+  * final name, the result of a merge, after which that server removes the parts that the merge replaced. A late
+  * reversal would take away the only copy of their rows. So a transaction that has renamed a directory under such
+  * a path is never reversed, whoever the writer is (see `onDirectoryRename`).
+  */
+class UndoFence : private boost::noncopyable
+{
+public:
+    /// Remembers the writer with its epoch as of now.
+    void add(SharedPathWriterPtr writer);
+
+    /// The transaction is about to send the first request that gives a directory another name.
+    /// Does nothing if the transaction changes no path that is shared with other servers.
+    void onDirectoryRename();
+
+    /// False after `onDirectoryRename`, and from the first time that this server is not the writer of one of the
+    /// paths in the remembered epoch. The writers are told then that the transaction is not reversed
+    /// (see `ISharedPathWriter::onRollbackAbandoned`).
+    bool mayUndo();
+
+    /// Whether `mayUndo` returned false, so a part of the failed transaction was left in the object storage.
+    [[nodiscard]] bool hasRefused() const { return refused; }
+
+    /// Why `mayUndo` returned false, for a message.
+    [[nodiscard]] std::string_view getReasonOfRefusal() const;
+
+    /// While it lives, `undoWithRetries` asks the fence before every attempt of a stage that it runs in this thread.
+    class Scope : private boost::noncopyable
+    {
+    public:
+        explicit Scope(UndoFence & fence);
+        ~Scope();
+
+    private:
+        UndoFence * const previous;
+    };
+
+private:
+    struct Entry
+    {
+        SharedPathWriterPtr writer;
+        UInt64 epoch = 0;
+    };
+
+    VectorWithMemoryTracking<Entry> entries;
+    bool renamed_directory = false;
+    bool refused = false;
+};
 
 }

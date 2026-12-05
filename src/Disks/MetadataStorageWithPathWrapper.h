@@ -144,6 +144,7 @@ public:
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override { delegate->recordBlobsReplication(blob, missing_locations); }
     StoredObjects getSubmittedForRemovalBlobs() override { return delegate->getSubmittedForRemovalBlobs(); }
     BatchIds getSubmittedForRemovalBatches() override { return delegate->getSubmittedForRemovalBatches(); }
+    [[nodiscard]] bool hasAbandonedRollback() const override { return delegate->hasAbandonedRollback(); }
 };
 
 class MetadataStorageWithPathWrapper final : public IMetadataStorage
@@ -191,6 +192,13 @@ public:
     [[nodiscard]] bool supportsInlineData() const override { return delegate->supportsInlineData(); }
 
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
+
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override
+    {
+        delegate->registerPathSharedWithOtherServers(wrappedPath(path), std::move(writer));
+    }
+
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override { return delegate->getListedStateTime(); }
 
     [[nodiscard]] bool areBlobPathsRandom() const override
     {

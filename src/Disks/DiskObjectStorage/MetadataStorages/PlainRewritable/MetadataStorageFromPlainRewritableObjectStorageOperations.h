@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <filesystem>
 #include <memory>
@@ -105,6 +106,10 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
+    /// See `setFileListsToWrite`.
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
+    /// See `setUndoFence`.
+    UndoFence * undo_fence = nullptr;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
@@ -117,6 +122,17 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
+
+    /// The metadata objects of these directories of the subtree (by the keys of `FsSnapshot::getSubtreeRemoteInfo`) are
+    /// written under the new path with the given file lists instead of the ones the directories have. The state in
+    /// memory is not affected, and `undo` writes the file lists that the directories have.
+    /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
+    void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
+
+    /// The fence of the transaction is told before the first request that gives a directory its new name
+    /// (see `UndoFence::onDirectoryRename`). Not for the move that a removal makes: it gives a reserved name, under
+    /// which no server takes a directory.
+    void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
 
     void execute() override;
     void undo() override;
@@ -193,6 +209,8 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owner of the marker of the temporary copy, see `PlainRewritableLayout::makeTombstoneOwner`.
+    const std::string tombstone_owner;
     StoredObjects & removed_objects;
 
     /// A file of a directory with the implicit file list, whose blob is not shared, is removed together with its blob:
@@ -219,6 +237,7 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_,
         StoredObjects & removed_objects_);
 
     void execute() override;
@@ -317,6 +336,10 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owners of the markers of the temporary copies of the source and of the target, see
+    /// `PlainRewritableLayout::makeTombstoneOwner`: each one is of the path that its file is under.
+    const std::string tombstone_owner_from;
+    const std::string tombstone_owner_to;
     StoredObjects & removed_objects;
 
     bool metadata_only_move{false};
@@ -351,6 +374,8 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_from_,
+        std::string tombstone_owner_to_,
         StoredObjects & removed_objects_);
     /**
      * @brief Move a file from remote_path_from to remote_path_to
@@ -385,6 +410,11 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owner of the marker of the removal, see `PlainRewritableLayout::makeTombstoneOwner`. It is not empty if
+    /// the subtree is under a path shared with other servers.
+    const std::string tombstone_owner;
+    /// See the constructor.
+    const bool leave_only_removed_blobs_in_leftovers;
     StoredObjects & removed_objects;
 
     const LoggerPtr log;
@@ -399,13 +429,34 @@ private:
     bool move_tried = false;
     bool marker_written = false;
 
+    /// The file lists of the directories of the subtree without the files whose blobs stay, see the constructor.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> getFileListsWithoutKeptBlobs() const;
+
 public:
+    /// The removal keeps the blobs that are linked from the files outside of the subtree. What it leaves on the object
+    /// storage if the process dies before `finalize` is deleted by the initial load of the next server that starts,
+    /// and that load keeps the blobs that are linked from the files that it has listed.
+    ///
+    /// If the subtree is under a path that other servers write to (see
+    /// `IMetadataStorage::registerPathSharedWithOtherServers`; `tombstone_owner_` is not empty then), the leftovers
+    /// are deleted by the server that takes over the writes under that path, and not by a server that starts. Its
+    /// listing may still be not a state of the storage at one moment: a request of the previous writer can reach the
+    /// storage late, and this server finishes its own removals while it lists. So the directories are moved under the
+    /// reserved name without the files whose blobs stay, in the explicit form: the leftovers list only the blobs that
+    /// this removal deletes, as decided by the server that removes (the only one that knows the links to these blobs),
+    /// and nothing links to them anymore.
+    ///
+    /// The price is that a removal that is rolled back (the process died before the removal was committed) returns the
+    /// directories without these files. So it is for the paths where a directory that is being removed is not used
+    /// again, which is the case for a `MergeTree` table: it renames a part before removing it, and removes it again
+    /// when it finds it.
     MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(
         std::filesystem::path path_,
         std::shared_ptr<FsSnapshot> fs_tree_,
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_,
         StoredObjects & removed_objects_);
 
     void execute() override;

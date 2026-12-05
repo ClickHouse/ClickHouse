@@ -62,13 +62,17 @@ namespace
 ///
 /// A marker written with `pending_original_path` belongs to a removal that is not committed yet, see
 /// `PlainRewritableLayout::PENDING_TOMBSTONE_PREFIX`.
+///
+/// `owner` is not empty for an operation under a path shared with other servers, see
+/// `PlainRewritableLayout::makeTombstoneOwner`. Every write and the removal of one marker take the same owner.
 void writeTombstoneMarkerContent(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const std::string & content)
 {
-    StoredObject marker_object(layout.constructTombstoneMarkerKey(removed_name));
+    StoredObject marker_object(layout.constructTombstoneMarkerKey(removed_name, owner));
     auto buf = object_storage.writeObject(
         marker_object,
         WriteMode::Rewrite,
@@ -84,12 +88,14 @@ void writeTombstoneMarker(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const std::optional<std::string> & pending_original_path = std::nullopt)
 {
     writeTombstoneMarkerContent(
         object_storage,
         layout,
         removed_name,
+        owner,
         pending_original_path ? PlainRewritableLayout::makePendingTombstoneContent(*pending_original_path)
                               : PlainRewritableLayout::makeCommittedTombstoneContent(removed_name));
 }
@@ -99,14 +105,16 @@ void writePendingReplaceTombstoneMarker(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const PlainRewritableLayout::PendingReplace & pending_replace)
 {
-    writeTombstoneMarkerContent(object_storage, layout, removed_name, PlainRewritableLayout::makePendingReplaceTombstoneContent(pending_replace));
+    writeTombstoneMarkerContent(object_storage, layout, removed_name, owner, PlainRewritableLayout::makePendingReplaceTombstoneContent(pending_replace));
 }
 
-void removeTombstoneMarker(IObjectStorage & object_storage, const PlainRewritableLayout & layout, const std::string & removed_name)
+void removeTombstoneMarker(
+    IObjectStorage & object_storage, const PlainRewritableLayout & layout, const std::string & removed_name, const std::string & owner)
 {
-    object_storage.removeObjectIfExists(StoredObject(layout.constructTombstoneMarkerKey(removed_name)));
+    object_storage.removeObjectIfExists(StoredObject(layout.constructTombstoneMarkerKey(removed_name, owner)));
 }
 
 }
@@ -455,10 +463,22 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
                 ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
         });
 
-        rewriteSingleDirectory(sub_path_from, sub_path_to, remote_info.value(), *write_buf);
+        /// After the fault above, which fails before anything is sent: see `setUndoFence`.
+        if (undo_fence)
+            undo_fence->onDirectoryRename();
+
+        const auto file_list_to_write = file_lists_to_write.find(subdir);
+        rewriteSingleDirectory(
+            sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);
     }
 
     fs_tree->moveDirectory(path_from, path_to);
+}
+
+void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setFileListsToWrite(
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_)
+{
+    file_lists_to_write = std::move(file_lists_to_write_);
 }
 
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
@@ -637,6 +657,7 @@ MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::MetadataStorag
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_,
     StoredObjects & removed_objects_)
     : path(std::move(path_))
     , if_exists(if_exists_)
@@ -644,6 +665,7 @@ MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::MetadataStorag
     , object_storage(object_storage_)
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner(std::move(tombstone_owner_))
     , removed_objects(removed_objects_)
 {
     chassert(metrics);
@@ -692,7 +714,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
     copy_attempted = true;
 
     /// The marker has to be there before the backup copy exists, so that a load never sees the copy unmarked.
-    writeTombstoneMarker(*object_storage, *layout, tmp_name);
+    writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
     copyBlobOfListedFile(*object_storage, path, remote_source_path, remote_tmp_path, getReadSettings(), getWriteSettings());
 
@@ -749,7 +771,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::undo()
     /// leaves either nothing or a marked leftover, never an unmarked one.
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the file '{}'", path), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
     });
 }
 
@@ -774,7 +796,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::finalize(
         object_storage->removeObjectIfExists(StoredObject(remote_tmp_path));
         /// The marker outlives the objects it marks, so that a process that dies in the middle of this always
         /// leaves either nothing or a marked leftover, never an unmarked one.
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
     }
 }
 
@@ -941,6 +963,8 @@ MetadataStorageFromPlainObjectStorageMoveFileOperation::MetadataStorageFromPlain
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_from_,
+    std::string tombstone_owner_to_,
     StoredObjects & removed_objects_)
     : replaceable(replaceable_)
     , path_from(std::move(path_from_))
@@ -949,6 +973,8 @@ MetadataStorageFromPlainObjectStorageMoveFileOperation::MetadataStorageFromPlain
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner_from(std::move(tombstone_owner_from_))
+    , tombstone_owner_to(std::move(tombstone_owner_to_))
     , removed_objects(removed_objects_)
 {
     chassert(metrics);
@@ -1037,7 +1063,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", path_from, path_to);
         });
 
-        writeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        writeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
         copyBlobOfListedFile(*object_storage, path_from, remote_path_from, tmp_remote_path_from, read_settings, write_settings);
     }
 
@@ -1054,7 +1080,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
             .file_name = normalized_path_to.filename().string(),
             .size = fs_tree->getFileRemoteInfo(path_to).value().bytes_size,
         };
-        writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+        writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to, *pending_replace);
         copyBlobOfListedFile(*object_storage, path_to, remote_path_to, tmp_remote_path_to, read_settings, write_settings);
 
         fs_tree->removeFile(path_to);
@@ -1083,7 +1109,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         /// The replacement is in place, and the source is deleted only after this, so the move is complete as seen
         /// from the object storage: from now on the backup of the target is garbage.
         if (had_existing_target)
-            writeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+            writeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
 
         source_remove_attempted = true;
         object_storage->removeObjectIfExists(StoredObject(remote_path_from));
@@ -1161,7 +1187,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
     {
         undoWithRetries(log, fmt::format("mark the replacement of '{}' as pending", path_to), [&]
         {
-            writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+            writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to, *pending_replace);
         });
     }
 
@@ -1204,7 +1230,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
 
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the source file '{}'", path_from), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
     });
 
     undoWithRetries(log, fmt::format("remove the temporary copy of the blob of the target file '{}'", path_to), [&]
@@ -1214,7 +1240,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
 
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the target file '{}'", path_to), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
     });
 }
 
@@ -1244,8 +1270,8 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::finalize()
         object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_to));
         /// The markers outlive the objects they mark, so that a process that dies in the middle of this always
         /// leaves either nothing or a marked leftover, never an unmarked one.
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
     }
 }
 
@@ -1255,12 +1281,15 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_,
     StoredObjects & removed_objects_)
     : path(std::move(path_))
     , fs_tree(std::move(fs_tree_))
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner(std::move(tombstone_owner_))
+    , leave_only_removed_blobs_in_leftovers(!tombstone_owner.empty())
     , removed_objects(removed_objects_)
     , log(getLogger("MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation"))
 {
@@ -1272,6 +1301,47 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     move_to_tmp_op = std::make_unique<MetadataStorageFromPlainObjectStorageMoveDirectoryOperation>(path / "", tmp_path / "", fs_tree, object_storage, layout, metrics);
 }
 
+UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo>
+MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWithoutKeptBlobs() const
+{
+    const auto subtree = fs_tree->getSubtreeRemoteInfo(path);
+
+    /// A blob stays if it has more links than there are in the subtree. It is the same decision as `execute` makes
+    /// for every file after the move, when it takes the links of the subtree away one by one.
+    UnorderedMapWithMemoryTracking<std::string, uint32_t> links_in_subtree;
+    for (const auto & [subdir, remote_info] : subtree)
+    {
+        if (!remote_info.has_value())
+            continue;
+
+        for (const auto & [filename, file_info] : remote_info->files)
+            ++links_in_subtree[getBlobKey(remote_info.value(), filename, file_info)];
+    }
+
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> res;
+    for (const auto & [subdir, remote_info] : subtree)
+    {
+        if (!remote_info.has_value())
+            continue;
+
+        auto file_list = remote_info.value();
+        std::erase_if(file_list.files, [&](const auto & file)
+        {
+            const auto blob_key = getBlobKey(remote_info.value(), file.first, file.second);
+            return fs_tree->getBlobLinkCount(blob_key) > links_in_subtree.at(blob_key);
+        });
+
+        if (file_list.files.size() == remote_info->files.size())
+            continue;
+
+        /// Without the explicit file list, a blob that stays under the prefix of the directory would be listed as its file.
+        file_list.has_explicit_file_list = true;
+        res.emplace(subdir, std::move(file_list));
+    }
+
+    return res;
+}
+
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 {
     if (normalizePath(path).empty())
@@ -1279,18 +1349,21 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 
     if (fs_tree->existsDirectory(path))
     {
+        if (leave_only_removed_blobs_in_leftovers)
+            move_to_tmp_op->setFileListsToWrite(getFileListsWithoutKeptBlobs());
+
         /// The marker has to be there before the subtree is moved under the reserved name, so that a load
         /// never sees the moved subtree unmarked, which would make it look like ordinary data.
         /// The move rewrites the directories one at a time, so until it is complete the marker says that the
         /// removal is pending: a load that finds it moves whatever is under the reserved name back.
-        writeTombstoneMarker(*object_storage, *layout, tmp_name, (path / "").string());
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner, (path / "").string());
         marker_written = true;
 
         move_tried = true;
         move_to_tmp_op->execute();
 
         /// Only now the whole subtree is under the reserved name, and the removal can be reclaimed instead.
-        writeTombstoneMarker(*object_storage, *layout, tmp_name);
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
         for (const auto & [subdir, remote_info] : fs_tree->getSubtreeRemoteInfo(tmp_path))
         {
@@ -1339,14 +1412,14 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::undo()
         /// pending, to finish moving the subtree back rather than reclaim what is still under the reserved name.
         undoWithRetries(log, fmt::format("mark the removal of '{}' as pending", path), [&]
         {
-            writeTombstoneMarker(*object_storage, *layout, tmp_name, (path / "").string());
+            writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner, (path / "").string());
         });
 
         move_to_tmp_op->undo();
     }
 
     if (marker_written)
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 }
 
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
@@ -1374,7 +1447,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
 
     /// The marker is deleted last: it is what tells the next load that the leftovers of this removal are
     /// garbage, so it has to outlive every object it covers.
-    removeTombstoneMarker(*object_storage, *layout, tmp_name);
+    removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
     removed_objects.append_range(data_objects_to_remove);
     removed_objects.append_range(metadata_objects_to_remove);

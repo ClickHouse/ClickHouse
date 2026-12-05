@@ -60,12 +60,12 @@ UInt64 MergeTreeMutationEntry::parseFileName(const String & file_name_)
 }
 
 MergeTreeMutationEntry::MergeTreeMutationEntry(MutationCommands commands_, DiskPtr disk_, const String & path_prefix_, UInt64 tmp_number,
-                                               const TransactionID & tid_, const WriteSettings & settings)
+                                               const TransactionID & tid_, const WriteSettings & settings, const String & tmp_name_postfix)
     : create_time(time(nullptr))
     , commands(std::make_shared<MutationCommands>(std::move(commands_)))
     , disk(std::move(disk_))
     , path_prefix(path_prefix_)
-    , file_name("tmp_mutation_" + toString(tmp_number) + ".txt")
+    , file_name("tmp_mutation_" + (tmp_name_postfix.empty() ? "" : tmp_name_postfix + "_") + toString(tmp_number) + ".txt")
     , is_temp(true)
     , tid(tid_)
 {
@@ -211,7 +211,9 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MergeTreeMutationEntry && other) 
     , file_name(std::exchange(other.file_name, {}))
     , is_temp(std::exchange(other.is_temp, false))
     , is_registered(std::exchange(other.is_registered, false))
+    , may_remove_unregistered_file(std::move(other.may_remove_unregistered_file))
     , is_done(other.is_done)
+    , finish_time(other.finish_time)
     , block_number(other.block_number)
     , latest_failed_part(std::move(other.latest_failed_part))
     , latest_failed_part_info(std::move(other.latest_failed_part_info))
@@ -249,6 +251,16 @@ MergeTreeMutationEntry::~MergeTreeMutationEntry()
     {
         try
         {
+            if (may_remove_unregistered_file && !may_remove_unregistered_file())
+            {
+                LOG_INFO(getLogger("MergeTreeMutationEntry"),
+                    "Not removing mutation file {} (block number {}) whose registration was not completed: "
+                    "this server is no longer the leader that has published it, so the file belongs to the leader "
+                    "of the shared storage (leader_election)",
+                    path_prefix + file_name, block_number);
+                return;
+            }
+
             LOG_INFO(getLogger("MergeTreeMutationEntry"),
                 "Removing orphaned mutation file {} (block number {}); registration was not completed",
                 path_prefix + file_name, block_number);

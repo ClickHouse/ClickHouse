@@ -8,6 +8,8 @@
 #include <base/sleep.h>
 #include <base/types.h>
 
+#include <algorithm>
+
 namespace ProfileEvents
 {
     extern const Event DiskPlainRewritableUndoStageRetries;
@@ -21,6 +23,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int CORRUPTED_DATA;
     extern const int READONLY;
+    extern const int ABORTED;
 }
 
 namespace
@@ -34,6 +37,59 @@ constexpr double PAUSE_FACTOR = 2;
 /// keep them from coming back at the same moment.
 constexpr Int64 MAX_JITTER_MS = 100;
 
+/// See `UndoFence::Scope`.
+thread_local UndoFence * current_undo_fence = nullptr;
+
+}
+
+void UndoFence::add(SharedPathWriterPtr writer)
+{
+    const UInt64 epoch = writer->getEpoch();
+    entries.push_back(Entry{.writer = std::move(writer), .epoch = epoch});
+}
+
+void UndoFence::onDirectoryRename()
+{
+    if (!entries.empty())
+        renamed_directory = true;
+}
+
+bool UndoFence::mayUndo()
+{
+    if (refused)
+        return false;
+
+    refused = renamed_directory
+        || std::ranges::any_of(entries, [](const Entry & entry) { return !entry.writer->isWriterInEpoch(entry.epoch); });
+
+    if (!refused)
+        return true;
+
+    /// Every path that the transaction changes: what is stored there may differ from the memory of this server now.
+    for (const auto & entry : entries)
+        entry.writer->onRollbackAbandoned(entry.epoch);
+
+    return false;
+}
+
+std::string_view UndoFence::getReasonOfRefusal() const
+{
+    if (renamed_directory)
+        return "it has renamed a directory under a path that this server shares with other servers, "
+            "and another server may have taken the directory under its new name";
+
+    return "this server is no longer the one that writes under a path that it shares with other servers";
+}
+
+UndoFence::Scope::Scope(UndoFence & fence)
+    : previous(current_undo_fence)
+{
+    current_undo_fence = &fence;
+}
+
+UndoFence::Scope::~Scope()
+{
+    current_undo_fence = previous;
 }
 
 void undoWithRetries(const LoggerPtr & log, std::string_view description, const std::function<void()> & stage)
@@ -43,6 +99,14 @@ void undoWithRetries(const LoggerPtr & log, std::string_view description, const 
 
     for (size_t attempt = 1;; ++attempt)
     {
+        /// Not a failure of the stage, so it is thrown past the retries.
+        if (current_undo_fence && !current_undo_fence->mayUndo())
+            throw Exception(
+                ErrorCodes::ABORTED,
+                "Not going to {}: what the failed transaction changed in the object storage is left as it is, because {}",
+                description,
+                current_undo_fence->getReasonOfRefusal());
+
         try
         {
             stage();
