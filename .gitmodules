@@ -40,15 +40,9 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libhdfs3"]
-	path = contrib/libhdfs3
-	url = https://github.com/ClickHouse/libhdfs3
 [submodule "contrib/libxml2"]
 	path = contrib/libxml2
 	url = https://github.com/GNOME/libxml2
-[submodule "contrib/libgsasl"]
-	path = contrib/libgsasl
-	url = https://github.com/ClickHouse/libgsasl
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
@@ -255,9 +249,6 @@
 [submodule "contrib/libfiu"]
 	path = contrib/libfiu
 	url = https://github.com/ClickHouse/libfiu.git
-[submodule "contrib/isa-l"]
-	path = contrib/isa-l
-	url = https://github.com/ClickHouse/isa-l.git
 [submodule "contrib/c-ares"]
 	path = contrib/c-ares
 	url = https://github.com/c-ares/c-ares.git
@@ -374,7 +365,7 @@
 	url = https://github.com/kaniini/libucontext
 [submodule "contrib/Jieba-CPP"]
 	path = contrib/Jieba-CPP
-	url = https://github.com/amosbird/Jieba-CPP
+	url = https://github.com/ClickHouse/Jieba-CPP
 [submodule "contrib/MeCab"]
 	path = contrib/MeCab
 	url = https://github.com/taku910/mecab

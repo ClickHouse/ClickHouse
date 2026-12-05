@@ -256,7 +256,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameTable");
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(&to_database))
         {

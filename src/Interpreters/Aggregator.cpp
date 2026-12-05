@@ -2369,7 +2369,8 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
     size_t row_end,
     AggregateFunctionInstruction * aggregate_instructions,
     Arena * arena,
-    bool use_compiled_functions [[maybe_unused]]) const
+    bool use_compiled_functions [[maybe_unused]],
+    const std::atomic<bool> * is_cancelled) const
 {
     if (row_begin == row_end)
         return;
@@ -2419,7 +2420,11 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
         {
             const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
+            {
+                if (is_cancelled && is_cancelled->load(std::memory_order_seq_cst))
+                    return;
                 addBatchSinglePlace(0, std::min(inst->constant_argument_rows, rows - added), inst, res + inst->state_offset, arena);
+            }
         }
         else if (inst->has_low_cardinality_argument)
         {
@@ -2689,7 +2694,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
-    AdaptiveAggregationProducer * adaptive) const
+    AdaptiveAggregationProducer * adaptive,
+    const std::atomic<bool> * is_cancelled) const
 {
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
@@ -2828,7 +2834,8 @@ bool Aggregator::executeOnBlock(Columns columns,
             row_end,
             aggregate_functions_instructions.data(),
             result.aggregates_pool,
-            use_compiled_functions);
+            use_compiled_functions,
+            is_cancelled);
     }
     else if (adaptive && adaptive->isFrozen())
     {
@@ -4444,34 +4451,12 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
                 if constexpr (IterableCells<Table>)
                 {
-                    static constexpr size_t prefetch_batch_size = 16;
-                    using CellPtr = decltype(&*src.begin());
-                    std::array<std::pair<CellPtr, size_t>, prefetch_batch_size> batch;
-
-                    auto it = src.begin();
-                    const auto end = src.end();
-                    while (it != end)
+                    for (auto it = src.begin(); it != src.end(); ++it)
                     {
-                        size_t batch_size = 0;
-                        for (; it != end && batch_size < prefetch_batch_size; ++it)
-                        {
-                            const size_t hash_value = it.getHash();
-                            if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
-                                continue;
-                            batch[batch_size++] = {&*it, hash_value};
-                        }
-
-                        if (params.enable_prefetch)
-                        {
-                            for (size_t i = 0; i < batch_size; ++i)
-                                dst_method.data.prefetchByHash(batch[i].second);
-                        }
-
-                        for (size_t i = 0; i < batch_size; ++i)
-                            merge_cell(
-                                std::decay_t<decltype(*batch[i].first)>::getKey(batch[i].first->getValue()),
-                                batch[i].first->getMapped(),
-                                batch[i].second);
+                        const size_t hash_value = it.getHash();
+                        if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
+                            continue;
+                        merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
                     }
                 }
                 else if constexpr (requires { std::decay_t<decltype(src)>::forEachSubMapPair(src, src, [](auto &, auto &) {}); })

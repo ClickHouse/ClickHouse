@@ -2291,7 +2291,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(Bool, startup_scripts_throw_on_error, false, R"(If set to true, the server will not start if an error occurs during script execution.)", 0, "startup_scripts.throw_on_error") \
     DECLARE(UInt64, keeper_server_socket_receive_timeout_sec, DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC, R"(Keeper socket receive timeout.)", 0, "keeper_server.socket_receive_timeout_sec") \
     DECLARE(UInt64, keeper_server_socket_send_timeout_sec, DBMS_DEFAULT_SEND_TIMEOUT_SEC, R"(Keeper socket send timeout.)", 0, "keeper_server.socket_send_timeout_sec") \
-    DECLARE(String, hdfs_libhdfs3_conf, "", R"(Points libhdfs3 to the right location for its config.)", 0, "hdfs.libhdfs3_conf") \
+    DECLARE(String, hdfs_libhdfs3_conf, "", R"(The path to the configuration file of the HDFS client in the format of `hdfs-site.xml`, for example, with the namenode HA. The name is kept from libhdfs3, the HDFS client library that was used before.)", 0, "hdfs.libhdfs3_conf") \
     DECLARE(String, config_file, "config.xml", R"(Points to the server config file.)", 0, "config-file")
 
 // clang-format on
@@ -2941,12 +2941,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
     /// section pass validation. So gate the scan on the handler type and the single
     /// consumed field. We iterate only the known handler-group prefixes, never the growing
     /// exemption set, so a discovered payload key can never be mistaken for a handler group.
-    ///
-    /// Read `response_content` with `getRawString`, exactly as `createStaticHandlerFactory`
-    /// does. `getString` would expand Poco `${...}` references first, so a value like
-    /// `${ref}` (with `<ref>config://payload</ref>` elsewhere) would record `payload` as
-    /// referenced here, while `StaticRequestHandler` sees the raw `${ref}` text and never
-    /// reads `payload` — exempting `payload` on that basis is a false negative.
     {
         static const String config_prefix = "config://";
         for (const auto & group : handler_group_paths)
@@ -2963,11 +2957,11 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                 String path = group + "." + rule + ".handler.response_content";
                 if (!config.has(path))
                     continue;
-                String value = config.getRawString(path);
+                String value = config.getString(path);
                 if (value.starts_with(config_prefix))
                 {
                     /// `StaticRequestHandler::writeResponse` reads the referenced path with
-                    /// `getRawString(referenced_path, "Ok.\n")`: when the full path is absent it
+                    /// `getString(referenced_path, "Ok.\n")`: when the full path is absent it
                     /// serves the default `Ok.\n` and never consumes the referenced section. So a
                     /// `config://payload.suffix` whose exact path `payload.suffix` does not exist
                     /// must not exempt the top-level `<payload>` — doing so would whitelist a

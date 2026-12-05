@@ -607,7 +607,7 @@ void DatabaseOnDisk::renameTable(
     auto component_guard = Coordination::setCurrentComponent("DatabaseOnDisk::renameTable");
     bool from_ordinary_to_atomic = false;
     bool from_atomic_to_ordinary = false;
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(this) && typeid_cast<DatabaseAtomic *>(&to_database))
             from_ordinary_to_atomic = true;
