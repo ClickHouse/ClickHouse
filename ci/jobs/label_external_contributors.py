@@ -19,7 +19,7 @@ DEFAULT_DAYS = 3
 
 EXTERNAL_LABEL = "external"
 
-INTERNAL_BOTS = {"groeneai", "oranjeai", "clickgapai", "actueleai", "snelheidai"}
+INTERNAL_BOTS = {"groeneai", "oranjeai", "clickgapai", "actueleai", "snelheidai", "countdocula"}
 
 
 def _member_logins(path: str) -> set:
