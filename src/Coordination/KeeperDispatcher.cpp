@@ -783,7 +783,6 @@ void KeeperDispatcher::clusterUpdateThread()
         {
             const auto config = server->getKeeperStateMachine()->getClusterConfig();
             const auto target_config = config ? config->get_server(priority->id) : nullptr;
-            /// Removed, or committed or replaced by a later update since it was asked of Raft
             if (target_config == nullptr
                 || (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested))
             {
@@ -820,12 +819,11 @@ void KeeperDispatcher::clusterUpdateThread()
                 backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
             else if (res == ChangeRequested)
             {
-                /// A committed change reaches every member within a heartbeat, one that does not show up is asked again at most every 5 s
                 backoff = std::min(
                     std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()))
                         * static_cast<Int64>(update.changes_requested),
                     std::chrono::milliseconds(5000));
-                /// Random, so that two members asking opposite values of one priority do not keep undoing each other in turn
+                /// Random, so that two members asking opposite values do not keep undoing each other in turn
                 backoff = std::chrono::milliseconds(
                     std::uniform_int_distribution<std::chrono::milliseconds::rep>(backoff.count() / 2, backoff.count())(thread_local_rng));
             }

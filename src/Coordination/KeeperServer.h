@@ -233,7 +233,6 @@ public:
         Accepted,
         Declined,
         WaitBeforeChangingLeader,
-        /// The change was asked of Raft, it is in the configuration only once it is committed
         ChangeRequested
     };
 

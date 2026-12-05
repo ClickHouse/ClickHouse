@@ -43,7 +43,6 @@ private:
         std::shared_ptr<std::atomic<bool>> accepted;
         /// For a priority change nobody waits for: the server's priority in the configuration before it was first asked of Raft
         std::optional<int> priority_when_requested = {};
-        /// For a priority change nobody waits for: how many times it was asked of Raft
         UInt64 changes_requested = 0;
         /// For a config-file change: the config file's servers at the reload that queued it
         nuraft::ptr<nuraft::cluster_config> local_config = {};

@@ -1589,11 +1589,10 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
         if (ptr->get_priority() == update->priority)
             return Accepted;
 
-        /// Nothing can be sent without a known live leader
         if (!isLeader() && (getLeaderID() == -1 || !isLeaderAlive()))
             return Declined;
 
-        /// NuRaft refuses priority 0 for the leader, the request was validated before this server led
+        /// NuRaft refuses priority 0 for the leader
         if (update->priority == 0 && update->id == getLeaderID())
         {
             LOG_WARNING(log, "Skipping {}: the server became leader after the request was validated", action);
@@ -1687,7 +1686,6 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
     }
     else if (const auto * update = std::get_if<UpdateRaftServerPriority>(&action))
     {
-        /// Every member that queued the change waits for it, so the next leader asks for it if this one loses leadership first
         for (size_t i = 0; !is_recovering && !keeper_context->isShutdownCalled(); ++i)
         {
             auto server_config = raft_instance->get_srv_config(update->id);
@@ -1701,7 +1699,6 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
                 return applied(); // NOLINT
             if (isLeader())
             {
-                /// NuRaft refuses it, a member that queued it too applies it once it leads
                 if (update->id == state_manager->server_id() && update->priority == 0)
                 {
                     LOG_WARNING(log, "Skipping {}: the leader cannot set its own priority to 0", action);
