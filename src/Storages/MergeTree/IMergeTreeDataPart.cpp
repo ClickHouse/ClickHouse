@@ -3097,7 +3097,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
