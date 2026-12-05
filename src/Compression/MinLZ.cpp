@@ -1,3 +1,23 @@
+/** The encoders of this file are derived from the `minlz` crate, the implementation of MinLZ in Rust
+  * (https://github.com/minio/minlz-rs), whose files have this notice:
+  *
+  * Copyright 2026 MinIO Inc.
+  *
+  * Licensed under the Apache License, Version 2.0 (the "License");
+  * you may not use this file except in compliance with the License.
+  * You may obtain a copy of the License at
+  *
+  *     http://www.apache.org/licenses/LICENSE-2.0
+  *
+  * Unless required by applicable law or agreed to in writing, software
+  * distributed under the License is distributed on an "AS IS" BASIS,
+  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  *
+  * The code was ported to C++ and changed for ClickHouse.
+  */
+
 #include <Compression/MinLZ.h>
 #include <Compression/MinLZSIMDBlock.h>
 
@@ -32,7 +52,9 @@
   *    bit 2 set: four bytes with 0..3 literals (bits 3-4), the length (bits 5-10, as for kind 2) and
   *    the offset - 65536 (bits 11-31), then the bytes of a long length, then the literals.
   *
-  * The encoders are derived from the reference implementation (Apache License 2.0, Copyright 2025 MinIO Inc.).
+  * The encoders are derived from the ones of the `minlz` crate (the notice is at the top of this file), which follow
+  * the ones of the implementation in Go (https://github.com/minio/minlz, Apache License 2.0,
+  * Copyright 2025 MinIO Inc.).
   */
 namespace DB::MinLZ
 {
