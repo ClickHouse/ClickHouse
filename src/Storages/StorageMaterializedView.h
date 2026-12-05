@@ -108,7 +108,8 @@ public:
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
-    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
+    /// a table that cannot be loaded yet, or a `Distributed` table whose cluster is not known, e.g.
+    /// before cluster discovery has started.
     std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
     StorageID getTargetTableId() const;
 

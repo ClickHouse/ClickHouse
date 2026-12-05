@@ -422,7 +422,8 @@ void RefreshTask::startup(std::optional<bool> target_keeps_data_only_in_memory)
             /// Neither load the state nor refresh without it: `doScheduling` retries the decision.
             scheduling.target_durability_pending = true;
             LOG_INFO(getLogger(), "Whether the target table keeps its data across a restart is not known yet, "
-                "because a cluster of a Distributed table is not known yet. Refreshes wait until it is.");
+                "because a cluster of a Distributed table is not known yet or a table cannot be loaded yet. "
+                "Refreshes wait until it is.");
         }
         else
         {
@@ -656,7 +657,8 @@ RefreshTask::Info RefreshTask::getInfo() const
     return Info {.view_id = set_handle.getID(), .state = state, .next_refresh_time = next_refresh_time, .znode = coordination.root_znode, .replica_name = coordination.replica_name, .refresh_running = coordination.root_znode.refresh_running, .progress = execution.progress.getValues(),
         .unexpected_error = scheduling.unexpected_error || !scheduling.target_durability_pending
             ? scheduling.unexpected_error
-            : std::make_optional<String>("Refreshes wait until a cluster of a Distributed table that the view writes to is known.")};
+            : std::make_optional<String>("Refreshes wait until every table that the view writes to can be loaded "
+                "and the cluster of each Distributed one is known.")};
 }
 
 void RefreshTask::start()
@@ -1020,6 +1022,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
             /// The cluster of a `Distributed` table in the target was not known when the view started up,
             /// which is the case for a cluster from cluster discovery. A refresh cannot insert into such a
             /// table either, so wait for the cluster instead of refreshing without the persisted state.
+            /// The same holds for a table in the target that could not be loaded yet.
             /// `shutdown` waits for this task before the view is destroyed, so `view_ptr` stays valid
             /// while `mutex` is released.
             const StorageMaterializedView * view_ptr = view;

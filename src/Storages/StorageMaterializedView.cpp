@@ -1206,6 +1206,15 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
+        try
+        {
+            castStorage<IStorage>(table, DeferredTable::Load);
+        }
+        catch (...)
+        {
+            /// Ok: a table that cannot be loaded yet, e.g. one whose named collection is missing, is not known yet either.
+            return std::nullopt;
+        }
         /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
         if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
             return true;
