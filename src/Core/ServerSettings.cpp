@@ -333,7 +333,7 @@ The setting is applied on the fly: it is re-read on every update of the asynchro
 )", 0) \
     DECLARE(String, default_database, "default", R"(The default database name.)", 0) \
     DECLARE(String, default_session_user, "default", R"(
-The user name that is used for authentication when a client connects without specifying a user name: an HTTP request without the `user` parameter and `X-ClickHouse-User` header, a native protocol `Hello` packet with an empty user name, a MySQL or PostgreSQL handshake with an empty user name, a gRPC query without `user_name`, an Arrow Flight call without an `authorization` header (or with Basic credentials with an empty user name), or a [web terminal](/concepts/features/interfaces/web-terminal) WebSocket `auth` message with an omitted or empty `user` field.
+The user name that is used for authentication when a client connects without specifying a user name: an HTTP request without the `user` parameter and `X-ClickHouse-User` header, a native protocol `Hello` packet with an empty user name, a MySQL or PostgreSQL handshake with an empty user name, a MongoDB `saslStart` command whose `PLAIN` payload has an empty user name, a gRPC query without `user_name`, an Arrow Flight call without an `authorization` header (or with Basic credentials with an empty user name), or a [web terminal](/concepts/features/interfaces/web-terminal) WebSocket `auth` message with an omitted or empty `user` field.
 
 The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports such users in [`system.warnings`](/reference/system-tables/warnings), as well as the user `default` in the same situation; `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
 
@@ -2498,6 +2498,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "tcp_with_proxy_port",
         "tcp_ssh_port",
         "arrowflight_port",
+        "mongo_port",
 
         /// Cluster and replication
         "remote_servers",
