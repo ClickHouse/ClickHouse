@@ -70,17 +70,18 @@ public:
 
 }
 
-template <UInt8 bit_step>
+/// `Code` is the curve value, `UInt64` or, for `hilbertEncode128`, `UInt128`.
+template <UInt8 bit_step, typename Code = UInt64>
 class FunctionHilbertEncode2DWIthLookupTableImpl
 {
     static_assert(bit_step <= 3, "bit_step should not be more than 3 to fit in UInt8");
 public:
-    static UInt64 encode(UInt64 x, UInt64 y)
+    static Code encode(UInt64 x, UInt64 y)
     {
-        UInt64 hilbert_code = 0;
+        Code hilbert_code = 0;
         const auto leading_zeros_count = getLeadingZeroBits(x | y);
         const auto used_bits = std::numeric_limits<UInt64>::digits - leading_zeros_count;
-        if (used_bits > 32)
+        if (used_bits > sizeof(Code) * 4)
             return 0; // hilbert code will be overflowed in this case
 
         auto [current_shift, state] = getInitialShiftAndState(static_cast<UInt8>(used_bits));
@@ -89,7 +90,7 @@ public:
             const UInt8 x_bits = (x >> current_shift) & STEP_MASK;
             const UInt8 y_bits = (y >> current_shift) & STEP_MASK;
             const auto hilbert_bits = getCodeAndUpdateState(x_bits, y_bits, state);
-            hilbert_code |= (hilbert_bits << getHilbertShift(current_shift));
+            hilbert_code |= (Code{hilbert_bits} << getHilbertShift(current_shift));
             current_shift -= bit_step;
         }
 

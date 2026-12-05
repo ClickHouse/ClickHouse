@@ -69,23 +69,37 @@ public:
 
 }
 
-template <UInt8 bit_step>
+/// `getLeadingZeroBits` for a `UInt64` or a `UInt128` curve value.
+template <typename T>
+size_t getLeadingZeroBitsOfCurveValue(T x)
+{
+    if constexpr (sizeof(T) == 16)
+    {
+        const auto high = static_cast<UInt64>(x >> 64);
+        return high ? getLeadingZeroBits(high) : 64 + getLeadingZeroBits(static_cast<UInt64>(x));
+    }
+    else
+        return getLeadingZeroBits(x);
+}
+
+/// `Code` is the curve value, `UInt64` or, for `hilbertDecode128`, `UInt128`.
+template <UInt8 bit_step, typename Code = UInt64>
 class FunctionHilbertDecode2DWIthLookupTableImpl
 {
     static_assert(bit_step <= 3, "bit_step should not be more than 3 to fit in UInt8");
 public:
-    static std::tuple<UInt64, UInt64> decode(UInt64 hilbert_code)
+    static std::tuple<UInt64, UInt64> decode(Code hilbert_code)
     {
         UInt64 x = 0;
         UInt64 y = 0;
-        const auto leading_zeros_count = getLeadingZeroBits(hilbert_code);
-        const auto used_bits = std::numeric_limits<UInt64>::digits - leading_zeros_count;
+        const auto leading_zeros_count = getLeadingZeroBitsOfCurveValue(hilbert_code);
+        const auto used_bits = sizeof(Code) * 8 - leading_zeros_count;
 
         auto [current_shift, state] = getInitialShiftAndState(static_cast<UInt8>(used_bits));
 
         while (current_shift >= 0)
         {
-            const UInt8 hilbert_bits = (hilbert_code >> current_shift) & HILBERT_MASK;
+            const auto hilbert_bits = static_cast<UInt8>((hilbert_code >> current_shift) & Code{HILBERT_MASK});
             const auto [x_bits, y_bits] = getCodeAndUpdateState(hilbert_bits, state);
             x |= (x_bits << (current_shift >> 1));
             y |= (y_bits << (current_shift >> 1));
