@@ -76,3 +76,21 @@ SETTINGS merge_tree_generic_exclusion_search_max_steps = 0;
 7	1	2
 8	1	2
 9	1	2
+1	postings	1	0
+1	search	0	1
+2	postings	1	0
+2	search	0	1
+3	postings	1	0
+3	search	0	1
+4	postings	1	0
+4	search	0	1
+5	postings	1	0
+5	search	0	1
+6	postings	1	0
+6	search	0	1
+7	postings	1	0
+7	search	0	1
+8	postings	1	0
+8	search	0	1
+9	postings	0	1
+9	search	0	1

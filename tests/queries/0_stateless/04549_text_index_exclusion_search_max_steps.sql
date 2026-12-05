@@ -139,4 +139,18 @@ WHERE event_date >= yesterday()
 GROUP BY c
 ORDER BY c;
 
+-- Which algorithm selected the marks of each query above: the posting list for a single text search without a budget,
+-- the search otherwise (a budget, or two text searches).
+SELECT
+    toUInt32(extract(log_comment, '^04549_marks_(\\d+)_')) AS c,
+    extract(log_comment, '_(postings|search)$') AS side,
+    ProfileEvents['TextIndexMarksFromPostingListsAlgorithm'] > 0,
+    ProfileEvents['TextIndexGenericExclusionSearchAlgorithm'] > 0
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND current_database = currentDatabase()
+    AND type = 'QueryFinish'
+    AND log_comment LIKE '04549_marks_%'
+ORDER BY c, side;
+
 DROP TABLE t_text_index_exclusion_steps;
