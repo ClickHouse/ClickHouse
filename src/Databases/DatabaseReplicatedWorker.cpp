@@ -155,7 +155,7 @@ bool DatabaseReplicatedDDLWorker::initializeMainThread()
                 LOG_WARNING(log, "Database got stuck at processing task {}: it failed {} times in a row with the same error. "
                                  "Will reset digest to mark our replica as lost, and trigger recovery from the most up-to-date metadata "
                                  "from ZooKeeper. See max_retries_before_automatic_recovery setting. The error: {}",
-                            current_task, subsequent_errors_count.load(), last_unexpected_error);
+                            current_task_name, subsequent_errors_count.load(), last_unexpected_error);
 
                 String digest_str;
                 zookeeper->tryGet(database->replica_path + "/digest", digest_str);
@@ -457,7 +457,7 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
             return zookeeper->expired() || current_task >= max_log || stop_flag;
         });
 
-        if (!processed || stop_flag)
+        if (!processed || stop_flag || zookeeper->expired())
             return false;
     }
 
@@ -475,13 +475,20 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
         log_ptr_waiters.erase(event_ptr);
     });
 
-    Coordination::Stat stat;
-    auto new_log = zookeeper->get(our_log_ptr_path, &stat, event_ptr);
+    Stopwatch watch_time;
+    while (true)
+    {
+        Coordination::Stat stat;
+        auto new_log = zookeeper->get(our_log_ptr_path, &stat, event_ptr);
+        /// The worker may have already processed entries after `max_log_ptr`.
+        if (parse<UInt32>(new_log) >= max_log_ptr)
+            return true;
 
-    if (new_log == toString(max_log_ptr))
-        return true;
-
-    return event_ptr->tryWait(timeout_ms) && !stop_flag;
+        /// The watch is also triggered when the session expires.
+        UInt64 elapsed_ms = watch_time.elapsedMilliseconds();
+        if (elapsed_ms >= timeout_ms || !event_ptr->tryWait(timeout_ms - elapsed_ms) || stop_flag || zookeeper->expired())
+            return false;
+    }
 }
 
 
