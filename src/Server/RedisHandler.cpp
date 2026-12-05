@@ -20,7 +20,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromVector.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -35,6 +35,7 @@
 #include <Storages/IStorage.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/Stopwatch.h>
@@ -90,6 +91,50 @@ ColumnsWithTypeAndName makeKeyColumns(const String & key_column_name, size_t num
     }
     return {{std::move(column), std::make_shared<DataTypeString>(), key_column_name}};
 }
+
+/// A reply with values of the mapped table. It is built in memory and sent only when it is complete,
+/// so that an exception in the middle (e.g. a cancellation) leaves the connection in sync. Its memory
+/// is allocated by `Allocator`, which, unlike the allocations of `std::string`, throws when the memory
+/// limit of the query is exceeded: a short request may repeat a key with a large value many times,
+/// even when the value takes little memory in the lookup result (e.g. in a `LowCardinality` column).
+class ValuesReply
+{
+public:
+    ValuesReply() : buf(data), writer(buf) {}
+
+    void writeArray(size_t size) { writer.writeArray(size); }
+
+    /// Appends the value in the given row of a lookup result column as a bulk string, or Nil if the
+    /// key or the field was not found.
+    void writeValue(const ColumnWithTypeAndName & column, size_t row)
+    {
+        if (column.column->isNullAt(row))
+        {
+            writer.writeNil();
+            return;
+        }
+
+        {
+            WriteBufferFromVector<PODArray<char>> value_buf(value);
+            column.type->getDefaultSerialization()->serializeText(*column.column, row, value_buf, FormatSettings{});
+            value_buf.finalize();
+        }
+        writer.writeBulkString(std::string_view(value.data(), value.size()));
+    }
+
+    void send(WriteBuffer & out)
+    {
+        buf.finalize();
+        out.write(data.data(), data.size());
+    }
+
+private:
+    PODArray<char> data;
+    /// The text of the current value: its length is written before it.
+    PODArray<char> value;
+    WriteBufferFromVector<PODArray<char>> buf;
+    RedisProtocol::Writer writer;
+};
 
 }
 
@@ -474,8 +519,9 @@ bool RedisHandler::processRequest(RedisProtocol::RedisRequest & req)
             accountResult(result_block);
             checkCancelled();
 
-            RedisProtocol::BulkStringResponse resp(serializeValue(result_block.getByPosition(0), 0));
-            resp.serialize(*out);
+            ValuesReply reply;
+            reply.writeValue(result_block.getByPosition(0), 0);
+            reply.send(*out);
             return true;
         }
         case RedisProtocol::CommandType::MGET:
@@ -503,17 +549,15 @@ bool RedisHandler::processRequest(RedisProtocol::RedisRequest & req)
             accountResult(result_block);
             const auto & value_column = result_block.getByPosition(0);
 
-            std::vector<std::optional<String>> result;
-            result.reserve(num_keys);
+            ValuesReply reply;
+            reply.writeArray(num_keys);
             for (size_t row = 0; row < num_keys; ++row)
             {
                 if (row % DEFAULT_BLOCK_SIZE == 0)
                     checkCancelled();
-                result.push_back(serializeValue(value_column, row));
+                reply.writeValue(value_column, row);
             }
-
-            RedisProtocol::ArrayResponse resp(result);
-            resp.serialize(*out);
+            reply.send(*out);
             return true;
         }
         case RedisProtocol::CommandType::HGET:
@@ -536,8 +580,9 @@ bool RedisHandler::processRequest(RedisProtocol::RedisRequest & req)
             accountResult(result_block);
             checkCancelled();
 
-            RedisProtocol::BulkStringResponse resp(serializeValue(result_block.getByPosition(0), 0));
-            resp.serialize(*out);
+            ValuesReply reply;
+            reply.writeValue(result_block.getByPosition(0), 0);
+            reply.send(*out);
             return true;
         }
         case RedisProtocol::CommandType::HMGET:
@@ -574,30 +619,18 @@ bool RedisHandler::processRequest(RedisProtocol::RedisRequest & req)
             accountResult(result_block);
             checkCancelled();
 
-            std::vector<std::optional<String>> result;
-            result.reserve(result_block.columns());
+            ValuesReply reply;
+            reply.writeArray(result_block.columns());
             for (size_t i = 0; i < result_block.columns(); ++i)
             {
                 /// A request may repeat a field with a large value many times.
                 checkCancelled();
-                result.push_back(serializeValue(result_block.getByPosition(i), 0));
+                reply.writeValue(result_block.getByPosition(i), 0);
             }
-
-            RedisProtocol::ArrayResponse resp(result);
-            resp.serialize(*out);
+            reply.send(*out);
             return true;
         }
     }
-}
-
-std::optional<String> RedisHandler::serializeValue(const ColumnWithTypeAndName & column, size_t row)
-{
-    if (column.column->isNullAt(row))
-        return std::nullopt;
-
-    WriteBufferFromOwnString wb;
-    column.type->getDefaultSerialization()->serializeText(*column.column, row, wb, FormatSettings{});
-    return wb.str();
 }
 
 RedisProtocol::MapDescription RedisHandler::getMapDescription(UInt32 db_) const

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <optional>
-#include <vector>
 
 #include <IO/WriteBuffer.h>
 #include <Server/RedisProtocolReaderWriter.h>
@@ -69,30 +68,6 @@ public:
 
 private:
     const std::optional<String> str;
-};
-
-class ArrayResponse : public IResponse
-{
-public:
-    explicit ArrayResponse(const std::vector<std::optional<String>> & values_) : values(values_) {}
-
-    void serialize(WriteBuffer & out) final
-    {
-        Writer writer(out);
-        writer.writeArray(values.size());
-        for (const auto & value : values)
-        {
-            if (!value)
-            {
-                writer.writeNil();
-                continue;
-            }
-            writer.writeBulkString(*value);
-        }
-    }
-
-private:
-    const std::vector<std::optional<String>> & values;
 };
 
 }

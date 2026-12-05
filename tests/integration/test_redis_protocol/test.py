@@ -517,6 +517,10 @@ def test_memory_limit_applies_to_lookups(started_cluster):
     node.query("DROP USER IF EXISTS memory_user")
     node.query("CREATE USER memory_user IDENTIFIED WITH plaintext_password BY 'secret' SETTINGS max_memory_usage = 20000000")
     node.query("GRANT SELECT ON default.name_surname_map TO memory_user")
+    # A `LowCardinality` value is not repeated in the lookup result, which keeps only its index for
+    # every occurrence of the key, so the limit has to be enforced on the reply as well.
+    node.query("INSERT INTO lc_value_map (name, surname) VALUES ('BigValue', repeat('x', 1000000))")
+    node.query("GRANT SELECT ON default.lc_value_map TO memory_user")
 
     client = Redis(host=started_cluster.get_instance_ip("node"), port=server_port, username="memory_user", password="secret")
     try:
@@ -526,6 +530,11 @@ def test_memory_limit_applies_to_lookups(started_cluster):
 
         # A request within the limit still works on the same connection.
         assert client.get("BigValue") == b"x" * 1000000
+
+        assert client.select(6)
+        with pytest.raises(exceptions.ResponseError, match="memory limit exceeded"):
+            client.mget(["BigValue"] * 64)
+        assert client.mget(["BigValue"] * 2) == [b"x" * 1000000] * 2
     finally:
         client.close()
         node.query("DROP USER IF EXISTS memory_user")

@@ -126,7 +126,7 @@ public:
         writeCRLF();
     }
 
-    void writeBulkString(const String & s)
+    void writeBulkString(std::string_view s)
     {
         writeDataType(DataType::BULK_STRING);
         writeIntText(s.size(), buf);

@@ -101,10 +101,6 @@ private:
     /// Checks that the table matches the configuration of the Redis database and supports lookups.
     void validateTable(UInt32 db_, const RedisProtocol::MapDescription & mapping, const StoragePtr & table) const;
 
-    /// Renders the value in the given row of a lookup result column as a Redis bulk string.
-    /// An unset optional means the key was not found (serialized as Nil).
-    static std::optional<String> serializeValue(const ColumnWithTypeAndName & column, size_t row);
-
     IServer & server;
     TCPServer & tcp_server;
     std::shared_ptr<ReadBufferFromPocoSocket> in;
