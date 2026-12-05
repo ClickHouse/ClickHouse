@@ -257,7 +257,7 @@ void ExternalMergeSource::work()
     }
 }
 
-IProcessor::PipelineUpdate ExternalMergeSource::updatePipeline()
+void ExternalMergeSource::updatePipeline(PipelineUpdate & update)
 {
     if (stage == Stage::Removing)
     {
@@ -267,31 +267,43 @@ IProcessor::PipelineUpdate ExternalMergeSource::updatePipeline()
         sink.reset();
         merger.reset();
         stage = Stage::Preparing;
-        return {.to_add = {}, .to_remove = std::move(processors)};
+        update.to_remove = std::move(processors);
+        return;
     }
 
     chassert(stage == Stage::Connecting);
-    auto input = merger->getInputs().begin();
-    for (const auto & source : processors)
-    {
-        connect(source->getOutputs().front(), *input++);
-        auto & file_source = assert_cast<BufferingFromFileSource &>(*source);
-        inputs.emplace_back(Block(), this);
-        connect(file_source.getCompletionPort(), inputs.back());
-    }
+
+    /// Every new processor joins `update.to_add` before the first connection (see `IProcessor::updatePipeline`).
+    /// `processors` starts with the file sources that `prepareMerge` created.
+    const size_t num_file_sources = processors.size();
+    ISource * final_tail = nullptr;
     if (!sink && tail)
     {
-        connect(tail->getPort(), *input++);
+        final_tail = tail.get();
         processors.push_back(std::move(tail));
     }
     processors.push_back(merger);
+    if (sink)
+        processors.push_back(sink);
+    update.to_add = processors;
+
+    auto merger_input = merger->getInputs().begin();
+    auto processor = processors.begin();
+    for (size_t i = 0; i < num_file_sources; ++i, ++processor)
+    {
+        auto & file_source = assert_cast<BufferingFromFileSource &>(**processor);
+        connect(file_source.getPort(), *merger_input++);
+        inputs.emplace_back(Block(), this);
+        connect(file_source.getCompletionPort(), inputs.back());
+    }
+    if (final_tail)
+        connect(final_tail->getPort(), *merger_input++);
 
     if (sink)
     {
         connect(merger->getOutputs().front(), sink->getPort());
         inputs.emplace_back(Block(), this);
         connect(sink->getCompletionPort(), inputs.back());
-        processors.push_back(sink);
         stage = Stage::Writing;
     }
     else
@@ -300,7 +312,6 @@ IProcessor::PipelineUpdate ExternalMergeSource::updatePipeline()
         connect(merger->getOutputs().front(), inputs.back());
         stage = Stage::Reading;
     }
-    return {.to_add = processors, .to_remove = {}};
 }
 
 }

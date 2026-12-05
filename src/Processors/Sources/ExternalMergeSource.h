@@ -61,7 +61,7 @@ public:
     String getName() const override { return "ExternalMergeSource"; }
     Status prepare() override;
     void work() override;
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
     enum class Stage
