@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-parallel, no-encrypted-storage
+# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-encrypted-storage
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BACKUP_DATABASE_NAME=${CLICKHOUSE_TEST_UNIQUE_NAME}_backup
 RESTORE_DATABASE_NAME=${CLICKHOUSE_TEST_UNIQUE_NAME}_restore
 
-$CLICKHOUSE_CLIENT -q """
+$CLICKHOUSE_CLIENT -nm -q """
 DROP DATABASE IF EXISTS $BACKUP_DATABASE_NAME;
 CREATE DATABASE $BACKUP_DATABASE_NAME;
 
