@@ -76,7 +76,9 @@ public:
 
     bool isServerConstant() const override { return function_overload_resolver->isServerConstant(); }
 
-    FunctionStability getStability(const ColumnsWithTypeAndName & arguments_) const override { return function_overload_resolver->getStability(arguments_); }
+    /// The function is built and executed separately for every alternative of the `Variant` argument,
+    /// so it is as stable as it is for the least stable alternative.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments_) const override;
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function_overload_resolver->isShortCircuit(settings, number_of_arguments); }
 

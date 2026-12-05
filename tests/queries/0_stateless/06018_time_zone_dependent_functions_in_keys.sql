@@ -3,6 +3,9 @@
 -- in the configuration, and the rules of a time zone are updated in new releases.
 -- The check does not look at what the default time zone currently is.
 
+-- `MODIFY ORDER BY` below appends to the sorting key, which is refused when the randomized setting makes it descending.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_tz;
 
 SELECT 'allowed by default';
@@ -83,6 +86,18 @@ SELECT 'dates without a point in time';
 CREATE TABLE t_tz (d Date, d32 Date32, INDEX idx toDayOfWeek(d) TYPE set(7))
 ENGINE = MergeTree PARTITION BY toYYYYMM(d)
 ORDER BY (toMonday(d), toStartOfMonth(d32), toYear(d), toWeek(d), toStartOfInterval(d, INTERVAL 1 MONTH), dateTrunc('year', d), toString(d), toUInt16(d), toDate32(d), CAST(d AS Date32), toDate(toUInt16(d)));
+DROP TABLE t_tz;
+
+SELECT 'Variant and Dynamic';
+CREATE TABLE t_tz (v Variant(DateTime, DateTime('UTC'))) ENGINE = MergeTree ORDER BY CAST(v AS Date) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime('Europe/Amsterdam'))) ENGINE = MergeTree ORDER BY toStartOfDay(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), Date)) ENGINE = MergeTree ORDER BY toStartOfDay(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime, String)) ENGINE = MergeTree ORDER BY toString(v) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(d AS Date) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY toStartOfDay(d) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime64(3, 'UTC')), w Variant(DateTime('UTC'), String))
+ENGINE = MergeTree ORDER BY (CAST(v AS Date), toStartOfDay(v), CAST(w AS Date)) SETTINGS allow_nullable_key = 1;
 DROP TABLE t_tz;
 
 SELECT 'ALTER';

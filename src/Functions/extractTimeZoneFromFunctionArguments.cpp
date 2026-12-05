@@ -5,7 +5,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
@@ -186,6 +188,22 @@ FunctionStability getStabilityOfConversionImpl(
     const DataTypePtr & from_type, ConversionTarget target, std::optional<FunctionStability> target_time_zone)
 {
     const auto from = removeNullable(removeLowCardinality(from_type));
+
+    /// A value of a `Variant` is converted by the conversion for its alternative.
+    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get()))
+    {
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & alternative : from_variant->getVariants())
+            res = std::max(res, getStabilityOfConversionImpl(alternative, target, target_time_zone));
+        return res;
+    }
+
+    /// A `Dynamic` can hold a value of any type: a point in time without a time zone or a text are the least stable cases.
+    if (isDynamic(from))
+        return std::max(
+            getStabilityOfConversionImpl(std::make_shared<DataTypeDateTime>(), target, target_time_zone),
+            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone));
+
     const bool from_is_date_time = isDateTimeOrDateTime64(from);
     const auto time_zone_for_date_time = [&] { return target_time_zone ? *target_time_zone : getStabilityOfTimeZoneOfType(*from); };
     const auto time_zone_for_others = target_time_zone.value_or(FunctionStability::DependsOnDefaultTimeZone);
@@ -245,6 +263,24 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
 {
     const auto from = removeNullable(removeLowCardinality(from_type));
     const auto to = removeNullable(removeLowCardinality(to_type));
+
+    /// A value is converted to one of the alternatives of a `Variant`.
+    if (const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get()))
+    {
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & alternative : to_variant->getVariants())
+            res = std::max(res, getStabilityOfConversion(from, alternative));
+        return res;
+    }
+
+    /// A value of a `Variant` is converted by the conversion for its alternative.
+    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get()))
+    {
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & alternative : from_variant->getVariants())
+            res = std::max(res, getStabilityOfConversion(alternative, to));
+        return res;
+    }
 
     if (const auto * to_array = typeid_cast<const DataTypeArray *>(to.get()))
         if (const auto * from_array = typeid_cast<const DataTypeArray *>(from.get()))

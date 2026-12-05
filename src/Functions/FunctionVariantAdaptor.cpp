@@ -16,6 +16,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -756,6 +758,30 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
         }
         return_type = std::make_shared<DataTypeVariant>(flattened_types);
     }
+}
+
+
+FunctionStability FunctionBaseVariantAdaptor::getStability(const ColumnsWithTypeAndName & arguments_) const
+{
+    /// Empty arguments stand for any arguments.
+    if (arguments_.size() != arguments.size())
+        return function_overload_resolver->getStability({});
+
+    /// The function for one alternative still takes the other arguments as they are. If one of them is a `Variant` or a `Dynamic`
+    /// as well, the function is adapted for it again, so it is not known here which types it gets: take the least stable case.
+    for (size_t i = 0; i < arguments_.size(); ++i)
+        if (i != variant_argument_index && (isVariant(arguments_[i].type) || isDynamic(arguments_[i].type)))
+            return function_overload_resolver->getStability({});
+
+    const auto & variant_type = assert_cast<const DataTypeVariant &>(*arguments[variant_argument_index]);
+    ColumnsWithTypeAndName arguments_for_alternative = arguments_;
+    FunctionStability res = FunctionStability::Stable;
+    for (const auto & alternative : variant_type.getVariants())
+    {
+        arguments_for_alternative[variant_argument_index] = {nullptr, alternative, arguments_[variant_argument_index].name};
+        res = std::max(res, function_overload_resolver->getStability(arguments_for_alternative));
+    }
+    return res;
 }
 
 }

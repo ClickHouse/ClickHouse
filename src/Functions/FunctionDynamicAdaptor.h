@@ -70,7 +70,9 @@ public:
 
     bool isServerConstant() const override { return function_overload_resolver->isServerConstant(); }
 
-    FunctionStability getStability(const ColumnsWithTypeAndName & arguments_) const override { return function_overload_resolver->getStability(arguments_); }
+    /// A `Dynamic` argument can hold a value of any type, and the function is built for the type of each value,
+    /// so the answer is for the least stable case.
+    FunctionStability getStability(const ColumnsWithTypeAndName & /*arguments_*/) const override { return function_overload_resolver->getStability({}); }
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function_overload_resolver->isShortCircuit(settings, number_of_arguments); }
 

@@ -6,6 +6,7 @@ intervals and formatting
 a point in time itself
 UTC and fixed offsets
 dates without a point in time
+Variant and Dynamic
 ALTER
 an existing table is loaded and altered
 t, toStartOfDay(v)
