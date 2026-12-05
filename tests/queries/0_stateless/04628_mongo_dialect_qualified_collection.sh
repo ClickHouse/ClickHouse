@@ -15,6 +15,8 @@ ${CLICKHOUSE_CLIENT} --multiquery "
     DROP DATABASE IF EXISTS ${SECOND};
     CREATE DATABASE ${FIRST};
     CREATE DATABASE ${SECOND};
+    -- The read order follows the primary key, which the test runner can randomly reverse.
+    SET force_primary_key_reverse_order = 0;
     CREATE TABLE ${FIRST}.users (id Int32, name String) ENGINE = MergeTree ORDER BY id;
     CREATE TABLE ${SECOND}.users (id Int32, name String) ENGINE = MergeTree ORDER BY id;
     INSERT INTO ${FIRST}.users VALUES (1, 'first-one'), (2, 'first-two');

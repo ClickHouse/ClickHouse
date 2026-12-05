@@ -14,6 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE IF EXISTS people;
+    -- The read order follows the primary key, which the test runner can randomly reverse.
+    SET force_primary_key_reverse_order = 0;
     CREATE TABLE people (id Int32, name String, age Int64) ENGINE = MergeTree ORDER BY id;
     INSERT INTO people VALUES (1, 'alpha', 30), (2, 'beta', 40);
 "

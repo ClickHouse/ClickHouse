@@ -14,6 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE IF EXISTS group_order_rejections;
+    -- The read order follows the primary key, which the test runner can randomly reverse.
+    SET force_primary_key_reverse_order = 0;
     CREATE TABLE group_order_rejections (k String, ts Int64, v String) ENGINE = MergeTree ORDER BY (k, ts);
     INSERT INTO group_order_rejections VALUES ('a', 1, 'a1'), ('a', 2, 'a2'), ('a', 3, 'a3'), ('b', 1, 'b1'), ('b', 2, 'b2');
 "
