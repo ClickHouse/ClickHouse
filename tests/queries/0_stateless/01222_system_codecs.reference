@@ -9,7 +9,7 @@ GDeflate	161	1	1	0	0	Experimental	GDeflate, a Deflate that a GPU can expand in p
 Gorilla	149	1	0	0	1	Production	Calculates XOR between current and previous value; suitable for slowly changing numbers.
 LZ4	130	1	1	0	0	Production	Extremely fast; good compression; balanced speed and efficiency.
 LZ4HC	130	1	1	0	0	Production	LZ4 High Compression algorithm with configurable level; slower but better compression than LZ4, but decompression is still fast.
-MinLZ	163	1	1	0	0	Experimental	LZ codec (MinLZ) of the same class as LZ4: very fast compression, fast decompression. Levels -1, 1 and 2.
+MinLZ	163	1	1	0	0	Experimental	LZ codec (MinLZ): very fast compression, fast decompression. Levels -1, 1 and 2 are of the same class as LZ4; levels 4 to 7 add Huffman coding, in blocks that are decoded with SIMD.
 Multiple	145	0	0	0	0	Production	Apply multiple codecs consecutively defined by user.
 NONE	2	0	0	0	0	Production	No compression. Can be used on columns that can not be compressed anyway.
 PCO	160	1	0	0	0	Beta	Lossless compression of numeric sequences (pcodec); excellent on numeric columns.
