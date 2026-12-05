@@ -16,12 +16,17 @@
 
 namespace DB
 {
+class ActionsDAG;
 class RPNBuilderTreeNode;
 class RPNBuilderFunctionTreeNode;
 }
 
 namespace DB::Vortex
 {
+
+/// How the comparisons of `filter` parse a string constant (see `ComparisonParams`): the settings of the query each was written
+/// in, which a view or a subquery with its own `SETTINGS` does not share with the scan. Null unless all of them agree.
+const FormatSettings * getComparisonFormatSettings(const ActionsDAG & filter);
 
 /// Translates nodes of the query's filter `ActionsDAG` into Vortex filter expressions. Passing the
 /// result to the scan lets it skip whole statistics zones instead of decoding them.
@@ -49,12 +54,13 @@ public:
     /// header use, when the two differ (data lake schema evolution, e.g. after an Iceberg
     /// `RENAME COLUMN`). A filter column that is not in it is not in the file either. Null means the
     /// filter uses the file's names. `comparison_format_settings` are the settings a comparison of
-    /// the query parses a string constant with (see `ComparisonParams`).
+    /// the query parses a string constant with (see `getComparisonFormatSettings`); null when unknown,
+    /// and then such a constant is not pushed.
     VortexExpressionConverter(
         const Block & header_,
         const ArrowIPC::ArrowSchema & file_schema_,
         const FormatSettings & format_settings_,
-        const FormatSettings & comparison_format_settings_,
+        const FormatSettings * comparison_format_settings_,
         const ColumnNameMap * file_column_names_ = nullptr);
 
     /// Translates the subtree rooted at `node`, exactly or - in the positions where
@@ -155,7 +161,7 @@ private:
     const Block & header;
     const ArrowIPC::ArrowSchema & file_schema;
     const FormatSettings & format_settings;
-    const FormatSettings & comparison_format_settings;
+    const FormatSettings * comparison_format_settings;
     const ColumnNameMap * file_column_names;
 };
 
