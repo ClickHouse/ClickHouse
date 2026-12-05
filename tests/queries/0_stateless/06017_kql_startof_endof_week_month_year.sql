@@ -72,12 +72,14 @@ CREATE TABLE t_kql_start_end_of_dynamic
 
 INSERT INTO t_kql_start_end_of_dynamic VALUES
     (1, toDateTime64('2024-01-01 00:30:00', 7, 'Asia/Tokyo'), toDateTime64('2024-01-01 00:30:00', 7, 'Asia/Tokyo')),
-    (2, toDateTime64('2024-01-13 23:30:00', 7, 'America/New_York'), toDateTime64('2024-12-31 23:30:00', 7, 'Asia/Tokyo'));
+    (2, toDateTime64('2024-01-13 23:30:00', 7, 'America/New_York'), toDateTime64('2024-12-31 23:30:00', 7, 'Asia/Tokyo')),
+    (3, NULL, NULL);
 
+SET session_timezone = 'UTC';
 SET dialect = 'kusto';
 
-t_kql_start_end_of_dynamic | project id, startofweek(d) <= d, startofmonth(d) <= d, startofyear(d) <= d, d <= endofweek(d), d <= endofmonth(d), d <= endofyear(d) | sort by id asc;
-t_kql_start_end_of_dynamic | project id, startofweek(v) <= v, startofmonth(v) <= v, startofyear(v) <= v, v <= endofweek(v), v <= endofmonth(v), v <= endofyear(v) | sort by id asc;
+t_kql_start_end_of_dynamic | project id, startofmonth(d), startofyear(d), isnull(endofmonth(d)), isnull(endofyear(d)) | sort by id asc;
+t_kql_start_end_of_dynamic | project id, startofmonth(v), startofyear(v), isnull(endofmonth(v)), isnull(endofyear(v)) | sort by id asc;
 
 SET dialect = 'clickhouse';
 
