@@ -1658,7 +1658,8 @@ public:
         MergeTreePartInfo & new_part_info, const MergeTreePartition & partition,
         const String & new_part_name, const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeTransactionPtr & txn,
-        std::optional<PatchPartIndex> patch_part_index) const;
+        std::optional<PatchPartIndex> patch_part_index,
+        std::optional<UUID> part_uuid = std::nullopt) const;
 
     MergeTreeDataFormatVersion format_version;
 

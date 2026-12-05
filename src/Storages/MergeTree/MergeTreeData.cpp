@@ -16753,7 +16753,8 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     const String & new_part_name,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeTransactionPtr & txn,
-    std::optional<PatchPartIndex> patch_part_index) const
+    std::optional<PatchPartIndex> patch_part_index,
+    std::optional<UUID> part_uuid) const
 {
     auto settings = getSettings();
 
@@ -16793,7 +16794,9 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
         new_data_part->setPatchPartIndex(std::move(*patch_part_index));
     }
 
-    if ((*settings)[MergeTreeSetting::assign_part_uuids])
+    if (part_uuid)
+        new_data_part->uuid = *part_uuid;
+    else if ((*settings)[MergeTreeSetting::assign_part_uuids])
         new_data_part->uuid = UUIDHelpers::generateV4();
 
     SerializationInfo::Settings info_settings
