@@ -14,8 +14,7 @@ class BufferingToFileSink;
 
 /// Reduces sorted temporary files to a bounded number by merging selected files into replacement
 /// files, then streams the final merge. Each group supplies its own intermediate merger so callers
-/// can retain different column layouts and duplicate-handling rules. The limit applies to file readers
-/// owned by this coordinator; it does not bound total query memory or readers in other coordinators.
+/// can retain different column layouts and duplicate-handling rules.
 /// An optional in-memory tail joins only the final merge and does not count toward the file limit.
 /// A zero fan-in limit sends every file directly to the final merge.
 class ExternalMergeSource final : public IProcessor
