@@ -53,6 +53,10 @@ struct PrewhereExprStep
     /// Version of mutation if step is a part of on-fly mutation.
     std::optional<UInt64> mutation_version;
 
+    /// Whether `actions` were built to project their inputs (an on-fly mutation step): after the step, the block holds
+    /// only the outputs of the actions, and every other column, including the ones read in this step, is gone.
+    bool project_inputs = false;
+
     /// True only for a step that evaluates the query's `PREWHERE` predicate. A `Filter` step may instead
     /// be a row-level-security filter, a lightweight-delete `_row_exists` mask, or an on-fly mutation
     /// (`UPDATE`/`DELETE`) filter, all of which look identical here. The PREWHERE effect ProfileEvents
@@ -456,6 +460,11 @@ public:
 
         /// Contains columns with data versions for each column updated by patch parts.
         Block patch_versions_block;
+
+        /// The columns the part does not store that a step evaluated from their `DEFAULT`, when the chain has an on-fly
+        /// mutation step. A column leaves it when a mutation step outputs it. At the boundary after a step, they are built
+        /// again if one of them reads a column that the patches applied there or the step changed.
+        NamesAndTypesList derived_columns;
 
         /// Track newly initiated granule ranges during startReadingChain. Does not contain the range started in previous read.
         /// Used to compute _part_offset and align continueReadingChain streams accordingly.

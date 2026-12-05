@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -154,6 +155,12 @@ bool injectRequiredColumnsRecursively(
             add_column(column_in_storage->getNameInStorage());
             return false;
         }
+
+        /// A column the part does not store is evaluated on read from its `DEFAULT` expression, but a patch part (a
+        /// lightweight `UPDATE`) may supply its value. Read it, so that the patch is applied to it, instead of evaluating
+        /// its `DEFAULT` inside the expression of the column that reads it. It is not a physical column of the part.
+        if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
+            add_column(column_name);
     }
 
     /// Column doesn't have default value and don't exist in part
@@ -496,6 +503,13 @@ void addPatchPartsColumns(
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
             patch_columns_to_read_set.insert(column_name);
+
+            /// A subcolumn cannot show a NULL of its `Nullable` column, which an old patch writes before a pending
+            /// `MODIFY COLUMN` to a type without NULLs: such a patch also provides that column.
+            if (column_in_storage.isSubcolumn() && !patch_parts[i].perform_alter_conversions
+                && patch_part_columns.getPhysical(column_name_in_patch).type->isNullable()
+                && !isNullableOrLowCardinalityNullable(column_in_storage.getTypeInStorage()))
+                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
         }
 
         if (has_lightweight_delete && patch_part_columns.has(RowExistsColumn::name))
@@ -601,7 +615,17 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         }
 
         /// Add results of the step to the list of already "known" columns so that we don't read or compute them again.
-        if (step.actions)
+        if (step.actions && step.project_inputs)
+        {
+            /// A step that projects its inputs (an on-fly mutation step) keeps in the block only the outputs of its actions.
+            /// Every other column, read in this step or in an earlier one, is gone after it, e.g. a subcolumn `b.x` read to
+            /// evaluate `z DEFAULT b.x + 1` while the mutation outputs only its parent `b`. The later steps that need such a
+            /// column, including the last one when the query selects it, read it again.
+            columns_from_previous_steps.clear();
+            for (const auto * output : step.actions->getActionsDAG().getOutputs())
+                columns_from_previous_steps.insert(output->result_name);
+        }
+        else if (step.actions)
         {
             for (const auto & name : step.actions->getActionsDAG().getNames())
                 columns_from_previous_steps.insert(name);

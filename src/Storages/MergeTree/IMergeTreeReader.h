@@ -5,6 +5,8 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -83,22 +85,68 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const;
+    /// `types`: the types the non-null columns of `res_columns` have, empty for the requested types.
+    /// `positions`: of the null columns, only these are evaluated, the others stay null; null for all of them.
+    void evaluateMissingDefaults(
+        Block additional_columns,
+        Columns & res_columns,
+        const DataTypes & types = {},
+        const VectorWithMemoryTracking<size_t> * positions = nullptr) const;
+
+    /// The null positions of `res_columns` grouped into waves, evaluated one after another: a column goes after the columns of
+    /// `patched_columns` its `DEFAULT` reads, directly or through other columns the part does not store, so that it reads
+    /// them patched. A missing sort-key column goes into the first wave. The positions of one column in storage go together.
+    /// Without patched columns there is one wave.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const;
+
+    /// The same for `positions` of `columns`, which need not be the requested columns, without the cache.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> getWavesOfDefaults(
+        const NamesAndTypesList & columns, const VectorWithMemoryTracking<size_t> & positions, const NameSet & patched_columns) const;
+
+    /// Whether the `DEFAULT` of a column of `columns` reads a column of `changed_columns_in_storage`, directly or through
+    /// other columns the part does not store.
+    bool defaultsReadAnyOf(const NamesAndTypesList & columns, const NameSet & changed_columns_in_storage) const;
+
+    bool isColumnOfSortingKey(const String & name_in_storage) const;
+
+    /// Evaluates the `DEFAULT` expressions of `columns_to_evaluate`, present in `block`, and replaces their values in `block`.
+    /// The other columns of `block` are the inputs of the expressions.
+    void evaluateDefaults(Block & block, const NamesAndTypesList & columns_to_evaluate) const;
+
+    /// Converts the columns of `block` to `required_columns`, with the `DEFAULT` expressions of the table, which may read
+    /// the other columns of `block`. See `DB::performRequiredConversions` for `columns_with_nulls_to_default`.
+    void performConversionsWithDefaults(
+        Block & block, const NamesAndTypesList & required_columns, const NameSet & columns_with_nulls_to_default) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
-    void performRequiredConversions(Columns & res_columns) const;
+    /// A column with a type in `types` has this type instead of its type before conversions.
+    /// The NULLs of `columns_with_nulls_to_default` are replaced by a DEFAULT, as if their type were Nullable.
+    void performRequiredConversions(
+        Columns & res_columns, const DataTypes & types = {}, const NameSet & columns_with_nulls_to_default = {}) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
+    /// The columns as requested, at the positions of `getColumns`: a flattened `Nested` field is a column, with its own
+    /// `DEFAULT`, not a subcolumn of the `Nested` column.
+    [[nodiscard]] const NamesAndTypesList & getOriginalRequestedColumns() const { return original_requested_columns; }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
     /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
     /// before `performRequiredConversions` is applied.
     [[nodiscard]] const NamesAndTypes & getColumnsToRead() const { return columns_to_read; }
+
+    DataTypePtr getColumnTypeBeforeConversions(size_t pos, const DataTypePtr & requested_type) const;
+
+    /// Returns true if the column at position @pos in columns_to_read is filled from the frozen default the part records.
+    [[nodiscard]] bool isColumnFrozen(size_t pos) const;
+
+    /// Returns true if the column at position @pos in columns_to_read is not read from the part: the part does not store
+    /// it, not even as a frozen default, or a pending mutation drops it.
+    [[nodiscard]] bool isColumnMissingInPart(size_t pos) const;
 
     /// Columns for which only a part of the streams is read (e.g. only the offsets of an array
     /// whose data is missing from the part). Such columns are not fully populated until
@@ -386,6 +434,30 @@ private:
 
     /// Fields of virtual columns that were filled in previous stages.
     VirtualFields virtual_fields;
+
+    /// The `DEFAULT` expressions of the table, analyzed once per reader.
+    struct DefaultExpressionsGraph
+    {
+        /// For a column with a `DEFAULT` expression: the names in storage of the other columns the expression reads.
+        UnorderedMapWithMemoryTracking<String, NameSet> inputs;
+        /// The columns of `inputs` the part does not store, by the same rules as reading.
+        NameSet missing_in_part;
+        /// The names in storage of the columns the sorting key reads.
+        NameSet sorting_key_columns;
+    };
+
+    const DefaultExpressionsGraph & getDefaultExpressionsGraph() const;
+    mutable std::unique_ptr<DefaultExpressionsGraph> default_expressions_graph;
+
+    /// The arguments and the result of the last call of `getWavesOfMissingDefaults`, which are the same for every block.
+    struct WavesOfMissingDefaults
+    {
+        VectorWithMemoryTracking<bool> null_positions;
+        NameSet patched_columns;
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> waves;
+    };
+
+    mutable std::optional<WavesOfMissingDefaults> waves_of_missing_defaults;
 };
 
 using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
