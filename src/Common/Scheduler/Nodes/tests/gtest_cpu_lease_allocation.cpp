@@ -7,6 +7,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
+#include <Common/tests/gtest_fail_allocations.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -358,3 +359,59 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
     worker2_slot.reset();
     scheduler.stop();
 }
+
+/// Sanitizer runtimes replace `operator new` with one the memory tracker does not see, so these allocations cannot fail.
+#if !defined(SANITIZER)
+
+/// The last allocation of `acquire` is the control block of the returned `shared_ptr`. If it fails, the lease is
+/// destroyed while `acquire` still holds the mutex that its destructor takes.
+TEST(SchedulerCPULeaseAllocation, AcquireWhenLastAllocationFails)
+{
+    TimeSharedScheduler scheduler;
+    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 1);
+    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    queue->basename = "queue";
+    semaphore->attachChild(queue);
+    scheduler.attachChild(semaphore);
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    // Only worker threads compete for slots, so the master slot is free and `acquire` does not wait for the scheduler
+    CPULeaseSettings settings;
+    ResourceLink worker_link;
+    worker_link.queue = queue.get();
+
+    Int64 bytes = 0;
+    {
+        auto probe = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, ResourceLink{}, worker_link, settings);
+        AcquiredSlotPtr slot;
+        bytes = peakAllocatedBytes([&] { slot = probe->acquire(); });
+        ASSERT_TRUE(slot);
+        slot.reset();
+        probe->free();
+    }
+    ASSERT_GT(bytes, 0);
+
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, ResourceLink{}, worker_link, settings);
+    AcquiredSlotPtr slot;
+    int error_code = 0;
+    abortIfStuck([&]
+    {
+        FailAllocationsBeyond armed(bytes - 1);
+        try
+        {
+            slot = allocation->acquire();
+        }
+        catch (const Exception & e)
+        {
+            error_code = e.code();
+        }
+    });
+    EXPECT_EQ(error_code, 0);
+    EXPECT_TRUE(slot);
+
+    slot.reset();
+    allocation->free();
+    scheduler.stop();
+}
+
+#endif
