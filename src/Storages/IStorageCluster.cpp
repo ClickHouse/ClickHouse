@@ -130,25 +130,17 @@ String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const Unor
 
 void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
-
-    const ActionsDAG::Node * predicate = nullptr;
-    const ActionsDAG * filter = filter_actions_dag ? filter_actions_dag.get() : query_info.filter_actions_dag.get();
-    if (filter)
-        predicate = filter->getOutputs().at(0);
-
-    pushed_down_filter.clear();
     const auto * select = query_to_send->as<ASTSelectQuery>();
     /// Only then is the header the select list: otherwise it holds the aggregation keys and states,
     /// the arguments of the window functions, or the columns read.
     const bool header_is_select_list = processed_stage == QueryProcessingStage::WithMergeableState
         && !query_info.need_aggregate && !query_info.has_window;
-    if (storage->isObjectStorage() && header_is_select_list && filter_actions_dag && !filter_actions_dag->getOutputs().empty()
-        && select && select->select())
+
+    UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> replica_columns;
+    if (header_is_select_list && select && select->select())
     {
         const auto & header_columns = getOutputHeader()->getColumnsWithTypeAndName();
         const auto & select_expressions = select->select()->children;
-        UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> replica_columns;
         for (size_t i = 0; i < select_expressions.size() && select_expressions.size() == header_columns.size(); ++i)
         {
             if (const auto * identifier = select_expressions[i]->as<ASTIdentifier>())
@@ -158,22 +150,40 @@ void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
                 replica_columns.emplace(identifier->shortName(), replica_column);
             }
         }
-
-        if (!replica_columns.empty())
-            pushed_down_filter = serializeFilterForReplicas(*filter_actions_dag->getOutputs().at(0), replica_columns);
     }
 
-    createExtension(predicate);
+    /// The header has the column names of the replicas, such as `__table1.x`. The planner context of the initiator
+    /// can name the same column `__table2.x`, so it does not map every input of a pushed down filter to a table column.
+    auto table_columns = query_info.buildNodeNameToInputNodeColumn();
+    table_columns.insert(replica_columns.begin(), replica_columns.end());
+    auto pushed_filter = ActionsDAG::buildFilterActionsDAG(added_filter_nodes.nodes, table_columns);
+    filter_actions_dag = pushed_filter ? std::make_shared<const ActionsDAG>(std::move(*pushed_filter)) : nullptr;
+
+    pushed_down_filter.clear();
+    if (storage->isObjectStorage() && filter_actions_dag && !filter_actions_dag->getOutputs().empty() && !replica_columns.empty())
+        pushed_down_filter = serializeFilterForReplicas(*filter_actions_dag->getOutputs().at(0), replica_columns);
+
+    /// A filter pushed down from an outer query adds to the filter of the query itself, it does not replace it.
+    const ActionsDAG * filter = filter_actions_dag ? filter_actions_dag.get() : query_info.filter_actions_dag.get();
+    if (filter_actions_dag && query_info.filter_actions_dag)
+    {
+        auto both_filters = ActionsDAG::buildFilterActionsDAG(
+            {filter_actions_dag->getOutputs().at(0), query_info.filter_actions_dag->getOutputs().at(0)}, {});
+        task_iterator_filter_dag = std::make_shared<const ActionsDAG>(std::move(*both_filters));
+        filter = task_iterator_filter_dag.get();
+    }
+
+    createExtension(filter);
 }
 
-void ReadFromCluster::createExtension(const ActionsDAG::Node * predicate)
+void ReadFromCluster::createExtension(const ActionsDAG * filter)
 {
     if (extension)
         return;
 
     extension = storage->getTaskIteratorExtension(
-        predicate,
-        filter_actions_dag ? filter_actions_dag.get() : query_info.filter_actions_dag.get(),
+        filter ? filter->getOutputs().at(0) : nullptr,
+        filter ? filter : query_info.filter_actions_dag.get(),
         context,
         cluster,
         getStorageSnapshot()->metadata);
