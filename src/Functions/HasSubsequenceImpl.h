@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/GatherUtils/Sinks.h>
+#include <Interpreters/CancellationBudget.h>
 
 namespace DB
 {
@@ -82,9 +83,13 @@ private:
         SourceNeedle && needles,
         PaddedPODArray<UInt8> & res_data) const
     {
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         while (!haystacks.isEnd())
         {
             auto haystack_slice = haystacks.getWhole();
+            budget.charge(haystack_slice.size);
             auto needle_slice = needles.getWhole();
             size_t row_num = haystacks.rowNum();
 
