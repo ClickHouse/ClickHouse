@@ -102,7 +102,7 @@ SYSTEM START events_queue;
 ```
 
 <Note>
-`SYSTEM STOP` and `SYSTEM START` work for `Kafka` tables from ClickHouse 26.8. See [Managing background activity](/reference/statements/system#managing-background-activity). The stopped state is not kept across a server restart. On an earlier version, leave out steps 2 and 6. Consumption then starts with the view of step 3, and a malformed message that is consumed before the view of step 5 exists does not reach the dead-letter topic. By default, a consumer group without committed offsets reads the topic from the beginning, so this includes malformed messages that were produced long before the setup.
+`SYSTEM STOP` and `SYSTEM START` work for `Kafka` tables from ClickHouse 26.7. See [Managing background activity](/reference/statements/system#managing-background-activity). The stopped state is not kept across a server restart. On an earlier version, leave out steps 2 and 6. Consumption then starts with the view of step 3, and a malformed message that is consumed before the view of step 5 exists does not reach the dead-letter topic. By default, a consumer group without committed offsets reads the topic from the beginning, so this includes malformed messages that were produced long before the setup.
 </Note>
 
 ## Result {#result}
