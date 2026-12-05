@@ -22,7 +22,8 @@ class ParallelReplicasReadingCoordinator
 public:
     class ImplInterface;
 
-    explicit ParallelReplicasReadingCoordinator(size_t replicas_count_);
+    /// `stealer_is_another_replica_` is the setting `parallel_replicas_stealer_is_another_replica`.
+    ParallelReplicasReadingCoordinator(size_t replicas_count_, bool stealer_is_another_replica_);
     ~ParallelReplicasReadingCoordinator();
 
     InitialAllRangesAnnouncementResponse handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement);
@@ -64,6 +65,7 @@ private:
 
     std::mutex mutex;
     const size_t replicas_count{0};
+    const bool stealer_is_another_replica;
     ProgressCallback progress_callback; // store the callback only to bypass it to coordinator implementation
     SetWithMemoryTracking<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;

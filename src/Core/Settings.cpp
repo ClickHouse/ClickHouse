@@ -10493,6 +10493,14 @@ Parts virtually divided into segments to be distributed between replicas for par
 )", 0, \
         {"24.9", 128, 0, "Value for this setting now determined automatically"}, \
         {"24.1", 128, 128, "Add new setting to control segment size in new parallel replicas coordinator implementation"}) \
+    DECLARE(Bool, parallel_replicas_bound_read_task_size, true, R"(
+A replica that reads with parallel replicas asks the coordinator for one read task for each of its threads at once. If enabled, the size of a task is bounded so that such a request takes no more than the number of marks to read divided by the square of the number of replicas (but at least the smallest mark segment, 128 marks, and a task is never smaller than `merge_tree_min_read_task_size`). Otherwise a request can exceed the share of a replica, and the replica that asks first, usually the initiator, reads most of a small read alone.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
+    DECLARE(Bool, parallel_replicas_stealer_is_another_replica, true, R"(
+The coordinator of a read with parallel replicas gives every mark segment an owner and a replica that takes the segment once it has read its own. If enabled, that replica is always another one than the owner. Otherwise it is chosen independently and can be the owner itself, and then no other replica takes the segment while its owner is available, however slow the owner is.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(Bool, parallel_replicas_local_plan, true, R"(
 In a query with parallel replicas, the initiator executes its own part of the reading through a locally built query plan instead of sending a query to itself over the network, which avoids the overhead of the network round trip. Used only if `parallel_replicas_prefer_local_replica` is enabled.
 
