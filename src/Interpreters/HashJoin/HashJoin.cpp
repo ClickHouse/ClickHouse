@@ -2194,6 +2194,7 @@ void HashJoin::groupEqualBuildRows(
 
     join_mask = JoinCommon::JoinMask(std::move(insert_mask));
     const size_t group_bytes = stored_block.next_group_member.allocated_bytes();
+    data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + group_bytes);
     stored_block_bytes += group_bytes;
     data->addBytes(data->allocated_size, group_bytes);
 }
