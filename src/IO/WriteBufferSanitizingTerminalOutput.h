@@ -3,6 +3,8 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
 
+#include <string_view>
+
 namespace DB
 {
 
@@ -18,8 +20,10 @@ namespace DB
 /// `AIAgentDisplay::sanitizeForTerminal`: a multi-byte sequence split between two chunks is held
 /// back until it is complete.
 ///
-/// It is used for the output of the queries the AI agent runs without asking the user: their
-/// result is chosen by the model, which can be prompt-injected through the data it reads.
+/// It is used for the output of the queries the AI agent of the client runs without asking the
+/// user: their result is chosen by the model, which can be prompt-injected through the data it
+/// reads. The whole output of a format goes through it, unless the format sanitizes the data by
+/// itself (see `FormatSettings::sanitize_data_for_terminal`).
 class WriteBufferSanitizingTerminalOutput final : public BufferWithOwnMemory<WriteBuffer>
 {
 public:
@@ -38,5 +42,9 @@ private:
     char pending[4]{};
     size_t pending_size = 0;
 };
+
+/// The same for a text that is complete: what `WriteBufferSanitizingTerminalOutput` writes when
+/// `text` is all that is written to it.
+String sanitizeTerminalOutput(std::string_view text);
 
 }
