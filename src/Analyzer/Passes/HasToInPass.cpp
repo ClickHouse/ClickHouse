@@ -101,7 +101,8 @@ public:
         /// (the Set is keyed by raw 16-bit payload, so `+0`/`-0` and NaN bit patterns diverge).
         if (isFloat(unwrapped_element_type) || isFloat(unwrapped_second_arg_type))
             return;
-        const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type);
+        const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type)
+            && !isBool(unwrapped_element_type) && !isBool(unwrapped_second_arg_type);
         if (!both_native_integers && !unwrapped_element_type->equals(*unwrapped_second_arg_type))
             return;
 
