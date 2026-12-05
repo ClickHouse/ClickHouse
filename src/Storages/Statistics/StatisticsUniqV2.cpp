@@ -125,7 +125,7 @@ bool StatisticsUniqV2::isCompatibleWith(const IStatistics & other) const
     return StatisticsUtils::isSame(*collector, *other_v2->collector);
 }
 
-void StatisticsUniqV2::serialize(WriteBuffer & buf)
+void StatisticsUniqV2::serialize(WriteBuffer & buf, StatisticsFileVersion version)
 {
     if (collector->getNestedFunction())
         writeBinary(true, buf);
@@ -139,7 +139,7 @@ void StatisticsUniqV2::serialize(WriteBuffer & buf)
         for (const auto & [path, path_stats] : paths)
         {
             writeStringBinary(path, buf);
-            path_stats->serialize(buf);
+            path_stats->serialize(buf, version);
         }
     }
 }
