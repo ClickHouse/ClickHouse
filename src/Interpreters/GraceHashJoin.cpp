@@ -18,6 +18,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
+#include <bit>
 #include <numeric>
 #include <fmt/format.h>
 
@@ -392,8 +393,9 @@ void GraceHashJoin::initBuckets()
     if (!buckets.empty())
         return;
 
-    size_t initial_rounded_num_buckets = roundUpToPowerOfTwoOrZero(
-        std::clamp<size_t>(initial_num_buckets, 1, max_num_buckets));
+    /// The number of buckets is a power of two, and `max_num_buckets` need not be one.
+    size_t initial_rounded_num_buckets = std::min(
+        roundUpToPowerOfTwoOrZero(std::clamp<size_t>(initial_num_buckets, 1, max_num_buckets)), std::bit_floor(max_num_buckets));
 
     addBuckets(initial_rounded_num_buckets);
 
