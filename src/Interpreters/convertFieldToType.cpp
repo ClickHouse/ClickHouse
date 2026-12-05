@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeQBit.h>
@@ -93,6 +94,14 @@ Field convertNumericTypeImpl(const Field & from, bool strict, bool convert_inexa
     /// `values('x BFloat16', 0.1)` rounds to the nearest `BFloat16` like `CAST`, rather than being rejected).
     const bool exact = strict || !convert_inexact_floats || !is_floating_point<To>;
 
+    /// A `NaN` or infinity is not representable in an integer type, and `accurate::convertNumeric` would cast a
+    /// `NaN` before noticing (undefined behavior). The same guard as in the accurate `CAST` (`convertNumericGeneral`).
+    if constexpr (is_floating_point<From> && !is_floating_point<To>)
+    {
+        if (!isFinite(from.safeGet<From>()))
+            return {};
+    }
+
     const bool converted = exact
         ? accurate::convertNumeric<From, To, true>(from.safeGet<From>(), result)
         : accurate::convertNumeric<From, To, false>(from.safeGet<From>(), result);
@@ -165,8 +174,6 @@ Field convertFloatToDecimalType(const Field & from, const DataTypeDecimal<T> & t
     if (!type.canStoreWhole(value))
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Number is too big to place in {}", type.getName());
 
-    //String sValue = convertFieldToString(from);
-    //int fromScale = sValue.length()- sValue.find('.') - 1;
     UInt32 scale = type.getScale();
 
     auto scaled_value = convertToDecimal<DataTypeNumber<From>, DataTypeDecimal<T>>(value, scale);
@@ -940,7 +947,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
         /// See the comment for `strict` in convertFieldToType.h for details.
-        if (isInt64OrUInt64orBoolFieldType(src.getType()) && type.getName() == "Bool")
+        if (isInt64OrUInt64orBoolFieldType(src.getType()) && (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type)))
         {
             if (strict)
             {
@@ -1113,7 +1120,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             const auto col = type.createColumn();
             ReadBufferFromString in_buffer(src.safeGet<String>());
-            type.getDefaultSerialization()->deserializeBinary(*col, in_buffer, {});
+            type.getDefaultSerialization()->deserializeBinary(*col, in_buffer, getDefaultFormatSettings());
             return (*col)[0];
         }
     }

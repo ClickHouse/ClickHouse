@@ -15,10 +15,32 @@ struct AIConfiguration
     /// API key for the provider
     std::string api_key;
 
-    /// Custom API base URL for OpenAI-compatible services (optional)
+    /// A bearer token for the `anthropic` provider, used instead of an API key and sent as
+    /// `Authorization: Bearer`: an OAuth access token of the Anthropic API (what the
+    /// `ANTHROPIC_AUTH_TOKEN` environment variable holds) or the token of an LLM gateway.
+    /// The `openai` provider has no such setting: its API key is sent as a bearer token already.
+    std::string auth_token;
+
+    /// Shell commands that print the API key or the bearer token, for a credential that is kept
+    /// in a password manager or is short-lived (`ant auth print-credentials --access-token`).
+    /// The command is run when the agent first needs the credential, and again when the provider
+    /// rejects it. At most one of the four credential settings is set.
+    std::string api_key_command;
+    std::string auth_token_command;
+
+    /// Custom API base URL (optional): an OpenAI-compatible service, or a gateway in front of
+    /// the Anthropic API
     std::string base_url;
 
-    /// Model to use (e.g., "gpt-4", "claude-3-opus-20240229")
+    /// Which API of the `openai` provider is spoken: `responses` (the Responses API,
+    /// `/v1/responses`) or `chat_completions` (`/v1/chat/completions`). When it is not set, it is
+    /// the Responses API for OpenAI itself, where the current models of OpenAI call tools, and
+    /// Chat Completions for a custom `base_url`: that is what the OpenAI-compatible services and
+    /// the local model servers implement.
+    std::string api;
+
+    /// The model to use. When it is not set, it is the default model of the provider's client in
+    /// the SDK. The models a credential can use are listed by the provider (see `? model`).
     std::string model;
 
     /// Temperature for generation (0.0 = deterministic, higher = more creative).
@@ -27,20 +49,20 @@ struct AIConfiguration
     /// only sent when explicitly configured via `ai.temperature`.
     std::optional<double> temperature;
 
-    /// Maximum tokens to generate
-    size_t max_tokens = 1000;
-
-    /// Request timeout in seconds
-    size_t timeout_seconds = 30;
+    /// Maximum tokens to generate per model call
+    size_t max_tokens = 4096;
 
     /// Custom system prompt (optional)
     std::string system_prompt;
 
-    /// Maximum steps for multi-step tool calling
-    size_t max_steps = 5;
+    /// Maximum steps (model calls) of one agent turn
+    size_t max_steps = 24;
 
     /// Enable schema access - allows AI to query database/table information
     bool enable_schema_access = true;
+
+    /// Whether the credential is printed by a command, so it can be asked for again.
+    [[nodiscard]] bool hasCredentialCommand() const { return !api_key_command.empty() || !auth_token_command.empty(); }
 };
 
 }

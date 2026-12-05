@@ -143,7 +143,7 @@ Field DataTypeLowCardinality::getDefault() const
 
 bool DataTypeLowCardinality::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const auto & low_cardinality_rhs= static_cast<const DataTypeLowCardinality &>(rhs);
@@ -244,6 +244,13 @@ DataTypePtr removeLowCardinality(const DataTypePtr & type)
 {
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
         return low_cardinality_type->getDictionaryType();
+    return type;
+}
+
+const IDataType & removeLowCardinality(const IDataType & type)
+{
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return *low_cardinality_type->getDictionaryType();
     return type;
 }
 
