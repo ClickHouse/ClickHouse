@@ -792,7 +792,8 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const unfinished = isUnfinishedStatus(result.jsonData && result.jsonData.status) ||
+    // No failures yet, but the job is still pending or running: not green.
+    const unfinished = isUnfinishedStatus(result.jobStatus) ||
       testResults.some(t => isUnfinishedStatus(t.status));
     const status = failed.length > 0 ? '❌' : unfinished ? '⏳' : '✅';
     console.log(`[${result.index}] ${status} ${result.jobName}`);
@@ -891,12 +892,14 @@ async function fetchReport(inputUrl, options = {}) {
       // contributed failed jobs (e.g. a green `PR` run of a PR rejected by `MergeQueueCI`), its ~150
       // green jobs would only bury the failures, so leave it out.
       for (const { topLevelUrl, jsonData } of allGreenTopLevel) {
+        const unfinishedTop = isUnfinishedStatus(jsonData.status) || (jsonData.results || []).some(j => isUnfinishedStatus(j.status));
+        const greenDesc = unfinishedTop ? 'has no failed jobs so far but is not finished' : 'is all-green';
         if (failedChildCount > 0) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded, because another workflow has failed jobs.`);
+          console.log(`Top-level report ${topLevelUrl} ${greenDesc} — not expanded, because another workflow has failed jobs.`);
           continue;
         }
         if (options.failedOnly && !options.reportIndex) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded with --failed.`);
+          console.log(`Top-level report ${topLevelUrl} ${greenDesc} — not expanded with --failed.`);
           continue;
         }
         const allChildren = allChildReportUrls(topLevelUrl, jsonData).filter(isConcreteJobUrl);
@@ -904,7 +907,7 @@ async function fetchReport(inputUrl, options = {}) {
           for (const childUrl of allChildren) {
             if (!ciUrls.includes(childUrl)) ciUrls.push(childUrl);
           }
-          console.log(`Top-level report ${topLevelUrl} is all-green — expanded into ${allChildren.length} concrete job report(s).`);
+          console.log(`Top-level report ${topLevelUrl} ${greenDesc} — expanded into ${allChildren.length} concrete job report(s).`);
         }
       }
 
@@ -1025,7 +1028,7 @@ async function fetchReport(inputUrl, options = {}) {
           } else {
             console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
           }
-          return { testResults: [], artifactLinks: [], jsonData: topJson };
+          return { testResults: [], artifactLinks: [], jsonData: topJson, jobStatus: topJson.status };
         }
         const listDesc = failedChildren.length > 0 ? `${displayList.length} failed` : `all ${displayList.length}`;
         console.log(`Top-level '${nameParams[0]}' index — expanding into ${listDesc} job report(s).\n`);
@@ -1105,7 +1108,7 @@ async function fetchReport(inputUrl, options = {}) {
 
     // If this is a single report being fetched (part of multi-report fetch), just return data
     if (options.isSingleReport) {
-      return { testResults, artifactLinks, jsonData };
+      return { testResults, artifactLinks, jsonData, jobStatus: targetData.status };
     }
 
     // When --binary is requested, print only the binary URL to stdout and exit.
@@ -1126,7 +1129,7 @@ async function fetchReport(inputUrl, options = {}) {
         );
         process.exit(1);
       }
-      return { testResults, artifactLinks, jsonData };
+      return { testResults, artifactLinks, jsonData, jobStatus: targetData.status };
     }
 
     // Print results for standalone report
@@ -1210,7 +1213,7 @@ async function fetchReport(inputUrl, options = {}) {
       }
     }
 
-    return { testResults: filteredResults, artifactLinks, jsonData };
+    return { testResults: filteredResults, artifactLinks, jsonData, jobStatus: targetData.status };
 
   } catch (error) {
     console.error(`Error: ${error.message}`);
