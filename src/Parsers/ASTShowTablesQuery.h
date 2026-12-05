@@ -60,6 +60,10 @@ public:
     String getFrom() const;
 
 protected:
+    /// `from`, `where_expression` and `limit_length` are separate pointers to nodes that `children`
+    /// holds too, so a visitor that replaces a child has to be able to repair them.
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+
     void formatLike(WriteBuffer & ostr, const FormatSettings & settings) const;
     void formatLimit(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const;
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

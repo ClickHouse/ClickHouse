@@ -22,6 +22,7 @@ public:
 
     String getHostPattern() const;
     String toString() const;
+    String getBaseName() const;
     bool usernameWasQueryParameter() const { return username_was_query_parameter; }
 
     /// Whether the user name is still an unsubstituted query parameter. Unlike `usernameWasQueryParameter`,
@@ -45,7 +46,6 @@ protected:
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;
