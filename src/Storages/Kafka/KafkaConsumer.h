@@ -54,8 +54,12 @@ public:
 
     /// `statistics_interval` is how often the statistics JSON for `system.kafka_consumers` is
     /// refreshed; zero disables it.
+    /// `transport_factory` is for the tests: the connections of the client to brokers that live in memory.
     void createConsumer(
-        Kafka::ClientConfig client_config, Kafka::GroupConsumerConfig group_config, std::chrono::milliseconds statistics_interval_);
+        Kafka::ClientConfig client_config,
+        Kafka::GroupConsumerConfig group_config,
+        std::chrono::milliseconds statistics_interval_,
+        Kafka::TransportFactory transport_factory = {});
     /// The three methods below are called by the storage under its mutex, and only for a consumer that is not in use.
     bool hasConsumer() const { return consumer != nullptr; }
     /// Detaches the group consumer. The caller closes it (`Kafka::GroupConsumer::close`), which
@@ -209,9 +213,6 @@ private:
     mutable std::mutex exception_mutex;
     const size_t EXCEPTIONS_DEPTH = 10;
     ExceptionsBuffer exceptions_buffer;
-
-    /// Errors reported by the group consumer; they can come from the thread that sends heartbeats.
-    std::atomic<UInt64> num_errors = 0;
 
     std::atomic<UInt64> last_poll_timestamp = 0;
     std::atomic<UInt64> num_messages_read = 0;

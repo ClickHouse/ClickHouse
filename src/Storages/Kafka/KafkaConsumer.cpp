@@ -120,7 +120,10 @@ KafkaConsumer::KafkaConsumer(
 }
 
 void KafkaConsumer::createConsumer(
-    Kafka::ClientConfig client_config, Kafka::GroupConsumerConfig group_config, std::chrono::milliseconds statistics_interval_)
+    Kafka::ClientConfig client_config,
+    Kafka::GroupConsumerConfig group_config,
+    std::chrono::milliseconds statistics_interval_,
+    Kafka::TransportFactory transport_factory)
 {
     chassert(!consumer);
 
@@ -153,7 +156,8 @@ void KafkaConsumer::createConsumer(
     };
     callbacks.on_rebalance_failed = [] { ProfileEvents::increment(ProfileEvents::KafkaRebalanceErrors); };
 
-    consumer = std::make_shared<Kafka::GroupConsumer>(std::move(client_config), std::move(group_config), std::move(callbacks));
+    consumer = std::make_shared<Kafka::GroupConsumer>(
+        std::move(client_config), std::move(group_config), std::move(callbacks), std::move(transport_factory));
     callback_link = std::move(link);
 }
 
@@ -208,9 +212,9 @@ void KafkaConsumer::onRevoked(const std::vector<Kafka::TopicPartition> & topic_p
 
 void KafkaConsumer::onError(const Kafka::Exception & e)
 {
-    /// The client has already logged the error.
+    /// The client has already logged the error, and it tries again by itself: the error is counted and shown
+    /// in `system.kafka_consumers`, and it does not change what the poll that reported it is for the block.
     ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
-    ++num_errors;
     /// The stack trace would only show the client's own frames, which says nothing about the error of a broker.
     setExceptionInfo(e.message(), /* with_stacktrace = */ false);
 }
@@ -488,8 +492,6 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
                         ? std::min(POLL_TIMEOUT_WO_ASSIGNMENT_MS,poll_timeout)
                         : poll_timeout;
 
-        const UInt64 errors_before = num_errors;
-
         /// Don't drop old messages immediately, since we may need them for virtual columns.
         Messages new_messages;
         try
@@ -577,13 +579,11 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
                 return;
             }
 
-            if (num_errors != errors_before)
-            {
-                LOG_WARNING(log, "Only errors polled.");
-                stalled_status = ERRORS_RETURNED;
-                return;
-            }
-
+            /// It is so also when the poll has reported errors (see `onError`): a broker that is down or
+            /// a partition without a leader is what the client goes on after by itself, and it says nothing
+            /// about the messages that the block has already got. If such a poll made the polled data unusable,
+            /// the source would reject the rows of its block, whose offsets are already stored to be committed.
+            /// It is the same in `KafkaConsumer2`.
             LOG_TRACE(log, "Stalled.");
             return;
         }

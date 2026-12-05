@@ -23,8 +23,17 @@
 
 #include "ScriptedTransport.h"
 
+#include "config.h"
+
+#if USE_KAFKA
+#    include <Storages/Kafka/KafkaConsumer.h>
+#    include <Common/logger_useful.h>
+#endif
+
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <map>
@@ -739,6 +748,25 @@ void letAMillisecondPass()
 using Strings = std::vector<String>;
 using Errors = std::vector<std::pair<ErrorKind, Int16>>;
 
+/// The answers that make the consumer a follower in the generation, with this assignment.
+void expectJoin(
+    FakeBrokers & brokers, Int32 generation, std::map<String, std::vector<Int32>> assignment, const String & member_id = "member-1")
+{
+    JoinGroupResponse join;
+    join.generation_id = generation;
+    join.protocol_type = "consumer";
+    join.protocol_name = "range";
+    join.leader = "another-member";
+    join.member_id = member_id;
+    brokers.reply<JoinGroupRequest>(join);
+
+    SyncGroupResponse sync;
+    sync.protocol_type = "consumer";
+    sync.protocol_name = "range";
+    sync.assignment = ConsumerAssignment{std::move(assignment)}.encode();
+    brokers.reply<SyncGroupRequest>(sync);
+}
+
 struct Rig
 {
     FakeBrokers brokers;
@@ -774,22 +802,9 @@ struct Rig
         return callbacks;
     }
 
-    /// The answers that make the consumer a follower in the generation, with this assignment.
     void expectJoin(Int32 generation, std::map<String, std::vector<Int32>> assignment, const String & member_id = "member-1")
     {
-        JoinGroupResponse join;
-        join.generation_id = generation;
-        join.protocol_type = "consumer";
-        join.protocol_name = "range";
-        join.leader = "another-member";
-        join.member_id = member_id;
-        brokers.reply<JoinGroupRequest>(join);
-
-        SyncGroupResponse sync;
-        sync.protocol_type = "consumer";
-        sync.protocol_name = "range";
-        sync.assignment = ConsumerAssignment{std::move(assignment)}.encode();
-        brokers.reply<SyncGroupRequest>(sync);
+        ::expectJoin(brokers, generation, std::move(assignment), member_id);
     }
 
     /// Without a timeout: everything the brokers are going to say is already there.
@@ -2496,3 +2511,63 @@ TEST(KafkaClientGroupConsumer, WorksWithKafka22)
     EXPECT_EQ(leaves[0].request.member_id, "member-1");
     EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1]", "revoked t[0] t[1]"}));
 }
+
+#if USE_KAFKA
+
+/// The consumer of a table of the `Kafka` engine over the same brokers: what a poll is for the block that
+/// the source of the table collects.
+TEST(KafkaEngineConsumer, APollThatBringsOnlyAnErrorOfABrokerKeepsWhatTheBlockHasRead)
+{
+    FakeBrokers brokers(modernBrokers());
+    brokers.broker_ids = {1, 2};
+    /// The leader of the second partition takes connections and does not answer.
+    brokers.topics["t"] = {1, 2};
+    brokers.silent_hosts = {"broker-2"};
+    brokers.committed[{"t", 0}] = 0;
+    brokers.committed[{"t", 1}] = 0;
+    expectJoin(brokers, 1, {{"t", {0, 1}}});
+    brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+
+    auto silent_connections = [&]
+    {
+        const auto hosts = brokers.connectedHosts();
+        return std::count(hosts.begin(), hosts.end(), "broker-2");
+    };
+
+    auto group_config = consumerConfig();
+    /// Every poll tries the leader that does not answer again, and reports that it has failed.
+    group_config.retry_backoff = 0ms;
+
+    const std::atomic<bool> stopped{false};
+    const std::atomic<bool> cancelled{false};
+    DB::KafkaConsumer consumer(
+        getLogger("KafkaEngineConsumerTest"),
+        /* max_batch_size = */ 100,
+        /* poll_timeout_ = */ 1,
+        /* intermediate_commit_ = */ false,
+        stopped,
+        DB::Names{"t"});
+    consumer.createConsumer(clientConfig(), std::move(group_config), 0ms, brokers.factory());
+    consumer.subscribe(cancelled);
+
+    /// The message of the first partition, which the source turns into a row of its block.
+    ASSERT_TRUE(consumer.consume(cancelled));
+    consumer.storeLastReadMessageOffset();
+    const auto silent_connections_before = silent_connections();
+    ASSERT_GE(silent_connections_before, 1);
+
+    /// The next poll brings no messages, only the error of the leader of the second partition. It is a poll
+    /// without messages and nothing else: the client tries that leader again by itself, and the error says
+    /// nothing about the row that the block already has. If it made the polled data unusable, the source would
+    /// reject the row, and its offset, which is stored, would be committed all the same: the message would be
+    /// lost. With one broker of a cluster down it would happen to every block.
+    EXPECT_FALSE(consumer.consume(cancelled));
+    EXPECT_GT(silent_connections(), silent_connections_before);
+    EXPECT_TRUE(consumer.isStalled());
+    EXPECT_FALSE(consumer.polledDataUnusable());
+
+    consumer.commit();
+    EXPECT_EQ(brokers.committed.at({"t", 0}), 1);
+}
+
+#endif
