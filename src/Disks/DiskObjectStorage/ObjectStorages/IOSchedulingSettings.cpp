@@ -2,10 +2,16 @@
 #include <Common/CurrentThread.h>
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString workload;
+}
 
 namespace
 {
@@ -27,10 +33,18 @@ Settings updateIOSchedulingSettingsImpl(const Settings & settings, const std::st
     if (auto query_context = CurrentThread::tryGetQueryContext())
     {
         Settings result(settings);
+        auto & io_scheduling = result.io_scheduling;
         if (!read_resource_name.empty())
-            result.io_scheduling.read_resource_link = getIOLink(query_context, read_resource_name);
+            io_scheduling.read_resource_link = getIOLink(query_context, read_resource_name);
         if (!write_resource_name.empty())
-            result.io_scheduling.write_resource_link = getIOLink(query_context, write_resource_name);
+            io_scheduling.write_resource_link = getIOLink(query_context, write_resource_name);
+        io_scheduling.workload.reset();
+        if (io_scheduling.read_resource_link || io_scheduling.write_resource_link)
+            io_scheduling.workload = std::make_shared<const IOSchedulingWorkload>(IOSchedulingWorkload{
+                .workload = query_context->getSettingsRef()[Setting::workload],
+                .read_resource = io_scheduling.read_resource_link ? read_resource_name : "",
+                .write_resource = io_scheduling.write_resource_link ? write_resource_name : "",
+            });
         return result;
     }
     return settings;
