@@ -333,7 +333,7 @@ public:
     virtual Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const = 0;
 
     /// The header that the step reading the dictionary declares. `read` returns at least its columns.
-    /// A layout whose `read` does not return the requested columns gives the header of its own rows.
+    /// A layout whose `read` ignores the requested columns gives the header of its own rows, without a requested column of another type.
     virtual Block getReadHeader(Block requested_header) const { return requested_header; }
 
     /// False if the rows returned by `read` are not keys with their attributes, so `dictGetKeys` cannot scan them.
