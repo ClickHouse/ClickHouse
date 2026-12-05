@@ -57,6 +57,7 @@
 #include <Parsers/parseQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/quoteString.h>
 #include <Parsers/toOneLineQuery.h>
@@ -564,6 +565,43 @@ static String httpRequestURLForLogging(const ContextPtr & context)
 {
     const String & url = context->getHTTPRequestURL();
     return String(stripQueryAndFragment(url));
+}
+
+/** The text for the logs of a query that has no AST, because it is not parsed.
+  *
+  * If it is SQL with a syntax error, the part of it before the error is parsed, to hide in this part exactly
+  * what is hidden in a query without a syntax error. Everything that is likely to be a secret is hidden
+  * in the rest of it, and in a query that is not parsed for another reason or is written in another dialect.
+  */
+static String hideSecretsInQueryThatIsNotParsed(
+    const String & query,
+    bool is_sql_with_syntax_error,
+    bool hide_quoted_identifiers,
+    const Settings & settings,
+    size_t max_parser_depth,
+    size_t max_parser_backtracks)
+{
+    if (is_sql_with_syntax_error)
+    {
+        try
+        {
+            return hideSecretsInQueryWithSyntaxError(
+                query,
+                settings[Setting::allow_settings_after_format_in_insert],
+                settings[Setting::implicit_select],
+                max_parser_depth,
+                max_parser_backtracks);
+        }
+        catch (...)
+        {
+            /// It parses the parts of the query and can hit a limit of the parser that the query as a whole has not hit.
+            /// It is called while another exception is handled, and that one is to be reported. No part of the query
+            /// is parsed then, so the whole of it is treated as a text where anything can be a secret.
+            tryLogCurrentException(getLogger("executeQuery"), "Cannot parse a part of a query with a syntax error to find the secrets in it");
+        }
+    }
+
+    return hideSecretsInUnparsedQuery(query, hide_quoted_identifiers);
 }
 
 String formatQueryForLogging(const String & query, const Settings & settings)
@@ -2774,6 +2812,9 @@ static BlockIO executeQueryImpl(
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
 
+    /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
+    bool is_clickhouse_sql = false;
+
     /// Parse the query from string.
     try
     {
@@ -2869,6 +2910,7 @@ static BlockIO executeQueryImpl(
             if (isClickHouseJSONSetEscape(
                     begin, end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text))
             {
+                is_clickhouse_sql = true;
                 ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
                 out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
             }
@@ -2922,6 +2964,7 @@ static BlockIO executeQueryImpl(
         }
         else
         {
+            is_clickhouse_sql = true;
             ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
             /// TODO: parser should fail early when max_query_size limit is reached.
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
@@ -3126,7 +3169,32 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        /// The secrets are hidden in the logged text of a query that has failed here
+        /// the same way as in the text of a query that goes on, as far as it is possible.
+        if (out_ast)
+        {
+            /// The query is parsed, and it has failed after that (e.g. a query parameter is not set).
+            if (out_ast->hasSecretParts())
+                query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            else
+                query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        }
+        else
+        {
+            /// The query is not parsed, so there is no AST to tell what is secret in it.
+            query_for_logging = wipeSensitiveDataAndCutToLength(
+                hideSecretsInQueryThatIsNotParsed(
+                    query,
+                    is_clickhouse_sql && getCurrentExceptionCode() == ErrorCodes::SYNTAX_ERROR,
+                    /// The dialects other than SQL quote string literals with double quotes and backticks as well.
+                    /*hide_quoted_identifiers=*/ !is_clickhouse_sql && settings[Setting::dialect] != Dialect::trino,
+                    settings,
+                    max_parser_depth_for_query_text,
+                    max_parser_backtracks_for_query_text),
+                log_queries_cut_to_length,
+                true);
+        }
+
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);

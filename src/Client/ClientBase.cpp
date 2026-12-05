@@ -55,6 +55,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -6492,13 +6493,13 @@ void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
 namespace
 {
 
-/// Hide the secret parts of a query that was not parsed, for the context of the AI agent. They
-/// cannot be found the way `formatForLogging` finds them (the credentials of an external engine or
-/// of a user, a presigned URL), but they are written as string literals, so every string literal is
-/// hidden, and everything after a literal that is not closed. The structure of the query, where
-/// the syntax error is, survives.
+/// The secret parts of a query that was not parsed are hidden for the context of the AI agent by
+/// `hideSecretsInUnparsedQuery`. They cannot be found the way `formatForLogging` finds them (the
+/// credentials of an external engine or of a user, a presigned URL), but they are written as string
+/// literals, so every string literal is hidden. The structure of the query, where the syntax error
+/// is, survives.
 ///
-/// What is not a string literal is kept, and this is a deliberate limit rather than a guarantee:
+/// What is not a string literal is mostly kept, and this is a deliberate limit rather than a guarantee:
 /// a few engines (`MySQL`, ...) also accept a credential written as a name, bare or quoted, and
 /// such a name stays in the text. Without a parsed query a name cannot be told from a mistyped
 /// keyword (`ELECT`), so hiding every name hides the syntax error as well - the very thing the
@@ -6506,38 +6507,7 @@ namespace
 ///
 /// Other dialects quote their string literals with double quotes
 /// (KQL, PromQL, the JSON of `clickhouse_json`) or with backticks (LogsQL), which are names in SQL,
-/// so `hide_quoted_identifiers` hides those as well - see `dialectCanQuoteStringsAsNames`.
-String hideStringLiteralsOfUnparsedQuery(std::string_view query, bool hide_quoted_identifiers, bool & hidden_parts)
-{
-    hidden_parts = false;
-    String masked_query;
-    Lexer lexer(query.data(), query.data() + query.size());
-    for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
-    {
-        if (token.isError())
-        {
-            masked_query += "[HIDDEN]";
-            hidden_parts = true;
-            break;
-        }
-
-        if (token.type == TokenType::StringLiteral || token.type == TokenType::HereDoc)
-        {
-            masked_query += "'[HIDDEN]'";
-            hidden_parts = true;
-        }
-        else if (hide_quoted_identifiers && token.type == TokenType::QuotedIdentifier)
-        {
-            masked_query += *token.begin;
-            masked_query += "[HIDDEN]";
-            masked_query += *token.begin;
-            hidden_parts = true;
-        }
-        else
-            masked_query.append(token.begin, token.end);
-    }
-    return masked_query;
-}
+/// so those are hidden as well for them.
 
 /// Whether a token that the SQL lexer takes for a quoted name can be a string literal in the
 /// dialect. Only the SQL dialects - `clickhouse` and `trino` - quote names and only names with
@@ -6558,7 +6528,7 @@ void ClientBase::recordParseErrorForAIContext(std::string_view query, const Stri
     /// The query is in the dialect of the session, which is not necessarily SQL.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_query = hideStringLiteralsOfUnparsedQuery(query, hide_quoted_identifiers, hidden_parts);
+    const String masked_query = hideSecretsInUnparsedQuery(query, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of a parse error quotes the text around the position of the error, literals
     /// included, so it is not recorded when any were hidden. Otherwise it is formatted for the
@@ -6584,7 +6554,7 @@ void ClientBase::recordUnparsedErrorForAIContext(std::string_view input, const E
     /// double quotes.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_input = hideStringLiteralsOfUnparsedQuery(input, hide_quoted_identifiers, hidden_parts);
+    const String masked_input = hideSecretsInUnparsedQuery(input, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of the error can quote the input (a parse error quotes the text around its
     /// position), so it is not recorded when anything was hidden: the model gets the code of the

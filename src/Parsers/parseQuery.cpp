@@ -7,6 +7,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/TokenIterator.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Common/StringUtils.h>
 #include <Common/levenshteinDistance.h>
 #include <Common/typeid_cast.h>
@@ -106,29 +107,69 @@ void writeQueryWithHighlightedErrorPositions(
 }
 
 
+/** The query is quoted in the error message in two ways.
+  *
+  * With `hilite`, the message is for the terminal of the user who has typed the query,
+  * and the whole query is shown as it is, with the place of the error highlighted.
+  *
+  * Without it, the message is for anyone: it is written to the server log, to `system.query_log`, to `system.errors`,
+  * and whatever has sent the query writes it down as well. A part of the query that begins at the place of the error
+  * is shown in it, and this part was not parsed, so it is unknown what is secret there: a query with a typo before
+  * `IDENTIFIED BY 'password'` is no less likely than any other. So what is likely to be a secret is hidden,
+  * see `hideSecretsInUnparsedQuery`. The position of the error is still in the message.
+  */
+struct QuotedQuery
+{
+    const char * begin;
+    /// The end of the query: no more than that is shown.
+    const char * end;
+    /// The end of the text that is looked at to tell if the quotes are paired in it.
+    const char * text_end;
+    bool hilite;
+    /// The parser reads the text in a dialect that quotes string literals the way SQL quotes names.
+    bool hide_quoted_identifiers;
+
+    /// No more than this is shown of what the query has starting from some token, so no more is needed.
+    static constexpr size_t max_size = 4 * SHOW_CHARS_ON_SYNTAX_ERROR;
+
+    /// The part of the query that begins at the token `from`, to be shown without highlighting.
+    [[nodiscard]] String textFrom(const Token & from) const
+    {
+        return hideSecretsInUnparsedQuery(
+            begin, std::max(text_end, from.end), from.begin, std::max(end, from.end), hide_quoted_identifiers, nullptr, max_size);
+    }
+
+    /// A token, to be shown by itself.
+    [[nodiscard]] String token(const Token & token) const
+    {
+        if (hilite)
+            return String(token.begin, token.end);
+
+        return hideSecretsInUnparsedQuery(begin, std::max(text_end, token.end), token.begin, token.end, hide_quoted_identifiers);
+    }
+};
+
+
 void writeQueryAroundTheError(
     WriteBuffer & out,
-    const char * begin,
-    const char * end,
-    bool hilite,
+    const QuotedQuery & query,
     const Token * positions_to_hilite,
     size_t num_positions_to_hilite)
 {
-    if (hilite)
+    if (query.hilite)
     {
         out << ":\n\n";
-        writeQueryWithHighlightedErrorPositions(out, begin, end, positions_to_hilite, num_positions_to_hilite);
+        writeQueryWithHighlightedErrorPositions(out, query.begin, query.end, positions_to_hilite, num_positions_to_hilite);
         out << "\n\n";
     }
     else
     {
         if (num_positions_to_hilite)
         {
-            const char * example_begin = positions_to_hilite[0].begin;
-            size_t total_bytes = end - example_begin;
+            const String example = query.textFrom(positions_to_hilite[0]);
             size_t show_bytes = UTF8::computeBytesBeforeWidth(
-                reinterpret_cast<const UInt8 *>(example_begin), total_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
-            out << ": " << std::string(example_begin, show_bytes) << (show_bytes < total_bytes ? "... " : ". ");
+                reinterpret_cast<const UInt8 *>(example.data()), example.size(), 0, SHOW_CHARS_ON_SYNTAX_ERROR);
+            out << ": " << std::string_view(example.data(), show_bytes) << (show_bytes < example.size() ? "... " : ". ");
         }
     }
 }
@@ -136,11 +177,13 @@ void writeQueryAroundTheError(
 
 void writeCommonErrorMessage(
     WriteBuffer & out,
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
     const std::string & query_description)
 {
+    const char * begin = query.begin;
+    const char * end = query.end;
+
     out << "Syntax error";
 
     if (!query_description.empty())
@@ -155,12 +198,12 @@ void writeCommonErrorMessage(
     else
     {
         /// Do not print too long tokens.
-        size_t token_size_bytes = last_token.end - last_token.begin;
+        const String token = query.token(last_token);
         size_t token_preview_size_bytes = UTF8::computeBytesBeforeWidth(
-            reinterpret_cast<const UInt8 *>(last_token.begin), token_size_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
+            reinterpret_cast<const UInt8 *>(token.data()), token.size(), 0, SHOW_CHARS_ON_SYNTAX_ERROR);
 
-        out << " (" << std::string(last_token.begin, token_preview_size_bytes)
-            << (token_preview_size_bytes < token_size_bytes ? "..." : "") << ")";
+        out << " (" << std::string_view(token.data(), token_preview_size_bytes)
+            << (token_preview_size_bytes < token.size() ? "..." : "") << ")";
     }
 
     /// If query is multiline.
@@ -231,16 +274,14 @@ std::string_view getKeywordTypoHint(const Token & last_token, const Expected & e
 
 
 std::string getSyntaxErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
     const Expected & expected,
-    bool hilite,
     const std::string & query_description)
 {
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, query, last_token, query_description);
+    writeQueryAroundTheError(out, query, &last_token, 1);
 
     if (!expected.variants.empty())
     {
@@ -255,16 +296,14 @@ std::string getSyntaxErrorMessage(
 
 
 std::string getLexicalErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
-    bool hilite,
     const std::string & query_description)
 {
     WriteBufferFromOwnString out;
     out << getErrorTokenDescription(last_token.type) << ": ";
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, query, last_token, query_description);
+    writeQueryAroundTheError(out, query, &last_token, 1);
     return out.str();
 }
 
@@ -286,13 +325,14 @@ void writeBracketPosition(WriteBuffer & out, const char * begin, const char * en
 
 
 std::string getUnmatchedParenthesesErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     const UnmatchedParentheses & unmatched_parens,
     Token last_token,
-    bool hilite,
     const std::string & query_description)
 {
+    const char * begin = query.begin;
+    const char * end = query.end;
+
     /** `checkUnmatchedParentheses` reports either a closing bracket that has nothing to close, or the whole
       * stack of brackets that are never closed - and in the latter case the first element of that stack is
       * the outermost bracket, which is a poor place to point at. In
@@ -329,9 +369,9 @@ std::string getUnmatchedParenthesesErrorMessage(
     const Token error_token = point_at_parser_position ? last_token : fallback_bracket;
 
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, error_token, query_description);
+    writeCommonErrorMessage(out, query, error_token, query_description);
 
-    if (hilite)
+    if (query.hilite)
     {
         /// Highlight both the brackets and the place where the parser stopped. The positions must be
         /// passed in ascending order, and the parser can stop before some of the brackets.
@@ -350,7 +390,7 @@ std::string getUnmatchedParenthesesErrorMessage(
                 [](const Token & lhs, const Token & rhs) { return lhs.begin == rhs.begin; }),
             positions_to_hilite.end());
 
-        writeQueryAroundTheError(out, begin, end, hilite, positions_to_hilite.data(), positions_to_hilite.size());
+        writeQueryAroundTheError(out, query, positions_to_hilite.data(), positions_to_hilite.size());
     }
     else
     {
@@ -369,7 +409,7 @@ std::string getUnmatchedParenthesesErrorMessage(
             ? unmatched_parens.back()
             : error_token;
 
-        writeQueryAroundTheError(out, begin, end, hilite, &excerpt_begin, 1);
+        writeQueryAroundTheError(out, query, &excerpt_begin, 1);
     }
 
     out << "Unmatched parentheses: ";
@@ -525,6 +565,17 @@ ASTPtr tryParseQuery(
     IParser::Pos set_lookahead(token_iterator);
     const bool committed_to_set = parser.consumesRawText() && isCommittedToSetQuery(set_lookahead);
     const bool consumes_raw_text = parser.consumesRawText() && !committed_to_set;
+
+    /// The query as an error message quotes it. The dialects whose parsers read the raw text
+    /// quote string literals with double quotes and backticks, which the lexer takes for names.
+    auto quoted_query = [&](const char * statement_end)
+    {
+        /// A text that is one query is looked at as a whole: a quote that is not closed after a `;` tells that the `;`
+        /// is inside a string literal. A text of many queries is not: to look through the rest of it
+        /// for every query with an error is quadratic.
+        const char * text_end = allow_multi_statements ? statement_end : std::max(statement_end, all_queries_end);
+        return QuotedQuery{query_begin, statement_end, text_end, hilite, /*hide_quoted_identifiers=*/ consumes_raw_text};
+    };
     /// The walk below also matches the brackets. If they match up to the first `;` or the end, and the parse does not
     /// look past it, `checkUnmatchedParentheses` would find nothing in this statement, so it is skipped.
     const char * brackets_match_until = nullptr;
@@ -574,7 +625,7 @@ ASTPtr tryParseQuery(
                 }
 
                 out_error_message = getLexicalErrorMessage(
-                    query_begin, current_statement_end(lookahead->end), *lookahead, hilite, query_description);
+                    quoted_query(current_statement_end(lookahead->end)), *lookahead, query_description);
                 return nullptr;
             }
 
@@ -613,7 +664,7 @@ ASTPtr tryParseQuery(
         if (diagnostics)
             diagnostics->error_token = last_token;
         out_error_message = getLexicalErrorMessage(
-            query_begin, current_statement_end(last_token.end), last_token, hilite, query_description);
+            quoted_query(current_statement_end(last_token.end)), last_token, query_description);
         return nullptr;
     }
 
@@ -648,7 +699,7 @@ ASTPtr tryParseQuery(
             if (diagnostics)
                 diagnostics->error_token = scoped_parens[0];
             out_error_message = getUnmatchedParenthesesErrorMessage(
-                query_begin, statement_end, scoped_parens, last_token, hilite, query_description);
+                quoted_query(statement_end), scoped_parens, last_token, query_description);
             return nullptr;
         }
     }
@@ -663,8 +714,8 @@ ASTPtr tryParseQuery(
         /// Generic parse error.
         if (diagnostics)
             diagnostics->error_token = last_token;
-        out_error_message = getSyntaxErrorMessage(query_begin, this_query_end_pos->end,
-            last_token, expected, hilite, query_description);
+        out_error_message = getSyntaxErrorMessage(quoted_query(this_query_end_pos->end),
+            last_token, expected, query_description);
         return nullptr;
     }
 
@@ -675,8 +726,8 @@ ASTPtr tryParseQuery(
         if (diagnostics)
             diagnostics->error_token = last_token;
         expected.add(last_token.begin, "end of query");
-        out_error_message = getSyntaxErrorMessage(query_begin, this_query_end_pos->end,
-            last_token, expected, hilite, query_description);
+        out_error_message = getSyntaxErrorMessage(quoted_query(this_query_end_pos->end),
+            last_token, expected, query_description);
         return nullptr;
     }
 
@@ -693,8 +744,8 @@ ASTPtr tryParseQuery(
     {
         if (diagnostics)
             diagnostics->error_token = last_token;
-        out_error_message = getSyntaxErrorMessage(query_begin, all_queries_end,
-            last_token, {}, hilite,
+        out_error_message = getSyntaxErrorMessage(quoted_query(all_queries_end),
+            last_token, {},
             (query_description.empty() ? std::string() : std::string(". "))
                 + "Multi-statements are not allowed");
         return nullptr;
