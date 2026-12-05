@@ -16,7 +16,9 @@ namespace DB
 class TokenizerFactory final : private boost::noncopyable
 {
 public:
-    using Creator = std::function<std::unique_ptr<ITokenizer>(const FieldVector &)>;
+    /// Receives the arguments as AST, so that a tokenizer can take a nested tokenizer or `name = value` arguments.
+    using Creator = std::function<std::unique_ptr<ITokenizer>(const ASTs &)>;
+
     static TokenizerFactory & instance();
 
     /// Parses a definition of a tokenizer from a string into AST and creates a tokenizer from it.
@@ -25,11 +27,12 @@ public:
     /// Creates a tokenizer from an AST node.
     /// Supports ASTIdentifier (name without args),
     /// ASTLiteral with string value (name without args),
-    /// and ASTFunction (name with literal args).
+    /// and ASTFunction (name with args).
     [[nodiscard]] std::unique_ptr<ITokenizer> get(const ASTPtr & ast) const;
 
     /// Creates a tokenizer by name and arguments.
     /// If allowed is non-empty, only tokenizers of the specified types can be created.
+    /// The arguments are passed to the creator as literals.
     [[nodiscard]] std::unique_ptr<ITokenizer> get(
         std::string_view name,
         const FieldVector & args,
@@ -44,6 +47,11 @@ public:
 
 private:
     TokenizerFactory();
+
+    [[nodiscard]] std::unique_ptr<ITokenizer> create(
+        std::string_view name,
+        const ASTs & args,
+        const std::set<ITokenizer::Type> & allowed = {}) const;
 
     struct Entry
     {

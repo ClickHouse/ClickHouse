@@ -749,7 +749,56 @@ static size_t programSize(const std::vector<Op> & ops)
     return size;
 }
 
-std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
+/// True if every byte the program can match is ASCII.
+static bool matchesAsciiOnly(const std::vector<Op> & ops)
+{
+    for (const Op & op : ops)
+    {
+        switch (op.kind)
+        {
+            case OpKind::Literal:
+                for (uint8_t c : op.literal)
+                    if (!isAscii(c))
+                        return false;
+                break;
+            case OpKind::CharQuant:
+                if (!op.set.isAsciiOnly())
+                    return false;
+                break;
+            case OpKind::Optional:
+                if (!matchesAsciiOnly(op.body))
+                    return false;
+                break;
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
+/// True if an unbounded quantifier comes after a quantifier that gives back, in the order of matching. The token matcher
+/// tries every length of the latter, and the former would scan the rest of the input again for each of them.
+static bool hasUnboundedAfterGiveBack(const std::vector<Op> & ops, bool & seen_give_back)
+{
+    for (const Op & op : ops)
+    {
+        if (op.kind == OpKind::CharQuant)
+        {
+            if (seen_give_back && op.max == UNBOUNDED)
+                return true;
+            if (!op.deterministic && op.min < op.max)
+                seen_give_back = true;
+        }
+        else if (op.kind == OpKind::Optional && hasUnboundedAfterGiveBack(op.body, seen_give_back))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The checks shared by `tryCompileToProgram` and `tryCompileToTokenProgram`, before the analysis of backtracking.
+static std::optional<RegexpProgram> parseProgram(std::string_view pattern, const ParseFlags & flags)
 {
     if (pattern.empty())
         return std::nullopt;
@@ -774,14 +823,7 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
 
     /// See `caseInsensitiveTouchesNonAsciiFold`: a case-insensitive `k`/`s` folds across the ASCII
     /// boundary in RE2's UTF-8 mode, which our ASCII-only folding cannot reproduce.
-    if (program->case_insensitive && caseInsensitiveTouchesNonAsciiFold(program->ops))
-        return std::nullopt;
-
-    /// A pure unanchored literal (e.g. `abc`, `\.com`) is already handled optimally by the
-    /// substring searcher inside `OptimizedRegularExpression`; the JIT's position-by-position scan
-    /// would be slower, so defer such patterns to the general engine.
-    if (!program->anchored_start && !program->anchored_end && program->ops.size() == 1
-        && program->ops[0].kind == OpKind::Literal)
+    if (program->case_insensitive && !flags.latin1 && caseInsensitiveTouchesNonAsciiFold(program->ops))
         return std::nullopt;
 
     /// Bound the generated code size: `emitLiteral` emits one comparison per literal byte, so a pattern
@@ -792,6 +834,22 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
     if (programSize(program->ops) > MAX_PROGRAM_SIZE)
         return std::nullopt;
 
+    return program;
+}
+
+std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const ParseFlags & flags)
+{
+    auto program = parseProgram(pattern, flags);
+    if (!program)
+        return std::nullopt;
+
+    /// A pure unanchored literal (e.g. `abc`, `\.com`) is already handled optimally by the
+    /// substring searcher inside `OptimizedRegularExpression`; the JIT's position-by-position scan
+    /// would be slower, so defer such patterns to the general engine.
+    if (!program->anchored_start && !program->anchored_end && program->ops.size() == 1
+        && program->ops[0].kind == OpKind::Literal)
+        return std::nullopt;
+
     /// Mark deterministic quantifiers and bound backtracking to keep matching linear (avoid ReDoS):
     /// at most one non-deterministic quantifier (a single O(n) give-back) and a small number of
     /// optional groups (a constant 2^k factor). Anything heavier falls back to the general engine.
@@ -799,6 +857,35 @@ std::optional<RegexpProgram> tryCompileToProgram(std::string_view pattern, const
     int fork_count = 0;
     analyzeFirst(program->ops, /* follow */ CharSet{}, nondet_quant, fork_count);
     if (nondet_quant > MAX_NONDET_QUANTIFIERS || fork_count > MAX_OPTIONALS)
+        return std::nullopt;
+
+    return program;
+}
+
+std::optional<RegexpProgram> tryCompileToTokenProgram(std::string_view pattern, const ParseFlags & flags, const CharSet & separators)
+{
+    auto program = parseProgram(pattern, flags);
+    if (!program || program->anchored_start || program->anchored_end)
+        return std::nullopt;
+
+    if (!flags.latin1 && !matchesAsciiOnly(program->ops))
+        return std::nullopt;
+
+    program->token_end = true;
+    program->token_separators = separators;
+
+    /// The match is anchored at the start of the input, so one quantifier that gives back is linear, if what follows it
+    /// does not scan an unbounded run for each length it tries. What can follow the match is a separator or the end of
+    /// the input.
+    constexpr int MAX_TOKEN_NONDET_QUANTIFIERS = 1;
+    int nondet_quant = 0;
+    int fork_count = 0;
+    analyzeFirst(program->ops, separators, nondet_quant, fork_count);
+    if (nondet_quant > MAX_TOKEN_NONDET_QUANTIFIERS || fork_count > MAX_OPTIONALS)
+        return std::nullopt;
+
+    bool seen_give_back = false;
+    if (hasUnboundedAfterGiveBack(program->ops, seen_give_back))
         return std::nullopt;
 
     return program;

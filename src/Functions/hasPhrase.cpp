@@ -250,6 +250,7 @@ FunctionHasPhraseOverloadResolver::buildImpl(const ColumnsWithTypeAndName & argu
         ITokenizer::Type::SplitByNonAlpha,
         ITokenizer::Type::SplitByString,
         ITokenizer::Type::SplitByRegexp,
+        ITokenizer::Type::RegexpMasked,
         ITokenizer::Type::Array,
         ITokenizer::Type::AsciiCJK,
 #if USE_ICU
@@ -284,11 +285,20 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
         return col_result;
     }
 
+    /// Stateful tokenizers cannot be shared across threads; use a per-execution clone.
+    std::unique_ptr<ITokenizer> stateful_tokenizer;
+    const ITokenizer * current_tokenizer = tokenizer.get();
+    if (tokenizer->isStateful())
+    {
+        stateful_tokenizer = tokenizer->clone();
+        current_tokenizer = stateful_tokenizer.get();
+    }
+
     ColumnPtr col_input = arguments[arg_input].column;
     if (const auto * col_input_string = checkAndGetColumn<ColumnString>(col_input.get()))
-        executeMatchPhrase(*col_input_string, col_result->getData(), input_rows_count, tokenizer.get(), phrase_tokens, failure_table);
+        executeMatchPhrase(*col_input_string, col_result->getData(), input_rows_count, current_tokenizer, phrase_tokens, failure_table);
     else if (const auto * col_input_fixedstring = checkAndGetColumn<ColumnFixedString>(col_input.get()))
-        executeMatchPhrase(*col_input_fixedstring, col_result->getData(), input_rows_count, tokenizer.get(), phrase_tokens, failure_table);
+        executeMatchPhrase(*col_input_fixedstring, col_result->getData(), input_rows_count, current_tokenizer, phrase_tokens, failure_table);
     else if (const auto * col_input_array = checkAndGetColumn<ColumnArray>(col_input.get()))
     {
         const IColumn * elements = &col_input_array->getData();
@@ -303,7 +313,7 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
                 elements_nullable,
                 col_result->getData(),
                 input_rows_count,
-                tokenizer.get(),
+                current_tokenizer,
                 phrase_tokens,
                 failure_table);
         else if (const auto * col_elements_fixedstring = checkAndGetColumn<ColumnFixedString>(elements))
@@ -313,7 +323,7 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
                 elements_nullable,
                 col_result->getData(),
                 input_rows_count,
-                tokenizer.get(),
+                current_tokenizer,
                 phrase_tokens,
                 failure_table);
         else
@@ -404,7 +414,7 @@ If no text index is defined, the function performs a brute-force column scan whi
 
 Prior to searching, the function tokenizes the `input` and, when it is a `String`, the `phrase` using the tokenizer specified for the text index.
 If the column has no text index defined, the `splitByNonAlpha` tokenizer is used instead — unless a tokenizer is provided as the optional third argument.
-The tokenizer argument must be one of `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `array`, `ngrams`, `asciiCJK`, or `icu`.
+The tokenizer argument must be one of `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `regexpMasked`, `array`, `ngrams`, `asciiCJK`, or `icu`.
 
 If `input` is an [Array(String)](/reference/data-types/array), its elements are tokenized like any other input and a phrase must lie within a single element. With the `array` tokenizer each element is one token, so only a phrase of one token, equal to an element, matches.
 If `phrase` is an [Array(String)](/reference/data-types/array), its elements are the tokens to search for, in order and
