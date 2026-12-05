@@ -20,6 +20,8 @@ INSERT INTO tab SETTINGS memory_tracker_fault_probability = 0.001, max_untracked
 INSERT INTO tab SETTINGS memory_tracker_fault_probability = 0.001, max_untracked_memory = 0, max_threads = 1 SELECT concat('token', toString(number)) FROM numbers(20000); -- { serverError MEMORY_LIMIT_EXCEEDED }
 INSERT INTO tab SETTINGS memory_tracker_fault_probability = 0.001, max_untracked_memory = 0, max_threads = 1 SELECT concat('token', toString(number)) FROM numbers(20000); -- { serverError MEMORY_LIMIT_EXCEEDED }
 INSERT INTO tab SETTINGS memory_tracker_fault_probability = 0.001, max_untracked_memory = 0, max_threads = 1 SELECT concat('token', toString(number)) FROM numbers(20000); -- { serverError MEMORY_LIMIT_EXCEEDED }
+-- Tokens that occur more than five times move from the inline storage to the heap while the index is built.
+INSERT INTO tab SETTINGS memory_tracker_fault_probability = 0.001, max_untracked_memory = 0, max_threads = 1 SELECT concat('token', toString(number % 5000)) FROM numbers(50000); -- { serverError MEMORY_LIMIT_EXCEEDED }
 
 TRUNCATE TABLE tab;
 INSERT INTO tab SELECT concat('token', toString(number)) FROM numbers(20000);
