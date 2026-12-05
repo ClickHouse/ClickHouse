@@ -124,6 +124,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int INVALID_SETTING_VALUE;
+    extern const int UNKNOWN_TYPE_OF_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
     extern const int UNSUPPORTED_PARAMETER;
@@ -647,6 +648,13 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
 
     StringWithMemoryTracking bytes;
     {
+        /// `COMPRESSION` is a client-side clause: the server cannot decompress the data. This path reads the data
+        /// without `getInputFormatFromASTInsertQuery`, so it needs its own check.
+        /// `isCompressionEffective` excludes `'none'` and `'auto'` with nothing to detect.
+        if (const auto * insert_query = query->as<ASTInsertQuery>();
+            insert_query && query_context->getApplicationType() == Context::ApplicationType::SERVER && insert_query->isCompressionEffective())
+            throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_QUERY, "Query has COMPRESSION next to FORMAT and was send directly to server");
+
         /// Read at most 'async_insert_max_data_size' bytes of data.
         /// If limit is exceeded we will fallback to synchronous insert
         /// to avoid buffering of huge amount of data in memory.
