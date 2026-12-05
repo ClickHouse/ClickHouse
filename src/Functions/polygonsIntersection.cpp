@@ -66,11 +66,11 @@ public:
         ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
         Geo::FlatMultiPolygon result;
-        for (size_t i = 0; i < input_rows_count; ++i)
+        forEachGeometryPair(first, second, input_rows_count, getName(), [&](Geo::GeometryView left, Geo::GeometryView right)
         {
-            Geo::intersectionOf<CoordinateSystem>(first.get(i), second.get(i), result);
+            Geo::intersectionOf<CoordinateSystem>(left, right, result);
             serializer.add(result);
-        }
+        });
 
         return serializer.finalize();
     }
