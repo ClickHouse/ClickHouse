@@ -56,6 +56,15 @@ namespace
         temporary->filter(filt);
         nested = std::move(temporary->getDataPtr());
     }
+
+    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they compare equal, have no size and add nothing to a hash.
+    bool elementsHoldNoData(const IColumn & data)
+    {
+        if (data.isDummy())
+            return true;
+        const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsHoldNoData(*column); });
+    }
 }
 
 /** Obtaining array as Field can be slow for large arrays and consume vast amount of memory.
@@ -502,6 +511,29 @@ ColumnArray::serializeValueIntoArena(size_t n, Arena & arena, char const *& begi
 
     std::string_view res(pos, sizeof(array_size));
 
+    /// Such elements serialize to the same bytes, and an array can hold up to 2^64 - 1 of them in no memory.
+    if (array_size > 1 && elementsHoldNoData(getData()))
+    {
+        auto element = getData().serializeValueIntoArena(offset, arena, begin, settings);
+        size_t rest_size = 0;
+        if (common::mulOverflow(array_size - 1, element.size(), rest_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                "Cannot serialize an array of {} elements of {} bytes each: its size does not fit in 64 bits",
+                array_size, element.size());
+
+        char * rest = arena.allocContinue(rest_size, begin);
+        const char * first = rest - element.size();
+        for (size_t copied = 0; copied < rest_size;)
+        {
+            const size_t bytes = std::min(element.size() + copied, rest_size - copied);
+            memcpy(rest + copied, first, bytes);
+            copied += bytes;
+        }
+
+        const size_t total_size = res.size() + element.size() + rest_size;
+        return {rest + rest_size - total_size, total_size};
+    }
+
     for (size_t i = 0; i < array_size; ++i)
     {
         auto value_ref = getData().serializeValueIntoArena(offset + i, arena, begin, settings);
@@ -529,6 +561,10 @@ std::optional<size_t> ColumnArray::getSerializedValueSize(size_t n, const IColum
 
     size_t pos = offsets_data[static_cast<ssize_t>(n) - 1];
     size_t end = offsets_data[n];
+
+    /// Not summed: there can be up to 2^64 - 1 such elements, and `serializeValueIntoArena` writes them at once.
+    if (pos != end && elementsHoldNoData(getData()))
+        return std::nullopt;
 
     size_t res = sizeof(offsets_data[0]);
     for (; pos < end; ++pos)
