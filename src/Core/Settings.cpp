@@ -8243,6 +8243,15 @@ This reduces the amount of data read from and sent by the external database. Dis
 )", 0, \
         {"26.10", false, true, "New setting to push the query's `LIMIT` down into the query sent to an external database when it is safe. previous_value=false so `compatibility` with versions before 26.10 restores the pre-existing behavior (no push-down)."})  \
     \
+    DECLARE(Bool, external_storage_push_down_plan_filter, true, R"(
+Allow to push a filter that is applied on top of the read of a PostgreSQL table (the `PostgreSQL` table engine or the `postgresql` table function) down into the query sent to that database, even when the filter is not a part of the query that reads the table.
+
+Such a filter appears, for example, when the table is read through a view or a subquery: `SELECT * FROM view WHERE id > 10`, where the view is defined as `SELECT * FROM postgresql(...)`. Without this setting only a `WHERE` of the query that reads the table itself is sent to the external database, so the whole table is read and the filter is applied by ClickHouse.
+
+Only the conditions that can be pushed down in the same way as the `WHERE` of a direct query are sent; the other ones, and the whole filter again, are still applied by ClickHouse, so the result does not depend on this setting. It has no effect when `external_table_strict_query` is enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to push a filter applied over the read of an external database table (for example, through a view or a subquery) down into the query sent to the external database. previous_value=false so `compatibility` with versions before 26.12 restores the pre-existing behavior (no push-down)."})  \
+    \
     DECLARE_WITH_ALIAS(Bool, allow_correlated_subqueries, true, R"(
 Allow to execute correlated subqueries.
 )", BETA, allow_experimental_correlated_subqueries, \

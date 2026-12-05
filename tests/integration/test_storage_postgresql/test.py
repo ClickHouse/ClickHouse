@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+import uuid
 from multiprocessing.dummy import Pool
 
 import pytest
@@ -1976,6 +1977,57 @@ def test_postgres_strict_query_local_only_column(started_cluster):
     )
 
     node1.query("DROP TABLE pg_strict_local_only")
+    cursor.execute(f"DROP TABLE {table_name}")
+    started_cluster.postgres_conn.commit()
+
+
+def test_filter_push_down_through_view(started_cluster):
+    # A filter over a view is not in the query that reads the PostgreSQL table, but the plan applies it
+    # right above the read. It must reach the query sent to PostgreSQL, which is seen in the rows read.
+    cursor = started_cluster.postgres_conn.cursor()
+    table_name = "test_view_filter_push_down"
+    table = f"""postgresql('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres', '{table_name}', 'postgres', '{pg_pass}')"""
+    node1.query("DROP VIEW IF EXISTS test.pg_view")
+    cursor.execute(f"DROP TABLE IF EXISTS {table_name}")
+    cursor.execute(f"CREATE TABLE {table_name} (id integer, v text)")
+    node1.query(
+        f"INSERT INTO TABLE FUNCTION {table} SELECT number, 'x' FROM numbers(1000)"
+    )
+    node1.query(
+        f"CREATE VIEW test.pg_view AS SELECT id AS key, v AS value FROM {table}"
+    )
+
+    def read_rows(query, settings=None):
+        query_id = uuid.uuid4().hex
+        result = node1.query(query, query_id=query_id, settings=settings).rstrip()
+        node1.query("SYSTEM FLUSH LOGS query_log")
+        rows = node1.query(
+            f"SELECT read_rows FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ).rstrip()
+        return result, int(rows)
+
+    push_down_off = {"external_storage_push_down_plan_filter": 0}
+
+    view_query = "SELECT count() FROM test.pg_view WHERE key >= 990 AND value = 'x'"
+    assert read_rows(view_query) == ("10", 10)
+    assert read_rows(view_query, push_down_off) == ("10", 1000)
+
+    # A condition that cannot be written for PostgreSQL is applied by ClickHouse, with the same result.
+    local_query = "SELECT count() FROM test.pg_view WHERE key >= 990 AND cityHash64(key) % 2 IN (0, 1)"
+    assert read_rows(local_query) == ("10", 10)
+
+    # A constant condition is not sent to PostgreSQL, where `WHERE 1.5` is not valid.
+    constant_query = "SELECT count() FROM test.pg_view WHERE key >= 990 AND 1.5"
+    assert read_rows(constant_query) == ("10", 10)
+
+    # The filter over a subquery with a `LIMIT` must stay above the `LIMIT`: it must not reach PostgreSQL.
+    limited_query = (
+        f"SELECT count() FROM (SELECT * FROM {table} LIMIT 5) WHERE id >= 990"
+    )
+    assert read_rows(limited_query) == read_rows(limited_query, push_down_off)
+    assert read_rows(limited_query)[1] == 5
+
+    node1.query("DROP VIEW test.pg_view")
     cursor.execute(f"DROP TABLE {table_name}")
     started_cluster.postgres_conn.commit()
 
