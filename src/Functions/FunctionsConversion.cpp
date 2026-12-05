@@ -4755,47 +4755,21 @@ FunctionCast::WrapperType FunctionCast::createEnumToStringWrapper() const
             const auto & enum_data = enum_col->getData();
 
             auto res = res_type->createColumn();
+            auto & res_string = assert_cast<ColumnString &>(*res);
 
-            if (auto * res_string = typeid_cast<ColumnString *>(res.get()))
+            const auto * null_map = nullable_col ? &nullable_col->getNullMapData() : nullptr;
+            auto & chars = res_string.getChars();
+            auto & offsets = res_string.getOffsets();
+            offsets.resize(size);
+            for (size_t i = 0; i < size; ++i)
             {
-                const auto * null_map = nullable_col ? &nullable_col->getNullMapData() : nullptr;
-                auto & chars = res_string->getChars();
-                auto & offsets = res_string->getOffsets();
-                offsets.resize(size);
-                for (size_t i = 0; i < size; ++i)
+                if (!null_map || !(*null_map)[i])
                 {
-                    if (!null_map || !(*null_map)[i])
-                    {
-                        auto name = enum_type->getNameForValue(enum_data[i]);
-                        chars.insert(name.data(), name.data() + name.size());
-                    }
-                    offsets[i] = chars.size();
+                    auto name = enum_type->getNameForValue(enum_data[i]);
+                    chars.insert(name.data(), name.data() + name.size());
                 }
-                return res;
+                offsets[i] = chars.size();
             }
-
-            if (nullable_col)
-            {
-                for (size_t i = 0; i < size; ++i)
-                {
-                    if (!nullable_col->isNullAt(i))
-                    {
-                        const auto & value = enum_type->getNameForValue(enum_data[i]);
-                        res->insertData(value.data(), value.size());
-                    }
-                    else
-                        res->insertDefault();
-                }
-            }
-            else
-            {
-                for (size_t i = 0; i < size; ++i)
-                {
-                    const auto & value = enum_type->getNameForValue(enum_data[i]);
-                    res->insertData(value.data(), value.size());
-                }
-            }
-
             return res;
         }
         else
@@ -5012,10 +4986,10 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
     const DataTypePtr from_nested_type = removeNullable(from_type);
     const DataTypePtr to_nested_type = removeNullable(to_type);
 
-    /// A text conversion asked for a Nullable result reports a value the target cannot represent as a NULL
-    /// indistinguishable from one the source carried; `CastType::accurate` must throw instead.
+    /// A text conversion, or one into a FixedString, asked for a Nullable result reports a value the target cannot
+    /// represent as a NULL indistinguishable from one the source carried; `CastType::accurate` must throw instead.
     const bool strict_text_conversion = result_is_nullable && cast_type == CastType::accurate
-        && isStringOrFixedString(from_nested_type);
+        && (isStringOrFixedString(from_nested_type) || isFixedString(to_nested_type));
 
     /// An identity conversion can neither reject a value nor produce a NULL, so a source NULL needs no filtering.
     const bool nested_types_equal = from_nested_type->equals(*to_nested_type);
@@ -5289,19 +5263,32 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 
         if constexpr (WhichDataType(ToDataType::type_id).isStringOrFixedString())
         {
+            WrapperType to_string;
             if constexpr (WhichDataType(FromDataType::type_id).isEnum())
-            {
-                ret = createEnumToStringWrapper<FromDataType>();
-                return true;
-            }
+                to_string = createEnumToStringWrapper<FromDataType>();
             else if (from_type->getCustomSerialization())
-            {
-                ret = [this](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count) -> ColumnPtr
+                to_string = [this](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count) -> ColumnPtr
                 {
-                    return ConvertImplGenericToString<typename ToDataType::ColumnType>::execute(arguments, result_type, input_rows_count, settings.format_settings);
+                    return ConvertImplGenericToString<ColumnString>::execute(arguments, result_type, input_rows_count, settings.format_settings);
                 };
-                return true;
+            else
+                return false;
+
+            if constexpr (std::is_same_v<ToDataType, DataTypeFixedString>)
+            {
+                ret = [to_string, n = typeid_cast<const DataTypeFixedString &>(*to_type).getN(), requested_result_is_nullable](
+                    ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+                {
+                    const auto string_type = std::make_shared<DataTypeString>();
+                    ColumnsWithTypeAndName text{{to_string(arguments, string_type, nullable_source, input_rows_count), string_type, ""}};
+                    if (requested_result_is_nullable)
+                        return FunctionToFixedString::executeForN<ConvertToFixedStringExceptionMode::Null>(text, n);
+                    return FunctionToFixedString::executeForN<ConvertToFixedStringExceptionMode::Throw>(text, n);
+                };
             }
+            else
+                ret = std::move(to_string);
+            return true;
         }
 
         return false;
