@@ -16,6 +16,8 @@ function of the key and a key column	0
 limit of several blocks	1
 limit of one block	0
 max_rows_to_group_by	0
+many rows per key	0
+many rows per key, no statistics	1
 results
 2000	199990000	20000	20008000
 2000	199990000	20000	20008000

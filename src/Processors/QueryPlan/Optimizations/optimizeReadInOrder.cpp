@@ -44,6 +44,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageMerge.h>
 #include <Common/typeid_cast.h>
 
@@ -2289,6 +2290,30 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
     }
 }
 
+/// Whether the statistics of the first `prefix` key columns show more than `min_rows_per_group` rows per group on average.
+static bool hasManyRowsPerGroup(const ReadFromMergeTree & reading, size_t prefix, const RangesInDataParts & parts)
+{
+    static constexpr UInt64 min_rows_per_group = 1000;
+
+    const auto & key_columns = reading.getStorageMetadata()->getPrimaryKey().column_names;
+    const Names columns(key_columns.begin(), key_columns.begin() + prefix);
+    auto estimator = reading.getConditionSelectivityEstimator(columns, parts);
+    if (!estimator)
+        return false;
+
+    const auto profile = estimator->estimateRelationProfile(reading.getStorageMetadata());
+    UInt64 max_groups = 1;
+    for (const auto & name : columns)
+    {
+        const auto it = profile.column_stats.find(name);
+        const auto distinct = it == profile.column_stats.end() ? std::nullopt : it->second.distinctCount(DistinctCountGuarantee::Exact);
+        if (!distinct || *distinct == 0)
+            return false;
+        max_groups = max_groups > profile.rows / *distinct ? profile.rows : max_groups * *distinct;
+    }
+    return max_groups < profile.rows / min_rows_per_group;
+}
+
 /// Whether the layers read the parts like the streams of a plain read in order: one per stream, balanced, parts not overlapping.
 static bool layersReadLikeStreams(const SplitPartsByRanges & split, const RangesInDataParts & parts_with_ranges, size_t num_streams)
 {
@@ -2336,7 +2361,8 @@ static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & readin
 
     if (like_streams
         && (analysis->parts_with_ranges.size() > 2 * reading.getNumStreams()
-            || !canSplitIntoLayersLikeStreams(analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order)))
+            || !canSplitIntoLayersLikeStreams(analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order)
+            || hasManyRowsPerGroup(reading, prefix, analysis->parts_with_ranges)))
         return false;
 
     auto split = splitIntersectingPartsRangesIntoLayers(

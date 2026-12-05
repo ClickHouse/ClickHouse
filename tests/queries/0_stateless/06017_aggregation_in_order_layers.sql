@@ -1,5 +1,6 @@
 -- Tags: no-parallel-replicas
 -- no-parallel-replicas: a read with parallel replicas is not split into layers, so the plans differ there.
+-- Random settings limits: use_statistics=(1, None); materialize_statistics_on_insert=(1, None)
 
 -- With `optimize_aggregation_in_order`, a read whose layers by the key read the parts like the streams of a plain read
 -- (one part, or parts of disjoint ranges of keys) is split into layers, and every layer is aggregated separately.
@@ -18,6 +19,7 @@ DROP TABLE IF EXISTS t_prefix;
 DROP TABLE IF EXISTS t_string;
 DROP TABLE IF EXISTS t_function_settings;
 DROP TABLE IF EXISTS t_limit;
+DROP TABLE IF EXISTS t_many_rows_per_key;
 
 -- Every INSERT writes one block, so one part.
 SET max_threads = 1, max_insert_threads = 1, max_block_size = 20000, min_insert_block_size_rows = 20000, min_insert_block_size_bytes = 0, max_insert_block_size = 20000;
@@ -67,6 +69,10 @@ CREATE TABLE t_limit (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 INSERT INTO t_limit SELECT intDiv(number, 10), number FROM numbers(20000);
 
+CREATE TABLE t_many_rows_per_key (k UInt64 STATISTICS(uniq_v2), v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 2048, index_granularity_bytes = '10Mi';
+INSERT INTO t_many_rows_per_key SELECT intDiv(number, 1250), number FROM numbers(20000);
+
 SET max_threads = 4, max_block_size = 1000;
 
 SELECT 'one part: number of parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_one_part' AND active;
@@ -87,6 +93,8 @@ SELECT 'function of the key and a key column', countIf(explain LIKE '%Skip mergi
 SELECT 'limit of several blocks', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_limit GROUP BY k ORDER BY k LIMIT 1500);
 SELECT 'limit of one block', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_limit GROUP BY k ORDER BY k LIMIT 10);
 SELECT 'max_rows_to_group_by', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_one_part GROUP BY k SETTINGS max_rows_to_group_by = 1000000);
+SELECT 'many rows per key', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_many_rows_per_key GROUP BY k);
+SELECT 'many rows per key, no statistics', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_many_rows_per_key GROUP BY k SETTINGS use_statistics = 0);
 
 SELECT 'results';
 SELECT count(), sum(s), sum(c), sum(m) FROM (SELECT k, sum(v) AS s, count() AS c, max(v) AS m FROM t_one_part GROUP BY k);
@@ -123,3 +131,4 @@ DROP TABLE t_prefix;
 DROP TABLE t_string;
 DROP TABLE t_function_settings;
 DROP TABLE t_limit;
+DROP TABLE t_many_rows_per_key;
