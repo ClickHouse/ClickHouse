@@ -106,7 +106,7 @@ static Int64 getCurrentMemoryUsage()
     return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
 }
 
-void AggregatingInOrderTransform::consume(Chunk chunk)
+void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
 {
     const Columns & columns = chunk.getColumns();
     Int64 initial_memory_usage = getCurrentMemoryUsage();
@@ -115,14 +115,13 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     if (rows == 0)
         return;
 
+    chassert(first_row < rows);
+
     if (!is_consume_started)
     {
         LOG_TRACE(log, "Aggregating in order");
         is_consume_started = true;
     }
-
-    src_rows += rows;
-    src_bytes += chunk.bytes();
 
     Columns materialized_columns;
     Columns key_columns(params->params.keys_size);
@@ -148,8 +147,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
     }
 
-    size_t key_end = 0;
-    size_t key_begin = 0;
+    size_t key_end = first_row;
+    size_t key_begin = first_row;
 
     /// If we don't have a block we create it and fill with first key
     if (!cur_block_size)
@@ -257,7 +256,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             if (limit_hint && cur_block_groups + res_rows >= limit_hint && isLimitPrefixBoundary(key_columns, key_end))
                 limit_reached = true;
 
-            /// If max_block_size or limit_hint is reached we have to stop consuming and generate the block. Save the extra rows into new chunk.
+            /// If max_block_size or limit_hint is reached we have to stop consuming and generate the block. Keep the chunk to resume at `key_end`.
             if (cur_block_size >= max_block_size || cur_block_bytes + current_memory_usage >= max_block_bytes || limit_reached)
             {
                 if (group_by_key)
@@ -280,7 +279,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
                 }
 
                 if (rows_before_aggregation)
-                    rows_before_aggregation->add(key_end);
+                    rows_before_aggregation->add(key_end - first_row);
                 return;
             }
 
@@ -296,7 +295,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     }
 
     if (rows_before_aggregation)
-        rows_before_aggregation->add(rows);
+        rows_before_aggregation->add(rows - first_row);
 
     cur_block_bytes += current_memory_usage;
     block_end_reached = false;
@@ -304,14 +303,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
 void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_end)
 {
-    size_t rows = chunk.getNumRows();
-    Columns source_columns = chunk.detachColumns();
-
-    for (auto & source_column : source_columns)
-        source_column = source_column->cut(key_end, rows - key_end);
-
-    current_chunk = Chunk(source_columns, rows - key_end);
-    src_rows -= current_chunk.getNumRows();
+    current_chunk = std::move(chunk);
+    current_chunk_first_row = key_end;
 
     block_end_reached = true;
     need_generate = true;
@@ -326,7 +319,7 @@ void AggregatingInOrderTransform::work()
     }
     else
     {
-        consume(std::move(current_chunk));
+        consume(std::move(current_chunk), std::exchange(current_chunk_first_row, 0));
     }
 }
 
@@ -394,6 +387,8 @@ IProcessor::Status AggregatingInOrderTransform::prepare()
     chassert(!is_consume_finished);
     current_chunk = input.pull(true /* set_not_needed */);
     removeSpecialColumnRepresentations(current_chunk);
+    src_rows += current_chunk.getNumRows();
+    src_bytes += current_chunk.bytes();
     return Status::Ready;
 }
 

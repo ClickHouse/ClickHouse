@@ -57,7 +57,7 @@ public:
 
     void work() override;
 
-    void consume(Chunk chunk);
+    void consume(Chunk chunk, size_t first_row);
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
 private:
@@ -110,6 +110,8 @@ private:
 
     Block res_header;
     Chunk current_chunk;
+    /// Rows of `current_chunk` before it are already aggregated.
+    size_t current_chunk_first_row = 0;
     Chunk to_push_chunk;
 
     RowsBeforeStepCounterPtr rows_before_aggregation;
