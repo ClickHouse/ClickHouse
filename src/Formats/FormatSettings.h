@@ -132,6 +132,16 @@ struct FormatSettings : FormatSettingsEnums
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
     bool is_writing_to_terminal = false;
+    /// The data that is written to the terminal is not trusted: what is selected was not chosen
+    /// by the user who looks at the terminal. The client sets it for the queries that its AI agent
+    /// runs without asking the user: the model chooses them, and the data that it reads can
+    /// prompt-inject it. A format that is marked with
+    /// `FormatFactory::markOutputFormatSanitizesDataForTerminal` then writes no byte of a value or
+    /// of a name that a terminal could take for a control (`ESC`, the other C0 controls except the
+    /// line feed and the tab, DEL, the C1 controls, the bytes that are not UTF-8) but its visible
+    /// replacement, and keeps the escape sequences of its own, such as the colors. The other
+    /// formats do not look at it: their output has to be sanitized as a whole.
+    bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
