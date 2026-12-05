@@ -1037,8 +1037,11 @@ void Planner::buildPlanForQueryNode()
     /// A conjunct moved here is evaluated on this server instead of the initiator, so the ones whose result may differ
     /// between servers (like `shardNum()` or a subquery reading a table) stay in `HAVING`.
     /// Without `GROUP BY` there are no aggregation keys, so there is nothing to prune, and an empty input still produces a row.
+    /// With `max_rows_to_group_by`, the limit (and `group_by_overflow_mode`) applies to the keys of the aggregation here,
+    /// and filtering them before aggregation would change whether it is exceeded, so nothing is moved.
     if (select_query_info.need_aggregate && query_node.hasGroupBy()
-        && select_query_options.to_stage == QueryProcessingStage::WithMergeableState)
+        && select_query_options.to_stage == QueryProcessingStage::WithMergeableState
+        && settings[Setting::max_rows_to_group_by] == 0)
         moveNonAggregateHavingConjunctsToWhere(
             query_node, query_context, /*keep_server_dependent_conjuncts=*/ true, /*keep_index_hint_conjuncts=*/ true,
             /*keep_pre_aggregation_expressions=*/ true);
