@@ -146,5 +146,14 @@ SETTINGS correlated_subqueries_exists_as_join = 1, explain_query_plan_default = 
     query_plan_join_swap_table = 0, correlated_subqueries_default_join_kind = 'left', enable_join_runtime_filters = 0,
     query_plan_convert_any_join_to_semi_or_anti_join = 1, query_plan_remove_unused_columns = 1, enable_parallel_replicas = 0;
 
+-- `sleepEachRow` takes time for each row it gets, and the join would give it other rows than the filter does.
+SELECT 'Plan: a function with a side effect keeps the old plan';
+EXPLAIN
+SELECT count() FROM lineitem_06037 AS l1
+WHERE EXISTS (SELECT * FROM lineitem_06037 AS l2 WHERE l2.orderkey = l1.orderkey AND l2.suppkey + sleepEachRow(0) <> l1.suppkey)
+SETTINGS correlated_subqueries_exists_as_join = 1, explain_query_plan_default = 'legacy', query_plan_optimize_join_order_randomize = 0,
+    query_plan_join_swap_table = 0, correlated_subqueries_default_join_kind = 'left', enable_join_runtime_filters = 0,
+    query_plan_convert_any_join_to_semi_or_anti_join = 1, query_plan_remove_unused_columns = 1, enable_parallel_replicas = 0;
+
 DROP TABLE lineitem_06037;
 DROP TABLE keys_06037;

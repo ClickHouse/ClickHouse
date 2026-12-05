@@ -1496,9 +1496,12 @@ std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
             if (WhichDataType(dag_node.result_type).isSet())
                 return {};
             /// The join evaluates the conditions for other rows than the filter does, so such a function would give
-            /// other values.
-            if (dag_node.type == ActionsDAG::ActionType::FUNCTION
-                && (dag_node.function_base->isStateful() || !dag_node.function_base->isDeterministicInScopeOfQuery()))
+            /// other values or other side effects, such as the time that `sleepEachRow` takes.
+            static constexpr auto depends_on_evaluated_rows = [](const IFunctionBase & function)
+            { return function.isStateful() || !function.isDeterministicInScopeOfQuery() || function.hasObservableSideEffects(); };
+            if (dag_node.type == ActionsDAG::ActionType::FUNCTION && depends_on_evaluated_rows(*dag_node.function_base))
+                return {};
+            if (ActionsDAG::hasUnsafeHiddenLambdaBody(dag_node, depends_on_evaluated_rows))
                 return {};
         }
 
