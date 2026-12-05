@@ -191,6 +191,13 @@ namespace
         bool has_year = false; /// Whether year was explicitly specified.
         bool has_calendar_date = false; /// Whether month or day of month or day of year was explicitly specified.
 
+        /// Which date fields were parsed. Setters only record them; the date is built from them in buildDateTime.
+        bool has_month = false;
+        bool has_day_of_month = false;
+        bool has_day_of_year = false;
+        bool has_week = false;
+        bool has_day_of_week = false;
+
         /// If hour_starts_at_1 = true, is_hour_of_half_day = true, hour's range is [1, 12]
         /// If hour_starts_at_1 = true, is_hour_of_half_day = false, hour's range is [1, 24]
         /// If hour_starts_at_1 = false, is_hour_of_half_day = true, hour's range is [0, 11]
@@ -226,6 +233,12 @@ namespace
 
             is_year_of_era = false;
             has_year = false;
+
+            has_month = false;
+            has_day_of_month = false;
+            has_day_of_year = false;
+            has_week = false;
+            has_day_of_week = false;
 
             hour = 0;
             minute = 0;
@@ -301,6 +314,7 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for month of year must be in the range [1, 12]", month_)
 
             month = month_;
+            has_month = true;
             week_date_format = false;
             day_of_year_format = false;
             has_calendar_date = true;
@@ -319,6 +333,7 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for week of week year must be in the range [1, 53]", week_)
 
             week = week_;
+            has_week = true;
 
             /// Parsing month or day will always be considered first over week number
             /// Result won't depend on the order of specifiers
@@ -343,6 +358,7 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of year must be in the range [1, 366]", day_of_year_)
 
             day_of_year = day_of_year_;
+            has_day_of_year = true;
             day_of_year_format = true;
             week_date_format = false;
             has_calendar_date = true;
@@ -361,6 +377,7 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of month must be in the range [1, 31]", day_of_month)
 
             day = day_of_month;
+            has_day_of_month = true;
             week_date_format = false;
             day_of_year_format = false;
             has_calendar_date = true;
@@ -379,6 +396,7 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of week must be in the range [1, 7]", day_of_week_)
 
             day_of_week = day_of_week_;
+            has_day_of_week = true;
 
             /// Parsing month or day will always be considered first over day of the week
             /// Result won't depend on the order of specifiers
