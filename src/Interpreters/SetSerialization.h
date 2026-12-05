@@ -1,7 +1,5 @@
 #pragma once
 #include <Interpreters/PreparedSets.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -34,7 +32,7 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet *>, Hashing> sets;
+    std::unordered_map<FutureSet::Hash, std::list<ColumnSet *>, Hashing> sets;
 };
 
 }
