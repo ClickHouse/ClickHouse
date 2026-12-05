@@ -78,8 +78,8 @@ INSERT INTO t_kql_start_end_of_dynamic VALUES
 SET session_timezone = 'UTC';
 SET dialect = 'kusto';
 
-t_kql_start_end_of_dynamic | project id, startofmonth(d), startofyear(d), isnull(endofmonth(d)), isnull(endofyear(d)) | sort by id asc;
-t_kql_start_end_of_dynamic | project id, startofmonth(v), startofyear(v), isnull(endofmonth(v)), isnull(endofyear(v)) | sort by id asc;
+t_kql_start_end_of_dynamic | project id, startofmonth(d), startofyear(d), isnull(endofmonth(d)), isnull(endofyear(d)), startofmonth(d) <= d, endofyear(d) >= d | sort by id asc;
+t_kql_start_end_of_dynamic | project id, startofmonth(v), startofyear(v), isnull(endofmonth(v)), isnull(endofyear(v)), startofmonth(v) <= v, endofyear(v) >= v | sort by id asc;
 
 SET dialect = 'clickhouse';
 

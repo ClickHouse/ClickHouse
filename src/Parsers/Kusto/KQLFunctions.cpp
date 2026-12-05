@@ -100,14 +100,15 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
     }
     const auto x = [] { return ASTPtr(make_intrusive<ASTIdentifier>("kql_moment")); };
-    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
+    const auto converted = [&] { return ASTPtr(makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7)))); };
+    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, converted(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, converted());
     if (next_period)
         date = makeASTFunction("plus", date, makeASTFunction(interval, litI(1)));
     ASTPtr time_zone = makeASTFunction(
         "timeZoneOf",
         makeASTFunction(
             "ifNull",
-            makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7))),
+            converted(),
             makeASTFunction("toDateTime64", lit(static_cast<UInt64>(0)), lit(static_cast<UInt64>(7)), litS("UTC"))));
     ASTPtr body = makeASTFunction(
         "if",
