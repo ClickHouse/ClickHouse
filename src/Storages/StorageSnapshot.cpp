@@ -181,7 +181,24 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
+
+    /// In the table's order: a default that names a Nested prefix is resolved in it.
+    std::unordered_map<String, size_t> position_in_table;
+    for (const auto & column : columns)
+        position_in_table.emplace(column.name, position_in_table.size());
+    std::vector<std::pair<size_t, String>> positioned_names;
+    positioned_names.reserve(column_names.size());
     for (const auto & name : column_names)
+    {
+        size_t position = position_in_table.size();
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            if (auto it = position_in_table.find(column->getNameInStorage()); it != position_in_table.end())
+                position = it->second;
+        positioned_names.emplace_back(position, name);
+    }
+    std::ranges::stable_sort(positioned_names, {}, &std::pair<size_t, String>::first);
+
+    for (const auto & [_, name] : positioned_names)
     {
         auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
         if (column)
