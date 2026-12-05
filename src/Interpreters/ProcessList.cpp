@@ -469,7 +469,7 @@ ProcessList::EntryPtr ProcessList::insert(
             query);
 
         /// Only the entry removes the query from `processes`, so nothing may throw until it is registered.
-        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+        std::optional<LockMemoryExceptionInThread> lock_memory_exception(std::in_place, VariableContext::Global);
 
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
@@ -491,6 +491,7 @@ ProcessList::EntryPtr ProcessList::insert(
         {
             ++user_process_list.non_internal_queries;
         }
+        lock_memory_exception.reset();
 
         if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
         {
