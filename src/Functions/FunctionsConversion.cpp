@@ -4013,7 +4013,30 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         auto test_col = from->createColumn();
         test_col->insertDefault();
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        wrapper(column_from, to, nullptr, 1);
+        try
+        {
+            wrapper(column_from, to, nullptr, 1);
+        }
+        catch (const Exception &)
+        {
+            /// 0 is not a value of an Enum without a 0 element, so every value of it is probed instead.
+            ColumnPtr enum_values;
+            auto collect_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
+            {
+                if (!enum_type || enum_type->hasValue(0))
+                    return;
+                auto column = ColumnVector<T>::create();
+                for (const auto & [_, value] : enum_type->getValues())
+                    column->getData().push_back(value);
+                enum_values = std::move(column);
+            };
+            collect_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            collect_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
+            if (!enum_values)
+                throw;
+            column_from = {{enum_values, from, ""}};
+            wrapper(column_from, to, nullptr, enum_values->size());
+        }
         return wrapper;
     }
     catch (const Exception &)
