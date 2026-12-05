@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
@@ -366,50 +367,8 @@ void DataManifestsRewriter::collect(
                     group_key += applyVisitor(dump_visitor, value) + "|";
             }
 
-            ManifestEntry file;
-            file.path = entry.file_path_key;
-            file.partition_value = data_file->normalized_partition_key_value;
-            file.record_count = static_cast<UInt64>(entry.record_count);
-            file.file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes);
-            file.file_format = entry.file_format;
-            file.sort_order_id = entry.sort_order_id;
-
-            /// Resolve the inherited (null) snapshot id and sequence numbers from the manifest, since EXISTING entries require them.
-            DataFileEntryLineage lineage;
-            lineage.added_snapshot_id = entry.parsed_snapshot_id;
-            if (!lineage.added_snapshot_id.has_value())
-                lineage.added_snapshot_id = manifest.added_snapshot_id;
-            lineage.sequence_number = entry.parsed_sequence_number;
-            if (!lineage.sequence_number.has_value())
-                lineage.sequence_number = manifest.added_sequence_number;
-            /// `file_sequence_number` can differ from the data sequence number and, when null, inherits the manifest's sequence number.
-            lineage.file_sequence_number = entry.parsed_file_sequence_number;
-            if (!lineage.file_sequence_number.has_value())
-                lineage.file_sequence_number = manifest.added_sequence_number;
-            file.existing_lineage = lineage;
-
-            /// Carry the per-column stats over verbatim, keeping bounds as the raw serialized bytes so they round-trip.
-            DataFileColumnStatistics statistics;
-            statistics.split_offsets = entry.split_offsets;
-            for (const auto & [field_id, column_info] : entry.columns_infos)
-            {
-                if (column_info.bytes_size.has_value())
-                    statistics.column_sizes.emplace_back(field_id, *column_info.bytes_size);
-                if (column_info.rows_count.has_value())
-                    statistics.value_counts.emplace_back(field_id, *column_info.rows_count);
-                if (column_info.nulls_count.has_value())
-                    statistics.null_value_counts.emplace_back(field_id, *column_info.nulls_count);
-                if (column_info.nans_count.has_value())
-                    statistics.nan_value_counts.emplace_back(field_id, *column_info.nans_count);
-            }
-            for (const auto & [field_id, bounds] : entry.value_bounds)
-            {
-                if (!bounds.first.isNull())
-                    statistics.lower_bounds.emplace_back(field_id, bounds.first.safeGet<String>());
-                if (!bounds.second.isNull())
-                    statistics.upper_bounds.emplace_back(field_id, bounds.second.safeGet<String>());
-            }
-            file.statistics = std::move(statistics);
+            /// The entry keeps the lineage and the statistics of the file, see `makeExistingManifestEntry`.
+            auto file = makeExistingManifestEntry(*data_file, manifest);
 
             files.push_back(CollectedFile{.group_key = std::move(group_key), .schema_id = data_file->resolved_schema_id, .entry = std::move(file)});
         }

@@ -11019,8 +11019,15 @@ The new manifest file of a partition takes over the entries of the newest manife
 same single partition, up to [iceberg_insert_manifest_target_size_bytes](#iceberg_insert_manifest_target_size_bytes) bytes
 of them, once there are at least [iceberg_insert_manifest_min_count_to_merge](#iceberg_insert_manifest_min_count_to_merge)
 manifest files together with the new one. Only manifest files with the partition spec, the schema and the file format of the
-insert are merged, and only of a single partition, so that `ALTER TABLE ... DROP PARTITION` keeps working. Nothing is merged
-with [iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+insert are merged this way, and only of a single partition, and not with
+[iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+
+The small data manifest files of the previous snapshot that are left, whatever their partitions, partition specs and
+schemas, are then merged into fewer ones if the new snapshot would have more of them than
+[iceberg_manifest_min_count_to_compact](#iceberg_manifest_min_count_to_compact), or than the Iceberg table property
+`commit.manifest.min-count-to-merge` if it is set. A manifest file merged this way can list data files of several
+partitions, and `ALTER TABLE ... DROP PARTITION` rewrites it without the files of the dropped partition. The Iceberg
+table property `commit.manifest-merge.enabled` = `false` disables only this second merge.
 )", 0, \
         {"26.12", false, true, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 20, R"(
@@ -11885,8 +11892,9 @@ If the current number of manifest files is less than or equal to this threshold,
 `OPTIMIZE TABLE ... MANIFEST` requires `allow_experimental_iceberg_compaction` to be enabled.
 
 `INSERT` into an Iceberg table merges the small data manifest files of the current snapshot within the same commit when
-their number in the new snapshot would exceed this threshold. The Iceberg table property `commit.manifest.min-count-to-merge`
-takes precedence over this setting for `INSERT`.
+their number in the new snapshot would exceed this threshold, unless
+[iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests) is disabled. The Iceberg table property
+`commit.manifest.min-count-to-merge` takes precedence over this setting for `INSERT`.
 
 The default mirrors the documented default of the Iceberg table property `commit.manifest.min-count-to-merge` (100),
 see https://iceberg.apache.org/docs/1.5.2/configuration/.

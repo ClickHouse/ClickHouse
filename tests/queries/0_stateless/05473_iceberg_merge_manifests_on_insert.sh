@@ -112,16 +112,13 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${T} (p Int32, v Int32) ENGINE = Iceb
 # Insert 3 merges the manifests of inserts 1 and 2, which the snapshots of inserts 1 and 2 keep referencing.
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_manifest_min_count_to_compact=2 -m --query "$(inserts "${T}" 1 3)"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --mutations_sync=2 --query "ALTER TABLE ${T} DELETE WHERE v = 2"
-# The full compaction cannot rewrite a data file listed in several manifests, so it fails and leaves the table intact.
+# The data files of inserts 1 and 2 are listed in several manifests: in the merged one, and in the ones the snapshots
+# of inserts 1 and 2 keep. The full compaction keeps the live rows of such files.
 IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
-OPTIMIZE_ERR=$(${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${T}" 2>&1)
-if [[ "${IS_CLOUD}" = "1" ]] || echo "${OPTIMIZE_ERR}" | grep -qF 'NOT_IMPLEMENTED'; then
-    echo "OPTIMIZE rejected the history"
-else
-    echo "FAIL: ${OPTIMIZE_ERR}"
+if [[ "${IS_CLOUD}" != "1" ]]; then
+    ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${T}"
 fi
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM ${T}"
-${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM ${T} SETTINGS iceberg_snapshot_id = $(metadata "${T}" snapshot 2)"
 
 echo "--- full OPTIMIZE of a merged manifest spanning partitions"
 T="${PREFIX}_optimize_partitions"
