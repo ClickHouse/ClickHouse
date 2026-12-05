@@ -677,7 +677,7 @@ StorageDistributed::StorageDistributed(
         partition_moves_watcher = std::make_unique<DistributedPartitionMovesWatcher>(getContext(), id_, moves_path);
 
         /// The node is created by the query that creates the table, and not on server startup, to not depend on ZooKeeper there.
-        if (mode <= LoadingStrictnessLevel::SECONDARY_CREATE)
+        if (!expectsExistingState(mode))
             partition_moves_watcher->createIfNotExists();
     }
 
@@ -2589,7 +2589,7 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
 static void checkExperimentalDistributedSettings(const DistributedSettings & distributed_settings, const StorageFactory::Arguments & args)
 {
     if (!distributed_settings[DistributedSetting::partition_moves_zookeeper_path].value.empty()
-        && isFreshTableDefinition(args.mode, args.query.attach_short_syntax)
+        && isFreshDefinition(args.mode)
         && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_distributed_partition_moves])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Partition moves of `Distributed` tables are experimental. Set `allow_experimental_distributed_partition_moves` to enable it");
