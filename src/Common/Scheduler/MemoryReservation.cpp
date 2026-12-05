@@ -253,7 +253,7 @@ void MemoryReservation::releaseGrowth(const MemoryTracker * memory_tracker, Reso
     std::lock_guard growth_lock(growth_mutex);
     std::lock_guard lock(mutex);
     growth_bytes -= bytes;
-    /// The growth still held allocates at most `growth_bytes` more than the query holds now.
+    /// The growth still held allocates at most `growth_bytes` more than the query holds now, and only an approval raises the floor.
     growth_floor = growth_bytes ? std::min(growth_floor, std::max(memory_tracker->get(), reserved_size) + growth_bytes) : 0;
 }
 

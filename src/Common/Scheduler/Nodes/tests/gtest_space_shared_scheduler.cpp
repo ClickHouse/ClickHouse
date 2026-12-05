@@ -469,8 +469,8 @@ TEST(SchedulerSpaceShared, ReservationWithMemoryTracker)
 
 
 /// Two joins of one query reserve the growth of their rounds on the same reservation. The first round ends having allocated
-/// nothing, so the query holds only the second round's growth, and a third round fits under the limit.
-TEST(SchedulerSpaceShared, ReleasedGrowthLeavesTheFloor)
+/// half of its growth, and a third round fits in what the query does not hold.
+TEST(SchedulerSpaceShared, ReleasedGrowthLowersTheFloor)
 {
     SpaceSharedTest t;
 
@@ -487,12 +487,14 @@ TEST(SchedulerSpaceShared, ReleasedGrowthLeavesTheFloor)
         MemoryReservation reservation(link, "growth", 1000, 1);
         EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        tracker.adjustWithUntrackedMemory(2000);
         reservation.releaseGrowth(&tracker, 4000);
-        /// 1000 reserved and 4000 still held: 6000 more is over the limit, 4000 is not.
-        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 6000));
-        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        /// The query holds 2000 and 4000 of growth: 4001 more is over the limit, 4000 is not.
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4001));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         reservation.releaseGrowth(&tracker, 4000);
         reservation.releaseGrowth(&tracker, 4000);
+        tracker.adjustWithUntrackedMemory(-2000);
     }
 }
 
