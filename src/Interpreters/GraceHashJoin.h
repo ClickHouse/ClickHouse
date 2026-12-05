@@ -168,6 +168,9 @@ private:
     /// Structure block to store in the HashJoin according to sample_block.
     Block prepareRightBlock(const Block & block);
 
+    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
+    bool hasRightRowsWithoutKeys(const Block & block) const;
+
     LoggerPtr log;
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
@@ -181,6 +184,8 @@ private:
 
     Names left_key_names;
     Names right_key_names;
+    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
+    bool all_right_rows_have_keys = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -195,6 +200,8 @@ private:
     mutable std::mutex current_bucket_mutex;
 
     InMemoryJoinPtr hash_join;
+    /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
+    std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
 
