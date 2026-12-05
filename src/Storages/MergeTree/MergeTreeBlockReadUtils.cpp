@@ -114,6 +114,14 @@ bool injectRequiredColumnsRecursively(
         if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
             share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
+        /// The reader of a `Wide` part reads an array of a `Nested` data structure with shared offsets as a subcolumn
+        /// of the structure (see `Nested::convertToSubcolumns` in `IMergeTreeReader`) and looks for the frozen default
+        /// of the structure, so it does not find the one of the array: the array is calculated from its current
+        /// default expression, and the columns that the expression reads are needed.
+        const bool reader_may_ignore_frozen_default = share_nested && data_part_info_for_reader.isWidePart()
+            && isArray(column_in_storage->getTypeInStorage())
+            && !Nested::splitName(column_in_storage->getNameInStorage()).second.empty();
+
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
             /// the data in this part is stale. Treat it as missing so that the default value is used.
@@ -151,7 +159,8 @@ bool injectRequiredColumnsRecursively(
         {
             /// Filled from the frozen default, the parent is converted and the subcolumn extracted from it; a frozen default is not a physical column.
             add_column(column_in_storage->getNameInStorage());
-            return false;
+            if (!reader_may_ignore_frozen_default)
+                return false;
         }
         else if (tryGetFrozenColumnDefault(
             data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), column_name_in_part,
@@ -164,7 +173,8 @@ bool injectRequiredColumnsRecursively(
             /// the column in the block, `evaluateMissingDefaults` would calculate it from its current default.
             /// A frozen default is not a physical column.
             add_column(column_name);
-            return false;
+            if (!reader_may_ignore_frozen_default)
+                return false;
         }
     }
 
