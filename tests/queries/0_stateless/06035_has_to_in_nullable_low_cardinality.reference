@@ -110,3 +110,10 @@ Granules: 6/50
 2
 2
 98
+-- raw Bool needles
+1	0	0	1	0	1	0	0
+1	0	0	1	0	1	0	0
+-- LowCardinality(Bool) key
+[0,1]
+[0,1]
+[1]

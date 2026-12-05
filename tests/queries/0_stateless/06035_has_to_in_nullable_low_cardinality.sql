@@ -174,3 +174,48 @@ SELECT count() FROM t_has_in_keys WHERE has(['42', '77'], n) SETTINGS force_data
 SELECT count() FROM t_has_in_keys WHERE notHas(['42', '77'], n);
 
 DROP TABLE t_has_in_keys;
+
+-- A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`). `has` compares it as is, so a `Nullable`
+-- or `LowCardinality` `Bool` needle is not rewritten: the set and the cast that drops `LowCardinality` normalize it.
+SET allow_suspicious_low_cardinality_types = 1;
+
+SELECT '-- raw Bool needles';
+SELECT
+    has([2], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    notHas([2], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    has([1], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    has([2], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    notHas([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([true], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([true], materialize(toLowCardinality(toNullable(reinterpret(unhex('02'), 'Bool')))));
+
+SELECT
+    has([2], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    notHas([2], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    has([1], materialize(toNullable(reinterpret(unhex('02'), 'Bool')))),
+    has([2], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    notHas([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([true], materialize(toLowCardinality(reinterpret(unhex('02'), 'Bool')))),
+    has([true], materialize(toLowCardinality(toNullable(reinterpret(unhex('02'), 'Bool')))))
+SETTINGS transform_null_in = 1;
+
+-- Key analysis does not look through the cast of a `LowCardinality(Bool)` key, which normalizes such a byte.
+DROP TABLE IF EXISTS t_has_in_bool;
+
+CREATE TABLE t_has_in_bool (id UInt64, b LowCardinality(Bool))
+ENGINE = MergeTree
+ORDER BY b
+SETTINGS index_granularity = 1, index_granularity_bytes = 0;
+
+INSERT INTO t_has_in_bool
+SELECT number, toLowCardinality(reinterpret(unhex(if(number = 0, '02', if(number = 1, '01', '00'))), 'Bool'))
+FROM numbers(3);
+
+SELECT '-- LowCardinality(Bool) key';
+SELECT arraySort(groupArray(id)) FROM t_has_in_bool WHERE CAST(b, 'Bool') = true SETTINGS optimize_move_to_prewhere = 0;
+SELECT arraySort(groupArray(id)) FROM t_has_in_bool WHERE CAST(b, 'Bool') = true SETTINGS optimize_move_to_prewhere = 0, use_primary_key = 0;
+SELECT arraySort(groupArray(id)) FROM t_has_in_bool WHERE has([true], b);
+
+DROP TABLE t_has_in_bool;

@@ -4757,7 +4757,8 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
 }
 
 /// Whether the node is `CAST(x, T)` where `T` is the type of `x` without `LowCardinality`, which keeps every value.
-/// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle.
+/// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle. `Bool` is excluded: the cast
+/// normalizes a raw byte other than 0 or 1 (e.g. from `reinterpret`) to 1.
 static bool isCastDroppingLowCardinality(const RPNBuilderFunctionTreeNode & node)
 {
     const auto function_name = node.getFunctionName();
@@ -4765,7 +4766,8 @@ static bool isCastDroppingLowCardinality(const RPNBuilderFunctionTreeNode & node
         return false;
 
     const auto & argument_type = node.getArgumentAt(0).getDAGNode()->result_type;
-    return argument_type->lowCardinality() && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+    return argument_type->lowCardinality() && !isBool(removeLowCardinalityAndNullable(argument_type))
+        && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
 }
 
 bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(

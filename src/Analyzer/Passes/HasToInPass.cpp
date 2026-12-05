@@ -75,6 +75,11 @@ public:
         if (expr_data_type.isMap() || expr_data_type.isArray() || expr_data_type.isTuple() || expr_data_type.isObject() || expr_data_type.isDynamic() || expr_data_type.isVariant() || expr_data_type.isNothing())
             return;
 
+        /// A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`), which `has` compares as is,
+        /// while the set and the cast that drops `LowCardinality` normalize it. Keep such wrapped needles as they are.
+        if (isBool(unwrapped_second_arg_type) && (second_arg_type->isNullable() || second_arg_type->lowCardinality()))
+            return;
+
         /// has() on a constant array compares raw Field values (FunctionArrayIndex::executeConst uses
         /// accurateEquals), while in() converts the right-hand side elements to the left-hand side
         /// type via convertFieldToType. The two diverge for types where the Field representation
