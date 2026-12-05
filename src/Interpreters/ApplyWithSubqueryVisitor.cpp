@@ -63,6 +63,13 @@ ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings
     return result;
 }
 
+/// Whether `name` is one of the two tables that the recursive members of the common table expression
+/// `keyed_cte_name` with `USING KEY` read: the working table and the accumulated state.
+bool isTableOfKeyedRecursiveCTE(const String & keyed_cte_name, const String & name)
+{
+    return !keyed_cte_name.empty() && (name == keyed_cte_name || name == keyed_cte_name + "_settled");
+}
+
 }
 
 void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, size_t max_expanded_ast_elements)
@@ -130,15 +137,21 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
 
 void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
 {
-    /// A body that is a single select query is not recursive, so nothing in it reads the accumulated state.
-    if (!data.settled_table_name.empty())
+    /// Both marks are about this select query, not about the ones inside it. A body that is a single
+    /// select query is not recursive, so nothing in it reads the tables of a recursive member.
+    if (!data.keyed_body_of.empty() || !data.keyed_recursive_member_of.empty())
     {
         Data select_data = data;
-        select_data.settled_table_name.clear();
-        visit(ast, select_data);
-        return;
+        select_data.keyed_body_of.clear();
+        select_data.keyed_recursive_member_of.clear();
+        visitSelectQuery(ast, select_data, data.keyed_recursive_member_of);
     }
+    else
+        visitSelectQuery(ast, data, {});
+}
 
+void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data & data, const String & keyed_recursive_member_of)
+{
     /// The elements this select declares itself are registered below either way: only the inherited
     /// ones are out of scope here.
     std::optional<Data> scope_data;
@@ -171,9 +184,9 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
             auto * ast_with_elem = child->as<ASTWithElement>();
             if (ast_with_elem && ast_with_elem->key_columns)
             {
-                /// The recursive members of the body read the accumulated state as the table `<name>_settled`.
+                /// The recursive members of the body read the working table and the accumulated state.
                 Data keyed_body_data = new_data ? *new_data : scope;
-                keyed_body_data.settled_table_name = ast_with_elem->name + "_settled";
+                keyed_body_data.keyed_body_of = ast_with_elem->name;
                 visit(child, keyed_body_data);
             }
             else
@@ -189,7 +202,12 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
                 /// ordinary recursive common table expression. Keep the references to it as they are, but still let
                 /// the name hide a common table expression of the same name of an enclosing query.
                 if (ast_with_elem)
-                    new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                {
+                    /// In the scope of a recursive member the two tables it reads have priority over what the
+                    /// member declares itself, so such a declaration is not reachable by its name.
+                    if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
+                        new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                }
                 else
                 {
                     new_data->literals[child_alias] = child;
@@ -223,23 +241,35 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & ast, const Data &
 
 /// The operands of a set operation are visited alike, unless it is the body of a common table expression with
 /// `USING KEY`. Then, by the rule of `QueryTreeBuilder`, the first operand is the seed and the others are the
-/// recursive members. Only the recursive members read the accumulated state as the table `<name>_settled`, which
-/// hides a common table expression of the same name there, like the analyzer resolves it.
+/// recursive members. Only the recursive members read the working table as `<name>` and the accumulated state
+/// as `<name>_settled`, which hide the common table expressions of the same names there, like the analyzer
+/// resolves them.
 void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const Data & data)
 {
-    /// A single operand is a body in parentheses: look for the operands inside it.
-    if (data.settled_table_name.empty() || operands.size() == 1)
+    /// A single operand is a query in parentheses: the marks are about what is inside it.
+    if (operands.size() == 1 || (data.keyed_body_of.empty() && data.keyed_recursive_member_of.empty()))
     {
         for (auto & operand : operands)
             visit(operand, data);
         return;
     }
 
+    /// A recursive member that is a set operation itself: each of its operands has a scope of its own.
     Data operand_data = data;
-    operand_data.settled_table_name.clear();
+    operand_data.keyed_recursive_member_of.clear();
+    if (data.keyed_body_of.empty())
+    {
+        for (auto & operand : operands)
+            visit(operand, operand_data);
+        return;
+    }
+
+    operand_data.keyed_body_of.clear();
     visit(operands.front(), operand_data);
 
-    operand_data.subqueries[data.settled_table_name] = nullptr;
+    operand_data.subqueries[data.keyed_body_of] = nullptr;
+    operand_data.subqueries[data.keyed_body_of + "_settled"] = nullptr;
+    operand_data.keyed_recursive_member_of = data.keyed_body_of;
     for (size_t i = 1; i < operands.size(); ++i)
         visit(operands[i], operand_data);
 }

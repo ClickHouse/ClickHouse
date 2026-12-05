@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
@@ -23,6 +24,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/misc.h>
 #include <Poco/String.h>
+#include <algorithm>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -149,6 +151,13 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
+    /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
+    /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
+    /// common table expression with `USING KEY`. In the scope of a recursive member they have
+    /// priority over the common table expressions that the member declares itself, and a subquery
+    /// that declares such a name gets its references expanded by `ApplyWithSubqueryVisitor`. So
+    /// a bare name which is left inside a recursive member is this table, whatever is declared there.
+    mutable VectorWithMemoryTracking<String> keyed_recursive_member_tables;
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
@@ -227,6 +236,9 @@ private:
 
     bool isWithAlias(const String & name) const
     {
+        if (std::ranges::find(keyed_recursive_member_tables, name) != keyed_recursive_member_tables.end())
+            return true;
+
         auto it = with_aliases.find(name);
         return it != with_aliases.end() && !it->second.empty() && it->second.back().hides_table;
     }
@@ -283,20 +295,25 @@ private:
 
         if (branches)
         {
-            /// Unlike `name`, which the whole select query can read, `<name>_settled` exists only inside
-            /// the recursive members: everywhere else in the select query, including its other common
-            /// table expressions, the same name is an ordinary table and has to be qualified.
-            const bool has_settled_table = declaration.is_keyed;
-            const String settled_name = name + "_settled";
-
-            if (has_settled_table)
-                with_aliases[settled_name].push_back({.hides_table = true});
+            /// The recursive members of a common table expression with `USING KEY` read its working
+            /// table as `name` and the accumulated state as `<name>_settled`. Unlike `name`, which the
+            /// whole select query can read, `<name>_settled` exists only inside the recursive members:
+            /// everywhere else in the select query, including its other common table expressions, the
+            /// same name is an ordinary table and has to be qualified.
+            if (declaration.is_keyed)
+            {
+                keyed_recursive_member_tables.push_back(name);
+                keyed_recursive_member_tables.push_back(name + "_settled");
+            }
 
             for (size_t i = 1; i < branches->size(); ++i)
                 visit_child((*branches)[i]);
 
-            if (has_settled_table)
-                with_aliases[settled_name].pop_back();
+            if (declaration.is_keyed)
+            {
+                keyed_recursive_member_tables.pop_back();
+                keyed_recursive_member_tables.pop_back();
+            }
         }
     }
 
