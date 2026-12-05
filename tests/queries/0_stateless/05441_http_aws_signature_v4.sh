@@ -46,6 +46,8 @@ ${CLICKHOUSE_CLIENT} --query "
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.query TO ${USER_NAME};
     GRANT CREATE TEMPORARY TABLE ON *.*, TABLE ENGINE ON * TO ${USER_NAME};
     GRANT CREATE TABLE, INSERT, SELECT ON ${CLICKHOUSE_DATABASE}.created TO ${USER_NAME};
+    GRANT CREATE TABLE, INSERT(c1), SELECT ON ${CLICKHOUSE_DATABASE}.created_columns TO ${READER_USER_NAME};
+    GRANT TABLE ENGINE ON * TO ${READER_USER_NAME};
 "
 
 python3 - "${CLICKHOUSE_HOST}" "${CLICKHOUSE_PORT_HTTP}" "${CLICKHOUSE_DATABASE}" "${USER_NAME}" "${HASHED_USER_NAME}" \
@@ -363,6 +365,14 @@ show("PUT without grants creating a table", signed_request("PUT", created_path, 
 show("PUT creating a table", signed_request("PUT", created_path, params=create, body=b"1,\"a\"\n"))
 show("PUT into a created table", signed_request("PUT", created_path, params=create, body=b"2,\"b\"\n"))
 show("GET after PUT creating a table", signed_request("GET", f"/{database}/created.TSV", params=[("order", "c1")]))
+# The `INSERT` grant on the inferred columns is enough to create a table, as for an unsigned upload.
+created_columns_path = f"/{database}/created_columns.CSV"
+show("PUT creating a table with INSERT on more columns than granted", signed_request("PUT", created_columns_path, params=create,
+     body=b"1,\"a\"\n", access_key=reader_user))
+show("PUT creating a table with INSERT on the inferred columns", signed_request("PUT", created_columns_path, params=create,
+     body=b"42\n", access_key=reader_user))
+show("GET after PUT creating a table with INSERT on the inferred columns", signed_request("GET", f"/{database}/created_columns.TSV",
+     access_key=reader_user))
 EOF
 
 ${CLICKHOUSE_CLIENT} --query "

@@ -100,3 +100,6 @@ PUT creating a table: 200
 PUT into a created table: 200 
 GET after PUT creating a table: 200 1	a
 2	b
+PUT creating a table with INSERT on more columns than granted: 403 Code: 497
+PUT creating a table with INSERT on the inferred columns: 200 
+GET after PUT creating a table with INSERT on the inferred columns: 200 42

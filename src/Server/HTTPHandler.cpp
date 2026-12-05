@@ -1131,8 +1131,10 @@ void HTTPHandler::processQuery(
                     if (!table && settings[Setting::http_put_create_table_with_inferred_schema_if_not_exists])
                     {
                         /// The table is created from the staged body before the `INSERT`, see
-                        /// `createTableForHTTPPathUploadIfNotExists`, which needs these rights.
-                        context->checkAccess(AccessType::CREATE_TABLE | AccessType::INSERT, table_id);
+                        /// `createTableForHTTPPathUploadIfNotExists`, which checks the same right before reading the body.
+                        /// The columns are not known before the schema is inferred from the body, so `INSERT` is checked
+                        /// there on the inferred columns: a grant of `INSERT` on these columns only is enough.
+                        context->checkAccess(AccessType::CREATE_TABLE, table_id);
                     }
                     else
                     {
