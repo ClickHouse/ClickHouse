@@ -4,10 +4,9 @@
 -- shard perturbs (same reason as 03100_lwu_51_replace_partition_pending_patch on this code path).
 
 -- Continues `05218_attach_partition_from_unapplied_metadata_mutation.sql`, which states what the
--- refusal is for.
+-- refusal is for. The case of a marker renamed onto a dropped name is in
+-- `06053_attach_partition_from_marker_renamed_onto_dropped_name.sql`.
 
-DROP TABLE IF EXISTS t_mvclone_mark2_src SYNC;
-DROP TABLE IF EXISTS t_mvclone_mark2_dst SYNC;
 DROP TABLE IF EXISTS t_mvclone_clear_src SYNC;
 DROP TABLE IF EXISTS t_mvclone_clear_dst SYNC;
 DROP TABLE IF EXISTS t_mvclone_gone_src SYNC;
@@ -94,38 +93,6 @@ ALTER TABLE t_mvclone_nested_dst ATTACH PARTITION 1 FROM t_mvclone_nested_src;
 SELECT 'an independent dotted column survives its prefix being dropped', count(), sum(`n.a`[1])
 FROM t_mvclone_nested_dst;
 
--- ============ a marker renamed onto a dropped name still stands for its column and must be refused ============
--- The drop of `b` is a drop of the column that had the name before the rename, which the part never stored, so
--- the marker standing in for `a` follows the rename: the source reads the value it records and not the re-declared
--- `DEFAULT`. The destination has no carrier for `b` at all, so a clone would read its `DEFAULT`.
-CREATE TABLE t_mvclone_mark2_src (id UInt64, a UInt32, p UInt8)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mvclone_mark2_src', '1')
-PARTITION BY p ORDER BY id
-SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns',
-         ratio_of_defaults_for_sparse_serialization = 1.0;
-
-INSERT INTO t_mvclone_mark2_src SELECT number, 0, 1 FROM numbers(10);
-ALTER TABLE t_mvclone_mark2_src ADD COLUMN b UInt32;
-ALTER TABLE t_mvclone_mark2_src DETACH PARTITION 1;
-ALTER TABLE t_mvclone_mark2_src DROP COLUMN b;
-ALTER TABLE t_mvclone_mark2_src RENAME COLUMN a TO b;
--- With `freeze_column_defaults_on_alter = 0` no default is frozen for the part, so the marker alone decides what it reads.
-ALTER TABLE t_mvclone_mark2_src MODIFY COLUMN b UInt32 DEFAULT 555 SETTINGS freeze_column_defaults_on_alter = 0;
-ALTER TABLE t_mvclone_mark2_src ATTACH PARTITION 1;
-SYSTEM STOP MERGES t_mvclone_mark2_src;
-
-SELECT 'src reads the value that the renamed marker records', count(), sum(b) FROM t_mvclone_mark2_src;
-
-CREATE TABLE t_mvclone_mark2_dst (id UInt64, b UInt32 DEFAULT 555, p UInt8)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mvclone_mark2_dst', '1')
-PARTITION BY p ORDER BY id
-SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns',
-         ratio_of_defaults_for_sparse_serialization = 1.0;
-
-ALTER TABLE t_mvclone_mark2_dst ATTACH PARTITION 1 FROM t_mvclone_mark2_src; -- { serverError SUPPORT_IS_DISABLED }
-SELECT 'after refused ATTACH FROM: renamed marker dst parts', count() FROM system.parts
-WHERE database = currentDatabase() AND table = 't_mvclone_mark2_dst' AND active;
-
 -- ============ CLEAR COLUMN masks the part the same way and must be refused as well ============
 -- It is a `DROP_COLUMN` carrying `clear`, so the destination would read the values the source masks.
 -- Merges stay stopped for the whole arm: the mutation is what discharges the command, and the refusal
@@ -168,8 +135,6 @@ CREATE TABLE t_mvclone_read_dst (id UInt64, b UInt64, p UInt8) ENGINE = MergeTre
 ALTER TABLE t_mvclone_read_dst ATTACH PARTITION 1 FROM t_mvclone_read_src;
 SELECT 'a part behind only ALTER MODIFY COLUMN is cloned', count(), sum(b) FROM t_mvclone_read_dst;
 
-DROP TABLE t_mvclone_mark2_src SYNC;
-DROP TABLE t_mvclone_mark2_dst SYNC;
 DROP TABLE t_mvclone_clear_src SYNC;
 DROP TABLE t_mvclone_clear_dst SYNC;
 DROP TABLE t_mvclone_gone_src SYNC;
