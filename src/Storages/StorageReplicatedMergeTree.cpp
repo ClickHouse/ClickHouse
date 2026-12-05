@@ -9447,8 +9447,15 @@ void StorageReplicatedMergeTree::fetchPartition(
 
     Stopwatch watch;
 
+    /// A part that has to be fetched again on the next try, with the replica from which it was listed.
+    struct MissingPart
+    {
+        String name;
+        String source_replica;
+    };
+
     unsigned try_no = 0;
-    Strings missing_parts;
+    std::vector<MissingPart> missing_parts;
     do
     {
         if (try_no)
@@ -9468,6 +9475,9 @@ void StorageReplicatedMergeTree::fetchPartition(
 
         ActiveDataPartSet active_parts_set(format_version, best_replica_parts->parts);
         Strings parts_to_fetch;
+        /// Missing parts that are absent on the current source, but still exist on the replica from which they were listed.
+        /// It happens after switching to a source that lags behind: they are fetched later from another source.
+        std::vector<MissingPart> unavailable_parts;
 
         String command = "FETCH PARTITION " + partition_id + " FROM " + from_;
         assertSourceHasNoPatchesForPartition(
@@ -9500,20 +9510,38 @@ void StorageReplicatedMergeTree::fetchPartition(
         }
         else
         {
-            for (const String & missing_part : missing_parts)
+            for (const MissingPart & missing_part : missing_parts)
             {
-                String containing_part = active_parts_set.getContainingPart(missing_part);
+                String containing_part = active_parts_set.getContainingPart(missing_part.name);
                 if (!containing_part.empty())
+                {
                     parts_to_fetch.push_back(containing_part);
-                else
-                    LOG_WARNING(log, "Part {} on replica {}:{} has been vanished.", missing_part, from_zookeeper_name, best_replica_path);
+                    continue;
+                }
+
+                /// The part was listed on another source. The current source may simply not have received it yet,
+                /// so the part has vanished only if its original source does not have it (or a covering part) anymore.
+                if (missing_part.source_replica != best_replica)
+                {
+                    auto source_parts = std::find_if(source_replicas_parts.begin(), source_replicas_parts.end(),
+                        [&](const SourceReplicaParts & replica_parts) { return replica_parts.replica == missing_part.source_replica; });
+                    if (source_parts != source_replicas_parts.end()
+                        && !ActiveDataPartSet(format_version, source_parts->parts).getContainingPart(missing_part.name).empty())
+                    {
+                        LOG_INFO(log, "Part {} does not exist on replica {}:{} yet, but exists on replica {}, will fetch it from another source.",
+                            missing_part.name, from_zookeeper_name, best_replica_path, missing_part.source_replica);
+                        unavailable_parts.push_back(missing_part);
+                        continue;
+                    }
+                }
+
+                LOG_WARNING(log, "Part {} on replica {}:{} has been vanished.", missing_part.name, from_zookeeper_name, best_replica_path);
             }
         }
 
         LOG_INFO(log, "Parts to fetch: {}", parts_to_fetch.size());
 
-        missing_parts.clear();
-
+        Strings failed_parts;
         std::mutex missing_parts_mutex; /// Must be created before runner, so it outlives it
         bool source_failed = false; /// Protected by `missing_parts_mutex`.
         ThreadPoolCallbackRunnerLocal<void> fetch_partition_runner(getFetchPartitionThreadPool().get(), ThreadName::MERGETREE_FETCH_PARTITION);
@@ -9521,7 +9549,7 @@ void StorageReplicatedMergeTree::fetchPartition(
         for (const String & part : parts_to_fetch)
         {
             /// Passing by reference here is ok. All passed variables are created before the runner, so they will outlive it
-            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &missing_parts, &source_failed]()
+            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &failed_parts, &source_failed]()
             {
                 bool fetched = false;
                 bool failed = false;
@@ -9551,21 +9579,28 @@ void StorageReplicatedMergeTree::fetchPartition(
                 if (!fetched)
                 {
                     std::lock_guard lock(missing_parts_mutex);
-                    missing_parts.push_back(part);
+                    failed_parts.push_back(part);
                     source_failed |= failed;
                 }
             });
         }
         fetch_partition_runner.waitForAllToFinishAndRethrowFirstError();
 
-        /// The source could not send some parts: retry them from the next source instead of insisting on the same one.
-        /// The missing parts are then looked up among the parts of the new source on the next try.
-        if (source_failed && source_replicas.size() > 1)
+        /// The source could not send some parts, or does not have some of them yet: retry them from the next source
+        /// instead of insisting on the same one. The missing parts are then looked up among the parts of the new source
+        /// on the next try. If no source can provide them, the fetch fails with `TOO_MANY_RETRIES_TO_FETCH_PARTS`.
+        bool switch_source = (source_failed || !unavailable_parts.empty()) && source_replicas.size() > 1;
+
+        missing_parts = std::move(unavailable_parts);
+        for (String & part : failed_parts)
+            missing_parts.push_back({std::move(part), best_replica});
+
+        if (switch_source)
         {
             source_replica_index = (source_replica_index + 1) % source_replicas.size();
             best_replica = source_replicas[source_replica_index];
             best_replica_path = fs::path(from) / "replicas" / best_replica;
-            LOG_INFO(log, "Failed to fetch {} parts because of network errors, will fetch them from {}", missing_parts.size(), best_replica);
+            LOG_INFO(log, "Failed to fetch {} parts from the current source, will fetch them from {}", missing_parts.size(), best_replica);
         }
 
         ++try_no;

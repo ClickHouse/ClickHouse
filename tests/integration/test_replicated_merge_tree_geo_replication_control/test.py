@@ -1016,3 +1016,40 @@ def test_same_region_source_failing_sends_does_not_block_fetch(start_cluster):
     finally:
         for node in [apac1, apac2, us3]:
             node.query("DROP TABLE IF EXISTS no_sends SYNC")
+
+
+def test_fetch_partition_does_not_lose_parts_after_switching_to_lagging_source(start_cluster):
+    src_path = "/clickhouse/tables/fetch_partition_lagging_fallback_src"
+    try:
+        for node, replica in [(apac2, "apac2"), (us3, "us3")]:
+            node.query(
+                f"CREATE TABLE lagging_fallback_src(key UInt64, data String) ENGINE = ReplicatedMergeTree('{src_path}', '{replica}') ORDER BY tuple() PARTITION BY key"
+            )
+            node.query("SYSTEM STOP MERGES lagging_fallback_src")
+
+        apac1.query(
+            "CREATE TABLE lagging_fallback_dst(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/fetch_partition_lagging_fallback_dst', 'apac1') ORDER BY tuple() PARTITION BY key"
+        )
+
+        apac2.query("INSERT INTO lagging_fallback_src SELECT 1, 'first'")
+        us3.query("SYSTEM SYNC REPLICA lagging_fallback_src")
+
+        # The out-of-region replica lags behind: it never gets the second part.
+        us3.query("SYSTEM STOP FETCHES lagging_fallback_src")
+        apac2.query("INSERT INTO lagging_fallback_src SELECT 1, 'second'")
+        us3.query("SYSTEM SYNC REPLICA lagging_fallback_src LIGHTWEIGHT")
+
+        # The same-region replica has the whole partition, but cannot send it.
+        apac2.query("SYSTEM STOP REPLICATED SENDS lagging_fallback_src")
+
+        # The second part exists only on the replica that cannot send it, so the fetch must fail
+        # instead of attaching an incomplete partition from the lagging replica.
+        error = apac1.query_and_get_error(
+            f"ALTER TABLE lagging_fallback_dst FETCH PARTITION 1 FROM '{src_path}'"
+        )
+        assert "TOO_MANY_RETRIES_TO_FETCH_PARTS" in error, error
+
+    finally:
+        for node in [apac2, us3]:
+            node.query("DROP TABLE IF EXISTS lagging_fallback_src SYNC")
+        apac1.query("DROP TABLE IF EXISTS lagging_fallback_dst SYNC")
