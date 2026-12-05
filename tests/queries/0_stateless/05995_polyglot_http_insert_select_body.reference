@@ -1,0 +1,9 @@
+--- deferred chunked INSERT SELECT without a body inserts (expect: 10 1) ---
+10	1
+NOT_IMPLEMENTED
+--- deferred chunked INSERT SELECT with a body is rejected (expect: 10 1) ---
+10	1
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+--- no insert when an HTTP body follows a polyglot INSERT with a foreign CTE (expect: 10 1) ---
+10	1

@@ -2785,8 +2785,10 @@ static BlockIO executeQueryImpl(
 
     bool check_external_data_after_deferred_continue = false;
     /// `istr` is moved into `ASTInsertQuery::tail` before this callback runs, so the buffer to
-    /// inspect is remembered separately. It stays alive as long as the query AST does.
+    /// inspect is remembered separately. It stays alive as long as the query AST does, except for an
+    /// `INSERT ... SELECT`, whose `tail` is reset early: then `external_data_buffer_owner` keeps it alive.
     ReadBuffer * external_data_buffer = nullptr;
+    ReadBufferPtr external_data_buffer_owner;
     auto check_external_data_after_deferred_continue_callback = [&]
     {
         if (!check_external_data_after_deferred_continue)
@@ -3614,7 +3616,11 @@ static BlockIO executeQueryImpl(
                 }
             }
 
-            insert_query->tail.reset();
+            /// The deferred check of the request body after the HTTP `100 Continue` response still reads it.
+            if (check_external_data_after_deferred_continue)
+                external_data_buffer_owner = std::move(insert_query->tail);
+            else
+                insert_query->tail.reset();
         }
         else if (!insert_query || !insert_query->returning)
         {
