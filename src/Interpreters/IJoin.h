@@ -131,6 +131,23 @@ private:
     bool join_checks_limits;
 };
 
+/// A build that a join needs before its next delayed blocks, split into steps so that the streams of the
+/// pipeline do it together: a grace hash join loads the right side of a bucket from disk this way.
+/// The steps run inside the processors of the pipeline, so the build needs no threads of its own: the
+/// executor of the pipeline decides how many threads do the build. See `IJoin::getDelayedBlocksBuild`.
+class IDelayedBlocksBuild
+{
+public:
+    virtual ~IDelayedBlocksBuild() = default;
+
+    /// Does one step of the build for `stream`, one of the `num_streams` streams given to `getDelayedBlocksBuild`.
+    /// Returns false when no step is left for this stream, while the other streams may still have steps to do.
+    /// The calls for different streams can overlap, the calls for one stream cannot.
+    virtual bool step(size_t stream) = 0;
+};
+
+using DelayedBlocksBuildPtr = std::shared_ptr<IDelayedBlocksBuild>;
+
 class IJoin
 {
 public:
@@ -235,6 +252,14 @@ public:
 
     /// Peek next stream of delayed joined blocks.
     virtual IBlocksStreamPtr getDelayedBlocks() { return nullptr; }
+
+    /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
+    /// build of the next delayed blocks when these streams can do it together. The caller then calls
+    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
+    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
+    /// does the build that it needs by itself.
+    virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
+
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
     /// Runtime counterpart of `hasDelayedBlocks`: whether the delayed blocks are processed at all.
     /// Decided at latest in `onBuildPhaseFinish`, after that the returned value should not change.

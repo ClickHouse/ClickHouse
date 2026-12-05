@@ -793,7 +793,8 @@ static bool addJoiningTransforms(
             auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
                 output_header,
                 [left_header, output_header, max_block_size, join]()
-                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); });
+                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); },
+                i);
             if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
 
