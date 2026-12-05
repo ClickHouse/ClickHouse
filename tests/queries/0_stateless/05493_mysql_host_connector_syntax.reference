@@ -1,0 +1,11 @@
+connection failed
+connection failed
+rejected: NUL byte
+connection failed
+port 0: rejected
+dictionary 127.0.0.1 port 0: rejected
+dictionary localhost port 0: unix socket
+dictionary localhost port 0: rejected
+localhost: tcp
+rejected: NUL byte
+rejected: NUL byte

@@ -1,12 +1,12 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <DataTypes/NullableUtils.h>
+#include <Columns/replaceNegativeZeros.h>
 
 namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, const Sizes & key_sizes_,
-    bool keep_lowcardinality)
+    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
     : key_names(key_names_)
     /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
     /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
@@ -15,10 +15,11 @@ JoinOnKeyColumns::JoinOnKeyColumns(
           : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
     , null_map(nullptr)
-    , null_map_holder(extractNestedColumnsAndNullMap(key_columns, null_map))
     , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
-    , key_sizes(key_sizes_)
 {
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(key_columns, materialized_keys_holder);
+    null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 }
 
 namespace
@@ -56,13 +57,19 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const
+const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
 {
-    return buildRowSkipDataImpl(null_map, join_mask_column, buffer, [&](auto && set_at)
+    const size_t rows = mask.getSize();
+    return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
     {
-        for (size_t i = range_begin; i < range_begin + range_size; ++i)
+        for (size_t i = 0; i < rows; ++i)
             set_at(i);
     });
+}
+
+const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
+{
+    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)
@@ -194,7 +201,10 @@ size_t LazyOutput::buildOutputFromBlocksLimitAndOffset(
                     total_byte_size += left_sizes[left_idx];
 
                     if (row_store_row_length)
-                        total_byte_size += *row_store_row_length;
+                    {
+                        const StoredBlock * block = stored_columns[refWordBlockNo(ref_word)];
+                        total_byte_size += block->row_store->byteSizeAt(refWordRowNo(ref_word));
+                    }
 
                     if (has_columns)
                     {
@@ -268,8 +278,21 @@ planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> posi
     data.stored_columns_index->resolveEmitColumns(data.sample_block.columns(), requests, gather_by_position);
 
     plan.gather.assign(positions.size(), {});
+    size_t emit_bytes = 0;
+    size_t emit_rows = 0;
+    size_t emit_dictionary_values_bytes = 0;
     for (size_t dst_idx = 0; dst_idx < positions.size(); ++dst_idx)
-        plan.gather[dst_idx] = gather_by_position[positions[dst_idx]];
+    {
+        const GatherColumn & gather = gather_by_position[positions[dst_idx]];
+        plan.gather[dst_idx] = gather;
+        chassert(dst_idx == 0 || gather.emit_rows == emit_rows);
+        emit_bytes += gather.emit_bytes;
+        emit_rows = gather.emit_rows;
+        plan.emit_dictionary_bytes += gather.emit_dictionary_bytes;
+        emit_dictionary_values_bytes += gather.emit_dictionary_values_bytes;
+    }
+    plan.emit_bytes_per_row = emit_rows ? (emit_bytes + emit_rows - 1) / emit_rows : 0;
+    plan.emit_dictionary_bytes_per_row = emit_rows ? (emit_dictionary_values_bytes + emit_rows - 1) / emit_rows : 0;
     return plan;
 }
 
