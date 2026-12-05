@@ -96,6 +96,8 @@ def test_alias_with_parallel_replicas(started_cluster):
         "SELECT sum(id) FROM test_pr.alias_table",
         settings={
             "enable_parallel_replicas": 1,
+            # The test checks how parallel replicas are used, so the automatic mode must not decide against them.
+            "automatic_parallel_replicas_mode": 0,
             "max_parallel_replicas": 2,
             "cluster_for_parallel_replicas": "test_cluster",
             "log_comment": "test_alias_parallel_replicas",

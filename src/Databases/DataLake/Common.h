@@ -4,15 +4,19 @@
 #include <Core/Types.h>
 #include <Poco/Dynamic/Var.h>
 
+#include <optional>
+#include <string_view>
+
 namespace DataLake
 {
 
 String trim(const String & str);
 
-std::vector<String> splitTypeArguments(const String & type_str);
+/// Returned views point into `type_str`.
+std::vector<std::string_view> splitTypeArguments(std::string_view type_str);
 
 /// `time_as_int64` maps Iceberg `time` to `Int64` instead of `Time64(6)`, see setting `iceberg_time_as_int64`.
-DB::DataTypePtr getType(const String & type_name, bool nullable, bool time_as_int64, const String & prefix = "");
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, bool time_as_int64, const String & prefix = "");
 
 /// Converts Iceberg types to Glue/Hive strings; ClickHouse reads exact types from `metadata.json`.
 String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
@@ -22,5 +26,7 @@ String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
 /// `A.B.C.D` is a table "namespace".
 /// `E` is a table name.
 std::pair<std::string, std::string> parseTableName(const std::string & name);
+
+std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
 
 }
