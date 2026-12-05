@@ -3882,6 +3882,8 @@ static bool containsStorageReadingScalarFunctionCall(const IAST & ast)
 /// - `additional_table_filters` and `additional_result_filter` are strings parsed and analyzed only during
 ///   planning, so the tables their subqueries read escape the preflights;
 /// - `implicit_table_at_top_level` adds a source only when the query tree is built;
+/// - a nested `SETTINGS profile = '...'` applies the settings of the profile, which may include any of the
+///   above, only when the analyzer reaches that clause;
 /// - a `SETTINGS enable_global_with_statement = DEFAULT` (or `enable_scopes_for_with_statement = DEFAULT`)
 ///   reset is applied by the analyzer with the declared default and the settings constraints, so the scope
 ///   the collector tracks for nested `WITH` names may differ from the one the analyzer resolves names in.
@@ -3903,7 +3905,8 @@ static bool settingsHideSourcesFromCollector(const IAST & ast, const ContextPtr 
         {
             if (set_query->changes.tryGet("additional_table_filters")
                 || set_query->changes.tryGet("additional_result_filter")
-                || set_query->changes.tryGet("implicit_table_at_top_level"))
+                || set_query->changes.tryGet("implicit_table_at_top_level")
+                || set_query->changes.tryGet("profile"))
                 return true;
             for (const auto & reset_name : set_query->default_settings)
                 if (reset_name == "enable_global_with_statement" || reset_name == "enable_scopes_for_with_statement")
@@ -3917,8 +3920,9 @@ static bool settingsHideSourcesFromCollector(const IAST & ast, const ContextPtr 
     return false;
 }
 
-/// Whether the statement or the stored definition names the aggregate function `flameGraph` (with any
-/// combinator): a call of it, or a column of the type `AggregateFunction(flameGraph, Array(UInt64))`. Creating
+/// Whether the statement or the stored definition names an aggregate function whose name starts with one of
+/// `prefixes` (with any combinator). For `flameGraph`, that is a call of it, or a column of the type
+/// `AggregateFunction(flameGraph, Array(UInt64))`. Creating
 /// the function checks the `INTROSPECTION` grant of the querying user (`createAggregateFunctionFlameGraph`),
 /// both when a query calls it and when a definition with such a type is re-parsed. An unrelated identifier with
 /// this prefix only errs toward skipping.
@@ -3928,7 +3932,7 @@ static bool settingsHideSourcesFromCollector(const IAST & ast, const ContextPtr 
 /// a string literal too) and `defaultValueOfTypeName`. So a string literal that mentions the name counts, and
 /// so does one of these functions whose name or type argument is not a literal, because the string it is
 /// going to be folded to is not known here.
-static bool containsFlameGraphAggregateFunction(const IAST & ast)
+static bool containsAggregateFunctionWithPrefix(const IAST & ast, std::initializer_list<std::string_view> prefixes)
 {
     /// The lowercase function name, and the index of the argument with the aggregate function or type name.
     static const std::unordered_map<String, size_t> functions_taking_name_as_string
@@ -3952,8 +3956,9 @@ static bool containsFlameGraphAggregateFunction(const IAST & ast)
 
         if (const auto * function = node->as<ASTFunction>())
         {
-            if (function->name.starts_with("flameGraph"))
-                return true;
+            for (const auto prefix : prefixes)
+                if (function->name.starts_with(prefix))
+                    return true;
 
             if (auto it = functions_taking_name_as_string.find(Poco::toLower(function->name));
                 it != functions_taking_name_as_string.end() && function->arguments)
@@ -3963,17 +3968,38 @@ static bool containsFlameGraphAggregateFunction(const IAST & ast)
                     return true;
             }
         }
-        if (const auto * identifier = node->as<ASTIdentifier>(); identifier && identifier->name().starts_with("flameGraph"))
-            return true;
-        if (const auto * literal = node->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String
-            && Poco::toLower(literal->value.safeGet<String>()).contains("flamegraph"))
-            return true;
+        if (const auto * identifier = node->as<ASTIdentifier>())
+            for (const auto prefix : prefixes)
+                if (identifier->name().starts_with(prefix))
+                    return true;
+        if (const auto * literal = node->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+        {
+            const String lowercase_value = Poco::toLower(literal->value.safeGet<String>());
+            for (const auto prefix : prefixes)
+                if (lowercase_value.contains(Poco::toLower(String(prefix))))
+                    return true;
+        }
 
         for (const auto & child : node->children)
             stack.push_back(child.get());
     }
 
     return false;
+}
+
+static bool containsFlameGraphAggregateFunction(const IAST & ast)
+{
+    return containsAggregateFunctionWithPrefix(ast, {"flameGraph"});
+}
+
+/// Whether the statement names an aggregate function that is gated by a setting: the `timeSeries*` functions
+/// by `enable_time_series_aggregate_functions` and `sequenceNextNode` by `enable_funnel_functions`. The gate is
+/// checked only when the outer query is analyzed, after the hook, and a `SETTINGS` clause anywhere in the query
+/// may turn it off, so a query rejected there with `UNKNOWN_AGGREGATE_FUNCTION` would still detach its tables.
+/// The names are matched like the name of `flameGraph` above, including the string and type-name carriers.
+static bool containsSettingGatedAggregateFunction(const IAST & ast)
+{
+    return containsAggregateFunctionWithPrefix(ast, {"timeSeries", "sequenceNextNode"});
 }
 
 /// Whether the stored definition of a table carries an expression that `ATTACH` rebuilds under the querying
@@ -4025,6 +4051,10 @@ static void reattachTablesUsedInQuery(const ASTPtr & query, ContextMutablePtr co
     /// The aggregate function `flameGraph` checks a grant of its own when it is created, which none of the
     /// preflights sees either: a query rejected there would still detach its tables.
     if (containsFlameGraphAggregateFunction(*query))
+        return;
+
+    /// The same holds for the aggregate functions gated by a setting, which the internal `ATTACH` turns on.
+    if (containsSettingGatedAggregateFunction(*query))
         return;
 
     if (settingsHideSourcesFromCollector(*query, context))
@@ -4503,6 +4533,12 @@ static void reattachTablesUsedInQuery(const ASTPtr & query, ContextMutablePtr co
             internal_context->setSetting("enable_time_series_aggregate_functions", Field(true));
             internal_context->setSetting("enable_funnel_functions", Field(true));
             internal_context->setSetting("allow_introspection_functions", Field(true));
+            /// The stored definition keeps a `COLLATE` or `AUTO_INCREMENT` clause the table was created with under
+            /// `compatibility_ignore_collation_in_create_table` or `compatibility_ignore_auto_increment_in_create_table`,
+            /// and re-parsing it without the setting throws. Both settings only make the clause ignored, as it
+            /// already was when the table was created.
+            internal_context->setSetting("compatibility_ignore_collation_in_create_table", Field(true));
+            internal_context->setSetting("compatibility_ignore_auto_increment_in_create_table", Field(true));
             /// A `DateTime` column without an explicit time zone takes the time zone of the context that
             /// loads the table's definition, i.e. `session_timezone` if it is set. Keep the outer query's
             /// one, so that the reattached table interprets its values the same way as before the reattach.

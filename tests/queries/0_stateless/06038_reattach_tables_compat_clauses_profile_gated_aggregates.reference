@@ -1,0 +1,12 @@
+--- compatibility clauses
+OK
+1
+OK
+a
+--- nested profile
+OK
+OK
+--- setting-gated aggregate functions
+OK
+OK
+OK

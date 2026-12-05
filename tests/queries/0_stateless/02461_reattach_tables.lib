@@ -16,6 +16,7 @@
 #   `05480_reattach_tables_create_explicit_schema_scalars` - explicit-schema `CREATE ... AS SELECT`, scalar grant checks
 #   `05557_reattach_tables_constrained_scope_export_access` - constrained nested `WITH` scope, export grants of inner engines
 #   `05840_reattach_tables_flamegraph_introspection_grant` - the `INTROSPECTION` grant of `AggregateFunction(flameGraph, ...)`
+#   `06038_reattach_tables_compat_clauses_profile_gated_aggregates` - `COLLATE`/`AUTO_INCREMENT` clauses, nested `profile`, setting-gated aggregates
 
 MY_CLICKHOUSE_CLIENT=$(echo ${CLICKHOUSE_CLIENT} | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=trace/g')
 
