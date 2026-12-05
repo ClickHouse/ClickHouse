@@ -9,6 +9,7 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/StorageCredentials.h>
 #include <IO/HTTPCommon.h>
 #include <Interpreters/Context.h>
 
@@ -142,6 +143,7 @@ struct RequestCounters
     /// Load-table requests for `namespace.snapshots_table`, by their `snapshots` query parameter.
     std::atomic<size_t> load_table_refs{0};
     std::atomic<size_t> load_table_without_snapshots_param{0};
+    std::atomic<size_t> load_gcs_table{0};
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
@@ -436,6 +438,36 @@ public:
                 response,
                 R"({"metadata-location":"s3://bucket/snapshots_table/metadata/v1.metadata.json",)"
                 R"("metadata":{"table-uuid":"22222222-3333-4444-5555-666666666666","location":"s3://bucket/snapshots_table"}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/gcs_table")
+        {
+            const auto load_number = counters ? ++counters->load_gcs_table : 1;
+            const auto metadata = R"("metadata-location":"gs://bucket/table/metadata/v1.metadata.json",)"
+                R"("metadata":{"location":"gs://bucket/table"})";
+            if (request.get("X-Iceberg-Access-Delegation", "") != "vended-credentials")
+            {
+                writeJSON(response, fmt::format("{{{}}}", metadata));
+                return;
+            }
+            writeJSON(response, fmt::format(
+                R"({{{},"storage-credentials":[)"
+                R"({{"prefix":"gs://bucket/","config":{{"gcs.oauth2.token":"bucket-token"}}}},)"
+                R"({{"prefix":"gs://bucket/table/","config":{{"gcs.oauth2.token":"table-token-{}"}}}},)"
+                R"({{"prefix":"gs://bucket/tab","config":{{"gcs.oauth2.token":"wrong-table-token"}}}},)"
+                R"({{"prefix":"gs://bucket/table/metadata","config":{{"gcs.oauth2.token":"metadata-only-token"}}}}]}})",
+                metadata, load_number));
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/gcs_legacy_table")
+        {
+            writeJSON(response,
+                R"({"metadata-location":"gs://bucket/legacy_table/metadata/v1.metadata.json",)"
+                R"("metadata":{"location":"gs://bucket/legacy_table"},)"
+                R"("config":{"gcs.oauth2.token":"legacy-token"},)"
+                R"("storage-credentials":[{"prefix":"gs://bucket/legacy","config":{"gcs.oauth2.token":"wrong-table-token"}}]})");
             return;
         }
 
@@ -928,6 +960,41 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ((*refresh_credentials)(), nullptr);
     EXPECT_EQ(counters.load_table_refs.load(), 2u);
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
+}
+
+TEST(RestCatalog, LoadsAndRefreshesGCSVendedCredentialsForTablePrefix)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto metadata = TableMetadata().withLocation().withStorageCredentials();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "gcs_table", metadata));
+    const auto credentials = std::dynamic_pointer_cast<GCSCredentials>(metadata.getStorageCredentials());
+    ASSERT_TRUE(credentials);
+    EXPECT_EQ(credentials->getToken(), "table-token-1");
+
+    const auto refresh = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.gcs_table"), metadata);
+    ASSERT_TRUE(refresh.has_value());
+    const auto refreshed = std::dynamic_pointer_cast<GCSCredentials>((*refresh)());
+    ASSERT_TRUE(refreshed);
+    EXPECT_EQ(refreshed->getToken(), "table-token-2");
+}
+
+TEST(RestCatalog, FallsBackToLegacyGCSConfigForUnmatchedPrefix)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto metadata = TableMetadata().withLocation().withStorageCredentials();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "gcs_legacy_table", metadata));
+    const auto credentials = std::dynamic_pointer_cast<GCSCredentials>(metadata.getStorageCredentials());
+    ASSERT_TRUE(credentials);
+    EXPECT_EQ(credentials->getToken(), "legacy-token");
 }
 
 TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)

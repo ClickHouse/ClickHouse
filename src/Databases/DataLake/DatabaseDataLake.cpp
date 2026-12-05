@@ -1010,6 +1010,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             {
                 LOG_DEBUG(log, "Has credentials");
                 storage_credentials->addCredentialsToEngineArgs(result.args);
+                result.vended_gcs_credentials_applied = typeid_cast<const DataLake::GCSCredentials *>(storage_credentials.get()) != nullptr;
             }
             else
             {
@@ -1059,7 +1060,8 @@ static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type)
     }
 }
 
-void DatabaseDataLake::applyCatalogSpecificConfiguration([[maybe_unused]] StorageObjectStorageConfiguration & configuration) const
+void DatabaseDataLake::applyCatalogSpecificConfiguration(
+    [[maybe_unused]] StorageObjectStorageConfiguration & configuration, bool vended_gcs_credentials_applied) const
 {
     const auto settings_version = database_settings.get();
     [[maybe_unused]] const DatabaseDataLakeSettings & settings = *settings_version;
@@ -1092,7 +1094,8 @@ void DatabaseDataLake::applyCatalogSpecificConfiguration([[maybe_unused]] Storag
 #endif
     }
 
-    if (catalog->getCatalogType() == DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE)
+    /// Vended GCS credentials already provide the storage Authorization header. Keep the caller's OAuth credentials on the catalog client.
+    if (catalog->getCatalogType() == DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE && !vended_gcs_credentials_applied)
     {
 #if USE_AWS_S3
         auto * s3_configuration = dynamic_cast<StorageS3Configuration *>(&configuration);
@@ -1604,7 +1607,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     settings_copy[Setting::iceberg_list_only_v_prefixed_metadata_files] = false;
     context_copy->setSettings(settings_copy);
 
-    applyCatalogSpecificConfiguration(*configuration);
+    applyCatalogSpecificConfiguration(*configuration, table_engine_args.vended_gcs_credentials_applied);
 
     /// with_table_structure = false: because there will be
     /// no table structure in table definition AST.
@@ -2646,7 +2649,7 @@ The following settings are supported:
 | `auth_scope`            | OAuth2 scope for authentication (if using OAuth)                                        |
 | `storage_endpoint`      | Endpoint URL for the underlying storage                                                 |
 | `oauth_server_uri`      | URI of the OAuth2 authorization server for authentication                               |
-| `vended_credentials`    | Boolean indicating whether to use vended credentials from the catalog (supports AWS S3 and Azure ADLS Gen2) |
+| `vended_credentials`    | Boolean indicating whether to use vended credentials from the catalog (supports AWS S3, Google Cloud Storage, and Azure ADLS Gen2) |
 | `aws_access_key_id`     | AWS access key ID for S3/Glue access (if not using vended credentials)                  |
 | `aws_secret_access_key` | AWS secret access key for S3/Glue access (if not using vended credentials)              |
 | `aws_role_arn`          | ARN of the IAM role to assume for AWS/Glue access. When set, ClickHouse uses AWS STS `AssumeRole` with base credentials from `aws_access_key_id` and `aws_secret_access_key` when both are provided, or from the default AWS credential chain otherwise (the role must trust the identity the server runs under). |
