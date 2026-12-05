@@ -191,6 +191,9 @@ SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<vo
     if (files.empty())
         return {};
 
+    if (files.size() > 1)
+        ProfileEvents::increment(ProfileEvents::ExternalJoinMerge);
+
     auto header = std::make_shared<const Block>(sample_block);
     auto merge = [header, description = sort_description, block_size = rows_in_block]
         (const SharedHeaders & headers) -> ProcessorPtr
@@ -199,19 +202,13 @@ SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<vo
             header, headers.size(), description, block_size, /*max_block_size_bytes=*/ 0,
             /*max_dynamic_subcolumns=*/ std::nullopt, SortingQueueStrategy::Default);
     };
-    auto final_merge = [merge](const SharedHeaders & headers)
-    {
-        if (headers.size() > 1)
-            ProfileEvents::increment(ProfileEvents::ExternalJoinMerge);
-        return merge(headers);
-    };
     ExternalMergeSource::Runs runs;
     for (auto & file : files)
         runs.emplace_back(std::move(file));
     std::vector<ExternalMergeSource::Group> groups;
     groups.emplace_back(std::move(runs), merge);
     auto source = std::make_shared<ExternalMergeSource>(
-        header, std::move(groups), /*tail_=*/ nullptr, std::move(final_merge), num_files_for_merge, tmp_data,
+        header, std::move(groups), /*tail_=*/ nullptr, std::move(merge), num_files_for_merge, tmp_data,
         /*min_free_disk_space=*/ 0, getLogger("SortedBlocksWriter"));
     QueryPipelineBuilder pipeline;
     pipeline.init(Pipe(std::move(source)));
