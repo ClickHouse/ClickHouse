@@ -14,6 +14,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/assert_cast.h>
 #include <Common/quoteString.h>
 #include <base/unaligned.h>
 
@@ -256,11 +257,8 @@ private:
                 "The data of {} bytes at the offset {} does not fit into the archive of {} bytes",
                 entry.compressed_size, data_offset, reader->archive_size);
 
-        auto data = std::make_unique<LimitSeekableReadBuffer>(*stream.buffer, stream.start_offset + data_offset, entry.compressed_size);
-        if (entry.method == METHOD_STORE && !is_encrypted)
-            seekable_data = data.get();
-
-        std::unique_ptr<ReadBuffer> in = std::move(data);
+        std::unique_ptr<ReadBuffer> in = std::make_unique<LimitSeekableReadBuffer>(
+            *stream.buffer, stream.start_offset + data_offset, entry.compressed_size);
 
         if (entry.aes_version)
         {
@@ -278,6 +276,10 @@ private:
         }
 
         impl = ZipCompression::createDecompressingReadBuffer(std::move(in), entry.method, entry.flags, entry.uncompressed_size);
+
+        /// A file that is stored as it is can be read from the middle: `impl` is the buffer of its data then.
+        if (entry.method == METHOD_STORE && !is_encrypted)
+            seekable_data = assert_cast<LimitSeekableReadBuffer *>(impl.get());
     }
 
     bool nextImpl() override

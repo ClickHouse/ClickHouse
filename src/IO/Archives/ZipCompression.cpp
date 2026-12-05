@@ -55,7 +55,9 @@ constexpr size_t DEFLATE_INPUT_CHUNK = 65536;
 constexpr char DEFLATE_FINAL_BLOCK[2] = {0x03, 0x00};
 
 constexpr int DEFLATE_DEFAULT_LEVEL = 6;
+#if USE_BZIP2
 constexpr int BZIP2_DEFAULT_LEVEL = 6;
+#endif
 
 /** The method `lzma` of zip: a header of 4 bytes (the version of LZMA SDK, 2 bytes, and the size of the properties,
   * 2 bytes), the properties of LZMA (5 bytes) and a raw LZMA stream. The size of the data is not there:
