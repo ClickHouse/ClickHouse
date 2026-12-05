@@ -259,12 +259,18 @@ public:
         return readElements<T>(static_cast<UInt32>(len), std::forward<F>(decodeOne));
     }
 
-    /// COMPACT_ARRAY decoded via `decodeOne(reader) -> T`; null decodes as empty.
+    /// COMPACT_ARRAY decoded via `decodeOne(reader) -> T`, for a field that is not nullable. A null array is
+    /// not a form of an empty one: the schema of the message says which fields can be null, a broker never
+    /// writes null into the others, and the Java client refuses a message that has one. So does this
+    /// client, as it does for a null string (`readCompactString`). The nullable fields are read with
+    /// `readNullableArr`.
     template <typename T, typename F>
     std::vector<T> readCompactArray(F && decodeOne)
     {
         auto items = readCompactNullableArray<T>(std::forward<F>(decodeOne));
-        return items ? std::move(*items) : std::vector<T>{};
+        if (!items)
+            throwProtocol("Unexpected null COMPACT_ARRAY");
+        return std::move(*items);
     }
 
     template <typename T, typename F>
@@ -276,13 +282,14 @@ public:
         return readElements<T>(raw - 1, std::forward<F>(decodeOne));
     }
 
-    /// Legacy ARRAY (i32 count, -1 = null -> empty).
+    /// Legacy ARRAY (i32 count) for a field that is not nullable: a negative count, which is how a null
+    /// array is written, is refused. See `readCompactArray`.
     template <typename T, typename F>
     std::vector<T> readArray(F && decodeOne)
     {
         const Int32 len = readInt32();
         if (len < 0)
-            return {};
+            throwProtocol(fmt::format("Unexpected null ARRAY (count {})", len));
         return readElements<T>(static_cast<UInt32>(len), std::forward<F>(decodeOne));
     }
 

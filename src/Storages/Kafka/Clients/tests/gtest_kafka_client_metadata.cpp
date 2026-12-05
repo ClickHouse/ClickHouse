@@ -163,6 +163,64 @@ TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV4)
     EXPECT_EQ(w.view(), wire);
 }
 
+/// The arrays of a response are not nullable. A response with a null one is refused, and is not read as a
+/// cluster without brokers or a topic without partitions.
+TEST(KafkaClientMetadata, MetadataResponseWithANullArrayIsRefused)
+{
+    const auto expect_refused = [](const String & wire, Int16 version)
+    {
+        Reader r(wire);
+        try
+        {
+            MetadataResponse::decode(r, version);
+            FAIL() << "expected throw";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), DB::Kafka::ErrorKind::Protocol);
+        }
+    };
+
+    /// v4, not flexible: the brokers are null.
+    expect_refused(
+        bytes({
+            0x00, 0x00, 0x00, 0x00,                    // throttle_time_ms
+            0xFF, 0xFF, 0xFF, 0xFF,                    // brokers: null
+            0xFF, 0xFF,                                // cluster_id: null
+            0x00, 0x00, 0x00, 0x02,                    // controller_id
+            0x00, 0x00, 0x00, 0x00,                    // topics: 0 elements
+        }),
+        4);
+
+    /// v4: the partitions of a topic are null.
+    expect_refused(
+        bytes({
+            0x00, 0x00, 0x00, 0x00,                    // throttle_time_ms
+            0x00, 0x00, 0x00, 0x00,                    // brokers: 0 elements
+            0xFF, 0xFF,                                // cluster_id: null
+            0x00, 0x00, 0x00, 0x02,                    // controller_id
+            0x00, 0x00, 0x00, 0x01,                    // topics: 1 element
+            0x00, 0x00,                                //   error_code
+            0x00, 0x02, 't', '1',                      //   name
+            0x00,                                      //   is_internal
+            0xFF, 0xFF, 0xFF, 0xFF,                    //   partitions: null
+        }),
+        4);
+
+    /// v9, flexible: the brokers are null.
+    expect_refused(
+        bytes({
+            0x00, 0x00, 0x00, 0x00,                    // throttle_time_ms
+            0x00,                                      // brokers: null
+            0x00,                                      // cluster_id: null
+            0x00, 0x00, 0x00, 0x02,                    // controller_id
+            0x01,                                      // topics: 0 elements
+            0x00, 0x00, 0x00, 0x00,                    // cluster_authorized_operations (v8 to v10)
+            0x00,                                      // tagged fields
+        }),
+        9);
+}
+
 TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV7)
 {
     /// What a Kafka 2.2 broker sends: leader epoch and offline replicas, but

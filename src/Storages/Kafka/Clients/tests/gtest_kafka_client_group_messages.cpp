@@ -252,6 +252,38 @@ TEST(KafkaClientGroupMessages, JoinGroupResponseBytes)
     EXPECT_EQ(decoded<JoinGroupResponse>(v9, 9), member_id_required);
 }
 
+/// The members of a `JoinGroupResponse` are not a nullable field. A response with null there is refused:
+/// read as "no members", it made the leader of a group assign nothing to anybody.
+TEST(KafkaClientGroupMessages, JoinGroupResponseWithNullMembersIsRefused)
+{
+    /// v5, not flexible.
+    const String v5 = bytes({
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+        0x00, 0x00, 0x00, 0x03,
+        0x00, 0x05, 'r', 'a', 'n', 'g', 'e',
+        0x00, 0x02, 'm', '1',
+        0x00, 0x02, 'm', '1',
+        0xFF, 0xFF, 0xFF, 0xFF,
+    });
+    EXPECT_THROW(decoded<JoinGroupResponse>(v5, 5), Exception);
+
+    /// v9, flexible: the same response as in `JoinGroupResponseBytes`, where the members are an empty array (0x01).
+    const String v9 = bytes({
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x4F,
+        0xFF, 0xFF, 0xFF, 0xFF,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x03, 'm', '1',
+        0x00,
+        0x00,
+    });
+    EXPECT_THROW(decoded<JoinGroupResponse>(v9, 9), Exception);
+}
+
 TEST(KafkaClientGroupMessages, SyncGroupRoundTripsOverAllVersions)
 {
     for (Int16 version = SyncGroupRequest::min_version; version <= SyncGroupRequest::max_version; ++version)
@@ -627,4 +659,38 @@ TEST(KafkaClientGroupMessages, ConsumerAssignmentFromAnotherClientIsNormalized)
 
     EXPECT_THROW(ConsumerAssignment::decode(bytes({0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00})), Exception);
     EXPECT_THROW(ConsumerAssignment::decode(bytes({0x00, 0x00, 0x00, 0x00, 0x00, 0x01})), Exception);
+}
+
+/// The arrays of the "consumer" protocol are not nullable either. What another member of the group wrote
+/// with a null array is refused, and is not read as "no topics" or "no partitions".
+TEST(KafkaClientGroupMessages, ConsumerProtocolWithANullArrayIsRefused)
+{
+    /// The topics of a subscription.
+    EXPECT_THROW(
+        ConsumerSubscription::decode(bytes({
+            0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF,
+        })),
+        Exception);
+
+    /// The topics of an assignment.
+    EXPECT_THROW(
+        ConsumerAssignment::decode(bytes({
+            0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF,
+        })),
+        Exception);
+
+    /// The partitions of a topic of an assignment.
+    EXPECT_THROW(
+        ConsumerAssignment::decode(bytes({
+            0x00, 0x00,
+            0x00, 0x00, 0x00, 0x01,
+            0x00, 0x01, 't',
+            0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF,
+        })),
+        Exception);
 }

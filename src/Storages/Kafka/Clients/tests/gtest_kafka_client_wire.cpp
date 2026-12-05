@@ -181,6 +181,64 @@ TEST(KafkaClientWire, LegacyArrayRoundTrip)
     EXPECT_TRUE(r.empty());
 }
 
+/// A null array is not an empty one. Where the schema of a message does not let a field be null, a message
+/// that has null there is not a message of the protocol: the Java client refuses it, and it was read as an
+/// empty array here.
+TEST(KafkaClientWire, ANullArrayIsRefusedWhereTheFieldIsNotNullable)
+{
+    const auto read_int = [](Reader & rd) { return rd.readInt32(); };
+    const auto expect_protocol_error = [](const String & wire, auto && read)
+    {
+        Reader r(wire);
+        try
+        {
+            read(r);
+            FAIL() << "expected throw";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+            EXPECT_FALSE(e.isRetriable());
+        }
+    };
+
+    /// Legacy ARRAY: a null array is the count -1.
+    const String legacy_null = bytes({0xFF, 0xFF, 0xFF, 0xFF});
+    expect_protocol_error(legacy_null, [&](Reader & r) { r.readArray<Int32>(read_int); });
+    expect_protocol_error(legacy_null, [&](Reader & r) { r.readArr<Int32>(false, read_int); });
+    {
+        Reader r(legacy_null);
+        EXPECT_FALSE(r.readNullableArr<Int32>(false, read_int).has_value());
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// COMPACT_ARRAY: a null array is 0, and an empty one is 1.
+    const String compact_null = bytes({0x00});
+    expect_protocol_error(compact_null, [&](Reader & r) { r.readCompactArray<Int32>(read_int); });
+    expect_protocol_error(compact_null, [&](Reader & r) { r.readArr<Int32>(true, read_int); });
+    {
+        Reader r(compact_null);
+        EXPECT_FALSE(r.readNullableArr<Int32>(true, read_int).has_value());
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// An empty array is read as before, by the readers of both kinds of fields.
+    const String legacy_empty = bytes({0x00, 0x00, 0x00, 0x00});
+    const String compact_empty = bytes({0x01});
+    for (const bool compact : {false, true})
+    {
+        const String & wire = compact ? compact_empty : legacy_empty;
+        Reader r(wire);
+        EXPECT_TRUE(r.readArr<Int32>(compact, read_int).empty());
+        EXPECT_TRUE(r.empty());
+
+        Reader nullable(wire);
+        const auto items = nullable.readNullableArr<Int32>(compact, read_int);
+        ASSERT_TRUE(items.has_value());
+        EXPECT_TRUE(items->empty());
+    }
+}
+
 TEST(KafkaClientWire, CorruptArrayCountDoesNotReserveHugeMemory)
 {
     // COMPACT_ARRAY claiming ~500M elements with 2 bytes of payload.
