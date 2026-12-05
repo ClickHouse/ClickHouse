@@ -42,8 +42,9 @@ namespace ErrorCodes
     throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by the most negative number");
 }
 
+/// By reference: when inlined into a loop over big integers, copies of the arguments are not optimized away.
 template <typename A, typename B>
-inline void throwIfDivisionLeadsToFPE(A a, B b)
+inline void throwIfDivisionLeadsToFPE(const A & a, const B & b)
 {
     /// Is it better to use siglongjmp instead of checks?
 
@@ -164,7 +165,7 @@ struct DivideIntegralImpl
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
 
     template <typename Result = ResultType>
-    static Result apply(A a, B b)
+    static ALWAYS_INLINE Result apply(A a, B b)
     {
         using CastA = std::conditional_t<is_big_int_v<B> && std::is_same_v<A, UInt8>, uint8_t, A>;
         using CastB = std::conditional_t<is_big_int_v<A> && std::is_same_v<B, UInt8>, uint8_t, B>;

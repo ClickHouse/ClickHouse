@@ -2323,7 +2323,13 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
     /// inf and nan. The code below converts the finite values outside the range one by one, so that they are converted
     /// the same way in every row: the vectorized code would convert them differently, for example, 5e9 becomes 2147483648
     /// or 705032704 in `UInt32`, depending on the position of the row in the block.
-    if constexpr (is_float_to_int && !is_big_int_v<ToFieldType>
+    /// Not for `Float64` to 32-bit integers on aarch64: the clamping loop below is faster there (`intDiv` #2).
+#if defined(__aarch64__)
+    constexpr bool is_clamped_below = std::is_same_v<FromFieldType, Float64> && is_any_of<ToFieldType, Int32, UInt32>;
+#else
+    constexpr bool is_clamped_below = false;
+#endif
+    if constexpr (is_float_to_int && !is_big_int_v<ToFieldType> && !is_clamped_below
         && !std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>
         && !std::is_same_v<Additions, AccurateConvertStrategyAdditions>)
     {
