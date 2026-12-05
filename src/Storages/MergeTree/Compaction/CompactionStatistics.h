@@ -161,6 +161,12 @@ UInt64 getMaxSourcePartsBytesForMerge(
   */
 UInt64 getMaxSourcePartBytesForMutation(const MergeTreeData & data, String * out_log_comment = nullptr);
 
+/** Get the maximum number of parts to merge at once, so that the fixed memory cost of a merge, proportional to
+  * `source parts * columns`, fits the memory limit of the server (see `merge_memory_estimate_per_source_part_column`).
+  */
+size_t getMaxPartsToMergeAtOnceForMemory(const MergeTreeData & data);
+size_t getMaxPartsToMergeAtOnceForMemory(Int64 memory_limit, size_t num_columns, size_t bytes_per_source_part_column);
+
 /** Returns maximal allowed number of rows in part for the storage.
   * If storage has text or vector similarity indexes, the number of rows in part cannot exceed 2^32.
   */
