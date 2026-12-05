@@ -15,8 +15,11 @@ wide keys	40000	3899301504653568624
 wide keys	4
 one thread	200000	17371400341328084350
 one thread	200000	17371400341328084350
-one thread	32
-four threads	32
+one thread	4	1
+four threads	1
+repeated keys	200000	8765299967106149045
+repeated keys	200000	8765299967106149045
+repeated keys	1
 partial	200000	11789575330170595943
 partial	200000	11789575330170595943
 top-K	[(1,32),(2,32),(3,32),(4,32),(5,32),(6,32),(7,32),(8,32),(9,32),(10,32)]
@@ -24,6 +27,7 @@ top-K	[(1,32),(2,32),(3,32),(4,32),(5,32),(6,32),(7,32),(8,32),(9,32),(10,32)]
 aggregates	1
 four threads	1
 one thread	1
+repeated keys	1
 states	1
 string keys	1
 unique keys	1

@@ -1,11 +1,12 @@
 <test>
     <!-- Aggregations whose tables freeze and whose result is small enough that a claim of the adaptive bucket merge
-         spans several buckets. The result goes to the client, or to a step after the aggregation that runs in several
-         streams. -->
+         spans several buckets, or whose small chunks a source squashes across its claims. The result goes to the client,
+         or to a step after the aggregation that runs in several streams. -->
     <query>SELECT number FROM numbers(300000) GROUP BY number FORMAT Null</query>
     <query>SELECT number AS k, count(), sum(number), max(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
     <query>SELECT number AS k, sumState(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
     <query>SELECT number % 500000 AS k, count() FROM numbers_mt(2000000) GROUP BY k FORMAT Null</query>
+    <query>SELECT number % 300000 AS k, uniqExact(number) FROM numbers_mt(3000000) GROUP BY k FORMAT Null</query>
     <query>SELECT number FROM numbers_mt(600000) GROUP BY number SETTINGS max_threads = 4 FORMAT Null</query>
     <query>SELECT sum(k * 3 + 1) FROM (SELECT number AS k FROM numbers(300000) GROUP BY k) FORMAT Null</query>
     <query>SELECT sum(c + s + m) FROM (SELECT number AS k, count() AS c, sum(number) AS s, max(number) AS m FROM numbers(200000) GROUP BY k) FORMAT Null</query>
