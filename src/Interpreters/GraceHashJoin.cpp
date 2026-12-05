@@ -1155,6 +1155,7 @@ void GraceHashJoin::finishBucketBuild()
 {
     std::unique_lock lock(hash_join_mutex);
     throwIfFailed();
+    chassert(hash_join);
 
     /// The memory tracker is synced before the seal and outside `hash_join_mutex`, so that a spill requested then can still
     /// split the bucket. The rows that the split keeps wait again, and the rounds run once more.
