@@ -7,6 +7,7 @@
 #include <Core/Names.h>
 #include <filesystem>
 #include <future>
+#include <ostream>
 #include <unordered_map>
 
 
