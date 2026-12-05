@@ -34,7 +34,6 @@ RUN apt-get update \
         libzstd-dev \
         python3-boto3 \
         pigz \
-        yasm \
         zstd \
         zip \
         bolt-${LLVM_VERSION} \

@@ -51,6 +51,9 @@ namespace
 /// How many as-you-type hint rows to show at once (mirrors the Web UI completion window).
 constexpr size_t HINTS_MAX_ROWS = 5;
 
+/// The command of the AI-chat mode that chooses the AI provider (see `Options::suggest_ai_login`).
+constexpr std::string_view AI_LOGIN_COMMAND = "login";
+
 /// Extract identifier-like words from a query so they can be prioritized in completions/hints
 /// (column names, aliases, etc. typed elsewhere in the same query). Uses the SQL lexer so that
 /// string literals, numbers, and comments are not mistaken for identifiers.
@@ -418,6 +421,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     , enable_ai_chat(options.enable_ai_chat)
     , enable_suggestion_hints(options.enable_suggestion_hints)
     , editor(getEditor())
+    , ai_login_hint_pending(options.suggest_ai_login && options.enable_ai_chat && options.enable_hints && highlighter)
 {
     using Replxx = replxx::Replxx;
 
@@ -561,6 +565,10 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
             hint_completions_context.clear();
             hint_completions_context_size = 0;
 
+            /// Decided before anything else: an input that is not the beginning of `login` ends
+            /// the hint of the AI-chat mode, also when it is displayed without hints below.
+            const bool show_ai_login_hint = updateAILoginHint();
+
             /// A line that was just displayed programmatically (recalled from history, found by a
             /// history search, pasted, brought back from the editor) must not pop hints by itself:
             /// with hints visible, the next Up/Down press would navigate the hints instead of the
@@ -591,6 +599,14 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 }
                 return hints_to_show;
             };
+
+            /// The command that chooses the AI provider, on the line the AI-chat mode was first
+            /// entered on. The hint replaces whatever of the command is typed already.
+            if (show_ai_login_hint)
+            {
+                context_size = static_cast<int>(context.size());
+                return show(replxx::Replxx::hints_t{String(AI_LOGIN_COMMAND)}, context_size);
+            }
 
             /// The `/`-commands of the client are hinted at the beginning of the input, in both the
             /// SQL and the AI-chat mode (they run as commands in both), as soon as the `/` is typed.
@@ -830,10 +846,25 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         /// it never triggers the old-style completion list. Otherwise it just moves the cursor.
         rx.bind_key(Replxx::KEY::RIGHT, [this](char32_t code)
         {
+            if (acceptAILoginHint())
+                return Replxx::ACTION_RESULT::CONTINUE;
             if (hintChosen())
                 return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
             return rx.invoke(Replxx::ACTION::MOVE_CURSOR_RIGHT, code);
         });
+
+        /// Tab accepts the `login` hint of the AI-chat mode as well. It is not left to the
+        /// completion of replxx: on an empty line Tab does not complete (`set_complete_on_empty`),
+        /// and the AI-chat mode has no completion source to ask.
+        if (ai_login_hint_pending)
+        {
+            rx.bind_key(Replxx::KEY::TAB, [this](char32_t code)
+            {
+                if (acceptAILoginHint())
+                    return Replxx::ACTION_RESULT::CONTINUE;
+                return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
+            });
+        }
     }
     else
     {
@@ -897,6 +928,15 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         if (enable_ai_chat && !ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
         {
             ai_mode = true;
+            if (ai_login_hint_pending)
+            {
+                ai_login_hint_pending = false;
+                ai_login_hint_active = true;
+                /// The line stays empty, and replxx asks for the hints of a line only when its
+                /// text changes. Setting the state again makes it ask, so the repaint of the new
+                /// prompt shows the hint.
+                rx.set_state(rx.get_state());
+            }
             rx.set_prompt(aiModePrompt());
             return Replxx::ACTION_RESULT::CONTINUE;
         }
@@ -911,6 +951,13 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         if (ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
         {
             ai_mode = false;
+            if (ai_login_hint_active)
+            {
+                ai_login_hint_active = false;
+                /// Ask for the hints of the empty line again (see the binding of `?`): the one
+                /// of the AI-chat mode must not stay on the SQL prompt.
+                rx.set_state(rx.get_state());
+            }
             rx.set_prompt(sql_prompt);
             return Replxx::ACTION_RESULT::CONTINUE;
         }
@@ -1044,6 +1091,32 @@ bool ReplxxLineReader::hintChosen()
     /// one by navigating. In both cases accepting it inserts text rather than popping the
     /// old-style completion list.
     return hintPopupActive() && (hint_selection >= 0 || hint_count == 1);
+}
+
+bool ReplxxLineReader::updateAILoginHint()
+{
+    if (!ai_login_hint_active)
+        return false;
+
+    /// A copy: the text of the state is a buffer of replxx that the next query of the state rewrites.
+    const std::string text = rx.get_state().text();
+    if (!ai_mode || reading_continuation_line || !AI_LOGIN_COMMAND.starts_with(text))
+    {
+        ai_login_hint_active = false;
+        return false;
+    }
+
+    /// The whole command needs no hint, but deleting a character of it brings the hint back.
+    return text.size() < AI_LOGIN_COMMAND.size() && isCursorAtEndOfInput();
+}
+
+bool ReplxxLineReader::acceptAILoginHint()
+{
+    if (!ai_login_hint_active || !hintPopupActive() || !updateAILoginHint())
+        return false;
+
+    rx.set_state(replxx::Replxx::State(AI_LOGIN_COMMAND.data(), static_cast<int>(AI_LOGIN_COMMAND.size())));
+    return true;
 }
 
 ReplxxLineReader::~ReplxxLineReader()
@@ -1202,6 +1275,9 @@ LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
     /// the first line is taken rather than the one passed, because a continuation line of a
     /// question also gets the `:?` prompt.
     sql_prompt = ai_mode ? first_line_prompt : prompt;
+
+    /// The `login` hint belongs to the line the AI-chat mode was entered on, which is read by now.
+    ai_login_hint_active = false;
 
     const char* cinput = rx.input(ai_mode ? aiModePrompt() : prompt);
     if (cinput == nullptr)
