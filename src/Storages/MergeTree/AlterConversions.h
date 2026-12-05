@@ -61,10 +61,11 @@ public:
     /// The defaults frozen by pending commands, by the name the column has in the part. When several commands freeze
     /// the default of a column, the first one wins: its default is the one the rows of the part had before all of
     /// them. A `DROP COLUMN` or `CLEAR COLUMN` discards the defaults frozen before it, so every default here was
-    /// frozen after the last pending drop of the column. Use `tryGetFrozenColumnDefault` to find out what applies to a
-    /// column of a part.
-    [[nodiscard]] const FrozenDefaults & getFrozenDefaults() const { return frozen_defaults; }
-    [[nodiscard]] const FrozenDefault * tryGetFrozenDefault(const String & name_in_part) const;
+    /// frozen after the last pending drop of the column. What a drop of the column is depends on `share_nested_offsets`,
+    /// the same way as in `isColumnDropped`: a drop of `n` drops `n.a` only when the setting is enabled.
+    /// Use `tryGetFrozenColumnDefault` to find out what applies to a column of a part.
+    [[nodiscard]] FrozenDefaults getFrozenDefaults(bool share_nested_offsets) const;
+    [[nodiscard]] const FrozenDefault * tryGetFrozenDefault(const String & name_in_part, bool share_nested_offsets) const;
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);
@@ -151,8 +152,23 @@ private:
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
 
-    /// See `getFrozenDefaults`.
-    FrozenDefaults frozen_defaults;
+    /// The defaults frozen for a column by the pending commands (see `getFrozenDefaults`).
+    struct PendingFrozenDefaults
+    {
+        /// The first default frozen after the last pending drop of the column itself.
+        FrozenDefault frozen;
+
+        /// A column with the name of the `Nested` data structure of this column (`n` for `n.a`) was dropped after
+        /// `frozen`. Whether it drops this column as well depends on `share_nested_offsets`, which is known only
+        /// when the default is looked up (see `isColumnDropped`).
+        bool nested_dropped = false;
+
+        /// The first default frozen after the last such drop.
+        std::optional<FrozenDefault> frozen_after_nested_drop;
+    };
+
+    /// By the name the column has in the part.
+    MapWithMemoryTracking<String, PendingFrozenDefaults> frozen_defaults;
 
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.

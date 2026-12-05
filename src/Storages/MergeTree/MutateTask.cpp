@@ -554,7 +554,7 @@ static SerializationInfoByName::MissingColumns getPendingFrozenDefaults(
     SerializationInfoByName::MissingColumns res;
     const auto & serialization_infos = part->getSerializationInfos();
 
-    for (const auto & [name_in_part, frozen] : alter_conversions.getFrozenDefaults())
+    for (const auto & [name_in_part, frozen] : alter_conversions.getFrozenDefaults(share_nested_offsets))
     {
         const auto & name_in_storage = alter_conversions.columnHasNewName(name_in_part)
             ? alter_conversions.getColumnNewName(name_in_part)
