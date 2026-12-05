@@ -1,4 +1,5 @@
 #include <Storages/prepareReadingFromFormat.h>
+#include <Analyzer/Identifier.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -6,7 +7,9 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatSettings.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
@@ -15,6 +18,8 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -28,6 +33,9 @@
 #include <Common/assert_cast.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -48,6 +56,17 @@ namespace Setting
 
 namespace
 {
+
+bool usesFunctionNotBuiltIn(const IAST & ast)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function)
+        && (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name)))
+        return true;
+    /// A higher-order function can take a SQL UDF by its bare name: `arrayMap(f, arr)`.
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+        return true;
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child); });
+}
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
 {
@@ -549,19 +568,49 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
     if (!columns_description.hasDefaults())
         return false;
 
+    /// The analyzer binds an identifier only to a column whose first name part is one of the identifier's parts.
     const auto physical_columns = columns_description.getAllPhysical();
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const NameAndTypePair *>> physical_columns_by_first_part;
+    for (const auto & physical_column : physical_columns)
+        physical_columns_by_first_part[Identifier(physical_column.name).at(0)].push_back(&physical_column);
+
     for (const auto & column : columns_description)
     {
         if (!column.default_desc.expression)
             continue;
 
         Block available;
-        for (const auto & physical_column : physical_columns)
-            if (physical_column.name != column.name)
-                available.insert({physical_column.type->createColumn(), physical_column.type, physical_column.name});
+        auto add = [&](const NameAndTypePair & input)
+        {
+            if (input.name != column.name && !available.has(input.name))
+                available.insert({input.type->createColumn(), input.type, input.name});
+        };
+        const auto & expression = *column.default_desc.expression;
+        /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
+        if (usesFunctionNotBuiltIn(expression))
+        {
+            for (const auto & physical_column : physical_columns)
+                add(physical_column);
+        }
+        else
+        {
+            IdentifierNameSet identifiers;
+            expression.collectIdentifierNames(identifiers);
+            UnorderedSetWithMemoryTracking<String> parts;
+            for (const auto & identifier : identifiers)
+                for (const auto & part : Identifier(identifier).getParts())
+                    parts.insert(part);
+            for (const auto & part : parts)
+                if (auto it = physical_columns_by_first_part.find(part); it != physical_columns_by_first_part.end())
+                    for (const auto * physical_column : it->second)
+                        add(*physical_column);
+        }
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
+        /// A column the default does not name keeps the block non-empty: `_dummy` is added only when there is no other column.
+        for (auto it = physical_columns.begin(); !available.columns() && it != physical_columns.end(); ++it)
+            add(*it);
         if (!available.columns())
             available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
 

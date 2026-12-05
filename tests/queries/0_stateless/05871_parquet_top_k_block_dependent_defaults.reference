@@ -37,3 +37,19 @@ OK
 k UInt64, v UInt64 DEFAULT 1000000000, g UInt64 DEFAULT if(v < 1000000000, rowNumberInBlock(), 42)
 row groups skipped: 0
 OK
+-- file, defaults that read subcolumns
+k UInt64, v UInt64, t Tuple(a UInt64) DEFAULT tuple(v), g UInt64 DEFAULT t.a % 7
+row groups skipped: 1
+OK
+k UInt64, v UInt64, n Nested(x UInt64), g UInt64 DEFAULT length(n) + rowNumberInBlock()
+row groups skipped: 0
+OK
+k UInt64, v UInt64, `n.x` UInt64 DEFAULT 1000000000, `n.y` UInt64 DEFAULT if(`n.x` < 1000000000, rowNumberInBlock(), 42), g UInt64 DEFAULT v
+row groups skipped: 0
+OK
+-- file, a default that calls a SQL UDF
+row groups skipped: 1
+OK
+-- file, a default that names a SQL UDF in a higher-order function
+row groups skipped: 1
+OK
