@@ -2054,6 +2054,19 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     return {std::move(entry), version, std::move(mutation_id), std::move(additional_info), std::move(block_holder), admission_epoch};
 }
 
+/// Whether two entries of the same version are the same mutation: one of them is in memory, and the other one was read
+/// from the file of that version or was published by a command of this server earlier.
+/// The version of a mutation is a block number, and a node that starts with a table that has neither parts nor
+/// mutations counts the block numbers from the beginning. So for a node that has loaded or published a mutation
+/// before that, the version alone does not tell which mutation it is (see `loadMutations`, `addPreparedMutationEntry`).
+static bool isSameMutation(const MergeTreeMutationEntry & lhs, const MergeTreeMutationEntry & rhs)
+{
+    /// What the file has, see `MergeTreeMutationEntry::writeText`. The CSN is added to the file later.
+    return lhs.create_time == rhs.create_time
+        && lhs.tid == rhs.tid
+        && lhs.commands->toString(/*with_pure_metadata_commands=*/ false) == rhs.commands->toString(/*with_pure_metadata_commands=*/ false);
+}
+
 void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
 {
     auto existing = current_mutations_by_version.find(prepared.version);
@@ -2068,7 +2081,22 @@ void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
         /// file of the adopted mutation, which a later restart or takeover would then lose.
         if ((*getSettings())[MergeTreeSetting::leader_election] && existing->second.file_name == prepared.entry.file_name)
         {
+            /// Either way the file under this name is not the one of the prepared entry to remove.
             prepared.entry.is_registered = true;
+
+            /// The name of the file is the version, and the versions are counted from the beginning once the table
+            /// is empty. So the entry that the reload has registered can be a mutation that another command
+            /// published under the same version, after the mutation of this command was removed (killed, or
+            /// finished and cleaned up) and the table was emptied. The command must not report the work of that
+            /// other mutation as its own, nor wait for it.
+            if (!isSameMutation(existing->second, prepared.entry))
+                throw Exception(ErrorCodes::UNFINISHED,
+                    "Mutation {}{} does not exist anymore: the leadership of the table was lost after the mutation was "
+                    "published, the mutation was removed (killed, or finished and cleaned up) while another leadership "
+                    "epoch owned it, and its version was given to another mutation after the table was emptied "
+                    "(leader_election)",
+                    prepared.mutation_id, prepared.additional_info);
+
             LOG_INFO(log, "Mutation {}{} was already adopted by the leadership takeover reload", prepared.mutation_id, prepared.additional_info);
             background_operations_assignee.trigger();
             return;
@@ -3068,18 +3096,6 @@ std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const 
             backQuoteIfNeed(disk->getName()),
             e.message());
     }
-}
-
-/// Whether an entry in memory and an entry that was just read from the file of the same version are the same mutation.
-/// The version of a mutation is a block number, and a node that starts with a table that has neither parts nor
-/// mutations counts the block numbers from the beginning. So for a node that has loaded the mutations before that,
-/// the version alone does not tell which mutation it is (see `loadMutations`).
-static bool isSameMutation(const MergeTreeMutationEntry & in_memory, const MergeTreeMutationEntry & from_file)
-{
-    /// What the file has, see `MergeTreeMutationEntry::writeText`. The CSN is added to the file later.
-    return in_memory.create_time == from_file.create_time
-        && in_memory.tid == from_file.tid
-        && in_memory.commands->toString(/*with_pure_metadata_commands=*/ false) == from_file.commands->toString(/*with_pure_metadata_commands=*/ false);
 }
 
 void StorageMergeTree::loadMutations(bool reloading)
