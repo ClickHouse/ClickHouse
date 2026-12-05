@@ -37,5 +37,12 @@ webterminal?cluster=a&us%65r=u&q%75ery=x /clickhouse/js/xterm.min.css?cluster=a 
 webterminal?cluster=a&us%65r=u&q%75ery=x /clickhouse/js/xterm.min.js?cluster=a 200
 webterminal?cluster=a&us%65r=u&q%75ery=x /clickhouse/js/addon-fit.min.js?cluster=a 200
 webterminal?cluster=a&us%65r=u&q%75ery=x /clickhouse/js/addon-web-links.min.js?cluster=a 200
+binary?host=https%3A%2F%2Fother.example%2F%3Ftoken%3Dsecret&cluster=a&x=1&y=2&zoom=3&px=4&py=5 /clickhouse/js/leaflet.css?cluster=a 200
+binary?host=https%3A%2F%2Fother.example%2F%3Ftoken%3Dsecret&cluster=a&x=1&y=2&zoom=3&px=4&py=5 /clickhouse/js/leaflet.js?cluster=a 200
+jemalloc?x=1&cluster=a&y=2&s=abc /clickhouse/js/uplot.min.css?cluster=a 200
+jemalloc?x=1&cluster=a&y=2&s=abc /clickhouse/js/uplot.js?cluster=a 200
+docs?theme=dark&cluster=a /clickhouse/js/katex.min.css?cluster=a 200
+docs?theme=dark&cluster=a /clickhouse/js/marked.min.js?cluster=a 200
+docs?theme=dark&cluster=a /clickhouse/js/katex.min.js?cluster=a 200
 play relative
 processors-profile relative

@@ -4,6 +4,8 @@
 #include <Server/HTTP/HTTPRequestHandler.h>
 
 #include <optional>
+#include <span>
+#include <string_view>
 
 
 namespace DB
@@ -18,15 +20,16 @@ class IServer;
 /// and to the same `/js/...` when there is no proxy.
 String relativeServerRootURL(const HTTPServerRequest & request);
 
-/// The query string of the requested page without the credentials (`user`, `password`) and the SQL (`query`),
-/// as `?...`, or empty: a reverse proxy can select a backend with routing parameters such as `?cluster=a`,
-/// which the requests for the embedded files need as well. Characters that are unsafe in an HTML attribute
+/// The query string of the requested page without the credentials (`user`, `password`), the SQL (`query`)
+/// and the parameters that hold the state of the page itself (`page_parameters`), as `?...`, or empty:
+/// a reverse proxy can select a backend with routing parameters such as `?cluster=a`, which the requests
+/// for the embedded files need as well. Characters that are unsafe in an HTML attribute
 /// are percent-encoded.
-String routingQueryOfRequest(const HTTPServerRequest & request);
+String routingQueryOfRequest(const HTTPServerRequest & request, std::span<const std::string_view> page_parameters = {});
 
 /// The URL of an embedded JavaScript or CSS file `js/<name>` for the requested page: relative to the page
 /// (`relativeServerRootURL`) and with its routing parameters (`routingQueryOfRequest`).
-String serverAssetURL(const HTTPServerRequest & request, std::string_view name);
+String serverAssetURL(const HTTPServerRequest & request, std::string_view name, std::span<const std::string_view> page_parameters = {});
 
 /// Response with HTML page that allows to send queries and show results in browser.
 

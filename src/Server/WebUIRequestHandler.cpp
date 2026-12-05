@@ -75,7 +75,7 @@ static String decodeQueryParameterName(std::string_view name)
     return result;
 }
 
-String routingQueryOfRequest(const HTTPServerRequest & request)
+String routingQueryOfRequest(const HTTPServerRequest & request, std::span<const std::string_view> page_parameters)
 {
     std::string_view query = request.getURI();
     size_t query_start = query.find('?');
@@ -91,11 +91,14 @@ String routingQueryOfRequest(const HTTPServerRequest & request)
         std::string_view parameter = query.substr(0, end);
         query = end == std::string_view::npos ? std::string_view() : query.substr(end + 1);
 
-        /// The credentials are never routing information, and neither is `query`, which the HTTP interface executes.
-        /// The name is compared decoded, as the page and the HTTP interface see it, so that an encoded
-        /// `%70assword` is dropped as well, while the retained parameters keep their original bytes.
+        /// The credentials are never routing information, and neither is `query`, which the HTTP interface executes,
+        /// nor the parameters that hold the state of the page itself (`page_parameters`, such as the selected server
+        /// or the map position in `/binary`): copying them into the asset requests would put them into access logs,
+        /// proxy logs and cache keys. The name is compared decoded, as the page and the HTTP interface see it, so that
+        /// an encoded `%70assword` is dropped as well, while the retained parameters keep their original bytes.
         String name = decodeQueryParameterName(parameter.substr(0, parameter.find('=')));
-        if (parameter.empty() || name == "user" || name == "password" || name == "query")
+        if (parameter.empty() || name == "user" || name == "password" || name == "query"
+            || std::find(page_parameters.begin(), page_parameters.end(), name) != page_parameters.end())
             continue;
 
         result += result.empty() ? '?' : '&';
@@ -119,9 +122,9 @@ String routingQueryOfRequest(const HTTPServerRequest & request)
     return result;
 }
 
-String serverAssetURL(const HTTPServerRequest & request, std::string_view name)
+String serverAssetURL(const HTTPServerRequest & request, std::string_view name, std::span<const std::string_view> page_parameters)
 {
-    return relativeServerRootURL(request) + "js/" + String(name) + routingQueryOfRequest(request);
+    return relativeServerRootURL(request) + "js/" + String(name) + routingQueryOfRequest(request, page_parameters);
 }
 
 /// Replace a link to an external JavaScript or CSS file on a CDN with the embedded copy served under `/js/`
@@ -235,11 +238,14 @@ void BinaryWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPS
 {
     std::string html = webUIResource("binary.html").decompress();
 
+    /// The page parameters of `binary.html` besides the credentials and `query` (its `PAGE_URL_PARAMETERS`).
+    static constexpr std::string_view binary_page_parameters[] = {"host", "x", "y", "zoom", "px", "py"};
+
     static const re2::RE2 leaflet_js_url = R"(https://[^\s"'`]+leaflet[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, leaflet_js_url, serverAssetURL(request, "leaflet.js"));
+    replaceExternalAsset(html, leaflet_js_url, serverAssetURL(request, "leaflet.js", binary_page_parameters));
 
     static const re2::RE2 leaflet_css_url = R"(https://[^\s"'`]+leaflet[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, leaflet_css_url, serverAssetURL(request, "leaflet.css"));
+    replaceExternalAsset(html, leaflet_css_url, serverAssetURL(request, "leaflet.css", binary_page_parameters));
 
     handle(request, response, html, http_response_headers_override);
 }
@@ -275,11 +281,14 @@ void JemallocWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTT
 {
     std::string html = webUIResource("jemalloc.html").decompress();
 
+    /// The page parameters of `jemalloc.html` besides the credentials and `query` (its `PAGE_URL_PARAMETERS`).
+    static constexpr std::string_view jemalloc_page_parameters[] = {"x", "y", "s"};
+
     static const re2::RE2 uplot_js_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, uplot_js_url, serverAssetURL(request, "uplot.js"));
+    replaceExternalAsset(html, uplot_js_url, serverAssetURL(request, "uplot.js", jemalloc_page_parameters));
 
     static const re2::RE2 uplot_css_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, uplot_css_url, serverAssetURL(request, "uplot.min.css"));
+    replaceExternalAsset(html, uplot_css_url, serverAssetURL(request, "uplot.min.css", jemalloc_page_parameters));
 
     handle(request, response, html, http_response_headers_override);
 }
@@ -298,6 +307,9 @@ void DocsWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSer
 {
     std::string html = webUIResource("docs.html").decompress();
 
+    /// The page parameters of `docs.html` besides the credentials and `query` (its `PAGE_URL_PARAMETERS`).
+    static constexpr std::string_view docs_page_parameters[] = {"theme"};
+
     /// Replace links to external JavaScript/CSS files (the Marked Markdown renderer and the
     /// KaTeX math renderer) with embedded files served from the same origin.
     /// This keeps the page self-contained and, more importantly, avoids executing third-party
@@ -306,13 +318,13 @@ void DocsWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSer
     /// local file (file://) against a remote server, mirroring the `dashboard.html` handling.
 
     static const re2::RE2 marked_url = R"(https://[^\s"'`]+marked[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, marked_url, serverAssetURL(request, "marked.min.js"));
+    replaceExternalAsset(html, marked_url, serverAssetURL(request, "marked.min.js", docs_page_parameters));
 
     static const re2::RE2 katex_js_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, katex_js_url, serverAssetURL(request, "katex.min.js"));
+    replaceExternalAsset(html, katex_js_url, serverAssetURL(request, "katex.min.js", docs_page_parameters));
 
     static const re2::RE2 katex_css_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
-    replaceExternalAsset(html, katex_css_url, serverAssetURL(request, "katex.min.css"));
+    replaceExternalAsset(html, katex_css_url, serverAssetURL(request, "katex.min.css", docs_page_parameters));
 
     handle(request, response, html, http_response_headers_override);
 }
