@@ -174,7 +174,7 @@ public:
             struct Series
             {
                 UInt64 num_rows = 0;
-                UInt64 next_id = 0;
+                UInt64 old_value = 0;
             };
             UnorderedMapWithMemoryTracking<std::string_view, Series, StringViewHash> series;
 
@@ -184,11 +184,11 @@ public:
 
             /// Update counters in Keeper:
             for (auto & [series_name, values] : series)
-                values.next_id = update(std::string{series_name}, start_value, current_series, values.num_rows, keeper);
+                values.old_value = update(std::string{series_name}, start_value, current_series, values.num_rows, keeper);
 
             /// Populate the result:
             for (size_t i = 0; i < input_rows_count; ++i)
-                vec_to[i] = series[arguments[0].column->getDataAt(i)].next_id++;
+                vec_to[i] = series[arguments[0].column->getDataAt(i)].old_value++;
         }
 
         return col_res;
