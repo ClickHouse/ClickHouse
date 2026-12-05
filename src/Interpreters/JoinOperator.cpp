@@ -46,6 +46,8 @@ namespace Setting
     extern const SettingsBool join_any_take_last_row;
     extern const SettingsUInt64 cross_join_min_rows_to_compress;
     extern const SettingsUInt64 cross_join_min_bytes_to_compress;
+    extern const SettingsBool enable_join_in_memory_compression;
+    extern const SettingsUInt64 join_in_memory_compression_min_bytes;
     extern const SettingsUInt64 partial_merge_join_left_table_buffer_bytes;
     extern const SettingsUInt64 partial_merge_join_rows_in_right_blocks;
     extern const SettingsUInt64 join_on_disk_max_files_to_merge;
@@ -108,6 +110,8 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool join_any_take_last_row;
     extern const QueryPlanSerializationSettingsUInt64 cross_join_min_rows_to_compress;
     extern const QueryPlanSerializationSettingsUInt64 cross_join_min_bytes_to_compress;
+    extern const QueryPlanSerializationSettingsBool enable_join_in_memory_compression;
+    extern const QueryPlanSerializationSettingsUInt64 join_in_memory_compression_min_bytes;
     extern const QueryPlanSerializationSettingsUInt64 partial_merge_join_left_table_buffer_bytes;
     extern const QueryPlanSerializationSettingsUInt64 partial_merge_join_rows_in_right_blocks;
     extern const QueryPlanSerializationSettingsUInt64 join_on_disk_max_files_to_merge;
@@ -189,6 +193,8 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
 
     cross_join_min_rows_to_compress = query_settings[Setting::cross_join_min_rows_to_compress];
     cross_join_min_bytes_to_compress = query_settings[Setting::cross_join_min_bytes_to_compress];
+    enable_join_in_memory_compression = query_settings[Setting::enable_join_in_memory_compression];
+    join_in_memory_compression_min_bytes = query_settings[Setting::join_in_memory_compression_min_bytes];
 
     partial_merge_join_left_table_buffer_bytes = query_settings[Setting::partial_merge_join_left_table_buffer_bytes];
     partial_merge_join_rows_in_right_blocks = query_settings[Setting::partial_merge_join_rows_in_right_blocks];
@@ -250,6 +256,10 @@ JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt
 
     cross_join_min_rows_to_compress = settings[QueryPlanSerializationSetting::cross_join_min_rows_to_compress];
     cross_join_min_bytes_to_compress = settings[QueryPlanSerializationSetting::cross_join_min_bytes_to_compress];
+    /// A plan from before the names existed was built where joins did not compress in memory.
+    enable_join_in_memory_compression = version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_IN_MEMORY_COMPRESSION
+        && settings[QueryPlanSerializationSetting::enable_join_in_memory_compression];
+    join_in_memory_compression_min_bytes = settings[QueryPlanSerializationSetting::join_in_memory_compression_min_bytes];
 
     partial_merge_join_left_table_buffer_bytes = settings[QueryPlanSerializationSetting::partial_merge_join_left_table_buffer_bytes];
     partial_merge_join_rows_in_right_blocks = settings[QueryPlanSerializationSetting::partial_merge_join_rows_in_right_blocks];
@@ -497,6 +507,21 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
 
     settings[QueryPlanSerializationSetting::cross_join_min_rows_to_compress] = cross_join_min_rows_to_compress;
     settings[QueryPlanSerializationSetting::cross_join_min_bytes_to_compress] = cross_join_min_bytes_to_compress;
+    /// A peer that does not know the names would skip them and run the join without in-memory compression. The point of
+    /// the setting is to keep the right side under `max_bytes_in_join`, `max_bytes_before_external_join` and the memory
+    /// limits, so such a peer could spill or fail where a newer one succeeds: refuse the plan rather than run it differently.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_IN_MEMORY_COMPRESSION)
+    {
+        settings[QueryPlanSerializationSetting::enable_join_in_memory_compression] = enable_join_in_memory_compression;
+        settings[QueryPlanSerializationSetting::join_in_memory_compression_min_bytes] = join_in_memory_compression_min_bytes;
+    }
+    else if (enable_join_in_memory_compression)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot serialize a join step with `enable_join_in_memory_compression` for serialization version {}; "
+            "version {} or newer is required. Set `enable_join_in_memory_compression = 0` to run the query without it",
+            version,
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_IN_MEMORY_COMPRESSION);
 
     settings[QueryPlanSerializationSetting::partial_merge_join_left_table_buffer_bytes] = partial_merge_join_left_table_buffer_bytes;
     settings[QueryPlanSerializationSetting::partial_merge_join_rows_in_right_blocks] = partial_merge_join_rows_in_right_blocks;

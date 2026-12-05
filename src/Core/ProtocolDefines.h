@@ -159,6 +159,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
+/// Version 22 also adds `enable_join_in_memory_compression` and `join_in_memory_compression_min_bytes` to the join
+/// step settings, written only towards a peer at this version or above. A join step with the setting enabled is refused
+/// towards a peer below it, which would run the join without in-memory compression and could spill or fail instead.
 /// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
@@ -285,6 +288,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDI
 /// rejected: the peer aggregates without the heap and returns partial states for all its groups,
 /// which the initiator's merge, sort and limit handle correctly - the safe direction.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K = 20;
+/// First query-plan serialization version that carries the `enable_join_in_memory_compression` and
+/// `join_in_memory_compression_min_bytes` plan settings. Gates writing them in `JoinSettings::updatePlanSettings`,
+/// which refuses a join step with `enable_join_in_memory_compression` enabled towards a peer below it.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_IN_MEMORY_COMPRESSION = 22;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.

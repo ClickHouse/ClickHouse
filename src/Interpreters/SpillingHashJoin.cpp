@@ -110,11 +110,13 @@ void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
         if (stream >= num_build_streams)
             break;
 
+        /// Each block is decompressed (when `enable_join_in_memory_compression` compressed it) and materialized
+        /// only here and freed after insertion, so the peak memory overhead stays at a single block.
         auto blocks = hash_join->releaseBuildStreamBlocks(stream);
         while (!blocks.empty())
         {
-            addBlockToExternalJoin(blocks.front(), blocks.front().rows(), context.callerChecksLimits());
-            blocks.pop_front();
+            Block block = blocks.next();
+            addBlockToExternalJoin(block, block.rows(), context.callerChecksLimits());
         }
     }
 }
@@ -213,8 +215,19 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     /// configured cap.
     const auto reaches_threshold
         = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
-    if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
-        switchToExternalJoin(context);
+    if (reaches_threshold(hash_join->getTotalByteCount()))
+    {
+        /// Another build stream may still hold blocks stored uncompressed before `enable_join_in_memory_compression`
+        /// decided to compress; count them compressed before deciding to spill. Under the shared lock, so that the
+        /// join is not drained meanwhile.
+        {
+            std::shared_lock lock(switch_mutex);
+            if (state.load(std::memory_order_acquire) == State::COLLECTING)
+                hash_join->compressPendingBuildStreams();
+        }
+        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
+            switchToExternalJoin(context);
+    }
 
     /// Re-check: we may have just switched.
     if (state.load(std::memory_order_acquire) != State::COLLECTING)
@@ -496,7 +509,9 @@ void SpillingHashJoin::onBuildPhaseFinish()
         /// fires only on subsequent calls. If the very last block pushed total bytes past
         /// `max_bytes_before_external_join` without a follow-up insert to trigger the switch,
         /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
-        /// The last build thread runs this, so it halves alone.
+        /// The last build thread runs this, so it halves alone. The build is over, so the build streams that have not
+        /// caught up with the compression of the join are compressed before the size is checked.
+        hash_join->compressPendingBuildStreams();
         const auto reaches_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
         if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, /*num_threads=*/1))
         {

@@ -100,9 +100,12 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     /// nothing and must stay distinguishable from a measured zero.
     const std::optional<size_t> matched_right_rows
         = added_columns.record_row_refs ? std::optional<size_t>(added_columns.lazy_output.hash_table_matches) : std::nullopt;
-    const size_t emit_bytes_per_row = added_columns.lazy_output.emit_bytes_per_row;
-    const size_t emit_dictionary_bytes = added_columns.lazy_output.emit_dictionary_bytes;
-    const size_t emit_dictionary_bytes_per_row = added_columns.lazy_output.emit_dictionary_bytes_per_row;
+    /// The emit table is not resolved over compressed stored blocks (see the `AddedColumns` constructor), so it measures
+    /// nothing then: estimate the bytes per row from the emitted size of the right side measured when it was compressed.
+    const bool have_compressed = added_columns.lazy_output.have_compressed;
+    const size_t emit_bytes_per_row = have_compressed ? join.getAvgJoinedBytesPerRow() : added_columns.lazy_output.emit_bytes_per_row;
+    const size_t emit_dictionary_bytes = have_compressed ? 0 : added_columns.lazy_output.emit_dictionary_bytes;
+    const size_t emit_dictionary_bytes_per_row = have_compressed ? 0 : added_columns.lazy_output.emit_dictionary_bytes_per_row;
 
     auto join_result = std::make_unique<HashJoinResult>(
         std::move(added_columns.lazy_output),

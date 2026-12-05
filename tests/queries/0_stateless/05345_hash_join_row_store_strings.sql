@@ -36,6 +36,7 @@ INSERT INTO right_batches SELECT if(number < 10000, 0, number - 9999) AS k, if(k
 FROM numbers(11099);
 
 SET join_algorithm = 'hash';
+SET enable_join_in_memory_compression = 0; -- it disables the row store
 
 -- Pin planner settings
 SET enable_analyzer = 1;
