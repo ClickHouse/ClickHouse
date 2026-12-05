@@ -218,7 +218,7 @@ static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionDat
         if (storage_snapshot->storage.isMergeTree() && !isReadByKeysOrIndices(*storage_snapshot->metadata, identifier_full_name))
             column_name = column_node->getColumnName() + "." + subcolumn_name;
     }
-    return std::make_shared<ColumnNode>(NameAndTypePair{std::move(column_name), subcolumn_info.subcolumn_type}, std::move(column_source));
+    return std::make_shared<ColumnNode>(NameAndTypePair{column_name, subcolumn_info.subcolumn_type}, std::move(column_source));
 }
 
 /** Wrap expression node in tuple element function calls for nested paths.
