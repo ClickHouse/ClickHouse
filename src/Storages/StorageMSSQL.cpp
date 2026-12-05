@@ -1056,7 +1056,7 @@ void registerStorageMSSQL(StorageFactory & factory)
 {
     factory.registerStorage("MSSQL", [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_mssql])
+        if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_mssql])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The `MSSQL` table engine is experimental. Set the setting `enable_mssql` to enable it");
 
