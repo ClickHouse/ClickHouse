@@ -812,8 +812,10 @@ def test_remote_partial_aggregation_no_top_k_with_exact_rows_before_limit(
 
 @pytest.mark.parametrize("max_parallel_replicas", [2])
 def test_parallel_replicas_no_order_by(start_cluster, max_parallel_replicas):
-    """Parallel replicas, no ORDER BY.  Compared via a stable
-    outer aggregation as in `test_distributed_remote_no_order_by`."""
+    """Parallel replicas, no ORDER BY, in a subquery.  With the optimization the
+    initiator returns the smallest groups.  Without it any groups answer the
+    query, and they can differ from run to run, so only their completeness is
+    checked."""
     table = "t_pr"
     _create_replicated_shards(table)
     inner = f"SELECT k, sum(v) AS s FROM {table} GROUP BY k LIMIT 100"
@@ -825,12 +827,33 @@ def test_parallel_replicas_no_order_by(start_cluster, max_parallel_replicas):
         "cluster_for_parallel_replicas": "one_shard_two_replicas",
     }
     settings_on = dict(settings_off, enable_group_by_top_k_optimization=1)
-    off = node1.query(outer, settings=settings_off)
-    on = node1.query(outer, settings=settings_on)
-    assert off == on, (
-        f"enable_group_by_top_k_optimization changed the parallel-replicas result.\n"
-        f"  off:\n{off}\n  on:\n{on}\n"
+
+    plan = node1.query(f"EXPLAIN {outer}", settings=settings_on)
+    assert "Sorting for GROUP BY top-K" in plan, plan
+
+    expected = node1.query(
+        f"SELECT sum(k), sum(s), count() FROM "
+        f"(SELECT k, sum(v) AS s FROM {table} GROUP BY k ORDER BY k LIMIT 100)",
+        settings={"enable_parallel_replicas": 0},
     )
+    on = node1.query(outer, settings=settings_on)
+    assert expected == on, (
+        f"parallel replicas did not return the smallest groups.\n"
+        f"  expected:\n{expected}\n  on:\n{on}\n"
+    )
+
+    # Every group the query returns has all its rows.
+    full = dict(
+        line.split("\t")
+        for line in node1.query(
+            f"SELECT k, sum(v) FROM {table} GROUP BY k",
+            settings={"enable_parallel_replicas": 0},
+        ).splitlines()
+    )
+    off = [line.split("\t") for line in node1.query(inner, settings=settings_off).splitlines()]
+    assert len(off) == 100, off
+    for k, s in off:
+        assert full[k] == s, f"group {k} is incomplete: {s} of {full[k]}"
 
 
 @pytest.mark.parametrize("parallel_replicas_local_plan", [0, 1])
