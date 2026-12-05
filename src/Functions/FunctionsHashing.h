@@ -551,9 +551,7 @@ struct MurmurHash3Impl64
     }
 
     /// The same as `MurmurHash3_x64_128`, for data that is followed by at least 7 readable bytes, such as a value of a
-    /// padded column (`PaddedPODArray`). Returns the two 64-bit halves of the hash, the low one first. The last partial
-    /// block of up to 15 bytes is read with at most two loads and masks, instead of a jump through a table on its length
-    /// to a load of every byte.
+    /// padded column (`PaddedPODArray`). Returns the two 64-bit halves of the hash, the low one first.
     static std::pair<UInt64, UInt64> murmurHash3_x64_128Padded(const char * data, const size_t size, const UInt32 seed)
     {
         constexpr UInt64 c1 = 0x87c37b91114253d5ULL;
