@@ -101,14 +101,14 @@ ObjectStorageQueuePostProcessor::ObjectStorageQueuePostProcessor(
     ObjectStoragePtr object_storage_,
     String engine_name_,
     const StorageID & storage_id_,
-    const ObjectStorageQueueTableMetadata & table_metadata_,
+    ObjectStorageQueueAction after_processing_action_,
     AfterProcessingSettings settings_)
     : WithContext(context_)
     , type(type_)
     , object_storage(object_storage_)
     , engine_name(engine_name_)
     , storage_id(storage_id_)
-    , table_metadata(table_metadata_)
+    , after_processing_action(after_processing_action_)
     , settings(std::move(settings_))
     , log(getLogger("ObjectStorageQueuePostProcessor"))
 { }
@@ -130,7 +130,6 @@ void ObjectStorageQueuePostProcessor::process(
                 failed_object_paths.insert(object.remote_path);
     });
 
-    const ObjectStorageQueueAction after_processing_action = table_metadata.after_processing.load();
     if (after_processing_action == ObjectStorageQueueAction::DELETE)
     {
         LOG_TRACE(log, "Removing {} objects", objects.size());

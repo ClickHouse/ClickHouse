@@ -13,6 +13,7 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueExclusiveFileMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueTableMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueFilenameParser.h>
+#include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageSnapshot.h>
 #include <base/sleep.h>
 #include <Common/CurrentThread.h>
@@ -31,6 +32,7 @@
 namespace ProfileEvents
 {
     extern const Event ObjectStorageQueueCleanupMaxSetSizeOrTTLMicroseconds;
+    extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
 };
 
 namespace CurrentMetrics
@@ -107,6 +109,12 @@ namespace
         hash.update(path);
         return hash.get128();
     }
+
+    constexpr size_t REFRESH_SETTINGS_RETRY_MS = 1000;
+
+    /// A keeper watch cannot be removed, so the one watch of a path calls the task of the metadata object that uses it now.
+    [[clang::no_destroy]] std::mutex refresh_callbacks_mutex;
+    [[clang::no_destroy]] std::unordered_map<String, Coordination::WatchCallbackPtr> refresh_callbacks TSA_GUARDED_BY(refresh_callbacks_mutex);
 }
 
 ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
@@ -219,6 +227,14 @@ void ObjectStorageQueueMetadata::startup()
     if (startup_called.exchange(true))
          return;
 
+    refresh_settings_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(
+        StorageID::createEmpty(), "ObjectStorageQueueRefreshSettings", [this] { refreshSettingsTask(); });
+    {
+        std::lock_guard lock(refresh_callbacks_mutex);
+        refresh_callbacks[getRefreshKey()] = refresh_settings_task->getWatchCallback();
+    }
+    refresh_settings_task->activateAndSchedule();
+
     if (!cleanup_task
         && (cleanup_processed_files || cleanup_failed_files || cleanup_processing_files))
     {
@@ -241,6 +257,16 @@ void ObjectStorageQueueMetadata::shutdown()
     shutdown_called = true;
     if (cleanup_task)
         cleanup_task->deactivate();
+    if (refresh_settings_task)
+    {
+        {
+            std::lock_guard lock(refresh_callbacks_mutex);
+            auto it = refresh_callbacks.find(getRefreshKey());
+            if (it != refresh_callbacks.end() && it->second == refresh_settings_task->getWatchCallback())
+                refresh_callbacks.erase(it);
+        }
+        refresh_settings_task->deactivate();
+    }
     if (update_registry_thread && update_registry_thread->joinable())
         update_registry_thread->join();
 }
@@ -528,13 +554,21 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     /// Here we intentionally do not add zk retries,
     /// because we modify metadata under ephemeral metadata lock,
     /// so we do not want to retry if it expires.
+    Coordination::Stat new_stat = stat;
     if (is_initial_query)
-        zookeeper->set(table_metadata_path, new_metadata_str, stat.version);
+        zookeeper->set(table_metadata_path, new_metadata_str, stat.version, &new_stat);
 
-    NameSet changed_names;
+    bool alters_action = false;
     for (const auto & change : changes)
-        changed_names.insert(change.name);
-    table_metadata.syncChangeableSettings(new_table_metadata, changed_names);
+        alters_action |= change.name == "after_processing";
+
+    /// A replica of a `Replicated` database writes nothing: the initiator has written the node, which can be newer than the query.
+    auto & node = isSecondaryDDLReplay(context) ? metadata_from_zk : new_table_metadata;
+    const bool action_set_here = alters_action && new_table_metadata.after_processing.load() == node.after_processing.load();
+    std::lock_guard lock(settings_mutex);
+    /// A newer node can be applied already by `refreshSettingsTask`.
+    if (new_stat.mzxid >= settings_mzxid)
+        applySettingsFromKeeper(node, new_stat.mzxid, action_set_here);
 }
 
 void ObjectStorageQueueMetadata::migrateToBucketsInKeeper(size_t value)
@@ -553,6 +587,88 @@ void ObjectStorageQueueMetadata::migrateToBucketsInKeeper(size_t value)
         zookeeper_name);
     table_metadata.buckets = value;
     buckets_num = table_metadata.getBucketsNum();
+}
+
+String ObjectStorageQueueMetadata::getRefreshKey() const
+{
+    return zookeeper_name + ":" + (zookeeper_path / "metadata").string();
+}
+
+void ObjectStorageQueueMetadata::refreshSettings()
+{
+    getKeeperRetriesControl(log).retryLoop([&]
+    {
+        Coordination::Stat stat;
+        String metadata_str;
+        if (!getZooKeeper()->getKeeper()->tryGet(zookeeper_path / "metadata", metadata_str, &stat))
+            return;
+        auto node = ObjectStorageQueueTableMetadata::parse(metadata_str);
+
+        std::lock_guard lock(settings_mutex);
+        if (stat.mzxid > settings_mzxid)
+            applySettingsFromKeeper(node, stat.mzxid, false);
+    });
+}
+
+void ObjectStorageQueueMetadata::refreshSettingsTask()
+{
+    auto component_guard = Coordination::setCurrentComponent("ObjectStorageQueueMetadata::refreshSettingsTask");
+    bool watching = false;
+    try
+    {
+        const auto zk_client = getZooKeeper()->getKeeper();
+        const auto key = getRefreshKey();
+        auto watch = zk_client->createWatchFromRawCallback(key, [&key]() -> Coordination::WatchCallback
+        {
+            return [key](const Coordination::WatchResponse & response)
+            {
+                std::lock_guard lock(refresh_callbacks_mutex);
+                if (auto it = refresh_callbacks.find(key); it != refresh_callbacks.end())
+                    (*it->second)(response);
+            };
+        });
+        watch.setTriggeredEvent(ProfileEvents::ZooKeeperWatchTriggeredObjectStorageQueue);
+
+        Coordination::Stat stat;
+        String metadata_str;
+        watching = zk_client->tryGetWatch(zookeeper_path / "metadata", metadata_str, &stat, watch);
+        if (watching)
+        {
+            auto node = ObjectStorageQueueTableMetadata::parse(metadata_str);
+            std::lock_guard lock(settings_mutex);
+            if (stat.mzxid > settings_mzxid)
+                applySettingsFromKeeper(node, stat.mzxid, false);
+        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot read the settings of the queue from keeper");
+    }
+    /// Without a watch nothing wakes the task up.
+    if (!watching)
+        refresh_settings_task->scheduleAfter(REFRESH_SETTINGS_RETRY_MS);
+}
+
+void ObjectStorageQueueMetadata::applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here)
+{
+    NameSet names;
+    for (const auto * name : {"after_processing", "loading_retries", "processing_threads_num", "tracked_files_limit", "tracked_file_ttl_sec"})
+    {
+        if (StorageObjectStorageQueue::isSettingChangeable(name, mode))
+            names.insert(name);
+    }
+
+    const auto action = node.after_processing.load();
+    if ((action == ObjectStorageQueueAction::MOVE || action == ObjectStorageQueueAction::TAG)
+        && !action_set_here && table_metadata.after_processing != action)
+    {
+        /// `move` and `tag` also need the destination or the tag of a table, which keeper does not have.
+        LOG_WARNING(log, "Using `after_processing` = `keep` instead of `{}` from keeper", action);
+        node.after_processing = ObjectStorageQueueAction::KEEP;
+    }
+
+    table_metadata.syncChangeableSettings(node, names);
+    settings_mzxid = mzxid;
 }
 
 ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
@@ -1366,13 +1482,16 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
     if (cleanup_processing_files && persistent_processing_node_ttl_seconds)
         cleanupPersistentProcessingNodes();
 
-    if (table_metadata.hasTrackedFilesLimit())
+    /// Read once: an `ALTER` on any server can change them during the pass.
+    const UInt64 files_limit = table_metadata.tracked_files_limit;
+    const UInt64 files_ttl_sec = table_metadata.tracked_files_ttl_sec;
+    if (files_limit || files_ttl_sec)
     {
         if (cleanup_processed_files)
-            cleanupTrackedNodes(zookeeper_path / "processed", "processed");
+            cleanupTrackedNodes(zookeeper_path / "processed", "processed", files_limit, files_ttl_sec);
 
         if (cleanup_failed_files)
-            cleanupTrackedNodes(zookeeper_path / "failed", "failed");
+            cleanupTrackedNodes(zookeeper_path / "failed", "failed", files_limit, files_ttl_sec);
     }
 
     LOG_TRACE(log, "Node limits check finished");
@@ -1380,7 +1499,9 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
 
 void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     const std::string & nodes_path,
-    std::string_view description)
+    std::string_view description,
+    UInt64 files_limit,
+    UInt64 files_ttl_sec)
 {
     LOG_TEST(log, "Checking {} nodes for tracking limits", description);
 
@@ -1407,14 +1528,14 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         return;
     }
 
-    const bool check_nodes_limit = table_metadata.tracked_files_limit > 0;
-    const bool check_nodes_ttl = table_metadata.tracked_files_ttl_sec > 0;
+    const bool check_nodes_limit = files_limit > 0;
+    const bool check_nodes_ttl = files_ttl_sec > 0;
     chassert(check_nodes_limit || check_nodes_ttl);
 
-    const bool nodes_limit_exceeded = nodes.size() > table_metadata.tracked_files_limit;
+    const bool nodes_limit_exceeded = nodes.size() > files_limit;
     if ((!nodes_limit_exceeded || !check_nodes_limit) && !check_nodes_ttl)
     {
-        LOG_TEST(log, "No limit exceeded (nodes: {}/{})", nodes.size(), table_metadata.tracked_files_limit.load());
+        LOG_TEST(log, "No limit exceeded (nodes: {}/{})", nodes.size(), files_limit);
         return;
     }
 
@@ -1482,8 +1603,8 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
 
     LOG_TEST(
         log, "Checking node limits (max size: {}, max age: {}) for {}",
-        table_metadata.tracked_files_limit.load(),
-        table_metadata.tracked_files_ttl_sec.load(),
+        files_limit,
+        files_ttl_sec,
         get_nodes_str());
 
     static constexpr size_t keeper_multi_batch_size = 100;
@@ -1493,7 +1614,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     remove_responses.reserve(keeper_multi_batch_size);
 
     size_t nodes_to_remove = check_nodes_limit && nodes_limit_exceeded
-        ? nodes.size() - table_metadata.tracked_files_limit
+        ? nodes.size() - files_limit
         : 0;
 
     const auto remove_nodes = [&](bool node_limit)
@@ -1562,7 +1683,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         else if (check_nodes_ttl)
         {
             UInt64 node_age = getCurrentTime() - node.metadata.last_processed_timestamp;
-            if (node_age >= table_metadata.tracked_files_ttl_sec)
+            if (node_age >= files_ttl_sec)
             {
                 LOG_TRACE(log, "Removing node at path {} ({}) because file ttl is reached",
                         node.metadata.file_path, node.zk_path);
