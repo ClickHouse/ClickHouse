@@ -9,10 +9,12 @@
 
 #include <fmt/format.h>
 
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -20,12 +22,17 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Core/Settings.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -48,10 +55,89 @@ extern const int BAD_ARGUMENTS;
 extern const int UNSUPPORTED_METHOD;
 }
 
-void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
+namespace
 {
-    chassert(ast);
 
+/// The parser also builds an `ASTFunction` for the name of a codec, statistics or index type, engine, table function
+/// or aggregate function in a data type (`Name`). A SQL UDF replaces only a `Call`; the arguments of a `Name` are calls,
+/// except the codecs of `FirstApplicable` and `Multiple`.
+enum class Slot : uint8_t
+{
+    Call,
+    Name,
+    NameList,
+};
+
+bool isCodecCombinator(const String & name)
+{
+    return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
+}
+
+Slot getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
+{
+    if (parent_slot == Slot::NameList)
+        return Slot::Name;
+
+    if (const auto * function = parent.as<ASTFunction>())
+    {
+        const auto kind = function->getKind();
+        if (child == function->arguments.get()
+            && (kind == ASTFunction::Kind::CODEC || kind == ASTFunction::Kind::STATISTICS
+                || (parent_slot == Slot::Name && isCodecCombinator(function->name))))
+            return Slot::NameList;
+    }
+    else if (const auto * statistics = parent.as<ASTStatisticsDeclaration>())
+    {
+        if (child == statistics->types)
+            return Slot::NameList;
+    }
+    else if (const auto * index = parent.as<ASTIndexDeclaration>())
+    {
+        if (child != index->getExpression().get())
+            return Slot::Name;
+    }
+    else if (const auto * projection = parent.as<ASTProjectionDeclaration>())
+    {
+        if (child == projection->type)
+            return Slot::Name;
+    }
+    else if (const auto * storage = parent.as<ASTStorage>())
+    {
+        if (child == storage->engine)
+            return Slot::Name;
+    }
+    else if (const auto * create = parent.as<ASTCreateQuery>())
+    {
+        if (child == create->as_table_function)
+            return Slot::Name;
+    }
+    else if (const auto * table_expression = parent.as<ASTTableExpression>())
+    {
+        if (child == table_expression->table_function.get())
+            return Slot::Name;
+    }
+    else if (const auto * data_type = parent.as<ASTDataType>())
+    {
+        if ((data_type->name == "AggregateFunction" || data_type->name == "SimpleAggregateFunction")
+            && child == data_type->getArguments().get())
+            return Slot::NameList;
+    }
+    return Slot::Call;
+}
+
+bool isCall(const IAST & ast, Slot slot)
+{
+    const auto * function = ast.as<ASTFunction>();
+    if (!function || slot != Slot::Call || function->isLambdaFunction() || isASTLambdaFunction(*function))
+        return false;
+    const auto kind = function->getKind();
+    return kind == ASTFunction::Kind::ORDINARY_FUNCTION || kind == ASTFunction::Kind::WINDOW_FUNCTION;
+}
+
+/// Visits `ast`, which sits in `slot`, bottom-up and passes every call to `replace`.
+template <typename Replace>
+void visitSlots(ASTPtr & ast, Slot slot, Replace && replace)
+{
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
 
@@ -63,23 +149,31 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
         if (ttl_element && child == ttl_element->recompression_codec)
             continue;
 
-        auto * old_ptr = child.get();
-        visit(child, context_);
-        auto * new_ptr = child.get();
+        const auto * old_ptr = child.get();
+        visitSlots(child, getChildSlot(*ast, slot, old_ptr), replace);
 
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
-        if (new_ptr != old_ptr)
-            ast->updatePointerToChild(old_ptr, new_ptr);
+        if (child.get() != old_ptr)
+            ast->updatePointerToChild(old_ptr, child);
     }
 
-    if (const auto * function = ast->template as<ASTFunction>())
+    if (isCall(*ast, slot))
+        replace(ast);
+}
+
+}
+
+void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
+{
+    chassert(ast);
+
+    visitSlots(ast, Slot::Call, [&](ASTPtr & node)
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
-        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_);
-        if (replace_result)
-            ast = replace_result;
-    }
+        if (auto replace_result = tryToReplaceFunction(node->as<ASTFunction &>(), udf_in_replace_process, context_))
+            node = replace_result;
+    });
 }
 
 namespace
@@ -899,7 +993,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && isCall(*child, Slot::Call) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.
