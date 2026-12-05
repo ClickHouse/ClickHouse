@@ -481,6 +481,7 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 
                     /// Completed processors no longer appear in the pipeline's final profile. Log
                     /// them before releasing their buffers, outside the graph's preparation locks.
+                    /// Their rows carry no exception, even when the query fails later.
                     if (profile_processors && !removed.empty())
                         logProcessorProfile(process_list_element->getContext(), removed);
                     updated = update_status == ExecutingGraph::UpdateNodeStatus::Done;

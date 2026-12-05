@@ -82,7 +82,6 @@ void BufferingFromFileSource::work()
 
 void BufferingFromFileSource::cancel(CancelReason reason) noexcept
 {
-
     /// A partial result must finish processing data already read into temporary files.
     if (reason == CancelReason::PartialResult)
         return;

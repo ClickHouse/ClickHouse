@@ -8,9 +8,9 @@
 namespace DB
 {
 
-/// Writes incoming blocks to an owned temporary stream. Its extra output carries no data and finishes
-/// after the file is finalized. The coordinating processor waits for this signal before taking the
-/// completed file and creating a reader for it.
+/// Writes incoming blocks to an owned temporary stream. Its extra output carries no data and finishes after the
+/// file is finalized, so the coordinating processor waits for it before taking the file with `releaseFile`. When
+/// the coordinator closes the extra output first, the sink stops and leaves the file unfinished.
 class BufferingToFileSink : public ISink
 {
 public:
@@ -36,10 +36,10 @@ private:
     LoggerPtr log;
 };
 
-/// Owns a completed temporary stream and opens its reader when a merge starts consuming it.
-/// Reader buffers are released at the end of the file or when a downstream limit closes the output.
-/// The extra output carries no rows and finishes after that release, allowing a coordinator to wait
-/// for reader cleanup before starting the next intermediate merge.
+/// Owns a completed temporary stream and opens its reader when a merge starts consuming it. The reader buffers are
+/// released at the end of the file or when a downstream limit closes the output. The extra output carries no rows
+/// and finishes after that release, so a coordinator can wait for it before starting the next intermediate merge.
+/// When the coordinator closes the extra output first, the source stops and releases its reader.
 class BufferingFromFileSource : public ISource
 {
 public:

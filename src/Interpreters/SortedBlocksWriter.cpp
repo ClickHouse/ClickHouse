@@ -111,7 +111,6 @@ void SortedBlocksWriter::insert(Block && block)
 
     if (has_data_to_flush)
     {
-
         /// Write the selected blocks without holding the insertion lock so other streams can insert.
         auto flushed = flush(current_blocks);
         current_blocks.clear();
@@ -129,7 +128,6 @@ void SortedBlocksWriter::insert(Block && block)
     }
     else if (!can_insert_more)
     {
-
         /// Wait for a flush to release memory when buffered and in-flight blocks exceed the size limit.
         std::unique_lock lock{insert_mutex};
         flush_condvar.wait(lock, [&]{ return flush_no < flush_number; });
@@ -202,11 +200,9 @@ SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<vo
             header, headers.size(), description, block_size, /*max_block_size_bytes=*/ 0,
             /*max_dynamic_subcolumns=*/ std::nullopt, SortingQueueStrategy::Default);
     };
-    ExternalMergeSource::Runs runs;
-    for (auto & file : files)
-        runs.emplace_back(std::move(file));
     ExternalMergeSource::Groups groups;
-    groups.emplace_back(std::move(runs), merge);
+    groups.emplace_back(
+        ExternalMergeSource::Files(std::make_move_iterator(files.begin()), std::make_move_iterator(files.end())), merge);
     auto source = std::make_shared<ExternalMergeSource>(
         header, std::move(groups), /*tail_=*/ nullptr, std::move(merge), num_files_for_merge, tmp_data,
         /*min_free_disk_space=*/ 0, getLogger("SortedBlocksWriter"));
