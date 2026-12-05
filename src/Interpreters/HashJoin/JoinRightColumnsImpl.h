@@ -664,6 +664,20 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     return j;
 }
 
+/// Calls `func` with the ref of each other row of the group that starts at the right row `ref_word`. These rows are not in the
+/// hash table and get the join result of `ref_word`, see `StoredBlock::next_group_member`.
+template <typename Func>
+ALWAYS_INLINE void forEachGroupMember(const AddedColumns & added_columns, UInt64 ref_word, Func && func)
+{
+    const UInt32 block_no = refWordBlockNo(ref_word);
+    added_columns.lazy_output.stored_columns[block_no]->forEachGroupMember(
+        refWordRowNo(ref_word), [&](UInt32 row) { func(RowRef(block_no, row).encode()); });
+}
+
+/// The fewest pairs of a left row for which the probe checks whether an earlier left row was equal, see
+/// `LeftBlockState::first_equal_rows`.
+static constexpr size_t min_pairs_to_skip_equal_left_rows = 64;
+
 /// An additional filter: first collects all the right rows that match a left row of the batch on the keys, then filters out
 /// the pairs for which the additional filter expression is not true. Stops before a row once the pairs of the call have
 /// reached the row limit, and returns how many rows of the batch it finished.
@@ -720,9 +734,17 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             {
                 if (const MatchWord word = data.matchWordsOf(0)[i])
                 {
-                    for (const UInt64 ref_word : refsOf(word))
-                        selected_rows.push_back(ref_word);
-                    current_added_rows += refWordRows(word);
+                    const size_t pairs = refWordRows(word);
+                    /// A left row equal to an earlier one would test the same pairs with the same results. Finding it costs
+                    /// about as much as testing a few pairs, so only rows with many pairs are checked.
+                    FirstEqualRows * const first_equal_rows = data.left_block_state.first_equal_rows.get();
+                    if (!first_equal_rows || pairs < min_pairs_to_skip_equal_left_rows
+                        || first_equal_rows->isFirst(word, data.batch_first_row + i))
+                    {
+                        for (const UInt64 ref_word : refsOf(word))
+                            selected_rows.push_back(ref_word);
+                        current_added_rows += pairs;
+                    }
                 }
                 row_replicate_offset.push_back(current_added_rows);
                 continue;
@@ -813,6 +835,20 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                                     any_matched = true;
                                     total_added_rows += 1;
                                     added_columns.appendFromBlock(selected_ref);
+                                    if constexpr (Features::right && Features::need_flags)
+                                    {
+                                        forEachGroupMember(
+                                            added_columns,
+                                            selected_ref,
+                                            [&](UInt64 member_ref)
+                                            {
+                                                used_flags.template setUsed<true>(refWordBlockNo(member_ref), refWordRowNo(member_ref));
+                                                if (added_columns.match_stats) [[unlikely]]
+                                                    added_columns.match_stats->markRightMatched(member_ref);
+                                                total_added_rows += 1;
+                                                added_columns.appendFromBlock(member_ref);
+                                            });
+                                    }
                                 }
                             }
                         }
@@ -820,7 +856,20 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                         {
                             any_matched = true;
                             if constexpr (Features::right && Features::need_flags)
-                                used_flags.template setUsed<true>(refWordBlockNo(selected_ref), refWordRowNo(selected_ref));
+                            {
+                                if (used_flags.template setUsedOnce<true>(refWordBlockNo(selected_ref), refWordRowNo(selected_ref)))
+                                {
+                                    forEachGroupMember(
+                                        added_columns,
+                                        selected_ref,
+                                        [&](UInt64 member_ref)
+                                        {
+                                            used_flags.template setUsed<true>(refWordBlockNo(member_ref), refWordRowNo(member_ref));
+                                            if (added_columns.match_stats) [[unlikely]]
+                                                added_columns.match_stats->markRightMatched(member_ref);
+                                        });
+                                }
+                            }
                         }
                         else
                         {

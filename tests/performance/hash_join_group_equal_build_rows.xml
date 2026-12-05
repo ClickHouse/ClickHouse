@@ -1,0 +1,25 @@
+<test>
+    <!-- Many right rows with the same key and the same columns of the condition beside the key, as a correlated `EXISTS`
+         on a column with few values gives. Each such group of right rows needs to be tested with a probe row only once. -->
+    <settings>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <join_algorithm>hash</join_algorithm>
+    </settings>
+
+    <create_query>CREATE TABLE probe_groups (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE build_groups (k UInt32, v UInt32, payload UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO probe_groups SELECT number % 100, number FROM numbers_mt(20000)</fill_query>
+    <fill_query>INSERT INTO build_groups SELECT number % 100, number % 3, number FROM numbers_mt(200000)</fill_query>
+
+    <!-- Almost no pair passes the condition. -->
+    <query>SELECT sum(p.v) FROM probe_groups AS p RIGHT ANY JOIN build_groups AS b ON p.k = b.k AND p.v &lt; b.v FORMAT Null</query>
+    <query>SELECT count() FROM probe_groups AS p RIGHT ANTI JOIN build_groups AS b ON p.k = b.k AND p.v &lt; b.v FORMAT Null</query>
+    <!-- Almost every pair passes the condition. -->
+    <query>SELECT sum(p.v) FROM probe_groups AS p RIGHT ANY JOIN build_groups AS b ON p.k = b.k AND p.v != b.v FORMAT Null</query>
+    <query>SELECT count() FROM probe_groups AS p RIGHT SEMI JOIN build_groups AS b ON p.k = b.k AND p.v != b.v FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS probe_groups</drop_query>
+    <drop_query>DROP TABLE IF EXISTS build_groups</drop_query>
+</test>

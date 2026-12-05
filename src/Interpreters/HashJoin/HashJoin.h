@@ -41,6 +41,7 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class FirstEqualRows;
 
 namespace JoinStuff
 {
@@ -804,6 +805,10 @@ private:
     std::vector<String> required_right_keys_sources;
 
     std::vector<std::pair<size_t, size_t>> additional_filter_required_rhs_pos;
+    /// Rows with the same key and the same filter columns get the same join result. So only one right row of each group of
+    /// equal rows goes into the hash table (`StoredBlock::next_group_member`), and a left row equal to an earlier left row of
+    /// its block is skipped (`JoinProbe::LeftBlockState::first_equal_rows`).
+    bool join_equal_rows_once = false;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;
@@ -913,6 +918,18 @@ private:
     void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
 
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
+
+    /// The finder of equal left rows of `left_block`, over the left columns of the additional filter.
+    std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
+
+    /// Fills `stored_block.next_group_member` and removes the other rows of each group from `join_mask`.
+    void groupEqualBuildRows(
+        const Block & block,
+        const ColumnRawPtrs & key_columns,
+        ConstNullMapPtr null_map,
+        StoredBlock & stored_block,
+        JoinCommon::JoinMask & join_mask,
+        size_t & stored_block_bytes);
     bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
 
     bool isRightTableRerangeEnabled() const;

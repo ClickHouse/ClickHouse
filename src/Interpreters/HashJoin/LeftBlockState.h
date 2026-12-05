@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Interpreters/HashJoin/GroupEqualRows.h>
 #include <Common/PODArray.h>
 
 #include <memory>
@@ -61,6 +62,9 @@ struct LeftBlockState
     /// With several disjuncts: the right rows that one disjunct of a left row added. `addFoundRowAll` empties it for each
     /// disjunct of each row, and the later disjuncts of the row skip these rows.
     PODArray<UInt64> new_known_rows;
+    /// When equal rows join alike (`HashJoin::join_equal_rows_once`): the left rows of the block seen so far. A later equal
+    /// left row adds no pairs.
+    std::unique_ptr<FirstEqualRows> first_equal_rows;
 };
 
 }
