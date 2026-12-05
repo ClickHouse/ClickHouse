@@ -10,7 +10,9 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/QueryResultPreview.h>
 #include <Processors/Sources/ExternalMergeSource.h>
+#include <Processors/Transforms/DistinctTransform.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Transforms/ExternalDistinctTransform.h>
 #include <Processors/Transforms/ExternalLimitByTransform.h>
@@ -81,6 +83,7 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
     , filter_memory(shared_filter_bytes_)
     , estimated_keys(estimated_keys_)
     , state(std::in_place_type<Hashing>, *header_, params_, *this)
+    , key_columns_positions(std::get<Hashing>(state).filter.getKeyColumnsPositions())
     , key_limits(key_limits_)
     , key_counter(estimated_keys_ ? std::make_unique<AdaptiveDistinctKeyCounter>(key_limits_.max_rows) : nullptr)
     , max_bytes_before_external(max_bytes_before_external_)
@@ -458,6 +461,29 @@ void ExternalGroupLimitTransform<Traits>::work()
 }
 
 template <typename Traits>
+bool ExternalGroupLimitTransform<Traits>::consumeQueryResultPreview()
+{
+    if constexpr (!Traits::supports_query_result_previews)
+    {
+        /// `supportsQueryResultPreviews` returns false, so the emitters upstream stay dormant.
+        chassert(!isQueryResultPreview(input_chunk));
+        return false;
+    }
+    else
+    {
+        if (!isQueryResultPreview(input_chunk))
+            return false;
+
+        /// `prepareInput` pushes the pending result before pulling the next input.
+        chassert(!output_chunk);
+        output_chunk = std::move(input_chunk);
+        /// An empty preview is forwarded too: it tells the client to clear the previous one.
+        deduplicateChunkForQueryResultPreview(output_chunk, key_columns_positions);
+        return true;
+    }
+}
+
+template <typename Traits>
 void ExternalGroupLimitTransform<Traits>::addResultRows(size_t rows)
 {
     result_rows += rows;
@@ -468,6 +494,9 @@ void ExternalGroupLimitTransform<Traits>::addResultRows(size_t rows)
 template <typename Traits>
 void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
 {
+    if (consumeQueryResultPreview())
+        return;
+
     if (unlikely(!input_chunk.hasRows()))
     {
         /// A rowless chunk with a `ChunkInfo` is a marker for the consumer (e.g. a watermark of a streaming
@@ -806,6 +835,9 @@ void ExternalGroupLimitTransform<Traits>::flushSortingUnit(CollectingInput & col
 template <typename Traits>
 void ExternalGroupLimitTransform<Traits>::collectInput(CollectingInput & collecting)
 {
+    if (consumeQueryResultPreview())
+        return;
+
     auto chunk = std::move(input_chunk);
     /// Rowless marker chunks are dropped here: after spilling, the rows are emitted only once the input
     /// ends, so a forwarded marker (e.g. a watermark) would overtake the rows that arrived before it.

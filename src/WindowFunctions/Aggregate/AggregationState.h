@@ -29,7 +29,10 @@ public:
     void recreate();
     void add(const WindowArguments & arguments, Int64 begin, Int64 end);
     void merge(ConstAggregateDataPtr rhs);
-    void insertResultInto(IColumn & result);
+    /// `frame_rows` is the number of rows in the state: finalization can cost as much as all of them
+    /// (e.g. `quantileExact` selects over them), so it is charged to the cancellation budget too, except for
+    /// `added_rows`, the rows the caller has just added with `add`, which charged them already.
+    void insertResultInto(IColumn & result, Int64 frame_rows, Int64 added_rows);
 
     [[nodiscard]] ConstAggregateDataPtr getData() const;
 

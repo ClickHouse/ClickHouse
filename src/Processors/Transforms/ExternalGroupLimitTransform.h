@@ -122,6 +122,11 @@ public:
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
 
+    /// With `Traits::supports_query_result_previews`, preview chunks (see `QueryResultPreview.h`) are
+    /// deduplicated standalone and pushed right away, in every state that consumes input, without touching
+    /// the filter, the runs or the result counters.
+    bool supportsQueryResultPreviews() const override { return Traits::supports_query_result_previews; }
+
     std::span<ISpillable * const> getSpillables() override { return {&spillable_ptr, 1}; }
     [[nodiscard]] ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
@@ -295,6 +300,8 @@ private:
     [[nodiscard]] size_t estimateMergeFileMemory(size_t num_files, size_t files_read_memory, size_t max_read_memory) const;
     [[nodiscard]] size_t selectTailSpillPrefix(const CollectingInput & collecting) const;
     void consumeMerged(Merging & merging);
+    /// Returns whether `input_chunk` was a query result preview; the deduplicated preview becomes `output_chunk`.
+    bool consumeQueryResultPreview();
     /// Counts result rows toward the hint, the size limits, and `rows_before_limit_at_least`.
     void addResultRows(size_t rows);
     void countKeys(const Chunk & chunk, const Block & header);
@@ -330,6 +337,8 @@ private:
     DistinctSetMemoryTracker filter_memory;
     DistinctSetMemoryTracker estimated_keys;
     State state;
+    /// Captured from the filter, which is released during spilling, while previews keep arriving.
+    const ColumnNumbers key_columns_positions;
     const SizeLimits key_limits;
     /// Estimates the distinct keys after a spill: first the seen keys, then those of each input chunk.
     std::unique_ptr<AdaptiveDistinctKeyCounter> key_counter;
