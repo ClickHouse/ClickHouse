@@ -408,7 +408,7 @@ void appendUntypedValue(BSON::DocumentBuilder & document, const String & key, co
     {
         BSON::DocumentBuilder child;
         for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
-            appendUntypedValue(child, it->name.GetString(), it->value);
+            appendUntypedValue(child, String(it->name.GetString(), it->name.GetStringLength()), it->value);
         document.addDocument(key, child.build());
     }
     else if (value.IsArray())
@@ -897,7 +897,7 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
         const auto & value_type = assert_cast<const DataTypeMap &>(*unwrapped).getValueType();
         BSON::DocumentBuilder child;
         for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
-            appendTypedValue(child, it->name.GetString(), it->value, value_type);
+            appendTypedValue(child, String(it->name.GetString(), it->name.GetStringLength()), it->value, value_type);
         document.addDocument(key, child.build());
         return;
     }
@@ -1101,7 +1101,7 @@ std::vector<Document> executeSelectIntoCursor(
             {
                 if (!name.IsString())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "The column list of the result is malformed");
-                names.emplace_back(name.GetString());
+                names.emplace_back(name.GetString(), name.GetStringLength());
             }
             if (names.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The result of the query has no column list");

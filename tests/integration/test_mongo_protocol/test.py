@@ -3842,3 +3842,18 @@ def test_a_message_over_the_write_batch_size_is_refused(started_cluster):
             # A message that cannot be read may also end the connection.
             if isinstance(e, AssertionError) and "connection closed" not in str(e):
                 raise
+
+
+def test_a_map_key_with_a_zero_byte_is_refused(started_cluster):
+    """A key of a `Map` holding a zero byte cannot be a BSON field name. It is refused, rather than
+    cut at the zero byte, which would answer a different key."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.nul_keys", password="123")
+    node.query("CREATE TABLE db.nul_keys (m Map(String, Int64)) ENGINE = Memory", password="123")
+    node.query("INSERT INTO db.nul_keys SELECT map(concat('a', char(0), 'b'), 1)", password="123")
+
+    with pytest.raises(pymongo.errors.OperationFailure, match="zero bytes"):
+        list(make_client()["db"]["nul_keys"].find({}, {"_id": 0}))
+
+    node.query("DROP TABLE db.nul_keys", password="123")

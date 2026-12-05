@@ -42,7 +42,7 @@ std::unordered_map<String, DataTypePtr> extractPathTypes(const rapidjson::Value 
     {
         if (!path->value.IsString())
             continue;
-        types.emplace(path->name.GetString(), DataTypeFactory::instance().get(path->value.GetString()));
+        types.emplace(String(path->name.GetString(), path->name.GetStringLength()), DataTypeFactory::instance().get(path->value.GetString()));
     }
     return types;
 }
@@ -60,7 +60,7 @@ void appendMembers(
 {
     for (auto member = value.MemberBegin(); member != value.MemberEnd(); ++member)
     {
-        String name = member->name.GetString();
+        String name(member->name.GetString(), member->name.GetStringLength());
         String path = prefix.empty() ? name : prefix + "." + name;
 
         if (auto type = types.find(path); type != types.end())
