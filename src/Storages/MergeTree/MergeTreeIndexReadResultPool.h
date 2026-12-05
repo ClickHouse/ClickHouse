@@ -57,6 +57,7 @@ public:
         UsefulSkipIndexes skip_indexes_,
         IndexReadTasks index_read_tasks_,
         ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template_,
+        ConditionTemplate<KeyCondition>::Ptr primary_key_condition_,
         bool use_for_disjunctions_,
         MarkCachePtr mark_cache_,
         UncompressedCachePtr uncompressed_cache_,
@@ -94,6 +95,7 @@ private:
     UsefulSkipIndexes skip_indexes;
     IndexReadTasks index_read_tasks;
     ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template;
+    ConditionTemplate<KeyCondition>::Ptr primary_key_condition;
     bool use_for_disjunctions;
     MarkCachePtr mark_cache;
     UncompressedCachePtr uncompressed_cache;
