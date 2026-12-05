@@ -1266,7 +1266,7 @@ static bool writeMetadataFiles(
     catch (const Exception & e)
     {
         /// The snapshot may already reference these files even though the commit was not confirmed.
-        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN && !commit_outcome_unknown)
             cleanup();
         throw;
     }
