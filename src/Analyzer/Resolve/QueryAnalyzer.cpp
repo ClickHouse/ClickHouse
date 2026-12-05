@@ -50,10 +50,12 @@
 
 #include <Core/Settings.h>
 
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -400,6 +402,124 @@ void hideLambdaArgumentsShadowingAliasExpression(
                 hidden_arguments.hide(*lambda_scope, argument_name);
         }
     }
+}
+
+/// Original AST of a table expression -> the AST of the table or table function it was resolved to.
+using BoundTableExpressions = UnorderedMapWithMemoryTracking<const IAST *, ASTPtr>;
+
+void collectBoundTableExpressions(const QueryTreeNodePtr & node, BoundTableExpressions & bound)
+{
+    if (const auto * table_node = node->as<TableNode>())
+    {
+        if (table_node->hasOriginalAST() && !table_node->isMaterializedCTE())
+            bound.emplace(table_node->getOriginalAST().get(), table_node->toAST());
+    }
+    else if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+    {
+        /// A folded expression keeps its resolved source outside of the children.
+        collectBoundTableExpressions(constant_node->getSourceExpression(), bound);
+    }
+    else if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
+        if (table_function_node->hasOriginalAST() && table_function_node->isResolved())
+            bound.emplace(table_function_node->getOriginalAST().get(), table_function_node->toAST());
+        return;
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectBoundTableExpressions(child, bound);
+}
+
+/// `db.t AS s` cannot define the table alias `s`, so an aliased operand and the references to its alias are sent as written.
+void collectAliasedInOperands(const IAST & ast, UnorderedSetWithMemoryTracking<const IAST *> & operands)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && function->arguments && isNameOfInFunction(function->name)
+        && function->arguments->children.size() == 2 && !function->arguments->children[1]->tryGetAlias().empty())
+        operands.insert(function->arguments->children[1].get());
+
+    for (const auto & child : ast.children)
+        collectAliasedInOperands(*child, operands);
+}
+
+void replaceBoundTableExpressions(
+    IAST & ast, const BoundTableExpressions & bound, const UnorderedSetWithMemoryTracking<const IAST *> & aliased_in_operands)
+{
+    if (auto * table_expression = ast.as<ASTTableExpression>())
+    {
+        if (auto it = bound.find(table_expression); it != bound.end())
+            table_expression->database_and_table_name = it->second;
+        else if (auto function_it = bound.find(table_expression->table_function.get()); function_it != bound.end())
+            table_expression->table_function = function_it->second;
+    }
+    else if (auto * function = ast.as<ASTFunction>(); function && function->arguments && isNameOfInFunction(function->name))
+    {
+        auto & arguments = function->arguments->children;
+        if (arguments.size() == 2 && !aliased_in_operands.contains(arguments[1].get()))
+            if (auto it = bound.find(arguments[1].get()); it != bound.end())
+                arguments[1] = it->second;
+    }
+
+    for (const auto & child : ast.children)
+        replaceBoundTableExpressions(*child, bound, aliased_in_operands);
+}
+
+/// Replaces the table expressions of `query` with the tables and table functions the analyzer resolves them to.
+void bindViewQuery(QueryTreeNodePtr & query, const ContextPtr & context)
+{
+    /// The query of `view` is a part of the calling query, not a stored definition.
+    auto view_context = Context::createCopy(context);
+    view_context->setAllowCompoundTableIdentifierQualification(true);
+
+    auto ast = query->toAST();
+    auto copy = buildQueryTree(ast, view_context);
+    ASTPtr rewritten = copy->getOriginalAST();
+
+    UnorderedSetWithMemoryTracking<const IAST *> aliased_in_operands;
+    collectAliasedInOperands(*rewritten, aliased_in_operands);
+
+    /// The tree keeps only the value of a scalar subquery, the analyzer hands the subquery here.
+    QueryTreeNodes scalar_subqueries;
+    QueryAnalyzer analyzer(/*only_analyze=*/ true);
+    analyzer.setResolvedScalarSubqueriesSink(&scalar_subqueries);
+    analyzer.setAliasedInOperands(&aliased_in_operands);
+    analyzer.resolve(copy, {}, view_context);
+
+    BoundTableExpressions bound;
+    collectBoundTableExpressions(copy, bound);
+    for (const auto & subquery : scalar_subqueries)
+        collectBoundTableExpressions(subquery, bound);
+
+    replaceBoundTableExpressions(*rewritten, bound, aliased_in_operands);
+    if (!rewritten->as<ASTSelectWithUnionQuery>())
+    {
+        ast->as<ASTSelectWithUnionQuery &>().list_of_selects->children = {rewritten};
+        rewritten = ast;
+    }
+
+    query = buildQueryTree(rewritten->clone(), context);
+}
+
+bool isRemoteOrCluster(const String & table_function_name)
+{
+    return table_function_name == "remote" || table_function_name == "remoteSecure" || table_function_name == "cluster"
+        || table_function_name == "clusterAllReplicas";
+}
+
+void bindViewQueries(TableFunctionNode & table_function_node, const ContextPtr & context)
+{
+    const auto & name = table_function_node.getTableFunctionName();
+    if (isRemoteOrCluster(name) || name == "viewIfPermitted")
+        return;
+
+    auto & arguments = table_function_node.getArguments().getNodes();
+    if (name == "view" && !arguments.empty()
+        && (arguments[0]->getNodeType() == QueryTreeNodeType::QUERY || arguments[0]->getNodeType() == QueryTreeNodeType::UNION))
+        bindViewQuery(arguments[0], context);
+
+    for (const auto & argument : arguments)
+        if (auto * argument_table_function = argument->as<TableFunctionNode>())
+            bindViewQueries(*argument_table_function, context);
 }
 
 }
@@ -1567,7 +1687,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         auto & alias_identifier_node = alias_node->as<IdentifierNode &>();
         auto identifier = alias_identifier_node.getIdentifier();
         IdentifierLookup alias_identifier_lookup{identifier, identifier_lookup.lookup_context};
-        if (alias_node->hasOriginalAST())
+        /// A table reached through an alias gets the AST of the reference, not of the alias definition.
+        bool keep_alias_ast = aliased_in_operands && alias_node->hasOriginalAST()
+            && aliased_in_operands->contains(alias_node->getOriginalAST().get());
+        if (identifier_lookup.isTableExpressionLookup() && identifier_lookup.original_ast_node && !keep_alias_ast)
+            alias_identifier_lookup.original_ast_node = identifier_lookup.original_ast_node;
+        else if (alias_node->hasOriginalAST())
             alias_identifier_lookup.original_ast_node = alias_node->getOriginalAST();
         auto lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
 
@@ -2009,6 +2134,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     {
         resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage);
+        auto & table_node = resolve_result.resolved_identifier;
+        if (table_node && identifier_lookup.original_ast_node && !table_node->hasOriginalAST())
+            table_node->setOriginalAST(identifier_lookup.original_ast_node);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -4407,7 +4535,10 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
             if (!resolved_identifier_node && allow_table_expression)
             {
-                resolved_identifier_node = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
+                IdentifierLookup table_identifier_lookup{unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION};
+                if (node->hasOriginalAST())
+                    table_identifier_lookup.original_ast_node = node->getOriginalAST();
+                resolved_identifier_node = tryResolveIdentifier(table_identifier_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
 
                 if (resolved_identifier_node)
                 {
@@ -6568,9 +6699,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
                 QueryTreeNodePtr table_function_node_to_resolve = std::move(table_function_node_to_resolve_typed);
                 if (table_function_argument_function_name == "view"
-                    || (table_function_argument_function_name == "merge"
-                        && (table_function_name == "remote" || table_function_name == "remoteSecure"
-                            || table_function_name == "cluster" || table_function_name == "clusterAllReplicas")))
+                    || (table_function_argument_function_name == "merge" && isRemoteOrCluster(table_function_name)))
                 {
                     /// The `view` table function contains a subquery that may reference tables
                     /// not available on the initiator.
@@ -7961,6 +8090,11 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
         case QueryTreeNodeType::TABLE_FUNCTION:
         {
             resolveTableFunction(join_tree_node, scope, expressions_visitor, false /*nested_table_function*/);
+
+            /// The servers a query is sent to resolve the query of `view` themselves: send its tables as resolved here.
+            if (!positional_arguments_already_resolved
+                && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+                bindViewQueries(join_tree_node->as<TableFunctionNode &>(), scope.context);
             break;
         }
         case QueryTreeNodeType::TABLE:
