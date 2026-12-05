@@ -163,15 +163,18 @@ public:
     ExecutingGraph(std::shared_ptr<Processors> processors_, bool profile_processors_, MemoryReservation * memory_reservation_);
     ~ExecutingGraph();
 
+    /// Sets the list to which the graph adds the profiles of the processors that it removes from
+    /// `processors`. The caller sets it before the execution starts.
+    void setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles) { removed_processor_profiles = std::move(profiles); }
+
     /// Called after workers stop, including cancellation and exception paths.
     void detachSpillables();
     /// `thread_num` is the number of the calling thread, as in `updateNode`.
     void scheduleSpills(Queue & queue, size_t thread_num);
 
     /// Traverse graph the first time to update all the childless nodes.
-    /// `num_threads` is the maximum number of threads that will update the graph. Processors removed from the
-    /// graph are returned in `removed`, as by `updateNode`.
-    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads, Processors & removed);
+    /// `num_threads` is the maximum number of threads that will update the graph.
+    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads);
 
     enum class UpdateNodeStatus
     {
@@ -200,9 +203,7 @@ public:
     /// Check parents and children of current processor and push them to stacks if they also need to be updated.
     /// If processor wants to be expanded, lock will be upgraded to get write access to pipeline.
     /// `thread_num` is the number of the calling thread, less than `num_threads` of `initializeExecution`.
-    /// Return removed processors to the caller for profiling and destruction outside the graph locks.
-    UpdateNodeStatus updateNode(
-        Node & initial, Queue & queue, Queue & async_queue, UpdateNodeBuffers & buffers, size_t thread_num, Processors & removed);
+    UpdateNodeStatus updateNode(Node & initial, Queue & queue, Queue & async_queue, UpdateNodeBuffers & buffers, size_t thread_num);
 
     /// Cancel every processor with the given reason.
     void cancel(IProcessor::CancelReason reason);
@@ -265,6 +266,9 @@ private:
 
     /// Shared with QueryPipeline.
     std::shared_ptr<Processors> processors;
+    /// Shared with `QueryPipeline`. Null if `setRemovedProcessorProfiles` was not called: the graph then
+    /// keeps no profiles of the processors that it removes. `processors_mutex` guards it as well.
+    RemovedProcessorProfilesPtr removed_processor_profiles;
     std::mutex processors_mutex;
 
     struct PendingRemovalGroup

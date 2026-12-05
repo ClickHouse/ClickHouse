@@ -456,8 +456,23 @@ void ExecutingGraph::removePendingGroup(PendingRemovalGroup & group, Processors 
     for (const auto & removed_proc : group.processors)
         removed_nodes.insert(getNodeToRemove(removed_proc));
 
+    /// The readers of processor profiles run after the execution and see only the processors left in the
+    /// pipeline, so the pipeline keeps the profiles of the removed ones. They are built first, so that an
+    /// allocation failure changes neither list.
+    RemovedProcessorProfiles profiles;
+    if (removed_processor_profiles)
+    {
+        profiles.reserve(group.processors.size());
+        for (const auto & removed_proc : group.processors)
+            profiles.push_back(removed_proc->getProcessorsProfileLogInfo());
+    }
+
     {
         std::lock_guard guard(processors_mutex);
+
+        if (removed_processor_profiles)
+            removed_processor_profiles->insert(
+                removed_processor_profiles->end(), std::make_move_iterator(profiles.begin()), std::make_move_iterator(profiles.end()));
 
         for (auto * node : removed_nodes)
             removeNode(*node);
@@ -498,7 +513,7 @@ void ExecutingGraph::accountFinishedProcessorInGroup(const ProcessorPtr & proces
     group_it->second->not_finished.fetch_sub(1);
 }
 
-void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads, Processors & removed)
+void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads)
 {
     /// The threads are not started yet.
     multithreaded = num_threads > 1;
@@ -523,7 +538,7 @@ void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue, siz
         Node * node = stack.top();
         stack.pop();
 
-        updateNode(*node, queue, async_queue, buffers, 0, removed);
+        updateNode(*node, queue, async_queue, buffers, 0);
     }
 }
 
@@ -549,8 +564,9 @@ void ExecutingGraph::UpdateNodeBuffers::reset()
 }
 
 ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(
-    Node & initial, Queue & queue, Queue & async_queue, UpdateNodeBuffers & buffers, size_t thread_num, Processors & removed)
+    Node & initial, Queue & queue, Queue & async_queue, UpdateNodeBuffers & buffers, size_t thread_num)
 {
+    Processors delayed_destruction;
     auto & updated_edges = buffers.updated_edges;
     auto & updated_processors = buffers.updated_processors;
     auto & pending_expansion = buffers.pending_expansion;
@@ -742,13 +758,13 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(
                     if (update_status != UpdateNodeStatus::Done)
                     {
                         /// updatePipeline has already queued its removals, but this thread is leaving the graph forever.
-                        removeReadyGroups(removed);
+                        removeReadyGroups(delayed_destruction);
                         return update_status;
                     }
                 }
                 pending_expansion.clear();
 
-                removeReadyGroups(removed);
+                removeReadyGroups(delayed_destruction);
             }
             read_lock.lock();
         }

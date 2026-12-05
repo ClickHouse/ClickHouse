@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/printPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
@@ -103,19 +104,6 @@ void ProcessorProfileLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insertData(exception.data(), exception.size());
 }
 
-VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo(const Processors & processors)
-{
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> infos;
-    infos.reserve(processors.size());
-
-    for (const auto & processor : processors)
-    {
-        infos.push_back(processor->getProcessorsProfileLogInfo());
-    }
-
-    return infos;
-}
-
 void logProcessorsPipeline(const ContextPtr & context, const Processors & processors)
 {
     if (!context->getSettingsRef()[Setting::log_processors_profiles])
@@ -182,10 +170,9 @@ void logProcessorProfile(
     }
 }
 
-void logProcessorProfile(ContextPtr context, const Processors & processors, Int32 exception_code, const String & exception)
+void logProcessorProfile(ContextPtr context, const QueryPipeline & pipeline, Int32 exception_code, const String & exception)
 {
-    auto profile_infos = getProcessorsProfileLogInfo(processors);
-    logProcessorProfile(context, profile_infos, exception_code, exception);
-    logProcessorsPipeline(context, processors);
+    logProcessorProfile(context, pipeline.getProcessorsProfileLogInfo(), exception_code, exception);
+    logProcessorsPipeline(context, pipeline.getProcessors());
 }
 }

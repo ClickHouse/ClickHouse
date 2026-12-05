@@ -101,10 +101,9 @@ TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
         ExecutingGraph::Queue queue;
         ExecutingGraph::Queue async_queue;
         ExecutingGraph::UpdateNodeBuffers buffers;
-        Processors removed;
 
         /// The initialization prepares both childless expanders, and each of them becomes a task.
-        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2, removed);
+        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2);
         ASSERT_EQ(queue.size(), 2);
 
         /// What a thread of the executor does with a task before it updates the node.
@@ -123,7 +122,7 @@ TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
             FailPointInjection::enableFailPoint("executing_graph_add_node_fail");
         try
         {
-            graph.updateNode(*task, queue, async_queue, buffers, /*thread_num=*/ 0, removed);
+            graph.updateNode(*task, queue, async_queue, buffers, /*thread_num=*/ 0);
             FailPointInjection::disableFailPoint("executing_graph_add_node_fail");
             FAIL() << "the failure did not propagate";
         }
@@ -144,8 +143,7 @@ TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
         /// The other expansion must not walk the inconsistent graph; the query is being cancelled anyway.
         task = execute_task();
         EXPECT_EQ(
-            graph.updateNode(*task, queue, async_queue, buffers, /*thread_num=*/ 1, removed),
-            ExecutingGraph::UpdateNodeStatus::Cancelled);
+            graph.updateNode(*task, queue, async_queue, buffers, /*thread_num=*/ 1), ExecutingGraph::UpdateNodeStatus::Cancelled);
         EXPECT_TRUE(queue.empty());
     }
 }

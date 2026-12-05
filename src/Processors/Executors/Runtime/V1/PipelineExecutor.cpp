@@ -21,7 +21,6 @@
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/scope_guard_safe.h>
@@ -316,6 +315,11 @@ void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
     step_profiler = std::move(step_profiler_);
 }
 
+void PipelineExecutor::setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles)
+{
+    graph->setRemovedProcessorProfiles(std::move(profiles));
+}
+
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
 {
     exception_callback = std::move(callback);
@@ -475,16 +479,8 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                 bool updated = false;
                 try
                 {
-                    Processors removed;
-                    const auto update_status
-                        = graph->updateNode(*context.getTask(), queue, async_queue, update_node_buffers, thread_num, removed);
-
-                    /// Completed processors no longer appear in the pipeline's final profile. Log
-                    /// them before releasing their buffers, outside the graph's preparation locks.
-                    /// Their rows carry no exception, even when the query fails later.
-                    if (profile_processors && !removed.empty())
-                        logProcessorProfile(process_list_element->getContext(), removed);
-                    updated = update_status == ExecutingGraph::UpdateNodeStatus::Done;
+                    updated = graph->updateNode(*context.getTask(), queue, async_queue, update_node_buffers, thread_num)
+                        == ExecutingGraph::UpdateNodeStatus::Done;
                 }
                 catch (...)
                 {
@@ -633,12 +629,7 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
 
     Queue queue;
     Queue async_queue;
-    {
-        Processors removed;
-        graph->initializeExecution(queue, async_queue, num_threads, removed);
-        if (profile_processors && !removed.empty())
-            logProcessorProfile(process_list_element->getContext(), removed);
-    }
+    graph->initializeExecution(queue, async_queue, num_threads);
 
     /// use_threads should reflect number of thread spawned and can grow with tasks.upscale(...).
     /// Starting from 1 instead of 0 is to tackle the single thread scenario, where no upscale() will

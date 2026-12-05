@@ -6,3 +6,4 @@ distinct_0	1	1	1
 distinct_2	0	1	1
 sort_0	1	1	1
 sort_2	0	1	1
+sort_fail	1	0

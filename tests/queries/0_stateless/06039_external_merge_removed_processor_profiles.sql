@@ -1,5 +1,7 @@
--- The writers of the spilled runs and the processors of intermediate merges leave the pipeline when they finish.
--- The executor logs their profiles as it removes them, so the rows written to temporary files are all read back.
+-- The writers of the spilled runs and the processors of intermediate merges leave the pipeline when they
+-- finish. The pipeline keeps their profiles, which the query logs with those of its other processors: the
+-- rows written to temporary files are all read back, and a query that fails after writing its runs logs
+-- them with its exception.
 SET max_threads = 1, max_block_size = 1024, max_untracked_memory = 0, log_processors_profiles = 1, log_queries = 1;
 SET max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0;
 SET max_bytes_before_external_distinct = 1, max_bytes_ratio_before_external_distinct = 0;
@@ -13,6 +15,8 @@ SELECT count(), sum(k) FROM (SELECT DISTINCT number AS k FROM numbers(8192))
 SETTINGS max_external_merge_fan_in = 0, log_comment = 'distinct_0';
 SELECT count(), sum(k) FROM (SELECT DISTINCT number AS k FROM numbers(8192))
 SETTINGS max_external_merge_fan_in = 2, log_comment = 'distinct_2';
+SELECT throwIf(k = 4096) FROM (SELECT number AS k FROM numbers(8192) ORDER BY cityHash64(k))
+SETTINGS log_comment = 'sort_fail' FORMAT Null; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
@@ -34,3 +38,11 @@ FROM
     GROUP BY q.log_comment
 )
 ORDER BY log_comment;
+
+-- The failed query logs the writers of its runs too, and none of its profiles lacks the exception.
+SELECT q.log_comment, countIf(p.name = 'BufferingToFileSink') > 0, countIf(p.exception_code = 0)
+FROM system.processors_profile_log AS p
+INNER JOIN system.query_log AS q ON p.query_id = q.query_id
+WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.type = 'ExceptionWhileProcessing'
+    AND q.log_comment = 'sort_fail'
+GROUP BY q.log_comment;
