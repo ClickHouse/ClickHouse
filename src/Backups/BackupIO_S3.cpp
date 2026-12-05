@@ -134,7 +134,8 @@ private:
         bool is_internal_backup)
     {
         S3Settings settings;
-        settings.loadFromConfig(context->getConfigRef(), "s3", context->getSettingsRef());
+        /// Validated by updateFromSettings below, after the endpoint and query settings.
+        settings.loadFromConfig(context->getConfigRef(), "s3", context->getSettingsRef(), /* validate_settings */ false);
 
         if (auto endpoint_settings = context->getStorageS3Settings().getSettings(
                 s3_uri.uri.toString(), context->getUserName(), /*ignore_user=*/is_internal_backup))
