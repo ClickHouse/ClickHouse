@@ -30,3 +30,4 @@ C | position(s, '\x01xxx') > 0 | 1 | 0	0	0
 05407_plain_bulk_scan_prefixes_zero	6000
 05407_ranges_after_prewhere_step	1
 05407_dense_matches	1
+INCORRECT_DATA

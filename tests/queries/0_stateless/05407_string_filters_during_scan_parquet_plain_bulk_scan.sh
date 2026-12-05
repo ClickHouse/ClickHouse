@@ -103,3 +103,30 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05407_dense_matches'
 GROUP BY log_comment;
 "
+
+# A page read through the userspace page cache can be a span that ends where a cache cell ends, with no padding after it.
+# The cell size is the end of the column chunk of `s`, and the length prefix of the second-to-last value is corrupted, so
+# that only 2 bytes remain for the prefix of the last value: the bulk scan must report the page as malformed instead of
+# reading past the cell. The CI server has no page cache, so this runs in a private clickhouse-local.
+work_dir="${CLICKHOUSE_TEST_UNIQUE_NAME}_page_cache"
+rm -rf "./${work_dir}"
+mkdir -p "./${work_dir}"
+echo "page_cache_max_size: 134217728" > "./${work_dir}/config.yaml"
+local_args=(--path "./${work_dir}/db" --config-file "./${work_dir}/config.yaml")
+$CLICKHOUSE_LOCAL "${local_args[@]}" --allow_insert_into_iceberg 1 --output_format_parquet_max_dictionary_size 0 \
+    --output_format_parquet_compression_method none --output_format_parquet_write_checksums 0 \
+    --output_format_parquet_write_page_index 0 --output_format_parquet_write_bloom_filter 0 --query "
+    CREATE TABLE ice (s String, t String) ENGINE = IcebergLocal('${work_dir}/ice/');
+    INSERT INTO ice SELECT concat('v', leftPad(toString(number), 9, '0')), repeat('y', 5000) FROM numbers(1000);"
+data_file=$(ls "$(pwd)/${work_dir}"/ice/data/*.parquet)
+chunk_end=$($CLICKHOUSE_LOCAL -q "SELECT 4 + row_groups[1].columns[1].total_compressed_size FROM file('${data_file}', ParquetMetadata)")
+$CLICKHOUSE_LOCAL -q "
+    SELECT replaceOne(raw, concat(unhex('0a000000'), 'v000000998'), concat(unhex('16000000'), 'v000000998'))
+    FROM file('${data_file}', 'RawBLOB', 'raw String') FORMAT RawBLOB" > "./${work_dir}/corrupted.parquet"
+cmp -s "${data_file}" "./${work_dir}/corrupted.parquet" && echo "the file was not corrupted"
+mv "./${work_dir}/corrupted.parquet" "${data_file}"
+$CLICKHOUSE_LOCAL "${local_args[@]}" -q "
+    SELECT count() FROM icebergLocal('${work_dir}/ice/', 'Parquet') PREWHERE s LIKE '%needle%'
+    SETTINGS apply_string_filters_during_scan = 1, use_page_cache_for_object_storage = 1, remote_filesystem_read_method = 'read',
+        page_cache_block_size = ${chunk_end}, max_threads = 1" 2>&1 | grep -o -m1 'INCORRECT_DATA'
+rm -rf "./${work_dir}"
