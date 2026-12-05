@@ -22,7 +22,7 @@ SELECT count() FROM (SELECT arrayJoin(range(rand() % 3 + 1)) AS e, rand() % 3 + 
 SELECT countIf(c NOT IN (0, 3)) > 0 FROM (SELECT number, count() AS c FROM (SELECT number, arrayJoin([1, 2, 3]) AS e, rand() % 2 = 0 AS keep FROM numbers(1000)) WHERE keep GROUP BY number);
 SELECT countIf(c NOT IN (0, 3)) > 0 FROM (SELECT number, count() AS c FROM (SELECT number, arrayJoin([1, 2, 3]) AS e, rand() % 2 = 0 AS keep FROM numbers(1000)) WHERE keep GROUP BY number) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
 
--- both modes lower the join
+-- the setting keeps the function form next to a non-deterministic function
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2) SETTINGS serialize_query_plan = 0);
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2) SETTINGS serialize_query_plan = 0, legacy_array_join_function_nondeterministic_evaluation = 1);
 
