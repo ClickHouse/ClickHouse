@@ -49,6 +49,7 @@
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/checkDataPart.h>
@@ -2277,9 +2278,10 @@ std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
 #if USE_ROCKSDB
 SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const
 {
+    const auto block_cache = storage.getContext()->getUniqueKeyIndexCache();
     const auto direct_open = [&]
     {
-        return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
+        return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
     };
 
     /// A shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
@@ -2301,7 +2303,7 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, co
     /// An open failure propagates out of `getOrSet` and is never cached.
     auto [reader, loaded] = cache->getOrSet(*key, [&]
     {
-        return openCachedSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
+        return openCachedSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
     });
     /// `clearCaches` may have run while the reader was opening.
     if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)

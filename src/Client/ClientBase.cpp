@@ -1592,6 +1592,8 @@ void ClientBase::adjustSettings(ContextMutablePtr context)
 void ClientBase::initClientContext(ContextMutablePtr context)
 {
     client_context = context;
+    /// The client side parses only the data of its own user, e.g. of an inline `INSERT ... VALUES`.
+    client_context->allowExpressionsInInputData();
 
     client_context->setClientName(std::string(DEFAULT_CLIENT_NAME));
     client_context->setQuotaClientKey(getClientConfiguration().getString("quota_key", ""));

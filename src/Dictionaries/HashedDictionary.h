@@ -16,8 +16,10 @@
 #include <Core/Block_fwd.h>
 #include <Core/Defines.h>
 
+#include <Common/Arena.h>
 #include <Common/ArenaUtils.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
@@ -32,7 +34,10 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/MaskOperations.h>
 
+#include <base/unaligned.h>
+
 #include <atomic>
+#include <bit>
 #include <memory>
 #include <variant>
 #include <optional>
@@ -172,25 +177,40 @@ public:
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
 private:
-    /// For `Array`, `Map` and `Object` the hash map stores a row of the shard's `ColumnAttributeContainer`.
-    /// No default member initializer: `PackedHashMap` packs only POD mapped values.
+    /// What a hash map keeps for a key. For `Array`, `Map` and `Object` it is the number of a row
+    /// of the shard's `ColumnAttributeContainer`.
     template <typename Value>
-    struct ColumnAttributeRow
+    using MappedType = std::conditional_t<is_column_attribute_value<Value>, UInt64, Value>;
+
+    /// The hash maps keep it as an unsigned integer of the same size: `UInt32` for `Int32`, `Float32`, `Decimal32`
+    /// and `IPv4`, `UInt128` for `Int128`, `Decimal128`, `UUID` and `IPv6`, and so on. A `String` is kept as
+    /// a `std::string_view` of its copy in the arena.
+    ///
+    /// So there is one type of a hash map per size of the values, and not one per type of the attribute, and the code
+    /// that fills, iterates and destroys the hash maps exists once per size. The cells of the hash maps are the same
+    /// as they would be with the type of the attribute, and the conversion is a copy of the bytes.
+    template <typename Value>
+    using StoredType = std::conditional_t<
+        std::is_same_v<Value, std::string_view>,
+        std::string_view,
+        typename UnsignedIntegerOfSize<sizeof(MappedType<Value>)>::Type>;
+
+    template <typename Value>
+    static StoredType<Value> toStored(const MappedType<Value> & value)
     {
-        UInt64 row;
-    };
+        static_assert(sizeof(std::pair<KeyType, StoredType<Value>>) == sizeof(std::pair<KeyType, MappedType<Value>>));
+        return std::bit_cast<StoredType<Value>>(value);
+    }
 
     template <typename Value>
-    using MappedType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeRow<Value>, Value>;
-
-    template <typename Mapped>
-    struct MappedValue { using Type = Mapped; };
-
-    template <typename Value>
-    struct MappedValue<ColumnAttributeRow<Value>> { using Type = Value; };
+    static MappedType<Value> fromStored(const StoredType<Value> & stored)
+    {
+        return std::bit_cast<MappedType<Value>>(stored);
+    }
 
     template <typename Value>
-    using CollectionsHolder = VectorWithMemoryTracking<typename HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<Value>>::Type>;
+    using CollectionsHolder = VectorWithMemoryTracking<
+        typename HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<Value>, StoredType<Value>>::Type>;
 
     template <typename Value>
     using ColumnAttributeShards = VectorWithMemoryTracking<ColumnAttributeContainer<Value>>;
@@ -203,7 +223,9 @@ private:
         AttributeUnderlyingType type{};
         std::optional<NullableSets> is_nullable_sets;
 
-        std::variant<
+        /// The hash maps of the attribute, one per shard. The types of the attributes are listed here,
+        /// and the types of the hash maps for them are fewer, see `StoredType`.
+        UniqueVariant<
             CollectionsHolder<UInt8>,
             CollectionsHolder<UInt16>,
             CollectionsHolder<UInt32>,
@@ -241,10 +263,70 @@ private:
     AttributeLookupValue<AttributeType> getCellValue(const Attribute & attribute, UInt64 shard, const Cell & cell) const
     {
         if constexpr (is_column_attribute_value<AttributeType>)
-            return std::get<ColumnAttributeShards<AttributeType>>(attribute.column_values)[shard][getValueFromCell(cell).row];
+            return std::get<ColumnAttributeShards<AttributeType>>(attribute.column_values)[shard][getValueFromCell(cell)];
         else
-            return getValueFromCell(cell);
+            return fromStored<AttributeType>(getValueFromCell(cell));
     }
+
+    /// Creates the hash maps of an attribute, one per shard.
+    template <typename Collections>
+    NO_INLINE void createContainers(Collections & collections, const HashTableGrowerWithPrecalculationAndMaxLoadFactor<> & grower);
+
+    /// The values of the rows of a block for `insertRows`, by the type of what the hash maps keep (`StoredType`).
+    /// `isNull` is called only for a nullable attribute, and `get` only for a row that is not NULL.
+
+    /// The column has the type of the attribute, and the values are read from its data.
+    /// This avoids a virtual `IColumn::get` and a `Field` for every row, which is most of the cost
+    /// of loading a dictionary when the hash table does not fit in the cache.
+    template <typename Stored>
+    struct ColumnDataSource
+    {
+        const char * data;
+        const UInt8 * null_map;
+
+        [[nodiscard]] bool isNull(size_t row) const { return null_map && null_map[row]; }
+        [[nodiscard]] Stored get(size_t row) const { return unalignedLoad<Stored>(data + row * sizeof(Stored)); }
+    };
+
+    struct ColumnStringSource
+    {
+        const ColumnString & column;
+        const UInt8 * null_map;
+        Arena & arena;
+
+        [[nodiscard]] bool isNull(size_t row) const { return null_map && null_map[row]; }
+        [[nodiscard]] std::string_view get(size_t row) const { return copyStringInArena(arena, column.getDataAt(row)); }
+    };
+
+    /// A source is not required to return the exact type of the attribute (e.g. `UInt16` for a `UInt64` attribute),
+    /// so the other columns are read through `Field`, which converts between the types.
+    /// The conversion is the only thing here that depends on the type of the attribute, so it is a pointer to a function.
+    template <typename Stored>
+    struct FieldSource
+    {
+        const IColumn & column;
+        Field & field;
+        Stored (*convert)(const Field & field, void * context);
+        void * context;
+
+        [[nodiscard]] bool isNull(size_t row) const { return column.isNullAt(row); }
+
+        [[nodiscard]] Stored get(size_t row) const
+        {
+            column.get(row, field);
+            return convert(field, context);
+        }
+    };
+
+    /// Inserts the rows of a block whose keys are not in the dictionary yet into the hash map of the shard.
+    /// Returns the number of the inserted rows.
+    template <typename Container, typename Source>
+    NO_INLINE size_t insertRows(
+        Container & container,
+        Attribute & attribute,
+        UInt64 shard,
+        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+        Source source);
 
     void createAttributes();
 
@@ -327,6 +409,8 @@ private:
         NullAndDefaultSetter set_null_and_default,
         IColumn::Filter & default_mask) const;
 
+    /// Calls the function with the hash maps of the attribute, one per shard.
+    /// Their type tells the size of the values, but not the type of the attribute, see `StoredType`.
     template <typename GetContainersFunc>
     void getAttributeContainers(size_t attribute_index, GetContainersFunc && get_containers_func);
 
@@ -673,20 +757,35 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            /// See the comment on the loop below.
-            UInt8 * __restrict out_data = out.data();
-            const auto * __restrict containers_data = no_attributes_containers.data();
-            size_t found = 0;
-
-            extractor.forEachKey([&](size_t requested_key_index, auto key)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
             {
-                const auto & container = containers_data[getShard<sharded_>(key)];
-                UInt8 has = container.find(key) != container.end();
-                out_data[requested_key_index] = has;
-                found += has;
-            });
+                /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
+                for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
+                {
+                    auto key = extractor.extractCurrentKey();
+                    const auto & container = no_attributes_containers[getShard<sharded_>(key)];
+                    out[requested_key_index] = container.find(key) != container.end();
+                    keys_found += out[requested_key_index];
+                    extractor.rollbackCurrentKey();
+                }
+            }
+            else
+            {
+                /// See the comment on the loop below.
+                UInt8 * __restrict out_data = out.data();
+                const auto * __restrict containers_data = no_attributes_containers.data();
+                size_t found = 0;
 
-            keys_found += found;
+                extractor.forEachKey([&](size_t requested_key_index, auto key)
+                {
+                    const auto & container = containers_data[getShard<sharded_>(key)];
+                    UInt8 has = container.find(key) != container.end();
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
+
+                keys_found += found;
+            }
         };
 
         if (sharded())
@@ -706,32 +805,50 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            /// The loop is memory-bound, one random access into the hash table per key, so its throughput
-            /// is set by how many keys the out-of-order window keeps in flight, that is by the number of
-            /// instructions between two lookups. Everything captured by reference lives behind pointers,
-            /// and the compiler does not always prove that the stores into `out` and the key counters do
-            /// not clobber them: clang-23 with libc++ 23 reloads the key column, its data pointer and the
-            /// container vector, with their bounds checks, for every key (`hashed_dictionary_load_factor`,
-            /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
-            UInt8 * __restrict out_data = out.data();
-            const auto * __restrict containers_data = containers.data();
-            const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
-            size_t found = 0;
-
-            extractor.forEachKey([&](size_t requested_key_index, auto key)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
             {
-                auto shard = getShard<sharded_>(key);
-                const auto & container = containers_data[shard];
+                /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
+                for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
+                {
+                    auto key = extractor.extractCurrentKey();
+                    auto shard = getShard<sharded_>(key);
+                    const auto & container = containers[shard];
+                    out[requested_key_index] = container.find(key) != container.end();
+                    if (is_attribute_nullable && !out[requested_key_index])
+                        out[requested_key_index] = (*attribute.is_nullable_sets)[shard].find(key) != nullptr;
+                    keys_found += out[requested_key_index];
+                    extractor.rollbackCurrentKey();
+                }
+            }
+            else
+            {
+                /// The loop is memory-bound, one random access into the hash table per key, so its throughput
+                /// is set by how many keys the out-of-order window keeps in flight, that is by the number of
+                /// instructions between two lookups. Everything captured by reference lives behind pointers,
+                /// and the compiler does not always prove that the stores into `out` and the key counters do
+                /// not clobber them: clang-23 with libc++ 23 reloads the key column, its data pointer and the
+                /// container vector, with their bounds checks, for every key (`hashed_dictionary_load_factor`,
+                /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
+                UInt8 * __restrict out_data = out.data();
+                const auto * __restrict containers_data = containers.data();
+                const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
+                size_t found = 0;
 
-                UInt8 has = container.find(key) != container.end();
-                if (nullable_sets_data && !has)
-                    has = nullable_sets_data[shard].find(key) != nullptr;
+                extractor.forEachKey([&](size_t requested_key_index, auto key)
+                {
+                    auto shard = getShard<sharded_>(key);
+                    const auto & container = containers_data[shard];
 
-                out_data[requested_key_index] = has;
-                found += has;
-            });
+                    UInt8 has = container.find(key) != container.end();
+                    if (nullable_sets_data && !has)
+                        has = nullable_sets_data[shard].find(key) != nullptr;
 
-            keys_found += found;
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
+
+                keys_found += found;
+            }
         };
 
         if (sharded())
@@ -966,46 +1083,38 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
 
     for (const auto & dictionary_attribute : dict_struct.attributes)
     {
+        auto & attribute = attributes.emplace_back();
+        attribute.type = dictionary_attribute.underlying_type;
+        if (dictionary_attribute.is_nullable)
+            attribute.is_nullable_sets.emplace(configuration.shards);
+
+        bool is_builtin_hash_table = false;
+
+        /// Only what depends on the type of the attribute is done here, the rest is the same for all types.
         auto type_call = [&, this](const auto & dictionary_attribute_type)
         {
             using Type = std::decay_t<decltype(dictionary_attribute_type)>;
             using AttributeType = typename Type::AttributeType;
             using ValueType = DictionaryValueType<AttributeType>;
 
-            auto is_nullable_sets = dictionary_attribute.is_nullable ? std::make_optional<NullableSets>(configuration.shards) : std::optional<NullableSets>{};
-            if constexpr (IsBuiltinHashTable<typename CollectionsHolder<ValueType>::value_type>)
-            {
-                CollectionsHolder<ValueType> collections;
-                collections.reserve(configuration.shards);
-                for (size_t i = 0; i < configuration.shards; ++i)
-                    collections.emplace_back(grower);
-
-                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), std::move(collections), {}};
-                attributes.emplace_back(std::move(attribute));
-            }
-            else
-            {
-                Attribute attribute{dictionary_attribute.underlying_type, std::move(is_nullable_sets), CollectionsHolder<ValueType>(configuration.shards), {}};
-                for (auto & container : std::get<CollectionsHolder<ValueType>>(attribute.containers))
-                    container.max_load_factor(configuration.max_load_factor);
-                attributes.emplace_back(std::move(attribute));
-            }
+            createContainers(attribute.containers.template emplace<CollectionsHolder<ValueType>>(), grower);
+            is_builtin_hash_table = IsBuiltinHashTable<typename CollectionsHolder<ValueType>::value_type>;
 
             if constexpr (is_column_attribute_value<ValueType>)
             {
-                auto & shards = attributes.back().column_values.template emplace<ColumnAttributeShards<ValueType>>();
+                auto & shards = attribute.column_values.template emplace<ColumnAttributeShards<ValueType>>();
                 shards.reserve(configuration.shards);
                 for (size_t i = 0; i < configuration.shards; ++i)
                     shards.emplace_back(dictionary_attribute);
             }
-
-            if constexpr (IsBuiltinHashTable<typename CollectionsHolder<ValueType>::value_type>)
-                LOG_TRACE(log, "Using builtin hash table for {} attribute of {}", dictionary_attribute.name, dictionary_name);
-            else
-                LOG_TRACE(log, "Using sparsehash for {} attribute of {}", dictionary_attribute.name, dictionary_name);
         };
 
         callOnDictionaryAttributeType(dictionary_attribute.underlying_type, type_call);
+
+        if (is_builtin_hash_table)
+            LOG_TRACE(log, "Using builtin hash table for {} attribute of {}", dictionary_attribute.name, dictionary_name);
+        else
+            LOG_TRACE(log, "Using sparsehash for {} attribute of {}", dictionary_attribute.name, dictionary_name);
     }
 
     if (unlikely(attributes.size()) == 0)
@@ -1018,6 +1127,25 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
     string_arenas.resize(configuration.shards);
     for (auto & arena : string_arenas)
         arena = std::make_unique<Arena>();
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sparse>
+template <typename Collections>
+void HashedDictionary<dictionary_key_type, sparse>::createContainers(
+    Collections & collections, const HashTableGrowerWithPrecalculationAndMaxLoadFactor<> & grower)
+{
+    if constexpr (IsBuiltinHashTable<typename Collections::value_type>)
+    {
+        collections.reserve(configuration.shards);
+        for (size_t i = 0; i < configuration.shards; ++i)
+            collections.emplace_back(grower);
+    }
+    else
+    {
+        collections.resize(configuration.shards);
+        for (auto & container : collections)
+            container.max_load_factor(configuration.max_load_factor);
+    }
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1094,16 +1222,24 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
 
     if (unlikely(attributes_size == 0))
     {
+        auto & container = no_attributes_containers[shard];
+
         for (size_t key_index = 0; key_index < keys_size; ++key_index)
         {
             auto key = keys_extractor.extractCurrentKey();
 
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                key = copyStringInArena(*string_arenas[shard], key);
+            /// A key that the source returns more than once is one element, as in a dictionary with attributes,
+            /// and it is copied to the arena only when it is inserted.
+            typename std::remove_reference_t<decltype(container)>::LookupResult it;
+            bool inserted = false;
 
-            no_attributes_containers[shard].insert(key);
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted);
+            else
+                container.emplace(key, it, inserted);
+
+            new_element_count += inserted;
             keys_extractor.rollbackCurrentKey();
-            ++new_element_count;
         }
 
         element_count += new_element_count;
@@ -1114,118 +1250,164 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
     {
         const IColumn & attribute_column = *block.safeGetByPosition(skip_keys_size_offset + attribute_index).column;
         auto & attribute = attributes[attribute_index];
-        bool attribute_is_nullable = attribute.is_nullable_sets.has_value();
 
-        /// Number of elements should not take into account multiple attributes.
-        new_element_count = 0;
+        /// The values are read from the data of the column when it has the type of the attribute (`ColumnDataSource`),
+        /// and through `Field` otherwise (`FieldSource`).
+        const IColumn * values_column = &attribute_column;
+        const UInt8 * null_map = nullptr;
 
-        getAttributeContainers(attribute_index, [&](auto & containers)
+        if (attribute.is_nullable_sets.has_value())
         {
-            using ContainerType = std::decay_t<decltype(containers.front())>;
-            using AttributeMappedType = typename ContainerType::mapped_type;
-            using AttributeValueType = typename MappedValue<AttributeMappedType>::Type;
-
-            auto & container = containers[shard];
-
-            /// `is_null` is called only for a nullable attribute, and `get_value` only for a row that is not NULL.
-            auto insert_rows = [&](auto && is_null, auto && get_value)
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&attribute_column))
             {
-                for (size_t key_index = 0; key_index < keys_size; ++key_index)
-                {
-                    auto key = keys_extractor.extractCurrentKey();
-
-                    auto it = container.find(key);
-                    bool key_is_nullable_and_already_exists = attribute_is_nullable && (*attribute.is_nullable_sets)[shard].find(key) != nullptr;
-
-                    if (key_is_nullable_and_already_exists || it != container.end())
-                    {
-                        keys_extractor.rollbackCurrentKey();
-                        continue;
-                    }
-
-                    if constexpr (std::is_same_v<KeyType, std::string_view>)
-                        key = copyStringInArena(*string_arenas[shard], key);
-
-                    if (attribute_is_nullable && is_null(key_index))
-                    {
-                        (*attribute.is_nullable_sets)[shard].insert(key);
-                        ++new_element_count;
-                        keys_extractor.rollbackCurrentKey();
-                        continue;
-                    }
-
-                    container.insert({key, get_value(key_index)});
-
-                    ++new_element_count;
-                    keys_extractor.rollbackCurrentKey();
-                }
-            };
-
-            /// Read the values directly from the column when it has the type of the attribute.
-            /// This avoids a virtual `IColumn::get` and a `Field` for every row, which is most of the cost
-            /// of loading a dictionary when the hash table does not fit in the cache.
-            /// A source is not required to return the exact attribute type (e.g. `UInt16` for a `UInt64` attribute),
-            /// so other columns are read through `Field`, which converts between the types.
-            bool inserted_from_typed_column = false;
-
-            if constexpr (!is_column_attribute_value<AttributeValueType>)
-            {
-                using ValuesColumnType = std::conditional_t<std::is_same_v<AttributeValueType, std::string_view>,
-                    ColumnString,
-                    ColumnVectorOrDecimal<AttributeValueType>>;
-
-                const IColumn * values_column = &attribute_column;
-                const NullMap * null_map = nullptr;
-
-                if (attribute_is_nullable)
-                {
-                    if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&attribute_column))
-                    {
-                        values_column = &nullable_column->getNestedColumn();
-                        null_map = nullable_column->tryGetNullMapData();
-                    }
-                }
-
-                if (const auto * typed_column = typeid_cast<const ValuesColumnType *>(values_column))
-                {
-                    auto is_null = [null_map](size_t row) { return null_map && (*null_map)[row]; };
-
-                    if constexpr (std::is_same_v<AttributeValueType, std::string_view>)
-                        insert_rows(is_null, [&](size_t row) { return copyStringInArena(*string_arenas[shard], typed_column->getDataAt(row)); });
-                    else
-                        insert_rows(is_null, [&](size_t row) { return typed_column->getData()[row]; });
-
-                    inserted_from_typed_column = true;
-                }
+                values_column = &nullable_column->getNestedColumn();
+                if (const auto * map = nullable_column->tryGetNullMapData())
+                    null_map = map->data();
             }
+        }
 
-            if (!inserted_from_typed_column)
+        /// Only what depends on the type of the attribute is done here: the loops over the rows are in `insertRows`,
+        /// which exists once per type of the hash maps, and there are fewer of these, see `StoredType`.
+        auto type_call = [&](const auto & dictionary_attribute_type)
+        {
+            using Type = std::decay_t<decltype(dictionary_attribute_type)>;
+            using AttributeType = typename Type::AttributeType;
+            using ValueType = DictionaryValueType<AttributeType>;
+            using Stored = StoredType<ValueType>;
+
+            auto & container = std::get<CollectionsHolder<ValueType>>(attribute.containers)[shard];
+
+            if constexpr (is_column_attribute_value<ValueType>)
             {
-                auto is_null = [&](size_t row) { return attribute_column.isNullAt(row); };
+                /// The value is added to the column of the shard, and the hash map gets the number of its row.
+                auto & values = std::get<ColumnAttributeShards<ValueType>>(attribute.column_values)[shard];
 
-                insert_rows(is_null, [&](size_t row) -> AttributeMappedType
-                {
-                    attribute_column.get(row, column_value_to_insert);
-
-                    if constexpr (is_column_attribute_value<AttributeValueType>)
+                new_element_count = insertRows(container, attribute, shard, keys_extractor, FieldSource<Stored>{
+                    attribute_column,
+                    column_value_to_insert,
+                    [](const Field & value, void * context) -> Stored
                     {
-                        auto & values = std::get<ColumnAttributeShards<AttributeValueType>>(attribute.column_values)[shard];
-                        AttributeMappedType mapped{values.size()};
-                        values.insert(column_value_to_insert);
-                        return mapped;
-                    }
-                    else if constexpr (std::is_same_v<AttributeValueType, std::string_view>)
-                        return copyStringInArena(*string_arenas[shard], column_value_to_insert.safeGet<String>());
-                    else
-                        return static_cast<AttributeValueType>(column_value_to_insert.safeGet<AttributeValueType>());
-                });
+                        auto & values_of_shard = *static_cast<ColumnAttributeContainer<ValueType> *>(context);
+                        Stored row = values_of_shard.size();
+                        values_of_shard.insert(value);
+                        return row;
+                    },
+                    &values});
             }
+            else if constexpr (std::is_same_v<ValueType, std::string_view>)
+            {
+                Arena & arena = *string_arenas[shard];
 
-            keys_extractor.reset();
-        });
+                if (const auto * typed_column = typeid_cast<const ColumnString *>(values_column))
+                    new_element_count = insertRows(
+                        container, attribute, shard, keys_extractor, ColumnStringSource{*typed_column, null_map, arena});
+                else
+                    new_element_count = insertRows(container, attribute, shard, keys_extractor, FieldSource<Stored>{
+                        attribute_column,
+                        column_value_to_insert,
+                        [](const Field & value, void * context) -> Stored
+                        {
+                            return copyStringInArena(*static_cast<Arena *>(context), value.safeGet<String>());
+                        },
+                        &arena});
+            }
+            else
+            {
+                if (const auto * typed_column = typeid_cast<const ColumnVectorOrDecimal<ValueType> *>(values_column))
+                    new_element_count = insertRows(container, attribute, shard, keys_extractor, ColumnDataSource<Stored>{
+                        reinterpret_cast<const char *>(typed_column->getData().data()), null_map});
+                else
+                    new_element_count = insertRows(container, attribute, shard, keys_extractor, FieldSource<Stored>{
+                        attribute_column,
+                        column_value_to_insert,
+                        [](const Field & value, void *) -> Stored
+                        {
+                            return toStored<ValueType>(static_cast<ValueType>(value.safeGet<ValueType>()));
+                        },
+                        nullptr});
+            }
+        };
+
+        /// Number of elements should not take into account multiple attributes: it is the one of the last attribute.
+        callOnDictionaryAttributeType(attribute.type, type_call);
+
+        keys_extractor.reset();
     }
 
     element_count += new_element_count;
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sparse>
+template <typename Container, typename Source>
+size_t HashedDictionary<dictionary_key_type, sparse>::insertRows(
+    Container & container,
+    Attribute & attribute,
+    UInt64 shard,
+    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+    Source source)
+{
+    const size_t keys_size = keys_extractor.getKeysSize();
+    NullableSet * nullable_set = attribute.is_nullable_sets.has_value() ? &(*attribute.is_nullable_sets)[shard] : nullptr;
+    size_t new_element_count = 0;
+
+    for (size_t key_index = 0; key_index < keys_size; ++key_index)
+    {
+        auto key = keys_extractor.extractCurrentKey();
+
+        if constexpr (IsBuiltinHashTable<Container>)
+        {
+            /// The hash map and the set of the keys with NULL values have the same hash function,
+            /// so the hash of the key is calculated once, and not for every lookup and insertion.
+            /// The loop is memory-bound, and the fewer instructions it has per row, the more rows the CPU has in flight.
+            const size_t hash = container.hash(key);
+
+            if (container.find(key, hash) != nullptr || (nullable_set && nullable_set->find(key, hash) != nullptr))
+            {
+                keys_extractor.rollbackCurrentKey();
+                continue;
+            }
+
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                key = copyStringInArena(*string_arenas[shard], key);
+
+            if (nullable_set && source.isNull(key_index))
+            {
+                typename NullableSet::LookupResult it;
+                bool inserted = false;
+                nullable_set->emplace(key, it, inserted, hash);
+            }
+            else
+            {
+                typename Container::value_type value{key, source.get(key_index)};
+                typename Container::LookupResult it;
+                bool inserted = false;
+                container.emplace(key, it, inserted, hash);
+                if (inserted)
+                    it->setMapped(value);
+            }
+        }
+        else
+        {
+            if (container.find(key) != container.end() || (nullable_set && nullable_set->find(key) != nullptr))
+            {
+                keys_extractor.rollbackCurrentKey();
+                continue;
+            }
+
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                key = copyStringInArena(*string_arenas[shard], key);
+
+            if (nullable_set && source.isNull(key_index))
+                nullable_set->insert(key);
+            else
+                container.insert({key, source.get(key_index)});
+        }
+
+        ++new_element_count;
+        keys_extractor.rollbackCurrentKey();
+    }
+
+    return new_element_count;
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1590,30 +1772,15 @@ template <typename GetContainersFunc>
 void HashedDictionary<dictionary_key_type, sparse>::getAttributeContainers(size_t attribute_index, GetContainersFunc && get_containers_func)
 {
     chassert(attribute_index < attributes.size());
-
-    auto & attribute = attributes[attribute_index];
-
-    auto type_call = [&](const auto & dictionary_attribute_type)
-    {
-        using Type = std::decay_t<decltype(dictionary_attribute_type)>;
-        using AttributeType = typename Type::AttributeType;
-        using ValueType = DictionaryValueType<AttributeType>;
-
-        auto & attribute_containers = std::get<CollectionsHolder<ValueType>>(attribute.containers);
-        std::forward<GetContainersFunc>(get_containers_func)(attribute_containers);
-    };
-
-    callOnDictionaryAttributeType(attribute.type, type_call);
+    std::visit(get_containers_func, attributes[attribute_index].containers);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename GetContainersFunc>
 void HashedDictionary<dictionary_key_type, sparse>::getAttributeContainers(size_t attribute_index, GetContainersFunc && get_containers_func) const
 {
-    const_cast<std::decay_t<decltype(*this)> *>(this)->getAttributeContainers(attribute_index, [&](auto & attribute_containers)
-    {
-        std::forward<GetContainersFunc>(get_containers_func)(attribute_containers);
-    });
+    chassert(attribute_index < attributes.size());
+    std::visit(get_containers_func, attributes[attribute_index].containers);
 }
 
 }
