@@ -9,27 +9,42 @@
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/assert_cast.h>
+#include <Common/BitHelpers.h>
+#include <Common/DateLUT.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
+#include <Common/StringUtils.h>
 
+#include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnVariant.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
@@ -44,8 +59,12 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <IO/DoubleConverter.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
+#include <IO/WriteHelpers.h>
 #include "config.h"
 
 
@@ -65,6 +84,7 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int ILLEGAL_COLUMN;
 extern const int BAD_ARGUMENTS;
 extern const int CANNOT_COMPILE_REGEXP;
+extern const int INCORRECT_DATA;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -94,6 +114,16 @@ concept Preparable = requires (T t)
         std::declval<const ColumnsWithTypeAndName&>(),
         std::declval<const DataTypePtr&>()
     );
+};
+
+template <typename T>
+concept ExecutableForObjectColumn = requires (T t)
+{
+    t.executeForObjectColumn(
+        std::declval<const ColumnWithTypeAndName &>(),
+        std::declval<const DataTypePtr &>(),
+        size_t{0},
+        std::declval<const FormatSettings &>());
 };
 
 /// Functions to parse JSONs and extract values from it.
@@ -126,9 +156,20 @@ public:
                                 "The first argument of function {} should be a string containing JSON or a JSON object, illegal type: "
                                 "{}", String(Name::name), first_column.type->getName());
 
-            /// For JSON/Object type input: use subcolumn extraction (constant string keys only).
+            /// For JSON/Object type input: use the Impl's own traversal of the column if it has one,
+            /// otherwise subcolumn extraction (constant string keys only).
             if (is_object_input)
-                return runForObjectColumn<Name, Impl>(arguments, result_type, input_rows_count, format_settings);
+            {
+                if constexpr (ExecutableForObjectColumn<Impl<JSONParser>>)
+                {
+                    Impl<JSONParser> impl;
+                    if constexpr (Preparable<Impl<JSONParser>>)
+                        impl.prepare(Name::name, arguments, result_type);
+                    return impl.executeForObjectColumn(first_column, result_type, input_rows_count, format_settings);
+                }
+                else
+                    return runForObjectColumn<Name, Impl>(arguments, result_type, input_rows_count, format_settings);
+            }
 
             /// String input: parse JSON and extract values.
             const ColumnPtr & arg_json = first_column.column;
@@ -1566,18 +1607,10 @@ public:
                 function_name,
                 arguments.size());
 
-        if (isObject(arguments[0].type))
+        if (!isString(removeLowCardinality(arguments[0].type)) && !isObject(arguments[0].type) && !isNothing(arguments[0].type))
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "The first argument of function {} should be a string containing JSON, illegal type: {}. "
-                "Use the function JSONAllValues for the JSON type",
-                function_name,
-                arguments[0].type->getName());
-
-        if (!isString(removeLowCardinality(arguments[0].type)) && !isNothing(arguments[0].type))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "The first argument of function {} should be a String containing JSON, illegal type: {}",
+                "The first argument of function {} should be a String containing JSON or a JSON object, illegal type: {}",
                 function_name,
                 arguments[0].type->getName());
 
@@ -1662,6 +1695,35 @@ public:
         return true;
     }
 
+    /// Reads the typed paths, the dynamic paths and the shared data of a `JSON` column directly.
+    /// The result is the same as for the column cast to `String` with the default settings.
+    ColumnPtr executeForObjectColumn(
+        const ColumnWithTypeAndName & argument, const DataTypePtr & result_type, size_t input_rows_count, const FormatSettings &)
+    {
+        ColumnPtr column = argument.column->convertToFullColumnIfConst();
+        const auto * column_object = typeid_cast<const ColumnObject *>(column.get());
+        if (!column_object)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", column->getName());
+
+        auto result = result_type->createColumn();
+        auto & col_arr = assert_cast<ColumnArray &>(*result);
+        auto & offsets = col_arr.getOffsets();
+        offsets.reserve(input_rows_count);
+
+        /// A `DateTime` without a time zone in its type is written in the server time zone, see `ignores_allow_simdjson`.
+        DateLUT::ServerTimezoneScope server_timezone_scope;
+
+        ObjectViews views;
+        const auto & view = getObjectView(*column_object, *argument.type, views);
+        String path;
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            walkObjectRow(view, row, path, false, col_arr.getData(), views);
+            offsets.push_back(col_arr.getData().size());
+        }
+        return result;
+    }
+
 private:
     enum class ArraysMode
     {
@@ -1669,6 +1731,698 @@ private:
         String,
         Elements,
     };
+
+    /// A typed or dynamic path of a `ColumnObject`.
+    struct ObjectEntry
+    {
+        std::string_view path;
+        const IColumn * column = nullptr;
+        DataTypePtr type;
+        bool is_dynamic = false;
+    };
+
+    /// The paths of a `ColumnObject` in sorted order, which is the order of its text form.
+    struct ObjectView
+    {
+        VectorWithMemoryTracking<ObjectEntry> entries;
+        const ColumnString * shared_data_paths = nullptr;
+        const ColumnString * shared_data_values = nullptr;
+        const ColumnArray::Offsets * shared_data_offsets = nullptr;
+    };
+
+    using ObjectViews = UnorderedMapWithMemoryTracking<const ColumnObject *, ObjectView>;
+
+    static const ObjectView & getObjectView(const ColumnObject & column, const IDataType & type, ObjectViews & views)
+    {
+        auto [it, inserted] = views.try_emplace(&column);
+        auto & view = it->second;
+        if (!inserted)
+            return view;
+
+        const auto & typed_path_types = assert_cast<const DataTypeObject &>(type).getTypedPaths();
+        DataTypePtr dynamic_type = column.getDynamicType();
+        view.entries.reserve(column.getTypedPaths().size() + column.getDynamicPaths().size());
+        for (const auto & [path, path_column] : column.getTypedPaths())
+            view.entries.push_back({path, path_column.get(), typed_path_types.at(path), false});
+        for (const auto & [path, path_column] : column.getDynamicPaths())
+            view.entries.push_back({path, path_column.get(), dynamic_type, true});
+        std::sort(view.entries.begin(), view.entries.end(), [](const auto & lhs, const auto & rhs) { return lhs.path < rhs.path; });
+
+        std::tie(view.shared_data_paths, view.shared_data_values) = column.getSharedDataPathsAndValues();
+        view.shared_data_offsets = &column.getSharedDataOffsets();
+        return view;
+    }
+
+    /// The text form splits a stored path `a.b.c` into the nested objects `a` and `a.b`, so the walk visits them
+    /// first, as `walkValue` does. Returns false if `skip_regex` matches one of them.
+    bool appendStoredPath(std::string_view stored_path, String & path, bool has_parent) const
+    {
+        if (!build_paths)
+            return true;
+
+        if (has_parent)
+            path += '.';
+
+        size_t start = 0;
+        if (skip_matcher)
+        {
+            for (size_t dot = stored_path.find('.'); dot != std::string_view::npos; dot = stored_path.find('.', start))
+            {
+                path.append(stored_path.substr(start, dot - start));
+                if (isSkipped(path))
+                    return false;
+                path += '.';
+                start = dot + 1;
+            }
+        }
+        path.append(stored_path.substr(start));
+        return true;
+    }
+
+    void walkObjectRow(const ObjectView & view, size_t row, String & path, bool has_parent, IColumn & dest, ObjectViews & views)
+    {
+        checkStackSize();
+
+        auto walk_path = [&](std::string_view stored_path, auto && walk)
+        {
+            size_t old_path_size = path.size();
+            if (appendStoredPath(stored_path, path, has_parent) && !isSkipped(path))
+                walk();
+            path.resize(old_path_size);
+        };
+
+        forEachPath(
+            view,
+            row,
+            [&](const ObjectEntry & entry) { walk_path(entry.path, [&] { walkColumnValue(*entry.column, row, entry.type.get(), path, dest, views); }); },
+            [&](std::string_view stored_path, std::string_view value) { walk_path(stored_path, [&] { walkEncodedValue(value, path, dest, views); }); });
+    }
+
+    /// Calls `on_entry` for the typed paths and the not NULL dynamic paths of a row, and `on_shared_data` for its shared data,
+    /// in the sorted order of the paths.
+    template <typename OnEntry, typename OnSharedData>
+    static void forEachPath(const ObjectView & view, size_t row, OnEntry && on_entry, OnSharedData && on_shared_data)
+    {
+        auto visit_entry = [&](const ObjectEntry & entry)
+        {
+            /// A NULL dynamic path is absent.
+            if (!entry.is_dynamic || !entry.column->isNullAt(row))
+                on_entry(entry);
+        };
+
+        /// Typed and dynamic paths never occur in the shared data.
+        size_t entry_index = 0;
+        size_t shared_data_end = (*view.shared_data_offsets)[row];
+        for (size_t i = (*view.shared_data_offsets)[static_cast<ssize_t>(row) - 1]; i < shared_data_end; ++i)
+        {
+            std::string_view shared_data_path = view.shared_data_paths->getDataAt(i);
+            for (; entry_index < view.entries.size() && view.entries[entry_index].path < shared_data_path; ++entry_index)
+                visit_entry(view.entries[entry_index]);
+            on_shared_data(shared_data_path, view.shared_data_values->getDataAt(i));
+        }
+
+        for (; entry_index < view.entries.size(); ++entry_index)
+            visit_entry(view.entries[entry_index]);
+    }
+
+    /// Replaces a value in `Nullable`, `LowCardinality`, `Variant` or `Dynamic` with the value inside. Returns false for NULL.
+    /// A value in the shared variant of `Dynamic` is returned in `encoded_value`.
+    static bool unwrapValue(const IColumn *& column, size_t & row, const IDataType *& type, std::optional<std::string_view> & encoded_value)
+    {
+        while (!column->isNullAt(row))
+        {
+            switch (type->getTypeId())
+            {
+                case TypeIndex::Nullable:
+                    column = &assert_cast<const ColumnNullable &>(*column).getNestedColumn();
+                    type = assert_cast<const DataTypeNullable &>(*type).getNestedType().get();
+                    break;
+                case TypeIndex::LowCardinality:
+                {
+                    const auto & column_lc = assert_cast<const ColumnLowCardinality &>(*column);
+                    column = column_lc.getDictionary().getNestedNotNullableColumn().get();
+                    row = column_lc.getIndexes().getUInt(row);
+                    type = removeNullable(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType()).get();
+                    break;
+                }
+                case TypeIndex::Variant:
+                {
+                    const auto & column_variant = assert_cast<const ColumnVariant &>(*column);
+                    auto discriminator = column_variant.globalDiscriminatorAt(row);
+                    column = &column_variant.getVariantByGlobalDiscriminator(discriminator);
+                    row = column_variant.offsetAt(row);
+                    type = assert_cast<const DataTypeVariant &>(*type).getVariants()[discriminator].get();
+                    break;
+                }
+                case TypeIndex::Dynamic:
+                {
+                    const auto & column_dynamic = assert_cast<const ColumnDynamic &>(*column);
+                    const auto & column_variant = column_dynamic.getVariantColumn();
+                    auto discriminator = column_variant.globalDiscriminatorAt(row);
+                    row = column_variant.offsetAt(row);
+                    if (discriminator == column_dynamic.getSharedVariantDiscriminator())
+                    {
+                        encoded_value = column_dynamic.getSharedVariant().getDataAt(row);
+                        return true;
+                    }
+                    column = &column_variant.getVariantByGlobalDiscriminator(discriminator);
+                    type = assert_cast<const DataTypeVariant &>(*column_dynamic.getVariantInfo().variant_type).getVariants()[discriminator].get();
+                    break;
+                }
+                default:
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// Walks a value whose path is not skipped.
+    void walkColumnValue(const IColumn & column, size_t row, const IDataType * type, String & path, IColumn & dest, ObjectViews & views)
+    {
+        checkStackSize();
+
+        const IColumn * value_column = &column;
+        std::optional<std::string_view> encoded_value;
+        if (!unwrapValue(value_column, row, type, encoded_value))
+            return;
+
+        if (encoded_value)
+        {
+            walkEncodedValue(*encoded_value, path, dest, views);
+            return;
+        }
+
+        auto walk_member = [&](const IColumn & member_column, size_t member_row, const IDataType * member_type, auto && append_key)
+        {
+            size_t old_path_size = path.size();
+            if (build_paths)
+            {
+                path += '.';
+                append_key();
+            }
+            if (!isSkipped(path))
+                walkColumnValue(member_column, member_row, member_type, path, dest, views);
+            path.resize(old_path_size);
+        };
+
+        auto walk_element = [&](const IColumn & element_column, size_t element_row, const IDataType * element_type, size_t index)
+        {
+            size_t old_path_size = path.size();
+            if (build_paths)
+            {
+                path += '[';
+                path += std::to_string(index);
+                path += ']';
+            }
+            if (!isSkipped(path))
+                walkColumnValue(element_column, element_row, element_type, path, dest, views);
+            path.resize(old_path_size);
+        };
+
+        /// An array, and a tuple without names, are arrays in the text form, and a tuple with names and a map are objects.
+        switch (type->getTypeId())
+        {
+            case TypeIndex::Object:
+            {
+                walkObjectRow(getObjectView(assert_cast<const ColumnObject &>(*value_column), *type, views), row, path, true, dest, views);
+                return;
+            }
+            case TypeIndex::Array:
+            {
+                if (arrays == ArraysMode::String)
+                    insertTextLeaf(dest, path, [&](WriteBuffer & buf) { writeJSONText(*value_column, row, type, buf, views); });
+                else if (arrays == ArraysMode::Elements)
+                {
+                    const auto & column_array = assert_cast<const ColumnArray &>(*value_column);
+                    const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+                    size_t begin = column_array.getOffsets()[static_cast<ssize_t>(row) - 1];
+                    for (size_t i = begin; i < column_array.getOffsets()[row]; ++i)
+                        walk_element(column_array.getData(), i, nested_type.get(), i - begin);
+                }
+                return;
+            }
+            case TypeIndex::Tuple:
+            {
+                const auto & type_tuple = assert_cast<const DataTypeTuple &>(*type);
+                const auto & column_tuple = assert_cast<const ColumnTuple &>(*value_column);
+                const auto & element_types = type_tuple.getElements();
+                if (type_tuple.hasExplicitNames())
+                {
+                    for (size_t i = 0; i < element_types.size(); ++i)
+                        walk_member(column_tuple.getColumn(i), row, element_types[i].get(), [&] { path += type_tuple.getElementNames()[i]; });
+                }
+                else if (arrays == ArraysMode::String)
+                    insertTextLeaf(dest, path, [&](WriteBuffer & buf) { writeJSONText(*value_column, row, type, buf, views); });
+                else if (arrays == ArraysMode::Elements)
+                {
+                    for (size_t i = 0; i < element_types.size(); ++i)
+                        walk_element(column_tuple.getColumn(i), row, element_types[i].get(), i);
+                }
+                return;
+            }
+            case TypeIndex::Map:
+            {
+                const auto & type_map = assert_cast<const DataTypeMap &>(*type);
+                const auto & column_map = assert_cast<const ColumnMap &>(*value_column);
+                const auto & offsets = column_map.getNestedColumn().getOffsets();
+                const auto & keys = column_map.getNestedData().getColumn(0);
+                auto key_serialization = type_map.getKeyType()->getDefaultSerialization();
+                for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
+                    walk_member(column_map.getNestedData().getColumn(1), i, type_map.getValueType().get(), [&]
+                    {
+                        WriteBufferFromString key_buf(path, AppendModeTag());
+                        key_serialization->serializeText(keys, i, key_buf, getFixedFormatSettings());
+                    });
+                return;
+            }
+            default:
+            {
+                auto & col_value = insertLeafPath(dest, path);
+                auto & chars = col_value.getChars();
+                bool is_leaf = false;
+                {
+                    WriteBufferFromVector<ColumnString::Chars> buf(chars, AppendModeTag());
+                    is_leaf = writeScalar(*value_column, row, type, buf, false);
+                }
+                /// The text form of a not finite float is `null`, which is not a leaf.
+                if (is_leaf)
+                    col_value.getOffsets().push_back(chars.size());
+                else if constexpr (with_paths)
+                    assert_cast<ColumnTuple &>(dest).getColumn(0).popBack(1);
+                return;
+            }
+        }
+    }
+
+    void walkEncodedValue(std::string_view value_data, String & path, IColumn & dest, ObjectViews & views)
+    {
+        forEncodedValue(value_data, views, [&](const IColumn & column, size_t row, const IDataType * type, ObjectViews & value_views)
+        {
+            walkColumnValue(column, row, type, path, dest, value_views);
+        });
+    }
+
+    /// Writes a value as JSON text, as the `String` input prints its text form after parsing it.
+    void writeJSONText(const IColumn & column, size_t row, const IDataType * type, WriteBuffer & buf, ObjectViews & views)
+    {
+        checkStackSize();
+
+        const IColumn * value_column = &column;
+        std::optional<std::string_view> encoded_value;
+        if (!unwrapValue(value_column, row, type, encoded_value))
+        {
+            writeCString("null", buf);
+            return;
+        }
+
+        if (encoded_value)
+        {
+            writeEncodedJSONText(*encoded_value, buf, views);
+            return;
+        }
+
+        switch (type->getTypeId())
+        {
+            case TypeIndex::Object:
+            {
+                writeObjectJSONText(getObjectView(assert_cast<const ColumnObject &>(*value_column), *type, views), row, buf, views);
+                return;
+            }
+            case TypeIndex::Array:
+            {
+                const auto & column_array = assert_cast<const ColumnArray &>(*value_column);
+                const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+                size_t begin = column_array.getOffsets()[static_cast<ssize_t>(row) - 1];
+                writeChar('[', buf);
+                for (size_t i = begin; i < column_array.getOffsets()[row]; ++i)
+                {
+                    if (i != begin)
+                        writeChar(',', buf);
+                    writeJSONText(column_array.getData(), i, nested_type.get(), buf, views);
+                }
+                writeChar(']', buf);
+                return;
+            }
+            case TypeIndex::Tuple:
+            {
+                const auto & type_tuple = assert_cast<const DataTypeTuple &>(*type);
+                const auto & column_tuple = assert_cast<const ColumnTuple &>(*value_column);
+                bool is_object = type_tuple.hasExplicitNames();
+                writeChar(is_object ? '{' : '[', buf);
+                for (size_t i = 0; i < type_tuple.getElements().size(); ++i)
+                {
+                    if (i != 0)
+                        writeChar(',', buf);
+                    if (is_object)
+                    {
+                        writeJSONString(type_tuple.getElementNames()[i], buf, getFixedFormatSettings());
+                        writeChar(':', buf);
+                    }
+                    writeJSONText(column_tuple.getColumn(i), row, type_tuple.getElements()[i].get(), buf, views);
+                }
+                writeChar(is_object ? '}' : ']', buf);
+                return;
+            }
+            case TypeIndex::Map:
+            {
+                const auto & type_map = assert_cast<const DataTypeMap &>(*type);
+                const auto & column_map = assert_cast<const ColumnMap &>(*value_column);
+                const auto & offsets = column_map.getNestedColumn().getOffsets();
+                auto key_serialization = type_map.getKeyType()->getDefaultSerialization();
+                size_t begin = offsets[static_cast<ssize_t>(row) - 1];
+                writeChar('{', buf);
+                for (size_t i = begin; i < offsets[row]; ++i)
+                {
+                    if (i != begin)
+                        writeChar(',', buf);
+                    /// The key is consumed before the value, which can contain other maps.
+                    {
+                        WriteBufferFromStringWithMemoryTracking key_buf(map_key);
+                        key_serialization->serializeText(column_map.getNestedData().getColumn(0), i, key_buf, getFixedFormatSettings());
+                    }
+                    writeJSONString(map_key, buf, getFixedFormatSettings());
+                    writeChar(':', buf);
+                    writeJSONText(column_map.getNestedData().getColumn(1), i, type_map.getValueType().get(), buf, views);
+                }
+                writeChar('}', buf);
+                return;
+            }
+            default:
+            {
+                if (!writeScalar(*value_column, row, type, buf, true))
+                    writeCString("null", buf);
+                return;
+            }
+        }
+    }
+
+    /// Writes a row of a `JSON` column as its text form: a stored path `a.b` is the member `b` of the object `a`, see `SerializationJSON`.
+    void writeObjectJSONText(const ObjectView & view, size_t row, WriteBuffer & buf, ObjectViews & views)
+    {
+        /// The nested objects that are not closed yet, and the parts of the current path.
+        VectorWithMemoryTracking<std::string_view> open_objects;
+        VectorWithMemoryTracking<std::string_view> path_parts;
+        bool has_members = false;
+
+        auto write_member = [&](std::string_view stored_path, auto && write_value)
+        {
+            path_parts.clear();
+            size_t start = 0;
+            for (size_t dot = stored_path.find('.'); dot != std::string_view::npos; dot = stored_path.find('.', start))
+            {
+                path_parts.push_back(stored_path.substr(start, dot - start));
+                start = dot + 1;
+            }
+            path_parts.push_back(stored_path.substr(start));
+
+            /// The last part is the member, and the parts before it are the objects that contain it.
+            size_t common_objects = 0;
+            while (common_objects < open_objects.size() && common_objects + 1 < path_parts.size()
+                   && open_objects[common_objects] == path_parts[common_objects])
+                ++common_objects;
+
+            if (common_objects < open_objects.size())
+            {
+                for (size_t i = common_objects; i < open_objects.size(); ++i)
+                    writeChar('}', buf);
+                open_objects.resize(common_objects);
+                has_members = true;
+            }
+
+            for (size_t i = common_objects; i < path_parts.size(); ++i)
+            {
+                if (has_members)
+                    writeChar(',', buf);
+                writeJSONString(path_parts[i], buf, getFixedFormatSettings());
+                writeChar(':', buf);
+                if (i + 1 == path_parts.size())
+                    break;
+                writeChar('{', buf);
+                open_objects.push_back(path_parts[i]);
+                has_members = false;
+            }
+            write_value();
+            has_members = true;
+        };
+
+        writeChar('{', buf);
+        forEachPath(
+            view,
+            row,
+            [&](const ObjectEntry & entry) { write_member(entry.path, [&] { writeJSONText(*entry.column, row, entry.type.get(), buf, views); }); },
+            [&](std::string_view stored_path, std::string_view value)
+            { write_member(stored_path, [&] { writeEncodedJSONText(value, buf, views); }); });
+        for (size_t i = 0; i <= open_objects.size(); ++i)
+            writeChar('}', buf);
+    }
+
+    void writeEncodedJSONText(std::string_view value_data, WriteBuffer & buf, ObjectViews & views)
+    {
+        bool is_written = forEncodedValue(
+            value_data,
+            views,
+            [&](const IColumn & column, size_t row, const IDataType * type, ObjectViews & value_views)
+            { writeJSONText(column, row, type, buf, value_views); });
+        if (!is_written)
+            writeCString("null", buf);
+    }
+
+    /// Calls `f(column, row, type, views)` for a value from the shared data or from the shared variant of `Dynamic`:
+    /// the binary encoded type and value. Returns false for a value of type `Nothing`, which is NULL.
+    template <typename F>
+    bool forEncodedValue(std::string_view value_data, ObjectViews & views, F && f)
+    {
+        ReadBufferFromMemory buf(value_data);
+        char type_index = 0;
+        if (!buf.peek(type_index))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse shared data value of JSON: no type index found");
+
+        const auto & cache = getSimpleDataTypesCache();
+        auto binary_type_index = static_cast<BinaryTypeIndex>(type_index);
+        if (cache.hasElement(binary_type_index))
+        {
+            ++buf.position();
+            const auto & element = cache.getElement(binary_type_index);
+            if (isNothing(element.type))
+                return false;
+
+            /// A value of a simple type contains no encoded values, so its column is not in use when it is reused.
+            auto & column = simple_type_columns[static_cast<UInt8>(type_index)];
+            if (!column)
+                column = element.type->createColumn();
+            element.serialization->deserializeBinary(*column, buf, getFixedFormatSettings());
+            f(*column, column->size() - 1, element.type.get(), views);
+            column->popBack(1);
+            return true;
+        }
+
+        auto type = decodeDataType(buf);
+        if (isNothing(type))
+            return false;
+
+        auto column = type->createColumn();
+        type->getDefaultSerialization()->deserializeBinary(*column, buf, getFixedFormatSettings());
+        ObjectViews value_views;
+        f(*column, 0, type.get(), value_views);
+        return true;
+    }
+
+    /// Writes a scalar as the `String` input prints its text form after parsing it: as JSON text with `as_json`,
+    /// otherwise as a leaf, which is a string without quotes. Returns false, and writes nothing, if the text form is `null`.
+    static bool writeScalar(const IColumn & column, size_t row, const IDataType * type, WriteBuffer & buf, bool as_json)
+    {
+        auto write_decimal = [&](const auto & column_decimal)
+        {
+            writeDecimal(column_decimal.getData()[row], column_decimal.getScale(), buf, as_json);
+            return true;
+        };
+
+        auto write_big_integer = [&](const auto & column_vector)
+        {
+            writeInteger(column_vector.getData()[row], buf, as_json);
+            return true;
+        };
+
+        switch (type->getTypeId())
+        {
+            case TypeIndex::String:
+            case TypeIndex::FixedString:
+            {
+                if (as_json)
+                    writeJSONString(column.getDataAt(row), buf, getFixedFormatSettings());
+                else
+                    writeString(column.getDataAt(row), buf);
+                return true;
+            }
+            case TypeIndex::UInt8:
+            {
+                if (type->getName() == "Bool" || isSimpleAggregateFunctionOfBool(*type))
+                {
+                    writeCString(column.getBool(row) ? "true" : "false", buf);
+                    return true;
+                }
+                [[fallthrough]];
+            }
+            case TypeIndex::UInt16:
+            case TypeIndex::UInt32:
+            case TypeIndex::UInt64:
+            {
+                writeIntText(column.getUInt(row), buf);
+                return true;
+            }
+            case TypeIndex::Int8:
+            case TypeIndex::Int16:
+            case TypeIndex::Int32:
+            case TypeIndex::Int64:
+            {
+                writeIntText(column.getInt(row), buf);
+                return true;
+            }
+            case TypeIndex::UInt128: return write_big_integer(assert_cast<const ColumnUInt128 &>(column));
+            case TypeIndex::UInt256: return write_big_integer(assert_cast<const ColumnUInt256 &>(column));
+            case TypeIndex::Int128: return write_big_integer(assert_cast<const ColumnInt128 &>(column));
+            case TypeIndex::Int256: return write_big_integer(assert_cast<const ColumnInt256 &>(column));
+            case TypeIndex::BFloat16: return writeFloat(static_cast<Float32>(assert_cast<const ColumnBFloat16 &>(column).getData()[row]), buf, as_json);
+            case TypeIndex::Float32: return writeFloat(assert_cast<const ColumnFloat32 &>(column).getData()[row], buf, as_json);
+            case TypeIndex::Float64: return writeFloat(assert_cast<const ColumnFloat64 &>(column).getData()[row], buf, as_json);
+            case TypeIndex::Decimal32: return write_decimal(assert_cast<const ColumnDecimal<Decimal32> &>(column));
+            case TypeIndex::Decimal64: return write_decimal(assert_cast<const ColumnDecimal<Decimal64> &>(column));
+            case TypeIndex::Decimal128: return write_decimal(assert_cast<const ColumnDecimal<Decimal128> &>(column));
+            case TypeIndex::Decimal256: return write_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(column));
+            default:
+            {
+                /// The text form is a string in quotes: dates, `UUID`, `Enum`, IP addresses and so on.
+                auto serialization = type->getDefaultSerialization();
+                if (as_json)
+                    serialization->serializeTextJSON(column, row, buf, getFixedFormatSettings());
+                else
+                    serialization->serializeText(column, row, buf, getFixedFormatSettings());
+                return true;
+            }
+        }
+    }
+
+    /// The `String` input reads an integer that does not fit into `Int64` or `UInt64` as a string,
+    /// so in JSON text it is in quotes.
+    template <typename T>
+    static void writeInteger(T value, WriteBuffer & buf, bool as_json)
+    {
+        bool quote = false;
+        if constexpr (is_big_int_v<T>)
+        {
+            if constexpr (is_signed_v<T>)
+                quote = value < std::numeric_limits<Int64>::min();
+            quote = as_json && (quote || value > std::numeric_limits<UInt64>::max());
+        }
+
+        if (quote)
+            writeChar('"', buf);
+        writeIntText(value, buf);
+        if (quote)
+            writeChar('"', buf);
+    }
+
+    /// The `String` input reads `-0` as the integer 0, and the text form of a float without a fraction as an integer.
+    template <typename T>
+    static bool writeFloat(T value, WriteBuffer & buf, bool quote_big_integer)
+    {
+        if (!std::isfinite(value))
+            return false;
+
+        if (value == 0)
+            value = 0;
+
+        DoubleConverter<false>::BufferType text;
+        std::string_view number(text, writeFloatTextFastPath(value, text, false));
+
+        /// An integer that does not fit into `Int64` or `UInt64`, see `writeInteger`.
+        bool quote = false;
+        if (quote_big_integer && std::ranges::all_of(number.substr(number.starts_with('-')), isNumericASCII))
+        {
+            std::string_view max_digits = number.starts_with('-') ? "-9223372036854775808" : "18446744073709551615";
+            quote = number.size() > max_digits.size() || (number.size() == max_digits.size() && number > max_digits);
+        }
+
+        if (quote)
+            writeChar('"', buf);
+        writeString(number, buf);
+        if (quote)
+            writeChar('"', buf);
+        return true;
+    }
+
+    /// The `String` input reads the text form of a decimal without a fraction as an integer, and with one as an unquoted `Float64`.
+    template <typename T>
+    static void writeDecimal(const T & decimal, UInt32 scale, WriteBuffer & buf, bool as_json)
+    {
+        using NativeType = typename T::NativeType;
+        NativeType multiplier = DecimalUtils::scaleMultiplier<NativeType>(scale);
+        if (decimal.value % multiplier == 0)
+        {
+            writeInteger(NativeType(decimal.value / multiplier), buf, as_json);
+            return;
+        }
+
+        writeFloat(decimalToFloat64(decimal.value, scale), buf, /*quote_big_integer=*/ false);
+    }
+
+    /// The nearest `Float64` to `value / 10^scale`, which is what the parsing of the text form gives.
+    template <typename T>
+    static Float64 decimalToFloat64(T value, UInt32 scale)
+    {
+        /// The division rounds once if both operands are exact.
+        static constexpr Float64 exact_powers_of_ten[] = {
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+        static constexpr Int64 max_exact_integer = 1LL << 53;
+        if (scale < std::size(exact_powers_of_ten) && value <= max_exact_integer && value >= -max_exact_integer)
+            return static_cast<Float64>(value) / exact_powers_of_ten[scale];
+
+        /// Otherwise the quotient is computed with 55 or 56 significant bits and rounded to 53 bits, half to even.
+        using UInt512 = wide::integer<512, unsigned>;
+        auto bit_length = [](UInt512 x)
+        {
+            size_t bits = 0;
+            for (; x >> 64; x >>= 64)
+                bits += 64;
+            return bits + 64 - getLeadingZeroBits(static_cast<UInt64>(x));
+        };
+
+        using UnsignedT = make_unsigned_t<T>;
+        UnsignedT magnitude = value < 0 ? UnsignedT(0) - static_cast<UnsignedT>(value) : static_cast<UnsignedT>(value);
+        UInt512 numerator = static_cast<UInt256>(magnitude);
+        UInt512 denominator = static_cast<UInt256>(DecimalUtils::scaleMultiplier<Int256>(scale));
+        int shift = 55 - (static_cast<int>(bit_length(numerator)) - static_cast<int>(bit_length(denominator)));
+        if (shift > 0)
+            numerator <<= shift;
+        else
+            denominator <<= -shift;
+
+        UInt64 quotient = static_cast<UInt64>(numerator / denominator);
+        bool has_remainder = numerator % denominator != 0;
+        size_t dropped_bits = 64 - getLeadingZeroBits(quotient) - 53;
+        UInt64 dropped = quotient & ((1ULL << dropped_bits) - 1);
+        UInt64 half = 1ULL << (dropped_bits - 1);
+        UInt64 mantissa = quotient >> dropped_bits;
+        if (dropped > half || (dropped == half && (has_remainder || (mantissa & 1))))
+            ++mantissa;
+
+        Float64 result = std::ldexp(static_cast<Float64>(mantissa), static_cast<int>(dropped_bits) - shift);
+        return value < 0 ? -result : result;
+    }
+
+    /// The default settings of the text form, which do not depend on the session, see `ignores_allow_simdjson`.
+    /// The `String` input writes JSON text without escaping `/`, see `ExecutableFunctionJSON`.
+    static const FormatSettings & getFixedFormatSettings()
+    {
+        static const FormatSettings settings = []
+        {
+            FormatSettings result;
+            result.json.quote_denormals = false;
+            result.json.escape_forward_slashes = false;
+            return result;
+        }();
+        return settings;
+    }
 
     static String getConstantStringOption(const char * function_name, const ColumnWithTypeAndName & argument)
     {
@@ -1751,42 +2505,52 @@ private:
 
     static void insertLeaf(IColumn & dest, const String & path, const Element & value, const FormatSettings & format_settings)
     {
-        ColumnString * col_path = nullptr;
-        ColumnString * col_value = nullptr;
-        if constexpr (with_paths)
-        {
-            auto & col_tuple = assert_cast<ColumnTuple &>(dest);
-            col_path = &assert_cast<ColumnString &>(col_tuple.getColumn(0));
-            col_value = &assert_cast<ColumnString &>(col_tuple.getColumn(1));
-        }
-        else
-            col_value = &assert_cast<ColumnString &>(dest);
-
-        if constexpr (with_paths)
-            col_path->insertData(path.data(), path.size());
-
         if (value.isString())
         {
             std::string_view str = value.getString();
-            col_value->insertData(str.data(), str.size());
+            insertLeafPath(dest, path).insertData(str.data(), str.size());
         }
         else
         {
             /// No depth limit, so the result does not depend on `input_format_json_max_depth`.
             /// The parse limit of simdjson (nesting below 1024) bounds the recursion; `checkStackSize` guards RapidJSON.
-            auto & chars = col_value->getChars();
-            {
-                WriteBufferFromVector<ColumnString::Chars> buf(chars, AppendModeTag());
-                jsonElementToString<JSONParser>(value, buf, format_settings, /* max_depth = */ 0);
-            }
-            col_value->getOffsets().push_back(chars.size());
+            insertTextLeaf(dest, path, [&](WriteBuffer & buf) { jsonElementToString<JSONParser>(value, buf, format_settings, /* max_depth = */ 0); });
         }
+    }
+
+    /// Inserts the path of a leaf, if the result has paths, and returns the column for its value.
+    static ColumnString & insertLeafPath(IColumn & dest, const String & path)
+    {
+        if constexpr (with_paths)
+        {
+            auto & col_tuple = assert_cast<ColumnTuple &>(dest);
+            assert_cast<ColumnString &>(col_tuple.getColumn(0)).insertData(path.data(), path.size());
+            return assert_cast<ColumnString &>(col_tuple.getColumn(1));
+        }
+        else
+            return assert_cast<ColumnString &>(dest);
+    }
+
+    template <typename WriteValue>
+    static void insertTextLeaf(IColumn & dest, const String & path, WriteValue && write_value)
+    {
+        auto & col_value = insertLeafPath(dest, path);
+        auto & chars = col_value.getChars();
+        {
+            WriteBufferFromVector<ColumnString::Chars> buf(chars, AppendModeTag());
+            write_value(buf);
+        }
+        col_value.getOffsets().push_back(chars.size());
     }
 
     std::unique_ptr<re2::RE2> skip_matcher;
     /// The path is needed only for the result and for `skip_regex`; building it costs a string append per member.
     bool build_paths = with_paths;
     ArraysMode arrays = ArraysMode::Elements;
+
+    /// For the `JSON` input only.
+    std::array<MutableColumnPtr, 256> simple_type_columns;
+    StringWithMemoryTracking map_key;
 };
 
 template <typename JSONParser>
@@ -2581,11 +3345,14 @@ The result does not depend on the settings, such as `allow_simdjson`, `input_for
 So an index over the function gives the same rows as a full scan.
 </Note>
 
-Use [`JSONAllValues`](/reference/functions/regular-functions/json-functions#JSONAllValues) for columns of the `JSON` data type.
+For a value of the [`JSON`](/reference/data-types/newjson) data type, the function reads its typed paths, dynamic paths and shared data directly.
+The result is the same as for the value cast to `String` with the default settings.
+So the paths are the paths of the `JSON` type, in sorted order.
+A `DateTime` value without a time zone in its type is written in the server time zone, so the result does not depend on [`session_timezone`](/reference/settings/session-settings#session_timezone).
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractLeafValues(json[, skip_regex[, arrays]])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` data type.", {"String", "JSON"}},
             {"skip_regex", "Optional. Constant regular expression ([re2](https://github.com/google/re2/wiki/Syntax) syntax). Paths that match are skipped together with everything below them. An empty string (default) skips nothing.", {"const String"}},
             {"arrays", "Optional. Constant, case-sensitive. How arrays are handled: `'skip'` produces nothing for arrays, `'string'` returns each array as one value in compact JSON, `'elements'` (default) walks the elements, and the element paths are `a[0]`, `a[1]` and so on.", {"const String"}}
         };
@@ -2638,7 +3405,7 @@ SELECT JSONExtractLeafValues('{"a": [1, 2], "b": "x"}', '', 'string') AS res;
     {
         FunctionDocumentation::Description description = R"(
 The same as [`JSONExtractLeafValues`](#JSONExtractLeafValues), but returns a tuple `(path, value)` for every scalar leaf.
-See the description of `JSONExtractLeafValues` for the rules of the paths and the arguments `skip_regex` and `arrays`.
+See the description of `JSONExtractLeafValues` for the rules of the paths, the arguments `skip_regex` and `arrays`, and the `JSON` data type.
 
 <Note>
 The result does not depend on the settings, such as `allow_simdjson`, `input_format_json_max_depth` and `json_type_escape_dots_in_keys`.
@@ -2647,7 +3414,7 @@ So an index over the function gives the same rows as a full scan.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractLeafPathsAndValues(json[, skip_regex[, arrays]])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` data type.", {"String", "JSON"}},
             {"skip_regex", "Optional. Constant regular expression ([re2](https://github.com/google/re2/wiki/Syntax) syntax). Paths that match are skipped together with everything below them. An empty string (default) skips nothing.", {"const String"}},
             {"arrays", "Optional. Constant, case-sensitive. How arrays are handled: `'skip'`, `'string'` or `'elements'` (default).", {"const String"}}
         };
