@@ -26,6 +26,14 @@ public:
     /// Returns true if no columns with MinMax statistics are used in the filter, then all parts will match.
     [[nodiscard]] bool isUseless() const { return useless; }
 
+    /// True when the predicate can prove that every row of some part matches.
+    [[nodiscard]] bool canMatchWholePart();
+
+    /// True when the predicate has an `IN`/`NOT IN`/`has`/`notHas` whose set is multi-element
+    /// or unready, so it cannot prove whole-part coverage. Checking this before constructing
+    /// `StatisticsPartPruner` avoids cloning the filter DAG and sorting large `IN` sets only to discard them.
+    [[nodiscard]] static bool hasMultiElementOrUnreadySet(const ActionsDAG::Node & root);
+
     /// Get the list of column names used in the filter condition that have statistics.
     [[nodiscard]] Names getUsedColumns() const { return {used_column_names.begin(), used_column_names.end()}; }
 
