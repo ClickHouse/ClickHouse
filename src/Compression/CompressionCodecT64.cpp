@@ -170,6 +170,10 @@ public:
 
     static constexpr bool isMaskVariant(Variant variant) { return variant == Variant::ByteMask || variant == Variant::BitMask; }
 
+    /// The mask variants are experimental. Their cookie is not a valid cookie of the min/max variants (the type id has
+    /// bit 6 set), so a server that does not know them refuses to read such data instead of misinterpreting it.
+    static constexpr std::string_view MASK_VARIANTS_GATE_SETTING_NAME = "enable_t64_codec_mask_variants";
+
     /// The largest header of the mask variants: four values of an 8-byte type.
     static constexpr UInt32 MAX_MASK_HEADER_SIZE = 4 * sizeof(UInt64);
 
@@ -199,6 +203,10 @@ protected:
 
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
+    [[nodiscard]] std::string_view getVariantGateSettingName() const override
+    {
+        return isMaskVariant(variant) ? MASK_VARIANTS_GATE_SETTING_NAME : std::string_view{};
+    }
     [[nodiscard]] String getDescription() const override
     {
         return "Preprocessor. Crops unused high bits; puts them into a 64x64 bit matrix; optimized for 64-bit data types.";
@@ -1292,6 +1300,11 @@ void registerCodecT64(CompressionCodecFactory & factory)
         return std::make_shared<CompressionCodecT64>(type_idx, variant);
     };
 
-    factory.registerCompressionCodecWithType("T64", codecId(), reg_func, {.is_applicable_to_type = isApplicableToType});
+    factory.registerCompressionCodecWithType(
+        "T64",
+        codecId(),
+        reg_func,
+        {.is_applicable_to_type = isApplicableToType,
+         .variant_gate_setting_names = {String(CompressionCodecT64::MASK_VARIANTS_GATE_SETTING_NAME)}});
 }
 }
