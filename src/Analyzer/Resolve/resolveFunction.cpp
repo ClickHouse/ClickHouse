@@ -48,6 +48,7 @@
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -2791,6 +2792,26 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     dictionary_name_argument = is_special_function_dict_get
                         ? std::make_shared<ConstantNode>(qualified_dictionary_name)
                         : std::make_shared<ConstantNode>(qualified_dictionary_name, dictionary_name_node->getResultType());
+            }
+        }
+    }
+    else if (is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
+        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+    {
+        /// The same for the table name of `joinGet`, but not on a secondary query: its column and set names must match
+        /// the sender's, which can be an older server.
+        auto & arguments = function_node_ptr->getArguments().getNodes();
+        const auto * table_name_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
+        if (table_name_node && isString(table_name_node->getResultType()))
+        {
+            auto table_name = QualifiedTableName::tryParseFromString(table_name_node->getValue().safeGet<String>());
+            if (table_name && table_name->database.empty())
+            {
+                auto storage_id = scope.context->tryResolveStorageID({"", table_name->table});
+                QualifiedTableName qualified{storage_id.database_name, storage_id.table_name};
+                if (storage_id && storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE
+                    && QualifiedTableName::tryParseFromString(qualified.getFullName()) == qualified)
+                    arguments[0] = std::make_shared<ConstantNode>(qualified.getFullName());
             }
         }
     }
