@@ -291,19 +291,6 @@ static bool isImpliedIndexHint(const QueryTreeNodePtr & node)
     return index_hint && index_hint->isImplied();
 }
 
-/// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
-static void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
-{
-    for (const auto & argument : node.getArguments().getNodes())
-    {
-        auto * maybe_function = argument->as<FunctionNode>();
-        if (maybe_function && maybe_function->getFunctionName() == function_name)
-            collectFlattenedLogicalArguments(*maybe_function, function_name, result);
-        else
-            result.push_back(argument);
-    }
-}
-
 // Returns the flattened AND/OR node if the passed-in node can be flattened. Doesn't modify the passed-in node.
 static std::shared_ptr<FunctionNode> getFlattenedLogicalExpression(const FunctionNode & node, const ContextPtr & context)
 {
