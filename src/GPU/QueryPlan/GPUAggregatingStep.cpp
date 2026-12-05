@@ -2,7 +2,7 @@
 
 #if USE_GPU
 
-#include <GPU/IGroupByStrategy.cuh>
+#include <GPU/GroupByStrategy.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUMemory.h>
@@ -439,7 +439,7 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
             options.expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
     }
-    data->group_by.reset(GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options));
+    data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);
 
     pipeline.resize(num_streams);
     size_t index = 0;
