@@ -7,6 +7,7 @@
 #include <base/range.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <algorithm>
 #include <utility>
 #include <filesystem>
 #include <IO/ByteRangeSet.h>
@@ -599,6 +600,35 @@ void MergeTreeReaderStreamSingleColumnWholePart::seekToMark(size_t row_index)
     seekToStart();
 }
 
+namespace
+{
+
+/// The first index in [begin, end) for which `pred` is false, where `pred` is true for a prefix of the range.
+/// The marks of one column are non-decreasing positions in the file, so the searches for the end of a stripe and
+/// for the next compressed block are such partition points. They are usually near `begin`, but a stripe of a Compact
+/// part has up to `compact_parts_max_granules_to_buffer` granules, and a linear scan costs that much for every seek
+/// of a point read. Galloping finds the point in a number of steps logarithmic in its distance from `begin`.
+template <typename Pred>
+size_t gallopingPartitionPoint(size_t begin, size_t end, Pred && pred)
+{
+    size_t lo = begin; /// `pred` is true for all of [begin, lo).
+    size_t hi = begin;
+    size_t step = 1;
+    while (hi < end && pred(hi))
+    {
+        lo = hi + 1;
+        hi += step;
+        step *= 2;
+    }
+    hi = std::min(hi, end);
+
+    auto indices = collections::range(lo, hi);
+    auto it = std::partition_point(indices.begin(), indices.end(), pred);
+    return it == indices.end() ? hi : *it;
+}
+
+}
+
 size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position)
 {
     /// NOTE: if we are reading the whole file, then right_mark == marks_count
@@ -625,22 +655,22 @@ size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t righ
     const auto & right_mark_in_file = marks_getter->getMark(right_mark_included, column_position);
     auto next_stripe_right_mark_in_file = getStartOfNextStripeMark(right_mark_included, column_position);
 
-    /// Try to find suitable right mark in current stripe.
-    for (size_t mark = right_mark_included + 1; mark < marks_count; ++mark)
+    /// Try to find suitable right mark in current stripe: the first mark that starts from the new compressed block.
+    const size_t right_offset_in_file = right_mark_in_file.offset_in_compressed_file;
+    const size_t next_block_mark = gallopingPartitionPoint(right_mark_included + 1, marks_count, [&](size_t mark)
     {
-        const auto & current_mark = marks_getter->getMark(mark, column_position);
-        /// We found first mark that starts from the new compressed block.
-        if (current_mark.offset_in_compressed_file > right_mark_in_file.offset_in_compressed_file)
-        {
-            /// If it is in current stripe return it to reduce amount of read data.
-            if (current_mark < next_stripe_right_mark_in_file)
-                return current_mark.offset_in_compressed_file;
+        return marks_getter->getMark(mark, column_position).offset_in_compressed_file <= right_offset_in_file;
+    });
 
-            /// Otherwise return start of new stripe as an upper bound.
-            break;
-        }
+    if (next_block_mark < marks_count)
+    {
+        /// If it is in current stripe return it to reduce amount of read data.
+        const auto & current_mark = marks_getter->getMark(next_block_mark, column_position);
+        if (current_mark < next_stripe_right_mark_in_file)
+            return current_mark.offset_in_compressed_file;
     }
 
+    /// Otherwise return start of new stripe as an upper bound.
     return next_stripe_right_mark_in_file.offset_in_compressed_file;
 }
 
@@ -727,9 +757,10 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
          *                   -------
          * So, we need to iterate forward.
          */
-        size_t mark_index = row_index + 1;
-        while (mark_index < marks_count && marks_getter->getMark(mark_index, 0) <= current_mark)
-            ++mark_index;
+        size_t mark_index = gallopingPartitionPoint(row_index + 1, marks_count, [&](size_t mark)
+        {
+            return marks_getter->getMark(mark, 0) <= current_mark;
+        });
 
         return mark_index == marks_count
             ? MarkInCompressedFile{file_size, 0}
@@ -746,11 +777,14 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
     * So, we need to iterate backward.
     */
 
-    ssize_t mark_index = row_index;
-    while (mark_index >= 0 && marks_getter->getMark(mark_index, column_position + 1) >= current_mark)
-        --mark_index;
+    /// The marks are searched backward from `row_index`: `distance` is the number of marks at `row_index` and before it
+    /// whose next column does not precede `current_mark`.
+    size_t distance = gallopingPartitionPoint(0, row_index + 1, [&](size_t mark_distance)
+    {
+        return marks_getter->getMark(row_index - mark_distance, column_position + 1) >= current_mark;
+    });
 
-    return marks_getter->getMark(mark_index + 1, column_position + 1);
+    return marks_getter->getMark(row_index + 1 - distance, column_position + 1);
 }
 
 size_t MergeTreeReaderStreamOneOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
