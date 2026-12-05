@@ -83,7 +83,7 @@ void promqlparserParserInitialize() {
     }
   );
   static const int32_t serializedATNSegment[] = {
-  	4,1,49,365,2,0,7,0,2,1,7,1,2,2,7,2,2,3,7,3,2,4,7,4,2,5,7,5,2,6,7,6,2,
+  	4,1,49,366,2,0,7,0,2,1,7,1,2,2,7,2,2,3,7,3,2,4,7,4,2,5,7,5,2,6,7,6,2,
   	7,7,7,2,8,7,8,2,9,7,9,2,10,7,10,2,11,7,11,2,12,7,12,2,13,7,13,2,14,7,
   	14,2,15,7,15,2,16,7,16,2,17,7,17,2,18,7,18,2,19,7,19,2,20,7,20,2,21,7,
   	21,2,22,7,22,2,23,7,23,2,24,7,24,2,25,7,25,2,26,7,26,2,27,7,27,2,28,7,
@@ -97,114 +97,115 @@ void promqlparserParserInitialize() {
   	10,1,10,3,10,163,8,10,3,10,165,8,10,1,11,1,11,1,11,1,11,1,11,1,11,1,11,
   	3,11,174,8,11,1,12,1,12,1,12,1,12,1,13,3,13,181,8,13,1,13,1,13,1,13,1,
   	13,1,13,1,13,1,13,3,13,190,8,13,1,14,1,14,1,15,3,15,195,8,15,1,15,1,15,
-  	1,16,1,16,1,16,3,16,202,8,16,1,16,3,16,205,8,16,1,16,1,16,1,16,1,16,3,
-  	16,211,8,16,1,17,1,17,1,17,1,17,1,17,3,17,218,8,17,1,18,1,18,1,19,1,19,
-  	1,19,5,19,225,8,19,10,19,12,19,228,9,19,1,19,3,19,231,8,19,1,20,1,20,
-  	1,20,1,21,1,21,1,21,1,21,1,21,1,21,3,21,242,8,21,1,22,1,22,1,22,1,22,
-  	1,22,5,22,249,8,22,10,22,12,22,252,9,22,3,22,254,8,22,1,22,1,22,1,22,
-  	1,22,1,22,1,22,1,22,3,22,263,8,22,1,23,1,23,1,24,1,24,1,24,1,24,5,24,
-  	271,8,24,10,24,12,24,274,9,24,3,24,276,8,24,1,24,1,24,1,25,1,25,1,25,
-  	3,25,283,8,25,1,25,1,25,1,25,1,25,1,25,3,25,290,8,25,3,25,292,8,25,1,
-  	26,1,26,1,26,1,26,1,26,1,27,1,27,1,27,1,27,1,27,1,28,1,28,3,28,306,8,
-  	28,1,28,1,28,3,28,310,8,28,1,29,1,29,1,29,1,29,1,29,1,30,1,30,1,30,1,
-  	30,1,30,1,31,1,31,1,31,1,31,1,31,3,31,327,8,31,1,32,1,32,1,32,1,32,1,
-  	32,3,32,334,8,32,1,33,1,33,1,33,1,33,3,33,340,8,33,1,34,1,34,1,34,5,34,
-  	345,8,34,10,34,12,34,348,9,34,1,34,3,34,351,8,34,3,34,353,8,34,1,35,1,
-  	35,3,35,357,8,35,1,36,1,36,1,37,1,37,1,38,1,38,1,38,0,1,2,39,0,2,4,6,
-  	8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,
-  	56,58,60,62,64,66,68,70,72,74,76,0,8,1,0,3,4,2,0,5,7,12,12,1,0,14,19,
-  	2,0,9,9,11,11,3,0,13,13,15,15,20,21,4,0,9,11,22,23,30,30,32,35,3,0,9,
-  	12,22,27,30,35,1,0,1,2,383,0,78,1,0,0,0,2,86,1,0,0,0,4,119,1,0,0,0,6,
-  	121,1,0,0,0,8,125,1,0,0,0,10,129,1,0,0,0,12,133,1,0,0,0,14,140,1,0,0,
-  	0,16,144,1,0,0,0,18,148,1,0,0,0,20,164,1,0,0,0,22,173,1,0,0,0,24,175,
-  	1,0,0,0,26,189,1,0,0,0,28,191,1,0,0,0,30,194,1,0,0,0,32,210,1,0,0,0,34,
-  	217,1,0,0,0,36,219,1,0,0,0,38,221,1,0,0,0,40,232,1,0,0,0,42,241,1,0,0,
-  	0,44,262,1,0,0,0,46,264,1,0,0,0,48,266,1,0,0,0,50,279,1,0,0,0,52,293,
-  	1,0,0,0,54,298,1,0,0,0,56,305,1,0,0,0,58,311,1,0,0,0,60,316,1,0,0,0,62,
-  	326,1,0,0,0,64,333,1,0,0,0,66,339,1,0,0,0,68,352,1,0,0,0,70,356,1,0,0,
-  	0,72,358,1,0,0,0,74,360,1,0,0,0,76,362,1,0,0,0,78,79,3,2,1,0,79,80,5,
-  	0,0,1,80,1,1,0,0,0,81,82,6,1,-1,0,82,83,3,4,2,0,83,84,3,2,1,7,84,87,1,
-  	0,0,0,85,87,3,22,11,0,86,81,1,0,0,0,86,85,1,0,0,0,87,116,1,0,0,0,88,89,
-  	10,8,0,0,89,90,3,6,3,0,90,91,3,2,1,8,91,115,1,0,0,0,92,93,10,6,0,0,93,
-  	94,3,8,4,0,94,95,3,2,1,7,95,115,1,0,0,0,96,97,10,5,0,0,97,98,3,10,5,0,
-  	98,99,3,2,1,6,99,115,1,0,0,0,100,101,10,4,0,0,101,102,3,12,6,0,102,103,
-  	3,2,1,5,103,115,1,0,0,0,104,105,10,3,0,0,105,106,3,14,7,0,106,107,3,2,
-  	1,4,107,115,1,0,0,0,108,109,10,2,0,0,109,110,3,16,8,0,110,111,3,2,1,3,
-  	111,115,1,0,0,0,112,113,10,9,0,0,113,115,3,18,9,0,114,88,1,0,0,0,114,
-  	92,1,0,0,0,114,96,1,0,0,0,114,100,1,0,0,0,114,104,1,0,0,0,114,108,1,0,
-  	0,0,114,112,1,0,0,0,115,118,1,0,0,0,116,114,1,0,0,0,116,117,1,0,0,0,117,
-  	3,1,0,0,0,118,116,1,0,0,0,119,120,7,0,0,0,120,5,1,0,0,0,121,123,5,8,0,
-  	0,122,124,3,56,28,0,123,122,1,0,0,0,123,124,1,0,0,0,124,7,1,0,0,0,125,
-  	127,7,1,0,0,126,128,3,56,28,0,127,126,1,0,0,0,127,128,1,0,0,0,128,9,1,
-  	0,0,0,129,131,7,0,0,0,130,132,3,56,28,0,131,130,1,0,0,0,131,132,1,0,0,
-  	0,132,11,1,0,0,0,133,135,7,2,0,0,134,136,5,31,0,0,135,134,1,0,0,0,135,
-  	136,1,0,0,0,136,138,1,0,0,0,137,139,3,56,28,0,138,137,1,0,0,0,138,139,
-  	1,0,0,0,139,13,1,0,0,0,140,142,7,3,0,0,141,143,3,56,28,0,142,141,1,0,
-  	0,0,142,143,1,0,0,0,143,15,1,0,0,0,144,146,5,10,0,0,145,147,3,56,28,0,
-  	146,145,1,0,0,0,146,147,1,0,0,0,147,17,1,0,0,0,148,150,5,44,0,0,149,151,
-  	3,20,10,0,150,149,1,0,0,0,150,151,1,0,0,0,151,19,1,0,0,0,152,153,5,43,
-  	0,0,153,156,3,26,13,0,154,155,5,30,0,0,155,157,3,30,15,0,156,154,1,0,
-  	0,0,156,157,1,0,0,0,157,165,1,0,0,0,158,159,5,30,0,0,159,162,3,30,15,
-  	0,160,161,5,43,0,0,161,163,3,26,13,0,162,160,1,0,0,0,162,163,1,0,0,0,
-  	163,165,1,0,0,0,164,152,1,0,0,0,164,158,1,0,0,0,165,21,1,0,0,0,166,174,
-  	3,44,22,0,167,174,3,50,25,0,168,174,3,32,16,0,169,174,3,40,20,0,170,174,
-  	3,42,21,0,171,174,3,76,38,0,172,174,3,24,12,0,173,166,1,0,0,0,173,167,
-  	1,0,0,0,173,168,1,0,0,0,173,169,1,0,0,0,173,170,1,0,0,0,173,171,1,0,0,
-  	0,173,172,1,0,0,0,174,23,1,0,0,0,175,176,5,38,0,0,176,177,3,2,1,0,177,
-  	178,5,39,0,0,178,25,1,0,0,0,179,181,7,0,0,0,180,179,1,0,0,0,180,181,1,
-  	0,0,0,181,182,1,0,0,0,182,190,5,1,0,0,183,184,5,32,0,0,184,185,5,38,0,
-  	0,185,190,5,39,0,0,186,187,5,33,0,0,187,188,5,38,0,0,188,190,5,39,0,0,
-  	189,180,1,0,0,0,189,183,1,0,0,0,189,186,1,0,0,0,190,27,1,0,0,0,191,192,
-  	5,1,0,0,192,29,1,0,0,0,193,195,7,0,0,0,194,193,1,0,0,0,194,195,1,0,0,
-  	0,195,196,1,0,0,0,196,197,5,1,0,0,197,31,1,0,0,0,198,204,3,70,35,0,199,
-  	201,5,36,0,0,200,202,3,38,19,0,201,200,1,0,0,0,201,202,1,0,0,0,202,203,
-  	1,0,0,0,203,205,5,37,0,0,204,199,1,0,0,0,204,205,1,0,0,0,205,211,1,0,
-  	0,0,206,207,5,36,0,0,207,208,3,38,19,0,208,209,5,37,0,0,209,211,1,0,0,
-  	0,210,198,1,0,0,0,210,206,1,0,0,0,211,33,1,0,0,0,212,213,3,66,33,0,213,
-  	214,3,36,18,0,214,215,5,2,0,0,215,218,1,0,0,0,216,218,5,2,0,0,217,212,
-  	1,0,0,0,217,216,1,0,0,0,218,35,1,0,0,0,219,220,7,4,0,0,220,37,1,0,0,0,
-  	221,226,3,34,17,0,222,223,5,42,0,0,223,225,3,34,17,0,224,222,1,0,0,0,
-  	225,228,1,0,0,0,226,224,1,0,0,0,226,227,1,0,0,0,227,230,1,0,0,0,228,226,
-  	1,0,0,0,229,231,5,42,0,0,230,229,1,0,0,0,230,231,1,0,0,0,231,39,1,0,0,
-  	0,232,233,3,32,16,0,233,234,5,45,0,0,234,41,1,0,0,0,235,236,3,32,16,0,
-  	236,237,3,20,10,0,237,242,1,0,0,0,238,239,3,40,20,0,239,240,3,20,10,0,
-  	240,242,1,0,0,0,241,235,1,0,0,0,241,238,1,0,0,0,242,43,1,0,0,0,243,244,
-  	5,35,0,0,244,253,5,38,0,0,245,250,3,46,23,0,246,247,5,42,0,0,247,249,
-  	3,46,23,0,248,246,1,0,0,0,249,252,1,0,0,0,250,248,1,0,0,0,250,251,1,0,
-  	0,0,251,254,1,0,0,0,252,250,1,0,0,0,253,245,1,0,0,0,253,254,1,0,0,0,254,
-  	255,1,0,0,0,255,263,5,39,0,0,256,257,5,32,0,0,257,258,5,38,0,0,258,263,
-  	5,39,0,0,259,260,5,33,0,0,260,261,5,38,0,0,261,263,5,39,0,0,262,243,1,
-  	0,0,0,262,256,1,0,0,0,262,259,1,0,0,0,263,45,1,0,0,0,264,265,3,2,1,0,
-  	265,47,1,0,0,0,266,275,5,38,0,0,267,272,3,46,23,0,268,269,5,42,0,0,269,
-  	271,3,46,23,0,270,268,1,0,0,0,271,274,1,0,0,0,272,270,1,0,0,0,272,273,
-  	1,0,0,0,273,276,1,0,0,0,274,272,1,0,0,0,275,267,1,0,0,0,275,276,1,0,0,
-  	0,276,277,1,0,0,0,277,278,5,39,0,0,278,49,1,0,0,0,279,291,5,34,0,0,280,
-  	283,3,52,26,0,281,283,3,54,27,0,282,280,1,0,0,0,282,281,1,0,0,0,283,284,
-  	1,0,0,0,284,285,3,48,24,0,285,292,1,0,0,0,286,289,3,48,24,0,287,290,3,
-  	52,26,0,288,290,3,54,27,0,289,287,1,0,0,0,289,288,1,0,0,0,289,290,1,0,
-  	0,0,290,292,1,0,0,0,291,282,1,0,0,0,291,286,1,0,0,0,292,51,1,0,0,0,293,
-  	294,5,22,0,0,294,295,5,38,0,0,295,296,3,68,34,0,296,297,5,39,0,0,297,
-  	53,1,0,0,0,298,299,5,23,0,0,299,300,5,38,0,0,300,301,3,68,34,0,301,302,
-  	5,39,0,0,302,55,1,0,0,0,303,306,3,58,29,0,304,306,3,60,30,0,305,303,1,
-  	0,0,0,305,304,1,0,0,0,306,309,1,0,0,0,307,310,3,62,31,0,308,310,3,64,
-  	32,0,309,307,1,0,0,0,309,308,1,0,0,0,309,310,1,0,0,0,310,57,1,0,0,0,311,
-  	312,5,24,0,0,312,313,5,38,0,0,313,314,3,68,34,0,314,315,5,39,0,0,315,
-  	59,1,0,0,0,316,317,5,25,0,0,317,318,5,38,0,0,318,319,3,68,34,0,319,320,
-  	5,39,0,0,320,61,1,0,0,0,321,322,5,28,0,0,322,323,3,68,34,0,323,324,5,
-  	39,0,0,324,327,1,0,0,0,325,327,5,26,0,0,326,321,1,0,0,0,326,325,1,0,0,
-  	0,327,63,1,0,0,0,328,329,5,29,0,0,329,330,3,68,34,0,330,331,5,39,0,0,
-  	331,334,1,0,0,0,332,334,5,27,0,0,333,328,1,0,0,0,333,332,1,0,0,0,334,
-  	65,1,0,0,0,335,340,3,74,37,0,336,340,5,46,0,0,337,340,5,47,0,0,338,340,
-  	5,2,0,0,339,335,1,0,0,0,339,336,1,0,0,0,339,337,1,0,0,0,339,338,1,0,0,
-  	0,340,67,1,0,0,0,341,346,3,66,33,0,342,343,5,42,0,0,343,345,3,66,33,0,
-  	344,342,1,0,0,0,345,348,1,0,0,0,346,344,1,0,0,0,346,347,1,0,0,0,347,350,
-  	1,0,0,0,348,346,1,0,0,0,349,351,5,42,0,0,350,349,1,0,0,0,350,351,1,0,
-  	0,0,351,353,1,0,0,0,352,341,1,0,0,0,352,353,1,0,0,0,353,69,1,0,0,0,354,
-  	357,5,46,0,0,355,357,3,72,36,0,356,354,1,0,0,0,356,355,1,0,0,0,357,71,
-  	1,0,0,0,358,359,7,5,0,0,359,73,1,0,0,0,360,361,7,6,0,0,361,75,1,0,0,0,
-  	362,363,7,7,0,0,363,77,1,0,0,0,42,86,114,116,123,127,131,135,138,142,
-  	146,150,156,162,164,173,180,189,194,201,204,210,217,226,230,241,250,253,
-  	262,272,275,282,289,291,305,309,326,333,339,346,350,352,356
+  	1,16,1,16,1,16,3,16,202,8,16,1,16,3,16,205,8,16,1,16,1,16,3,16,209,8,
+  	16,1,16,3,16,212,8,16,1,17,1,17,1,17,1,17,1,17,3,17,219,8,17,1,18,1,18,
+  	1,19,1,19,1,19,5,19,226,8,19,10,19,12,19,229,9,19,1,19,3,19,232,8,19,
+  	1,20,1,20,1,20,1,21,1,21,1,21,1,21,1,21,1,21,3,21,243,8,21,1,22,1,22,
+  	1,22,1,22,1,22,5,22,250,8,22,10,22,12,22,253,9,22,3,22,255,8,22,1,22,
+  	1,22,1,22,1,22,1,22,1,22,1,22,3,22,264,8,22,1,23,1,23,1,24,1,24,1,24,
+  	1,24,5,24,272,8,24,10,24,12,24,275,9,24,3,24,277,8,24,1,24,1,24,1,25,
+  	1,25,1,25,3,25,284,8,25,1,25,1,25,1,25,1,25,1,25,3,25,291,8,25,3,25,293,
+  	8,25,1,26,1,26,1,26,1,26,1,26,1,27,1,27,1,27,1,27,1,27,1,28,1,28,3,28,
+  	307,8,28,1,28,1,28,3,28,311,8,28,1,29,1,29,1,29,1,29,1,29,1,30,1,30,1,
+  	30,1,30,1,30,1,31,1,31,1,31,1,31,1,31,3,31,328,8,31,1,32,1,32,1,32,1,
+  	32,1,32,3,32,335,8,32,1,33,1,33,1,33,1,33,3,33,341,8,33,1,34,1,34,1,34,
+  	5,34,346,8,34,10,34,12,34,349,9,34,1,34,3,34,352,8,34,3,34,354,8,34,1,
+  	35,1,35,3,35,358,8,35,1,36,1,36,1,37,1,37,1,38,1,38,1,38,0,1,2,39,0,2,
+  	4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,
+  	52,54,56,58,60,62,64,66,68,70,72,74,76,0,8,1,0,3,4,2,0,5,7,12,12,1,0,
+  	14,19,2,0,9,9,11,11,3,0,13,13,15,15,20,21,4,0,9,11,22,23,30,30,32,35,
+  	3,0,9,12,22,27,30,35,1,0,1,2,385,0,78,1,0,0,0,2,86,1,0,0,0,4,119,1,0,
+  	0,0,6,121,1,0,0,0,8,125,1,0,0,0,10,129,1,0,0,0,12,133,1,0,0,0,14,140,
+  	1,0,0,0,16,144,1,0,0,0,18,148,1,0,0,0,20,164,1,0,0,0,22,173,1,0,0,0,24,
+  	175,1,0,0,0,26,189,1,0,0,0,28,191,1,0,0,0,30,194,1,0,0,0,32,211,1,0,0,
+  	0,34,218,1,0,0,0,36,220,1,0,0,0,38,222,1,0,0,0,40,233,1,0,0,0,42,242,
+  	1,0,0,0,44,263,1,0,0,0,46,265,1,0,0,0,48,267,1,0,0,0,50,280,1,0,0,0,52,
+  	294,1,0,0,0,54,299,1,0,0,0,56,306,1,0,0,0,58,312,1,0,0,0,60,317,1,0,0,
+  	0,62,327,1,0,0,0,64,334,1,0,0,0,66,340,1,0,0,0,68,353,1,0,0,0,70,357,
+  	1,0,0,0,72,359,1,0,0,0,74,361,1,0,0,0,76,363,1,0,0,0,78,79,3,2,1,0,79,
+  	80,5,0,0,1,80,1,1,0,0,0,81,82,6,1,-1,0,82,83,3,4,2,0,83,84,3,2,1,7,84,
+  	87,1,0,0,0,85,87,3,22,11,0,86,81,1,0,0,0,86,85,1,0,0,0,87,116,1,0,0,0,
+  	88,89,10,8,0,0,89,90,3,6,3,0,90,91,3,2,1,8,91,115,1,0,0,0,92,93,10,6,
+  	0,0,93,94,3,8,4,0,94,95,3,2,1,7,95,115,1,0,0,0,96,97,10,5,0,0,97,98,3,
+  	10,5,0,98,99,3,2,1,6,99,115,1,0,0,0,100,101,10,4,0,0,101,102,3,12,6,0,
+  	102,103,3,2,1,5,103,115,1,0,0,0,104,105,10,3,0,0,105,106,3,14,7,0,106,
+  	107,3,2,1,4,107,115,1,0,0,0,108,109,10,2,0,0,109,110,3,16,8,0,110,111,
+  	3,2,1,3,111,115,1,0,0,0,112,113,10,9,0,0,113,115,3,18,9,0,114,88,1,0,
+  	0,0,114,92,1,0,0,0,114,96,1,0,0,0,114,100,1,0,0,0,114,104,1,0,0,0,114,
+  	108,1,0,0,0,114,112,1,0,0,0,115,118,1,0,0,0,116,114,1,0,0,0,116,117,1,
+  	0,0,0,117,3,1,0,0,0,118,116,1,0,0,0,119,120,7,0,0,0,120,5,1,0,0,0,121,
+  	123,5,8,0,0,122,124,3,56,28,0,123,122,1,0,0,0,123,124,1,0,0,0,124,7,1,
+  	0,0,0,125,127,7,1,0,0,126,128,3,56,28,0,127,126,1,0,0,0,127,128,1,0,0,
+  	0,128,9,1,0,0,0,129,131,7,0,0,0,130,132,3,56,28,0,131,130,1,0,0,0,131,
+  	132,1,0,0,0,132,11,1,0,0,0,133,135,7,2,0,0,134,136,5,31,0,0,135,134,1,
+  	0,0,0,135,136,1,0,0,0,136,138,1,0,0,0,137,139,3,56,28,0,138,137,1,0,0,
+  	0,138,139,1,0,0,0,139,13,1,0,0,0,140,142,7,3,0,0,141,143,3,56,28,0,142,
+  	141,1,0,0,0,142,143,1,0,0,0,143,15,1,0,0,0,144,146,5,10,0,0,145,147,3,
+  	56,28,0,146,145,1,0,0,0,146,147,1,0,0,0,147,17,1,0,0,0,148,150,5,44,0,
+  	0,149,151,3,20,10,0,150,149,1,0,0,0,150,151,1,0,0,0,151,19,1,0,0,0,152,
+  	153,5,43,0,0,153,156,3,26,13,0,154,155,5,30,0,0,155,157,3,30,15,0,156,
+  	154,1,0,0,0,156,157,1,0,0,0,157,165,1,0,0,0,158,159,5,30,0,0,159,162,
+  	3,30,15,0,160,161,5,43,0,0,161,163,3,26,13,0,162,160,1,0,0,0,162,163,
+  	1,0,0,0,163,165,1,0,0,0,164,152,1,0,0,0,164,158,1,0,0,0,165,21,1,0,0,
+  	0,166,174,3,44,22,0,167,174,3,50,25,0,168,174,3,32,16,0,169,174,3,40,
+  	20,0,170,174,3,42,21,0,171,174,3,76,38,0,172,174,3,24,12,0,173,166,1,
+  	0,0,0,173,167,1,0,0,0,173,168,1,0,0,0,173,169,1,0,0,0,173,170,1,0,0,0,
+  	173,171,1,0,0,0,173,172,1,0,0,0,174,23,1,0,0,0,175,176,5,38,0,0,176,177,
+  	3,2,1,0,177,178,5,39,0,0,178,25,1,0,0,0,179,181,7,0,0,0,180,179,1,0,0,
+  	0,180,181,1,0,0,0,181,182,1,0,0,0,182,190,5,1,0,0,183,184,5,32,0,0,184,
+  	185,5,38,0,0,185,190,5,39,0,0,186,187,5,33,0,0,187,188,5,38,0,0,188,190,
+  	5,39,0,0,189,180,1,0,0,0,189,183,1,0,0,0,189,186,1,0,0,0,190,27,1,0,0,
+  	0,191,192,5,1,0,0,192,29,1,0,0,0,193,195,7,0,0,0,194,193,1,0,0,0,194,
+  	195,1,0,0,0,195,196,1,0,0,0,196,197,5,1,0,0,197,31,1,0,0,0,198,204,3,
+  	70,35,0,199,201,5,36,0,0,200,202,3,38,19,0,201,200,1,0,0,0,201,202,1,
+  	0,0,0,202,203,1,0,0,0,203,205,5,37,0,0,204,199,1,0,0,0,204,205,1,0,0,
+  	0,205,212,1,0,0,0,206,208,5,36,0,0,207,209,3,38,19,0,208,207,1,0,0,0,
+  	208,209,1,0,0,0,209,210,1,0,0,0,210,212,5,37,0,0,211,198,1,0,0,0,211,
+  	206,1,0,0,0,212,33,1,0,0,0,213,214,3,66,33,0,214,215,3,36,18,0,215,216,
+  	5,2,0,0,216,219,1,0,0,0,217,219,5,2,0,0,218,213,1,0,0,0,218,217,1,0,0,
+  	0,219,35,1,0,0,0,220,221,7,4,0,0,221,37,1,0,0,0,222,227,3,34,17,0,223,
+  	224,5,42,0,0,224,226,3,34,17,0,225,223,1,0,0,0,226,229,1,0,0,0,227,225,
+  	1,0,0,0,227,228,1,0,0,0,228,231,1,0,0,0,229,227,1,0,0,0,230,232,5,42,
+  	0,0,231,230,1,0,0,0,231,232,1,0,0,0,232,39,1,0,0,0,233,234,3,32,16,0,
+  	234,235,5,45,0,0,235,41,1,0,0,0,236,237,3,32,16,0,237,238,3,20,10,0,238,
+  	243,1,0,0,0,239,240,3,40,20,0,240,241,3,20,10,0,241,243,1,0,0,0,242,236,
+  	1,0,0,0,242,239,1,0,0,0,243,43,1,0,0,0,244,245,5,35,0,0,245,254,5,38,
+  	0,0,246,251,3,46,23,0,247,248,5,42,0,0,248,250,3,46,23,0,249,247,1,0,
+  	0,0,250,253,1,0,0,0,251,249,1,0,0,0,251,252,1,0,0,0,252,255,1,0,0,0,253,
+  	251,1,0,0,0,254,246,1,0,0,0,254,255,1,0,0,0,255,256,1,0,0,0,256,264,5,
+  	39,0,0,257,258,5,32,0,0,258,259,5,38,0,0,259,264,5,39,0,0,260,261,5,33,
+  	0,0,261,262,5,38,0,0,262,264,5,39,0,0,263,244,1,0,0,0,263,257,1,0,0,0,
+  	263,260,1,0,0,0,264,45,1,0,0,0,265,266,3,2,1,0,266,47,1,0,0,0,267,276,
+  	5,38,0,0,268,273,3,46,23,0,269,270,5,42,0,0,270,272,3,46,23,0,271,269,
+  	1,0,0,0,272,275,1,0,0,0,273,271,1,0,0,0,273,274,1,0,0,0,274,277,1,0,0,
+  	0,275,273,1,0,0,0,276,268,1,0,0,0,276,277,1,0,0,0,277,278,1,0,0,0,278,
+  	279,5,39,0,0,279,49,1,0,0,0,280,292,5,34,0,0,281,284,3,52,26,0,282,284,
+  	3,54,27,0,283,281,1,0,0,0,283,282,1,0,0,0,284,285,1,0,0,0,285,286,3,48,
+  	24,0,286,293,1,0,0,0,287,290,3,48,24,0,288,291,3,52,26,0,289,291,3,54,
+  	27,0,290,288,1,0,0,0,290,289,1,0,0,0,290,291,1,0,0,0,291,293,1,0,0,0,
+  	292,283,1,0,0,0,292,287,1,0,0,0,293,51,1,0,0,0,294,295,5,22,0,0,295,296,
+  	5,38,0,0,296,297,3,68,34,0,297,298,5,39,0,0,298,53,1,0,0,0,299,300,5,
+  	23,0,0,300,301,5,38,0,0,301,302,3,68,34,0,302,303,5,39,0,0,303,55,1,0,
+  	0,0,304,307,3,58,29,0,305,307,3,60,30,0,306,304,1,0,0,0,306,305,1,0,0,
+  	0,307,310,1,0,0,0,308,311,3,62,31,0,309,311,3,64,32,0,310,308,1,0,0,0,
+  	310,309,1,0,0,0,310,311,1,0,0,0,311,57,1,0,0,0,312,313,5,24,0,0,313,314,
+  	5,38,0,0,314,315,3,68,34,0,315,316,5,39,0,0,316,59,1,0,0,0,317,318,5,
+  	25,0,0,318,319,5,38,0,0,319,320,3,68,34,0,320,321,5,39,0,0,321,61,1,0,
+  	0,0,322,323,5,28,0,0,323,324,3,68,34,0,324,325,5,39,0,0,325,328,1,0,0,
+  	0,326,328,5,26,0,0,327,322,1,0,0,0,327,326,1,0,0,0,328,63,1,0,0,0,329,
+  	330,5,29,0,0,330,331,3,68,34,0,331,332,5,39,0,0,332,335,1,0,0,0,333,335,
+  	5,27,0,0,334,329,1,0,0,0,334,333,1,0,0,0,335,65,1,0,0,0,336,341,3,74,
+  	37,0,337,341,5,46,0,0,338,341,5,47,0,0,339,341,5,2,0,0,340,336,1,0,0,
+  	0,340,337,1,0,0,0,340,338,1,0,0,0,340,339,1,0,0,0,341,67,1,0,0,0,342,
+  	347,3,66,33,0,343,344,5,42,0,0,344,346,3,66,33,0,345,343,1,0,0,0,346,
+  	349,1,0,0,0,347,345,1,0,0,0,347,348,1,0,0,0,348,351,1,0,0,0,349,347,1,
+  	0,0,0,350,352,5,42,0,0,351,350,1,0,0,0,351,352,1,0,0,0,352,354,1,0,0,
+  	0,353,342,1,0,0,0,353,354,1,0,0,0,354,69,1,0,0,0,355,358,5,46,0,0,356,
+  	358,3,72,36,0,357,355,1,0,0,0,357,356,1,0,0,0,358,71,1,0,0,0,359,360,
+  	7,5,0,0,360,73,1,0,0,0,361,362,7,6,0,0,362,75,1,0,0,0,363,364,7,7,0,0,
+  	364,77,1,0,0,0,43,86,114,116,123,127,131,135,138,142,146,150,156,162,
+  	164,173,180,189,194,201,204,208,211,218,227,231,242,251,254,263,273,276,
+  	283,290,292,306,310,327,334,340,347,351,353,357
   };
   staticData->serializedATN = antlr4::atn::SerializedATNView(serializedATNSegment, sizeof(serializedATNSegment) / sizeof(serializedATNSegment[0]));
 
@@ -1952,7 +1953,7 @@ PromQLParser::InstantSelectorContext* PromQLParser::instantSelector() {
     exitRule();
   });
   try {
-    setState(210);
+    setState(211);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::AND:
@@ -2000,9 +2001,16 @@ PromQLParser::InstantSelectorContext* PromQLParser::instantSelector() {
         enterOuterAlt(_localctx, 2);
         setState(206);
         match(PromQLParser::LEFT_BRACE);
-        setState(207);
-        labelMatcherList();
         setState(208);
+        _errHandler->sync(this);
+
+        _la = _input->LA(1);
+        if ((((_la & ~ 0x3fULL) == 0) &&
+          ((1ULL << _la) & 211174142516740) != 0)) {
+          setState(207);
+          labelMatcherList();
+        }
+        setState(210);
         match(PromQLParser::RIGHT_BRACE);
         break;
       }
@@ -2076,23 +2084,23 @@ PromQLParser::LabelMatcherContext* PromQLParser::labelMatcher() {
     exitRule();
   });
   try {
-    setState(217);
+    setState(218);
     _errHandler->sync(this);
-    switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 21, _ctx)) {
+    switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 22, _ctx)) {
     case 1: {
       enterOuterAlt(_localctx, 1);
-      setState(212);
-      labelName();
       setState(213);
-      labelMatcherOperator();
+      labelName();
       setState(214);
+      labelMatcherOperator();
+      setState(215);
       match(PromQLParser::STRING);
       break;
     }
 
     case 2: {
       enterOuterAlt(_localctx, 2);
-      setState(216);
+      setState(217);
       match(PromQLParser::STRING);
       break;
     }
@@ -2172,7 +2180,7 @@ PromQLParser::LabelMatcherOperatorContext* PromQLParser::labelMatcherOperator() 
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(219);
+    setState(220);
     _la = _input->LA(1);
     if (!((((_la & ~ 0x3fULL) == 0) &&
       ((1ULL << _la) & 3186688) != 0))) {
@@ -2255,28 +2263,28 @@ PromQLParser::LabelMatcherListContext* PromQLParser::labelMatcherList() {
   try {
     size_t alt;
     enterOuterAlt(_localctx, 1);
-    setState(221);
+    setState(222);
     labelMatcher();
-    setState(226);
+    setState(227);
     _errHandler->sync(this);
-    alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 22, _ctx);
+    alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 23, _ctx);
     while (alt != 2 && alt != atn::ATN::INVALID_ALT_NUMBER) {
       if (alt == 1) {
-        setState(222);
-        match(PromQLParser::COMMA);
         setState(223);
+        match(PromQLParser::COMMA);
+        setState(224);
         labelMatcher(); 
       }
-      setState(228);
+      setState(229);
       _errHandler->sync(this);
-      alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 22, _ctx);
+      alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 23, _ctx);
     }
-    setState(230);
+    setState(231);
     _errHandler->sync(this);
 
     _la = _input->LA(1);
     if (_la == PromQLParser::COMMA) {
-      setState(229);
+      setState(230);
       match(PromQLParser::COMMA);
     }
    
@@ -2342,9 +2350,9 @@ PromQLParser::RangeSelectorContext* PromQLParser::rangeSelector() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(232);
-    instantSelector();
     setState(233);
+    instantSelector();
+    setState(234);
     match(PromQLParser::SELECTOR_RANGE);
    
   }
@@ -2412,23 +2420,23 @@ PromQLParser::SelectorWithOffsetContext* PromQLParser::selectorWithOffset() {
     exitRule();
   });
   try {
-    setState(241);
+    setState(242);
     _errHandler->sync(this);
-    switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 24, _ctx)) {
+    switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 25, _ctx)) {
     case 1: {
       enterOuterAlt(_localctx, 1);
-      setState(235);
-      instantSelector();
       setState(236);
+      instantSelector();
+      setState(237);
       offsetOp();
       break;
     }
 
     case 2: {
       enterOuterAlt(_localctx, 2);
-      setState(238);
-      rangeSelector();
       setState(239);
+      rangeSelector();
+      setState(240);
       offsetOp();
       break;
     }
@@ -2527,59 +2535,59 @@ PromQLParser::Function_Context* PromQLParser::function_() {
     exitRule();
   });
   try {
-    setState(262);
+    setState(263);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::FUNCTION: {
         enterOuterAlt(_localctx, 1);
-        setState(243);
-        match(PromQLParser::FUNCTION);
         setState(244);
+        match(PromQLParser::FUNCTION);
+        setState(245);
         match(PromQLParser::LEFT_PAREN);
-        setState(253);
+        setState(254);
         _errHandler->sync(this);
 
         _la = _input->LA(1);
         if ((((_la & ~ 0x3fULL) == 0) &&
           ((1ULL << _la) & 70777852399134) != 0)) {
-          setState(245);
+          setState(246);
           parameter();
-          setState(250);
+          setState(251);
           _errHandler->sync(this);
           _la = _input->LA(1);
           while (_la == PromQLParser::COMMA) {
-            setState(246);
-            match(PromQLParser::COMMA);
             setState(247);
+            match(PromQLParser::COMMA);
+            setState(248);
             parameter();
-            setState(252);
+            setState(253);
             _errHandler->sync(this);
             _la = _input->LA(1);
           }
         }
-        setState(255);
+        setState(256);
         match(PromQLParser::RIGHT_PAREN);
         break;
       }
 
       case PromQLParser::START: {
         enterOuterAlt(_localctx, 2);
-        setState(256);
-        match(PromQLParser::START);
         setState(257);
-        match(PromQLParser::LEFT_PAREN);
+        match(PromQLParser::START);
         setState(258);
+        match(PromQLParser::LEFT_PAREN);
+        setState(259);
         match(PromQLParser::RIGHT_PAREN);
         break;
       }
 
       case PromQLParser::END: {
         enterOuterAlt(_localctx, 3);
-        setState(259);
-        match(PromQLParser::END);
         setState(260);
-        match(PromQLParser::LEFT_PAREN);
+        match(PromQLParser::END);
         setState(261);
+        match(PromQLParser::LEFT_PAREN);
+        setState(262);
         match(PromQLParser::RIGHT_PAREN);
         break;
       }
@@ -2646,7 +2654,7 @@ PromQLParser::ParameterContext* PromQLParser::parameter() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(264);
+    setState(265);
     vectorOperation(0);
    
   }
@@ -2728,30 +2736,30 @@ PromQLParser::ParameterListContext* PromQLParser::parameterList() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(266);
+    setState(267);
     match(PromQLParser::LEFT_PAREN);
-    setState(275);
+    setState(276);
     _errHandler->sync(this);
 
     _la = _input->LA(1);
     if ((((_la & ~ 0x3fULL) == 0) &&
       ((1ULL << _la) & 70777852399134) != 0)) {
-      setState(267);
+      setState(268);
       parameter();
-      setState(272);
+      setState(273);
       _errHandler->sync(this);
       _la = _input->LA(1);
       while (_la == PromQLParser::COMMA) {
-        setState(268);
-        match(PromQLParser::COMMA);
         setState(269);
+        match(PromQLParser::COMMA);
+        setState(270);
         parameter();
-        setState(274);
+        setState(275);
         _errHandler->sync(this);
         _la = _input->LA(1);
       }
     }
-    setState(277);
+    setState(278);
     match(PromQLParser::RIGHT_PAREN);
    
   }
@@ -2824,24 +2832,24 @@ PromQLParser::AggregationContext* PromQLParser::aggregation() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(279);
+    setState(280);
     match(PromQLParser::AGGREGATION_OPERATOR);
-    setState(291);
+    setState(292);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::BY:
       case PromQLParser::WITHOUT: {
-        setState(282);
+        setState(283);
         _errHandler->sync(this);
         switch (_input->LA(1)) {
           case PromQLParser::BY: {
-            setState(280);
+            setState(281);
             by();
             break;
           }
 
           case PromQLParser::WITHOUT: {
-            setState(281);
+            setState(282);
             without();
             break;
           }
@@ -2849,26 +2857,26 @@ PromQLParser::AggregationContext* PromQLParser::aggregation() {
         default:
           throw NoViableAltException(this);
         }
-        setState(284);
+        setState(285);
         parameterList();
         break;
       }
 
       case PromQLParser::LEFT_PAREN: {
-        setState(286);
+        setState(287);
         parameterList();
-        setState(289);
+        setState(290);
         _errHandler->sync(this);
 
-        switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 31, _ctx)) {
+        switch (getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 32, _ctx)) {
         case 1: {
-          setState(287);
+          setState(288);
           by();
           break;
         }
 
         case 2: {
-          setState(288);
+          setState(289);
           without();
           break;
         }
@@ -2953,13 +2961,13 @@ PromQLParser::ByContext* PromQLParser::by() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(293);
-    match(PromQLParser::BY);
     setState(294);
-    match(PromQLParser::LEFT_PAREN);
+    match(PromQLParser::BY);
     setState(295);
-    labelNameList();
+    match(PromQLParser::LEFT_PAREN);
     setState(296);
+    labelNameList();
+    setState(297);
     match(PromQLParser::RIGHT_PAREN);
    
   }
@@ -3032,13 +3040,13 @@ PromQLParser::WithoutContext* PromQLParser::without() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(298);
-    match(PromQLParser::WITHOUT);
     setState(299);
-    match(PromQLParser::LEFT_PAREN);
+    match(PromQLParser::WITHOUT);
     setState(300);
-    labelNameList();
+    match(PromQLParser::LEFT_PAREN);
     setState(301);
+    labelNameList();
+    setState(302);
     match(PromQLParser::RIGHT_PAREN);
    
   }
@@ -3111,17 +3119,17 @@ PromQLParser::GroupingContext* PromQLParser::grouping() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(305);
+    setState(306);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::ON: {
-        setState(303);
+        setState(304);
         on_();
         break;
       }
 
       case PromQLParser::IGNORING: {
-        setState(304);
+        setState(305);
         ignoring();
         break;
       }
@@ -3129,19 +3137,19 @@ PromQLParser::GroupingContext* PromQLParser::grouping() {
     default:
       throw NoViableAltException(this);
     }
-    setState(309);
+    setState(310);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::GROUP_LEFT:
       case PromQLParser::GROUP_LEFT_PAREN: {
-        setState(307);
+        setState(308);
         groupLeft();
         break;
       }
 
       case PromQLParser::GROUP_RIGHT:
       case PromQLParser::GROUP_RIGHT_PAREN: {
-        setState(308);
+        setState(309);
         groupRight();
         break;
       }
@@ -3240,13 +3248,13 @@ PromQLParser::On_Context* PromQLParser::on_() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(311);
-    match(PromQLParser::ON);
     setState(312);
-    match(PromQLParser::LEFT_PAREN);
+    match(PromQLParser::ON);
     setState(313);
-    labelNameList();
+    match(PromQLParser::LEFT_PAREN);
     setState(314);
+    labelNameList();
+    setState(315);
     match(PromQLParser::RIGHT_PAREN);
    
   }
@@ -3319,13 +3327,13 @@ PromQLParser::IgnoringContext* PromQLParser::ignoring() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(316);
-    match(PromQLParser::IGNORING);
     setState(317);
-    match(PromQLParser::LEFT_PAREN);
+    match(PromQLParser::IGNORING);
     setState(318);
-    labelNameList();
+    match(PromQLParser::LEFT_PAREN);
     setState(319);
+    labelNameList();
+    setState(320);
     match(PromQLParser::RIGHT_PAREN);
    
   }
@@ -3397,23 +3405,23 @@ PromQLParser::GroupLeftContext* PromQLParser::groupLeft() {
     exitRule();
   });
   try {
-    setState(326);
+    setState(327);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::GROUP_LEFT_PAREN: {
         enterOuterAlt(_localctx, 1);
-        setState(321);
-        match(PromQLParser::GROUP_LEFT_PAREN);
         setState(322);
-        labelNameList();
+        match(PromQLParser::GROUP_LEFT_PAREN);
         setState(323);
+        labelNameList();
+        setState(324);
         match(PromQLParser::RIGHT_PAREN);
         break;
       }
 
       case PromQLParser::GROUP_LEFT: {
         enterOuterAlt(_localctx, 2);
-        setState(325);
+        setState(326);
         match(PromQLParser::GROUP_LEFT);
         break;
       }
@@ -3491,23 +3499,23 @@ PromQLParser::GroupRightContext* PromQLParser::groupRight() {
     exitRule();
   });
   try {
-    setState(333);
+    setState(334);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::GROUP_RIGHT_PAREN: {
         enterOuterAlt(_localctx, 1);
-        setState(328);
-        match(PromQLParser::GROUP_RIGHT_PAREN);
         setState(329);
-        labelNameList();
+        match(PromQLParser::GROUP_RIGHT_PAREN);
         setState(330);
+        labelNameList();
+        setState(331);
         match(PromQLParser::RIGHT_PAREN);
         break;
       }
 
       case PromQLParser::GROUP_RIGHT: {
         enterOuterAlt(_localctx, 2);
-        setState(332);
+        setState(333);
         match(PromQLParser::GROUP_RIGHT);
         break;
       }
@@ -3585,7 +3593,7 @@ PromQLParser::LabelNameContext* PromQLParser::labelName() {
     exitRule();
   });
   try {
-    setState(339);
+    setState(340);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::AND:
@@ -3605,28 +3613,28 @@ PromQLParser::LabelNameContext* PromQLParser::labelName() {
       case PromQLParser::AGGREGATION_OPERATOR:
       case PromQLParser::FUNCTION: {
         enterOuterAlt(_localctx, 1);
-        setState(335);
+        setState(336);
         keyword();
         break;
       }
 
       case PromQLParser::METRIC_NAME: {
         enterOuterAlt(_localctx, 2);
-        setState(336);
+        setState(337);
         match(PromQLParser::METRIC_NAME);
         break;
       }
 
       case PromQLParser::LABEL_NAME: {
         enterOuterAlt(_localctx, 3);
-        setState(337);
+        setState(338);
         match(PromQLParser::LABEL_NAME);
         break;
       }
 
       case PromQLParser::STRING: {
         enterOuterAlt(_localctx, 4);
-        setState(338);
+        setState(339);
         match(PromQLParser::STRING);
         break;
       }
@@ -3707,34 +3715,34 @@ PromQLParser::LabelNameListContext* PromQLParser::labelNameList() {
   try {
     size_t alt;
     enterOuterAlt(_localctx, 1);
-    setState(352);
+    setState(353);
     _errHandler->sync(this);
 
     _la = _input->LA(1);
     if ((((_la & ~ 0x3fULL) == 0) &&
       ((1ULL << _la) & 211174142516740) != 0)) {
-      setState(341);
+      setState(342);
       labelName();
-      setState(346);
+      setState(347);
       _errHandler->sync(this);
-      alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 38, _ctx);
+      alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 39, _ctx);
       while (alt != 2 && alt != atn::ATN::INVALID_ALT_NUMBER) {
         if (alt == 1) {
-          setState(342);
-          match(PromQLParser::COMMA);
           setState(343);
+          match(PromQLParser::COMMA);
+          setState(344);
           labelName(); 
         }
-        setState(348);
+        setState(349);
         _errHandler->sync(this);
-        alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 38, _ctx);
+        alt = getInterpreter<atn::ParserATNSimulator>()->adaptivePredict(_input, 39, _ctx);
       }
-      setState(350);
+      setState(351);
       _errHandler->sync(this);
 
       _la = _input->LA(1);
       if (_la == PromQLParser::COMMA) {
-        setState(349);
+        setState(350);
         match(PromQLParser::COMMA);
       }
     }
@@ -3800,12 +3808,12 @@ PromQLParser::MetricNameContext* PromQLParser::metricName() {
     exitRule();
   });
   try {
-    setState(356);
+    setState(357);
     _errHandler->sync(this);
     switch (_input->LA(1)) {
       case PromQLParser::METRIC_NAME: {
         enterOuterAlt(_localctx, 1);
-        setState(354);
+        setState(355);
         match(PromQLParser::METRIC_NAME);
         break;
       }
@@ -3821,7 +3829,7 @@ PromQLParser::MetricNameContext* PromQLParser::metricName() {
       case PromQLParser::AGGREGATION_OPERATOR:
       case PromQLParser::FUNCTION: {
         enterOuterAlt(_localctx, 2);
-        setState(355);
+        setState(356);
         metricNameKeyword();
         break;
       }
@@ -3925,7 +3933,7 @@ PromQLParser::MetricNameKeywordContext* PromQLParser::metricNameKeyword() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(358);
+    setState(359);
     _la = _input->LA(1);
     if (!((((_la & ~ 0x3fULL) == 0) &&
       ((1ULL << _la) & 65510837760) != 0))) {
@@ -4055,7 +4063,7 @@ PromQLParser::KeywordContext* PromQLParser::keyword() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(360);
+    setState(361);
     _la = _input->LA(1);
     if (!((((_la & ~ 0x3fULL) == 0) &&
       ((1ULL << _la) & 67909983744) != 0))) {
@@ -4129,7 +4137,7 @@ PromQLParser::LiteralContext* PromQLParser::literal() {
   });
   try {
     enterOuterAlt(_localctx, 1);
-    setState(362);
+    setState(363);
     _la = _input->LA(1);
     if (!(_la == PromQLParser::NUMBER
 
