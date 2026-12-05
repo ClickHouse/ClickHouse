@@ -3306,6 +3306,8 @@ The same late-discovery caveat applies to `send_logs_source_regexp`: the log que
 
 The setting currently applies to the HTTP protocol and is ignored for other interfaces.
 
+A query with `INTO OUTFILE` is never framed: its response is the file.
+
 Possible values:
 
 - `None` - transparently routes everything applicable (data, totals, extremes, progress) to the output format, and ignores everything that is not applicable (metrics, logs), so everything works as it is by default.

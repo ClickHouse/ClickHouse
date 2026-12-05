@@ -313,12 +313,21 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 ## Implementation Details {#implementation-details}
 
-- This functionality is available in the [command-line client](/concepts/features/interfaces/client) and [clickhouse-local](/concepts/features/tools-and-utilities/clickhouse-local). Thus a query sent via [HTTP interface](/concepts/features/interfaces/http) will fail.
+- This functionality is available in the [command-line client](/concepts/features/interfaces/client) and [clickhouse-local](/concepts/features/tools-and-utilities/clickhouse-local). Over the [HTTP interface](/concepts/features/interfaces/http), the response is the file (see below).
 - The query will fail if a file with the same file name already exists.
 - The default [output format](/reference/formats/index) is `TabSeparated` (like in the command-line client batch mode). Use [FORMAT](/reference/statements/select/format) clause to change it.
 - If `AND STDOUT` is mentioned in the query then the output that is written to the file is also displayed on standard output. If used with compression, the plaintext is displayed on standard output.
 - If `APPEND` is mentioned in the query then the output is appended to an existing file. If compression is used, append cannot be used. Formats that do not support appending, such as `JSON`, `Parquet`, `Arrow`, `ORC` and `Avro`, cannot be appended to a non-empty file: the query fails with `CANNOT_APPEND_TO_FILE`. When appending to a non-empty file, the header of formats such as `CSVWithNames` is not written again.
 - When writing to a file that already exists, `APPEND` or `TRUNCATE` must be used.
+
+## HTTP Interface {#http-interface}
+
+Over the [HTTP interface](/concepts/features/interfaces/http), the server does not write a file. The response is the file instead, so a query written for the command-line client can be pasted into a browser UI:
+
+- The response has the `Content-Disposition: attachment` header with the file name, without directories. A browser saves it as a download.
+- The format and the compression come from the file name, like in the command-line client. A `FORMAT` clause or the `output_format` setting wins over the file extension.
+- The response is never framed, even if [framing_output_format](/reference/settings/session-settings/other#framing_output_format) is set.
+- `AND STDOUT`, `APPEND` and `TRUNCATE` have no effect.
 
 **Example**
 

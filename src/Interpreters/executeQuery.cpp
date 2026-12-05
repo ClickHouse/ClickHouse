@@ -25,6 +25,7 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -223,6 +224,8 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsMaxThreads max_generic_compression_threads;
+    extern const SettingsSnappyMode snappy_mode;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -3219,6 +3222,16 @@ static BlockIO executeQueryImpl(
             }
 
             const auto client_interface = context->getClientInfo().interface;
+
+            /// Over HTTP the result of `INTO OUTFILE` is the file itself, so it is never framed.
+            if (client_interface == ClientInfo::Interface::HTTP
+                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+            {
+                const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
+                if (query_with_output && query_with_output->out_file)
+                    context->setSetting("framing_output_format", String("None"));
+            }
+
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
             /// The query itself may contain `SETTINGS run_query_in_background = 1`.
@@ -4105,6 +4118,15 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
+    /// Like the client, take the `INTO OUTFILE` format from the file extension. For `stdin`,
+    /// `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
+    if (ast_query_with_output && ast_query_with_output->out_file)
+    {
+        const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+        if (out_file != "stdin")
+            if (auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file))
+                return *format_from_file_name;
+    }
     return context->getDefaultFormat();
 }
 
@@ -4596,6 +4618,18 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// Forwards into a buffer it does not own and, unlike the compression buffers, never finalizes or cancels it.
+class ForwardingWriteBuffer final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit ForwardingWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+private:
+    void nextImpl() override { out.write(working_buffer.begin(), offset()); }
+
+    WriteBuffer & out;
+};
+
 /// Framing formats (see IFramingFormat.h) multiplex data, totals, extremes, progress, logs,
 /// and profile events packets in a single output stream. They are currently implemented
 /// for the HTTP protocol only and are ignored for other interfaces.
@@ -4969,6 +5003,10 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    /// The compression of an `INTO OUTFILE` result over HTTP; declared before the pipeline and the
+    /// output format, which write into it, so it outlives them.
+    std::unique_ptr<WriteBuffer> out_file_buf;
+    WriteBuffer * out_file_forwarding_buf = nullptr;
     BlockIO streams;
     String format_name;
     OutputFormatPtr output_format;
@@ -5217,7 +5255,39 @@ void executeQuery(
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)
-                throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+            {
+                /// Over HTTP the response is the file; the server itself never writes one.
+                if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
+                    throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+
+                const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+                String compression_method_name;
+                if (ast_query_with_output->compression)
+                    compression_method_name = ast_query_with_output->compression->as<ASTLiteral &>().value.safeGet<String>();
+
+                const CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_name);
+                if (compression_method != CompressionMethod::None)
+                {
+                    const auto & settings = context->getSettingsRef();
+                    UInt64 compression_level = settings[Setting::output_format_compression_level];
+                    if (ast_query_with_output->compression_level)
+                        ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
+
+                    auto forwarding_buf = std::make_unique<ForwardingWriteBuffer>(ostr);
+                    out_file_forwarding_buf = forwarding_buf.get();
+                    out_file_buf = wrapWriteBufferWithCompressionMethod(
+                        std::move(forwarding_buf),
+                        compression_method,
+                        static_cast<int>(compression_level),
+                        /*zstd_window_log=*/ 0,
+                        settings[Setting::snappy_mode],
+                        DBMS_DEFAULT_BUFFER_SIZE, /*existing_memory=*/ nullptr, /*alignment=*/ 0, /*compress_empty=*/ true,
+                        settings[Setting::max_generic_compression_threads]);
+                    out_buf = out_file_buf.get();
+                }
+
+                result_details.out_file = out_file;
+            }
 
             const Block header = pipeline.getHeader();
 
@@ -5316,6 +5386,10 @@ void executeQuery(
             implicit_tcl_executor->commit(context);
 
         run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+
+        /// Last, so a failure of anything above leaves the compressed file unfinished.
+        if (out_file_buf)
+            out_file_buf->finalize();
     }
     catch (...)
     {
@@ -5324,7 +5398,13 @@ void executeQuery(
         /// due to possible exceptions in functions called below (passed as parameter here)
         streams.onException();
 
-        if (handle_exception_in_output_format)
+        if (out_file_buf)
+        {
+            /// A compression buffer canceled over an open nested buffer flushes its trailer into it.
+            out_file_forwarding_buf->cancel();
+            out_file_buf->cancel();
+        }
+        else if (handle_exception_in_output_format)
         {
             update_format_on_exception_if_needed();
             if (output_format)

@@ -44,6 +44,9 @@
   * `expectStrip`), pinning the agreement of the two paths - the regex heuristic this replaced took
   * `WITH 1 AS format SELECT format JSONCompactColumns SETTINGS max_threads = 1` and
   * `SELECT 1 -- FORMAT JSON` for a real trailing clause.
+  *
+  * `detectIntoOutfile` (the `PlayDetectIntoOutfile` cases) is ported here too: it walks the same
+  * tokens to find a real `INTO OUTFILE 'file'` clause.
   */
 
 namespace
@@ -338,6 +341,36 @@ std::string stripExplicitFormat(const std::string & query, const std::vector<Tok
     return query.substr(0, clause->start) + query.substr(clause->end);
 }
 
+/// Faithful port of `detectIntoOutfile` from play.html: a real `INTO OUTFILE 'file'` clause is a
+/// `BareWord` `into` at bracket depth 0, immediately followed by a `BareWord` `outfile` and a
+/// `StringLiteral`. The page sends such a query unframed and saves its result as a file.
+bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
+{
+    const std::vector<Tok> tokens = tokensBeforeInlineInsertPayload(all_tokens);
+    int depth = 0;
+    for (size_t i = 0; i + 2 < tokens.size(); ++i)
+    {
+        const Tok & t = tokens[i];
+        if (isOpeningBracket(t.type))
+        {
+            ++depth;
+        }
+        else if (isClosingBracket(t.type))
+        {
+            if (depth > 0)
+                --depth;
+        }
+        else if (
+            depth == 0 && t.type == DB::TokenType::BareWord && toLower(t.text) == "into"
+            && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "outfile"
+            && tokens[i + 2].type == DB::TokenType::StringLiteral)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Every case runs through BOTH tokenizations: the real `DB::Lexer` (the WASM path) and the fallback
 /// tokenizer (the no-WebAssembly path). The regex heuristic the fallback replaced reintroduced
 /// exactly the context bugs the walk fixes - `WITH 1 AS format SELECT format JSONCompactColumns
@@ -355,6 +388,12 @@ void expectStrip(const std::string & query, const std::string & expected)
 {
     EXPECT_EQ(stripExplicitFormat(query, tokenizeSignificant(query)), expected) << "query: " << query;
     EXPECT_EQ(stripExplicitFormat(query, fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
+}
+
+void expectIntoOutfile(const std::string & query, bool expected)
+{
+    EXPECT_EQ(detectIntoOutfile(tokenizeSignificant(query)), expected) << "query: " << query;
+    EXPECT_EQ(detectIntoOutfile(fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
 }
 
 }
@@ -555,4 +594,36 @@ TEST(PlayDetectExplicitFormat, LargeQueryIsTokenizedWithoutALimit)
     expectFormat("SELECT '" + padding + " FORMAT JSON' AS s", std::nullopt);
     /// The strip is span-based, so it removes only that far-away clause.
     expectStrip("SELECT 1 /* " + padding + " */ FORMAT JSON", "SELECT 1 /* " + padding + " */ ");
+}
+
+TEST(PlayDetectIntoOutfile, RealClause)
+{
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("select 1 into outfile 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv';", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' COMPRESSION 'gzip' LEVEL 3 FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' AND STDOUT", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' APPEND", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' TRUNCATE", true);
+    expectIntoOutfile("SELECT 1 UNION ALL SELECT 2 INTO OUTFILE 'a.tsv' SETTINGS max_threads = 1", true);
+    expectIntoOutfile("SELECT (1) INTO OUTFILE 'a.csv'", true);
+}
+
+TEST(PlayDetectIntoOutfile, NotAClause)
+{
+    expectIntoOutfile("", false);
+    expectIntoOutfile("SELECT 1", false);
+    expectIntoOutfile("SELECT 1 AS into", false);
+    /// A mention in a string literal or a comment.
+    expectIntoOutfile("SELECT 'INTO OUTFILE a.csv'", false);
+    expectIntoOutfile("SELECT 1 -- INTO OUTFILE 'a.csv'\n", false);
+    expectIntoOutfile("SELECT 1 /* INTO OUTFILE 'a.csv' */", false);
+    /// Only the top-level query has output options.
+    expectIntoOutfile("SELECT * FROM (SELECT 1 INTO OUTFILE 'a.csv')", false);
+    /// A table named `outfile` is not followed by a string literal.
+    expectIntoOutfile("INSERT INTO outfile VALUES (1)", false);
+    expectIntoOutfile("INSERT INTO outfile SELECT 'a.csv'", false);
+    /// Inline insert payload is data, not SQL.
+    expectIntoOutfile("INSERT INTO FUNCTION null('line String') FORMAT LineAsString\nSELECT 1 INTO OUTFILE 'a.csv'", false);
 }
