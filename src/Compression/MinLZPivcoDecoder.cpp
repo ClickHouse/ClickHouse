@@ -111,9 +111,6 @@ struct Program
 ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoad<UInt64>(p); }
 ALWAYS_INLINE void store64(UInt8 * p, UInt64 v) { unalignedStore<UInt64>(p, v); }
 
-/// A multiplication that keeps the lower 64 bits on purpose: sums of the bytes of a word.
-ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b) { return a * b; }
-
 constexpr UInt64 ONES = 0x0101010101010101ULL;
 
 
@@ -307,6 +304,9 @@ void unpackNaturalGeneric(UInt8 * out, const UInt8 * codes, size_t count, size_t
 
 /// The NEON kernel. Its writes are exact, its reads of the block stay inside the block (only the natural codes
 /// are read past their region), and its merges load up to 15 bytes past the values of a child.
+
+/// A multiplication that keeps the lower 64 bits on purpose: sums of the bytes of a word.
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b) { return a * b; }
 
 ALWAYS_INLINE uint8x16_t loadVector(const UInt8 * p) { return vld1q_u8(reinterpret_cast<const uint8_t *>(p)); }
 ALWAYS_INLINE void storeVector(UInt8 * p, uint8x16_t v) { vst1q_u8(reinterpret_cast<uint8_t *>(p), v); }
