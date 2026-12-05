@@ -43,6 +43,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/MergeLock.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <base/unaligned.h>
@@ -1417,9 +1418,12 @@ ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
     if (evaluation_state.shouldSkip(rows_in_block))
         return DataTypeUInt8().createColumnConst(rows_in_block, true);
 
+    Stopwatch watch;
     std::optional<size_t> rows_passed;
     auto result = std::visit([&](const auto & filter) -> ColumnPtr { return filter.find(values, rows_passed); }, data.filter);
-    evaluation_state.updateStats(rows_in_block, rows_passed ? *rows_passed : countPassedStats(result));
+    const size_t passed = rows_passed ? *rows_passed : countPassedStats(result);
+    evaluation_state.recordCheckTime(watch.elapsedNanoseconds());
+    evaluation_state.updateStats(rows_in_block, passed);
     return result;
 }
 

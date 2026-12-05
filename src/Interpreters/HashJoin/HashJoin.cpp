@@ -750,6 +750,22 @@ HashJoin::Type HashJoin::keyType() const
     return data->tables.front()->type();
 }
 
+std::string_view HashJoin::getKeyTypeName() const
+{
+    if (!data || data->tables.empty())
+        return {};
+
+    switch (keyType())
+    {
+    #define M(NAME) \
+        case Type::NAME: \
+            return #NAME;
+        APPLY_FOR_JOIN_VARIANTS(M)
+    #undef M
+    }
+    UNREACHABLE();
+}
+
 bool HashJoin::alwaysReturnsEmptySet() const
 {
     return isEmptyForEmptyRightSide(getKind(), getStrictness()) && data->rows_to_join == 0;

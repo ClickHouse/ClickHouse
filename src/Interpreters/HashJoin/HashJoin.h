@@ -313,13 +313,23 @@ public:
     size_t getTotalRowCount() const final;
     /// Sum size in bytes of all buffers, used for JOIN maps and for all memory pools.
     size_t getTotalByteCount() const final;
-    /// Number of right-side rows ingested into the build.
-    size_t getRightTableRowCount() const { return getJoinedData()->rows_to_join; }
+    /// Number of right-side rows ingested into the build. Zero once `releaseJoinedBlocks` has taken the data: a query
+    /// that fails after that still reports its joins to `system.joins_log`.
+    size_t getRightTableRowCount() const
+    {
+        if (!data)
+            return 0;
+        return data->rows_to_join;
+    }
     /// Peak bytes the build occupied
     size_t getPeakBuildBytes() const { return peak_build_bytes; }
 
     StepAnalysisReport getAnalysisReport() const override;
     const MatchedRowsStats * getMatchStats() const { return matched_rows_stats.get(); }
+
+    /// The name of the maps' key type, e.g. `key64` or `keys128`, for `system.joins_log`. Empty when
+    /// the join has no maps, as a `CROSS` join.
+    std::string_view getKeyTypeName() const;
 
     bool alwaysReturnsEmptySet() const final;
 

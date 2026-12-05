@@ -283,6 +283,16 @@ public:
 
     size_t matched_left_rows = 0;
 
+    /// The left rows that got the default row of a join that adds missing rows (LEFT, FULL), counted by the probes of
+    /// the join without an additional filter. One increment per such row, so that the matched rows are known without
+    /// recording the row refs.
+    size_t missed_left_rows = 0;
+
+    /// The left rows whose key is in the hash table, counted by the probes of the join without an additional filter, before
+    /// an ANY or SEMI join claims a right row for them. One increment per such row: the output of INNER ANY, RIGHT ANY,
+    /// RIGHT SEMI and RIGHT ANTI does not show which left rows found their key.
+    size_t found_left_rows = 0;
+
 private:
 
     void checkColumns(const StoredBlock & to_check)

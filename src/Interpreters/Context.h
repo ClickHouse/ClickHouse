@@ -173,6 +173,7 @@ class AggregatedZooKeeperLog;
 class IcebergMetadataLog;
 class DeltaMetadataLog;
 class PredicateStatisticsLog;
+class JoinsLog;
 class SessionLog;
 class BackupsWorker;
 class TransactionsInfoLog;
@@ -811,6 +812,8 @@ protected:
 
     QueryMetadataCacheWeakPtr query_metadata_cache;
     QueryPlanLogCapturePtr query_plan_log_capture;
+    /// Registered joins of the query for `system.joins_log`, set when the query writes it.
+    JoinsLogCollectorPtr joins_log_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -991,6 +994,12 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Makes the query collect the statistics of its joins for `system.joins_log`: the joins it builds
+    /// register themselves in the collector, and the joins count their matches where it is cheap.
+    void enableJoinsLog();
+    /// The collector of the query this context belongs to, or nullptr when the query writes no `system.joins_log` rows.
+    JoinsLogCollectorPtr getJoinsLogCollector() const;
 
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
     void setTemporaryStoragePolicy(const String & policy_name, size_t max_size);
@@ -2048,6 +2057,7 @@ public:
     std::shared_ptr<IcebergMetadataLog> getIcebergMetadataLog() const;
     std::shared_ptr<DeltaMetadataLog> getDeltaMetadataLog() const;
     std::shared_ptr<PredicateStatisticsLog> getPredicateStatisticsLog() const;
+    std::shared_ptr<JoinsLog> getJoinsLog() const;
 
     SystemLogs getSystemLogs() const;
 

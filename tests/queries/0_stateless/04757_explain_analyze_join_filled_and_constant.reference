@@ -2,15 +2,15 @@ ground truth: rows, matched
 1000	439
 1000	521
 ConstantJoin: CROSS
-1	1	1	1	not collected	not collected
+1	1	1	1	1.00 thousand	3.00
 ConstantJoin: constant ON
-1	1	not collected	not collected
+1	1	1.00 thousand	3.00
 Join engine ALL INNER
 1	1	1	2	439	521
 Join engine ALL INNER, no matches
 439	not collected
 Join engine ANY LEFT
-not collected	not collected
+439	not collected
 Direct ALL INNER
 1	0	1	439	43.90	1.00
 Direct ALL LEFT

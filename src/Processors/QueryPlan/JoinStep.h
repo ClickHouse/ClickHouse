@@ -122,6 +122,11 @@ public:
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
+    /// The statistics `join` collected while the processors of its step ran it, the same that
+    /// `EXPLAIN ANALYZE` shows. Reads only the join and the processors, so it can be called after the
+    /// step is destroyed, while the processors still exist.
+    [[nodiscard]] static StepAnalysisReport buildJoinAnalysisReport(const IJoin & join, StepProcessors step_processors);
+
     [[nodiscard]] const JoinEstimation & getEstimation() const { return estimation; }
     [[nodiscard]] UInt64 getClusterId() const { return cluster_id; }
     [[nodiscard]] size_t getMaxBlockSize() const { return max_block_size; }
