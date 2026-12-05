@@ -98,7 +98,9 @@ The types `ubyte`, `ushort`, `uint`, `int64` and `uint64` exist only in CDF-5.
 
 A column with dates or times is written as the number that is stored in it, together with the
 `units` attribute of the CF conventions that says what that number means, such as
-`days since 1970-01-01`. On reading, such a variable is a plain number again.
+`days since 1970-01-01`, and the `calendar` attribute `proleptic_gregorian`, because ClickHouse
+counts the days in the proleptic Gregorian calendar, while the default calendar of the CF
+conventions is Julian before 1582-10-15. On reading, such a variable is a plain number again.
 
 The CF conventions name only the units of the `DateTime64` scales 0, 3, 6 and 9. A column of
 another scale is written in the next finer named unit, with the values multiplied accordingly:

@@ -936,14 +936,21 @@ void NetCDFOutputFormat::writeHeader(WriteBuffer & buffer) const
         if (variable.is_string)
             writeSize(buffer, variable.string_dimension_id, version);
 
-        size_t num_attributes = (variable.units.empty() ? 0 : 1) + (variable.fill_value.empty() ? 0 : 1);
+        /// A variable with dates or times also gets the `calendar` attribute. ClickHouse counts the
+        /// days in the proleptic Gregorian calendar, while the default calendar of the CF conventions
+        /// is Julian before 1582-10-15, so without it the dates before that would be decoded wrong.
+        size_t num_attributes = (variable.units.empty() ? 0 : 2) + (variable.fill_value.empty() ? 0 : 1);
         writeBigEndian<Int32>(buffer, num_attributes == 0 ? 0 : NC_ATTRIBUTE);
         writeSize(buffer, num_attributes, version);
 
         if (!variable.fill_value.empty())
             writeAttribute(buffer, "_FillValue", variable.type, 1, variable.fill_value, version);
         if (!variable.units.empty())
+        {
+            static const String calendar = "proleptic_gregorian";
             writeAttribute(buffer, "units", NetCDFType::Char, variable.units.size(), variable.units, version);
+            writeAttribute(buffer, "calendar", NetCDFType::Char, calendar.size(), calendar, version);
+        }
 
         writeBigEndian<Int32>(buffer, static_cast<Int32>(variable.type));
         writeSize(buffer, alignUpTo4(num_rows == 0 ? variable.element_size : variable.size), version);

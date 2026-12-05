@@ -1,6 +1,7 @@
 version 2
 dimensions [('ns_strlen', 1), ('row', 3), ('s_strlen', 2)]
-d32 ('row',) >i4 {'units': 'days since 1970-01-01'} ['1950-01-02T00:00:00', '1950-01-03T00:00:00', '1950-01-04T00:00:00']
+d32 ('row',) >i4 {'calendar': 'proleptic_gregorian', 'units': 'days since 1970-01-01'} ['1950-01-02T00:00:00', '1950-01-03T00:00:00', '1950-01-04T00:00:00']
+old_d32 ('row',) >i4 {'calendar': 'proleptic_gregorian', 'units': 'days since 1970-01-01'} ['1500-01-01T00:00:00', '1500-01-02T00:00:00', '1500-01-03T00:00:00']
 n ('row',) >i4 {'_FillValue': '-2147483647'} ['0', 'missing', '2']
 fill_collision ('row',) >i4 {'_FillValue': '-2147483648'} ['-2147483647', '-2147483647', '-2147483647']
 i16 ('row',) >i2 {} ['0', '1', '2']
