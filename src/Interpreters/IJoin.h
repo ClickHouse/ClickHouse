@@ -133,7 +133,7 @@ private:
 
 /// A build that a join needs before its next delayed blocks, split into steps so that the streams of the
 /// pipeline do it together: a grace hash join loads the right side of a bucket from disk this way.
-/// The steps run inside the processors of the pipeline, so the join starts no threads of its own: the
+/// The steps run inside the processors of the pipeline, so the build needs no threads of its own: the
 /// executor of the pipeline decides how many threads do the build. See `IJoin::getDelayedBlocksBuild`.
 class IDelayedBlocksBuild
 {

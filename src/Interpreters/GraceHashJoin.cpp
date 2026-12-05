@@ -50,6 +50,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char grace_hash_join_fail_in_delayed_block_read[];
+    extern const char grace_hash_join_fail_in_bucket_load[];
 }
 
 namespace
@@ -885,6 +886,12 @@ public:
         if (block.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} of grace hash join bucket {} ended {} blocks before its {} blocks were read",
                 stream.part, bucket->idx, stream.blocks_left, parts[stream.part].num_blocks);
+
+        /// A step that fails while the other streams are in the middle of the same load.
+        fiu_do_on(FailPoints::grace_hash_join_fail_in_bucket_load,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the load of grace hash join bucket {}", bucket->idx);
+        });
 
         num_rows.fetch_add(block.rows(), std::memory_order_relaxed);
         join.addBlockToJoinImpl(

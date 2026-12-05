@@ -517,8 +517,8 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
         return Status::Finished;
     }
 
-    /// A build gives no output, so it does not wait for the output port: a stream whose consumer is slow
-    /// would otherwise hold back the build, and with it the delayed blocks of every stream.
+    /// A worker that has taken a build does its steps whatever the state of its output port, because a build
+    /// gives no output. It takes a task, a build as well, only when the output can be pushed to (see below).
     if (task && task->build)
     {
         input.setNotNeeded();

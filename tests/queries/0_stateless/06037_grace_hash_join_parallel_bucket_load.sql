@@ -25,7 +25,7 @@ FROM l LEFT ANY JOIN r ON l.k = r.k SETTINGS log_comment = 'parallel_bucket_load
 -- The streams of the pipeline do the load, so a pipeline of one stream loads every bucket the old way, into a hash table of one part.
 SELECT 'one_stream', count(), sum(cityHash64(l.k, r.s)) FROM l INNER JOIN r ON l.k = r.k SETTINGS max_threads = 1, log_comment = 'serial_bucket_load_one_stream';
 
--- A query that needs only a part of the result stops while buckets are still on disk, or in the middle of a load.
+-- A query that needs only a part of the result: the pipeline finishes before the join has given all its delayed blocks.
 SELECT 'limit', count() FROM (SELECT l.k FROM l INNER JOIN r ON l.k = r.k LIMIT 150000);
 
 SYSTEM FLUSH LOGS query_log;
