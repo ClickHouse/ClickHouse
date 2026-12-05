@@ -606,6 +606,8 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        if (task.execute_on_single_replica && dynamic_cast<DDLTask *>(&task))
+            query_context->enableDeferredDDLReplicaWait();
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
@@ -645,6 +647,10 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
             if (!txn->isExecuted())
                 txn->commit();
         }
+
+        /// A partition move or a multi-command `ALTER` can submit more work after a replica wait.
+        /// The client receives the deferred error only after the entire statement has been submitted.
+        task.execution_status = query_context->getDDLReplicaWaitStatus();
     }
     catch (const DB::Exception & e)
     {
@@ -687,7 +693,6 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         return false;
     }
 
-    task.execution_status = ExecutionStatus(0);
     LOG_DEBUG(log, "Executed query: {}", query_to_show_in_logs);
 
     return true;

@@ -9981,6 +9981,31 @@ Coordination::Requests Context::getDDLAdditionalChecksOnEnqueue() const
     return ddl_additional_checks_on_enqueue;
 }
 
+void Context::enableDeferredDDLReplicaWait()
+{
+    ddl_replica_wait_status = std::make_unique<ExecutionStatus>();
+}
+
+void Context::throwOrDeferDDLReplicaWait(const Exception & exception)
+{
+    auto context = CurrentThread::tryGetQueryContext();
+    if (context && context->ddl_replica_wait_status)
+    {
+        std::lock_guard lock(context->mutex);
+        auto & status = *context->ddl_replica_wait_status;
+        if (!status.code)
+            status = ExecutionStatus(exception.code(), getExceptionMessage(exception, false));
+    }
+    else
+        exception.rethrow();
+}
+
+ExecutionStatus Context::getDDLReplicaWaitStatus() const
+{
+    SharedLockGuard lock(mutex);
+    return ddl_replica_wait_status ? *ddl_replica_wait_status : ExecutionStatus{};
+}
+
 void Context::setQueryExecutionStartedCallback(QueryExecutionStartedCallback callback)
 {
     query_execution_started_callback = std::move(callback);
