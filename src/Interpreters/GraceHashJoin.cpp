@@ -1124,7 +1124,8 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, Ha
             return;
         }
         addInMemoryHash(block_hash, stored);
-        if (hasMemoryOverflow(hash_join->getKeyCountEstimate(), hash_join->getRawByteCount()))
+        if (hasMemoryOverflow(
+                hash_join->getKeyCountEstimate(), JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes())))
             repartitionCurrentBucket({}, context);
     }
 }
@@ -1192,6 +1193,26 @@ void GraceHashJoin::finishBucketBuild()
         throwIfFailed();
         if (!hash_join->hasWaitingBlocks())
             break;
+    }
+
+    /// In legacy mode the size limits spill as well, and the estimate that `addBlockToJoinImpl` checks may miss the tables that
+    /// the last round builds.
+    if (!spill_budget && table_join->legacyJoinSizeLimitsTriggerSpilling())
+    {
+        try
+        {
+            hash_join->insertWaitingBlocks();
+            while (canForceRepartition() && hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getRawByteCount()))
+            {
+                repartitionCurrentBucket({}, JoinBuildContext::serial());
+                hash_join->insertWaitingBlocks();
+            }
+        }
+        catch (...)
+        {
+            recordFailureFromCurrentException();
+            throw;
+        }
     }
 
     bucket_sealed.store(true, std::memory_order_release);
