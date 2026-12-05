@@ -157,7 +157,8 @@ void logProcessorProfile(
                 processor_elem.id = info.id;
                 processor_elem.parent_ids = info.parent_ids;
 
-                processor_elem.plan_step = info.plan_step;
+                /// One plus the step index, so that 0 means no step.
+                processor_elem.plan_step = info.plan_step_index == PlanStepIndex::NONE ? 0 : info.plan_step_index + 1;
                 processor_elem.plan_step_name = info.plan_step_name;
                 processor_elem.plan_step_description = info.plan_step_description;
                 processor_elem.plan_group = info.plan_group;
@@ -166,9 +167,9 @@ void logProcessorProfile(
 
                 processor_elem.processor_name = info.processor_name;
 
-                processor_elem.elapsed_us = info.elapsed_us;
-                processor_elem.input_wait_elapsed_us = info.input_wait_elapsed_us;
-                processor_elem.output_wait_elapsed_us = info.output_wait_elapsed_us;
+                processor_elem.elapsed_us = info.elapsed_ns / 1000;
+                processor_elem.input_wait_elapsed_us = info.input_wait_elapsed_ns / 1000;
+                processor_elem.output_wait_elapsed_us = info.output_wait_elapsed_ns / 1000;
 
                 processor_elem.input_rows = info.input_rows;
                 processor_elem.input_bytes = info.input_bytes;
