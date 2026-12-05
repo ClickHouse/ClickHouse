@@ -408,7 +408,10 @@ void registerStorageDictionary(StorageFactory & factory)
             /// The source type is chosen as in `DictionarySourceFactory::create`.
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
-                *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                isReplayedTableDefinition(args.mode, args.query, local_context));
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
             bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")

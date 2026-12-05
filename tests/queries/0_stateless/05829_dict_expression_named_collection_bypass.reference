@@ -1,0 +1,13 @@
+A confined dictionary reads only the locked table
+100
+An attribute EXPRESSION that reads another table is rejected under the lock
+A source WHERE subquery is rejected under the lock
+A source UPDATE_FIELD subquery is rejected under the lock
+A source INVALIDATE_QUERY is rejected under the lock
+The same EXPRESSION is allowed when the collection does not lock the confining keys
+999
+Locking the collection later keeps the dictionary attachable, but its raw SQL no longer loads
+The same fresh definition is rejected after the collection is locked
+An EXPRESSION is allowed under a locked custom query, which ignores it
+100
+A source INVALIDATE_QUERY is rejected under a locked custom query

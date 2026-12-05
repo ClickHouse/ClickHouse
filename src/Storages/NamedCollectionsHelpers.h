@@ -46,9 +46,18 @@ void checkNamedCollectionOverride(
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
 /// Every key that replaces a stored key is checked with `checkNamedCollectionOverride` in `context`.
+/// Also rejects raw SQL in the dictionary (an `EXPRESSION`, or a source `WHERE` / `QUERY` / `UPDATE_FIELD` /
+/// `INVALIDATE_QUERY`) when the collection confines the readable data with a `NOT OVERRIDABLE` key, because such SQL
+/// runs on the source verbatim and could read outside the confined scope. A replayed definition
+/// (see `isReplayedTableDefinition`) is exempt from this rejection, so that attach, restore and server startup can
+/// still load the stored metadata; the same rejection is enforced every time the dictionary source is created
+/// (see the config-based `tryGetNamedCollectionWithOverrides`), so the raw SQL of such a dictionary never runs.
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix,
+    ContextPtr context,
+    bool is_replayed_definition = false);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
@@ -70,6 +79,9 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// Other arguments may add missing keys or replace stored keys that are not `NOT OVERRIDABLE`.
 /// Privileges are not checked here: they are checked when the dictionary is created
 /// (see `checkNamedCollectionOverridesInDictionarySource`).
+/// The locks are enforced on every call: a dictionary with an override of a `NOT OVERRIDABLE` key, or with raw SQL
+/// (an `EXPRESSION`, or a source `WHERE` / `QUERY` / `UPDATE_FIELD` / `INVALIDATE_QUERY`) while a `NOT OVERRIDABLE`
+/// key confines the readable data, is refused even if it was created before the key was locked.
 /// Also registers the dictionary as a dependency of the named collection, so that
 /// DROP NAMED COLLECTION is blocked while the dictionary exists.
 /// The dictionary's identity is derived from config_prefix, which has the form

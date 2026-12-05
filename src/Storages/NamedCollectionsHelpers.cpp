@@ -15,6 +15,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
+#include <array>
 
 namespace DB
 {
@@ -219,6 +220,116 @@ namespace
         }
         return overrides_stored_key;
     }
+
+    /// Keys of a named collection that confine which data a SQL dictionary source reads: the server builds the
+    /// `SELECT ... FROM db.schema.table [WHERE ...]` (or runs `query`) from them. A `NOT OVERRIDABLE` value of any
+    /// of these pins the dictionary to a fixed set of rows.
+    bool dictionarySourceIsConfinedByLock(const NamedCollection & collection)
+    {
+        static constexpr std::array<std::string_view, 4> confining_keys = {"table", "db", "schema", "query"};
+        for (const auto & stored_key : collection.getKeys())
+        {
+            const auto normalized_key = normalizeKey(stored_key);
+            const bool is_confining
+                = std::ranges::any_of(confining_keys, [&](std::string_view key) { return areEquivalentKeys(normalized_key, key); });
+            if (is_confining && !collection.isOverridable(stored_key, /* default_value= */ true))
+                return true;
+        }
+        return false;
+    }
+
+    /// An attribute/id/range `EXPRESSION`, or a source `WHERE` / `QUERY` / `UPDATE_FIELD` / `INVALIDATE_QUERY`, is
+    /// raw SQL that the server runs on the dictionary source verbatim (see `ExternalQueryBuilder`). Unlike a column
+    /// name or the source `table`, it is neither quoted nor confined to the pinned table, so a subquery in it reads
+    /// whatever the source credentials can reach. Returns a description of the first such element, or an empty string
+    /// if there is none. If `source_has_custom_query`, the structure expressions and `where` are not reported: the
+    /// custom `query` replaces the composed `SELECT ... FROM table` entirely, and `ExternalQueryBuilder` then never
+    /// embeds them into the SQL it sends to the source (it refuses `where` together with `query` altogether), while
+    /// `update_field` and `invalidate_query` still run on the source verbatim.
+    std::string findRawSourceSQLInDictionary(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & dict_root,
+        const std::string & source_prefix,
+        bool source_has_custom_query)
+    {
+        const auto has_non_empty = [&](const std::string & path)
+        { return config.has(path) && !config.getString(path, "").empty(); };
+
+        const std::string structure_prefix = dict_root + ".structure";
+
+        if (!source_has_custom_query)
+        {
+            if (has_non_empty(structure_prefix + ".id.expression"))
+                return "id EXPRESSION";
+            if (has_non_empty(structure_prefix + ".range_min.expression"))
+                return "RANGE MIN EXPRESSION";
+            if (has_non_empty(structure_prefix + ".range_max.expression"))
+                return "RANGE MAX EXPRESSION";
+
+            /// Attributes repeat as `attribute`, `attribute[1]`, ...; the composite key columns live under `structure.key`.
+            for (const std::string & container : {structure_prefix, structure_prefix + ".key"})
+            {
+                if (!config.has(container))
+                    continue;
+
+                Poco::Util::AbstractConfiguration::Keys children;
+                config.keys(container, children);
+                for (const auto & child : children)
+                    if ((child == "attribute" || child.starts_with("attribute[")) && has_non_empty(container + "." + child + ".expression"))
+                        return "attribute EXPRESSION";
+            }
+
+            if (has_non_empty(source_prefix + ".where"))
+                return "source WHERE";
+        }
+
+        if (has_non_empty(source_prefix + ".query"))
+            return "source QUERY";
+        /// `composeUpdateCondition` writes `update_field` into the remote `WHERE` verbatim, and `invalidate_query`
+        /// is a whole query the server runs on the source as is, so both carry arbitrary SQL just like `where`.
+        if (has_non_empty(source_prefix + ".update_field"))
+            return "source UPDATE_FIELD";
+        if (has_non_empty(source_prefix + ".invalidate_query"))
+            return "source INVALIDATE_QUERY";
+
+        return {};
+    }
+
+    /// Whether the dictionary source will run a custom `query` - from the source configuration or stored in the
+    /// collection - instead of a `SELECT ... FROM table` composed by the server.
+    bool sourceHasCustomQuery(
+        const Poco::Util::AbstractConfiguration & config, const std::string & source_prefix, const NamedCollection & collection)
+    {
+        if (!config.getString(source_prefix + ".query", "").empty())
+            return true;
+
+        for (const auto & stored_key : collection.getKeys())
+            if (areEquivalentKeys(normalizeKey(stored_key), "query") && !collection.getOrDefault<String>(stored_key, "").empty())
+                return true;
+
+        return false;
+    }
+
+    /// Rejects raw SQL in a dictionary whose source is confined by a `NOT OVERRIDABLE` key of `collection`.
+    /// Such SQL runs on the source verbatim (see `ExternalQueryBuilder`), so it could read outside the pinned
+    /// table (for example a subquery), bypassing the lock. `config_prefix` is "<dict_root>.source.<type>", so
+    /// its first component is the dictionary root under which the structure lives.
+    void checkRawSourceSQLUnderLock(
+        const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const NamedCollection & collection)
+    {
+        if (!dictionarySourceIsConfinedByLock(collection))
+            return;
+
+        const auto dict_root = config_prefix.substr(0, config_prefix.find('.'));
+        const auto raw_sql
+            = findRawSourceSQLInDictionary(config, dict_root, config_prefix, sourceHasCustomQuery(config, config_prefix, collection));
+        if (!raw_sql.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A dictionary {} is raw SQL executed on the source of named collection '{}', which has a NOT OVERRIDABLE "
+                "key confining the data it may read. Remove it, or mark the key OVERRIDABLE in the collection.",
+                raw_sql, collection.getName());
+    }
 }
 
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
@@ -235,7 +346,7 @@ void checkNamedCollectionOverride(const NamedCollection & collection, const std:
 }
 
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool is_replayed_definition)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -256,8 +367,18 @@ void checkNamedCollectionOverridesInDictionarySource(
         if (key == "name")
             continue;
 
-        checkNamedCollectionOverride(*collection, key, context);
+        checkNamedCollectionOverride(*collection, key, context, is_replayed_definition);
     }
+
+    /// A free-form expression or `WHERE` / `QUERY` is raw SQL that runs on the source and is not a named collection
+    /// key, so the override check above never sees it. When the collection pins the data with a `NOT OVERRIDABLE`
+    /// key, such SQL could still read outside the pinned table, bypassing the lock, so it is rejected together with
+    /// the lock it would evade. A replayed definition is exempt here so that attach, restore and server startup can
+    /// still load the metadata; the lock is enforced anyway every time the dictionary source is created
+    /// (see `tryGetNamedCollectionWithOverrides` below), so the raw SQL of a dictionary created before the key was
+    /// locked never runs on the source again - its load is rejected instead.
+    if (!is_replayed_definition)
+        checkRawSourceSQLUnderLock(config, config_prefix, *collection);
 }
 
 std::pair<String, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
@@ -381,6 +502,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
 
     const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+
+    /// Enforced on every load, like `checkNamedCollectionOverrideLock` below, so that locking a confining key
+    /// of the collection also revokes the raw SQL of dictionaries that were created before the lock: their
+    /// stored definition still attaches, but the source refuses to load until the raw SQL is removed or the
+    /// key is marked OVERRIDABLE again.
+    checkRawSourceSQLUnderLock(config, config_prefix, *collection);
+
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;
