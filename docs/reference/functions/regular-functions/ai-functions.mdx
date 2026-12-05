@@ -228,6 +228,8 @@ For a materialized view, the settings must go on the `INSERT` that feeds the vie
 |----------|-----------------|----------------|-------|
 | OpenAI | `'openai'` | Yes | Default provider. |
 | Anthropic | `'anthropic'` | Yes | Uses `/v1/messages` endpoint. |
+| HuggingFace TEI | `'openai'` | No | OpenAI-compatible embeddings server for `aiEmbed` and `aiSimilarity`. Does not report token usage. |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'` | Yes | OpenAI-compatible servers. |
 
 ## Observability {#observability}
 
