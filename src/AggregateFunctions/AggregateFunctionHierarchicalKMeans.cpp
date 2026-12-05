@@ -452,7 +452,7 @@ void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 }
 
 /// Transpose row-major centroids into the column-major layout `assignRows` wants, and their squared norms.
-/// Under `spherical` the centroids are unit length, so the norms stay 0: next to 1, Float32 loses `2 * dot` of a small point.
+/// Under `spherical` the centroids are unit length, so `sq_norm` is set to 0 to keep `2 * dot` of a small point from being rounded away next to 1 in `Float32`.
 void transposeCentroids(
     const Float * row_major, size_t num_centroids, size_t dim, bool spherical, Float * centroids_transposed, Float * centroid_sq_norms)
 {
