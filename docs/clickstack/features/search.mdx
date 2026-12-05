@@ -58,6 +58,20 @@ as well.
 - Time range will always be converted into the parsed time range upon search for
   easy debugging of time queries.
 - You can highlight a histogram bar to zoom into a specific time range as well.
+- Times on search and dashboards are shown and entered in the time zone set under **User preferences → Time zone**.
+- To use another time zone on one page only, choose it under **Time zone** in the time picker.
+- With **Live tail ranges** turned on in the time picker, live tail can start from any preset up to **Last 6 hours**.
+
+### Histogram {#histogram}
+
+The histogram above the results shows event volume over time.
+
+To break the volume down, use the **Group by** control above the histogram:
+
+- **Fields**: pick one or more string fields, including the keys of `Map` columns such as `LogAttributes`.
+- **SQL**: enter a SQL expression, for a field that isn't listed or a computed value.
+
+Click **Apply** to update the histogram. To remove the grouping, click **Clear**, then **Apply**. **Reset to default** restores the source's default grouping.
 
 ### SQL search syntax {#sql-syntax}
 
