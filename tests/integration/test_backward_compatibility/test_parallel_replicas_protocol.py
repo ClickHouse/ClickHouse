@@ -271,7 +271,6 @@ def test_pre_v10_follower_part_identity(start_cluster):
     assert followers[0].query("select version()") != initiator.query("select version()")
 
     insert_select_settings = {
-        "enable_analyzer": 1,
         "parallel_distributed_insert_select": 2,
         "enable_parallel_replicas": 2,
         "cluster_for_parallel_replicas": "parallel_replicas_old_followers",
@@ -280,7 +279,6 @@ def test_pre_v10_follower_part_identity(start_cluster):
         # The initiator is not a member of that cluster, so a local plan would raise
         # INCONSISTENT_CLUSTER_DEFINITION in `findLocalReplicaIndexAndUpdatePools`.
         "parallel_replicas_local_plan": 0,
-        "parallel_replicas_insert_select_local_pipeline": 0,
         "merge_tree_min_rows_for_concurrent_read": 0,
         "merge_tree_min_bytes_for_concurrent_read": 0,
         "merge_tree_min_read_task_size": 1,
@@ -326,7 +324,6 @@ def test_pre_v10_follower_part_identity(start_cluster):
     # A plain `SELECT` reaches the coordinator through a second entrypoint, which seeds the source
     # table by `StorageID` instead of from the analyzed `INSERT SELECT` query tree.
     select_settings = {
-        "enable_analyzer": 1,
         "enable_parallel_replicas": 2,
         "cluster_for_parallel_replicas": "parallel_replicas_old_followers",
         "max_parallel_replicas": 2,
