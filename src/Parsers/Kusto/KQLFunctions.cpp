@@ -107,11 +107,13 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         "timeZoneOf",
         makeASTFunction(
             "ifNull",
-            makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7))),
+            x(),
             makeASTFunction("toDateTime64", lit(static_cast<UInt64>(0)), lit(static_cast<UInt64>(7)), litS("UTC"))));
     ASTPtr body = makeASTFunction("toDateTime64", date, lit(static_cast<UInt64>(7)), time_zone);
     ASTPtr map = makeASTFunction(
-        "arrayMap", makeASTFunction("lambda", makeASTFunction("tuple", x()), body), makeASTFunction("array", moment));
+        "arrayMap",
+        makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
+        makeASTFunction("array", makeASTFunction("toDateTime64", moment, lit(static_cast<UInt64>(7)))));
     return makeASTFunction("arrayElement", map, litI(1));
 }
 
