@@ -43,12 +43,15 @@ void PurgeStrategy::list(const std::string& path, std::vector<File>& files)
 	Path parent = p.parent();
 	std::string baseName = p.getFileName();
 	baseName.append(".");
+	/// The current log file with stream compression (see CompressedLogFile), it is not an archive.
+	const std::string compressedName = baseName + "lz4";
 
 	DirectoryIterator it(parent);
 	DirectoryIterator end;
 	while (it != end)
 	{
 		if (it.name().compare(0, baseName.size(), baseName) == 0
+			&& it.name() != compressedName
 			&& it.name().find(".incomplete") == std::string::npos)
 		{
 			files.push_back(*it);
@@ -73,8 +76,9 @@ PurgeByAgeStrategy::~PurgeByAgeStrategy()
 }
 
 
-void PurgeByAgeStrategy::purge(const std::string& path)
+bool PurgeByAgeStrategy::purge(const std::string& path)
 {
+	bool removed = false;
 	std::vector<File> files;
 	list(path, files);
 	for (std::vector<File>::iterator it = files.begin(); it != files.end(); ++it)
@@ -82,8 +86,10 @@ void PurgeByAgeStrategy::purge(const std::string& path)
 		if (it->getLastModified().isElapsed(_age.totalMicroseconds()))
 		{
 			it->remove();
+			removed = true;
 		}
 	}
+	return removed;
 }
 
 
@@ -103,8 +109,9 @@ PurgeByCountStrategy::~PurgeByCountStrategy()
 }
 
 
-void PurgeByCountStrategy::purge(const std::string& path)
+bool PurgeByCountStrategy::purge(const std::string& path)
 {
+	bool removed = false;
 	std::vector<File> files;
 	list(path, files);
 	while (files.size() > _count)
@@ -125,20 +132,19 @@ void PurgeByCountStrategy::purge(const std::string& path)
 		}
 		purgeIt->remove();
 		files.erase(purgeIt);
+		removed = true;
 	}
+	return removed;
 }
 
 
-void PurgeOneFileStrategy::purge(const std::string& path)
+bool PurgeOneFileStrategy::purge(const std::string& path)
 {
 	std::vector<File> files;
 	list(path, files);
 
-    if (files.empty())
-    {
-        File(path).setSize(0);
-        return;
-    }
+	if (files.empty())
+		return false;
 
     auto purge_it = files.begin();
     auto it = files.begin();
@@ -147,6 +153,7 @@ void PurgeOneFileStrategy::purge(const std::string& path)
             purge_it = it;
 
 	purge_it->remove();
+	return true;
 }
 
 
