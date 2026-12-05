@@ -760,7 +760,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
         if (context->getSettingsRef()[Setting::use_variant_as_common_type])
-            result = std::make_shared<ConstantNode>(ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value));
+            result = std::make_shared<ConstantNode>(
+                ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value), /*keep_variant_alternatives_=*/true);
         else
             result = std::make_shared<ConstantNode>(ast_literal->value);
     }
