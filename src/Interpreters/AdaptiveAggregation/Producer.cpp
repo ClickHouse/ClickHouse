@@ -363,13 +363,8 @@ namespace
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
 
-    /// Stages the rows from `begin` to `end` of a block whose probe is bypassed while the tails are closed (see
-    /// `Aggregator::executeFrozenBypassed`), with the records that the frozen kernel stages for them through an
-    /// `AdaptiveRunCombiner`: every row misses, a repeat of the previous row's key combines into its record,
-    /// adding its row to the count of a count record (`counts`), and any other row starts a record. Returns the
-    /// rows that started records. Not inlined, so that the batch's cursors stay in registers (see
-    /// `AdaptiveMissBatch::FixedKeyAppender`). The rows go in chunks, each reserving room for its own rows only,
-    /// so that a batch whose repeats combine keeps no more capacity than it uses plus one chunk.
+    /// Stages the rows with the records an `AdaptiveRunCombiner` would: a repeat of the previous row's key combines
+    /// into its record, any other row starts one. Returns the rows that started records.
     template <bool counts, typename RecordKey, typename LocalMethod, typename State>
     size_t NO_INLINE stageBypassedRuns(
         LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
@@ -387,8 +382,7 @@ namespace
                 auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
                 const RecordKey key = keyHolderGetKey(key_holder);
                 keyHolderDiscardKey(key_holder);
-                /// A repeat at the start of a chunk combines into the last record of the previous one, which the
-                /// appender's cursors also end with.
+                /// At the start of a chunk, the last record is the previous chunk's.
                 if (has_previous && key == previous_key)
                 {
                     if constexpr (counts)
@@ -497,16 +491,14 @@ bool NO_INLINE Aggregator::executeFrozenBypassedImpl(
     else
     {
         static_assert(SharedMethod::Data::NUM_BUCKETS == ADAPTIVE_AGGREGATION_NUM_BUCKETS);
-        /// Key-only records with multiplicities do not take more records without them, and open tails look the
-        /// misses up: `executeFrozen` stages those blocks. `startBlock` changes nothing when called again, so
-        /// `executeFrozen` then starts the block as it would have.
+        /// A key-only batch with multiplicities takes no records without them, and open tails look the misses up: both
+        /// go to `executeFrozen`. `startBlock` changes nothing when called again, so `executeFrozen` starts the block.
         auto & tails = adaptivePartitionTailsOf<RecordKey>(adaptive);
         if ((!is_simple_count && adaptive.misses.hasMultiplicities()) || tails.gate.startBlock())
             return false;
 
         auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
         const size_t rows = row_end - row_begin;
-        /// The rows of the block are the base of the thaw's staged share, as in `executeFrozen`.
         frozen.rows += rows;
 
         Arena scratch_pool;

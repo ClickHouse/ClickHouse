@@ -1214,9 +1214,8 @@ private:
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
 
-    /// Stages a frozen block in place of `executeFrozen` when every row of it misses: the probe is bypassed and
-    /// the tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a slot
-    /// for the NULL key, whose rows then do nothing but stage. Returns whether it staged the block.
+    /// Stages a frozen block in place of `executeFrozen` when every row misses (probe bypassed, tails closed), for a
+    /// key-only aggregation or a lone `count` by a fixed-width key without a NULL slot. Returns whether it did.
     bool executeFrozenBypassed(
         const Columns & columns,
         size_t row_begin,

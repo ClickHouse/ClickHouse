@@ -476,11 +476,8 @@ public:
         replaced = {};
     }
 
-    /// Appends the misses of a fixed-width key as `add` (or `addCount` when `with_multiplicities`) would, through
-    /// cursors that a kernel's loop keeps in registers. `add` stores the end of every array back into the batch after
-    /// each miss, and the key's bytes, stored as `char`, may alias those ends, so the next miss loads all of them
-    /// again. The appender reserves room for `max_records` more records first, so its appends check nothing, and
-    /// `commit` sets the sizes of the arrays. Nothing else touches the batch in between.
+    /// Appends misses of a fixed-width key as `add` (`addCount` with multiplicities) would, into room reserved for
+    /// `max_records` records; `commit` sets the sizes of the arrays. Nothing else may touch the batch before `commit`.
     template <typename RecordKey, bool with_multiplicities>
     class FixedKeyAppender
     {
@@ -514,7 +511,6 @@ public:
                 *multiplicities_end++ = 1;
         }
 
-        /// The multiplicity of the last record that `add` appended.
         UInt32 & ALWAYS_INLINE lastMultiplicity()
             requires with_multiplicities
         {
