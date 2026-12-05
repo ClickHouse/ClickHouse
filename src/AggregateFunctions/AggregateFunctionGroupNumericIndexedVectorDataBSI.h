@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/TypeId.h>
 #include <DataTypes/IDataType.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBuffer.h>
@@ -8,6 +9,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <base/EnumReflection.h>
 #include <base/demangle.h>
 
 /// Include this last — see the reason inside
@@ -23,6 +25,37 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int INCORRECT_DATA;
+}
+
+namespace BSINumericIndexedVectorDetail
+{
+
+/// output[i] = buffer[positions[i]], which is a fixed-point number, as a number of the type `ValueType`, divided by `divisor`.
+/// The cast to `ValueType` is what makes a value of a narrow integer type wrap around, and what makes `Float32` lose precision.
+template <typename ValueType>
+void scaledValuesToFloat64(const UInt64 * buffer, const UInt32 * positions, size_t size, Float64 divisor, Float64 * output)
+{
+    for (size_t i = 0; i < size; ++i)
+        output[i] = static_cast<Float64>(static_cast<ValueType>(static_cast<Int64>(buffer[positions[i]]))) / divisor;
+}
+
+/// The same for the type of the values that is known at run time.
+inline void scaledValuesToFloat64(
+    TypeIndex value_type_id, const UInt64 * buffer, const UInt32 * positions, size_t size, Float64 divisor, Float64 * output)
+{
+    switch (value_type_id)
+    {
+#define DISPATCH(TYPE) \
+        case TypeIndex::TYPE: \
+            scaledValuesToFloat64<TYPE>(buffer, positions, size, divisor, output); \
+            return;
+        FOR_BASIC_NUMERIC_TYPES(DISPATCH)
+#undef DISPATCH
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of the values of NumericIndexedVector: {}", value_type_id);
+    }
+}
+
 }
 
 /** The following example demonstrates the Bit-Sliced Index (BSI) storage mechanism.
@@ -71,13 +104,21 @@ extern const int INCORRECT_DATA;
  *             fraction_bit_num = 3  interger_bit_num = 4
  * In subsequent comments, we denote the original vector v stored in a NumericIndexedVector object obj as
  *      v = original_vector(obj).
+ *
+ * `BSINumericIndexedVectorBase` is everything that does not depend on the type of the values: the storage and
+ * the operations on the bit slices. The values are fixed-point numbers of up to 64 bits there, and the type of
+ * the values is known at run time (`value_type_id`), for the few places that need it: the default numbers of bits,
+ * the signedness, and the conversion of the values in `valueToColumn`. So this code is compiled for every type of
+ * the index, and not for every pair of the types of the index and of the value.
+ * `BSINumericIndexedVector` adds the methods that take or return a value.
  */
-template <typename IT, typename VT>
-class BSINumericIndexedVector
+template <typename IT>
+class BSINumericIndexedVectorBase
 {
 public:
     using IndexType = IT;
-    using ValueType = VT;
+
+    static_assert(sizeof(IndexType) <= 4, "IndexType must be at most 32 bits in BSI format");
 
     static constexpr auto type = "BSI";
 
@@ -100,9 +141,12 @@ public:
     static constexpr UInt32 multiply_op_code = 2;
     static constexpr UInt32 divide_op_code = 3;
 
-private:
+protected:
     UInt32 integer_bit_num;
     UInt32 fraction_bit_num;
+
+    /// The type of the values. The vectors that take part in one operation have the same type of the values.
+    TypeIndex value_type_id;
 
     using Roaring = RoaringBitmapWithSmallSet<IT, 32>;
 
@@ -113,25 +157,10 @@ private:
     std::shared_ptr<Roaring> zero_indexes = std::make_shared<Roaring>();
     VectorWithMemoryTracking<std::shared_ptr<Roaring>> data_array;
 
-    /// The only way NaN and Inf values can enter BSI is if user adds them as they cannot appear in BSI by any permitted operation.
-    /// Do not allow user to do this as it achieves nothing and is very likely by mistake.
-    constexpr inline static void checkValidValue(const ValueType & value)
+    explicit BSINumericIndexedVectorBase(TypeIndex value_type_id_)
+        : value_type_id(value_type_id_)
     {
-        if constexpr (std::is_floating_point_v<ValueType>)
-        {
-            if (isnan(value))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "NumericIndexedVector does not support NaN");
-            if (isinf(value))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "NumericIndexedVector does not support Inf");
-        }
-    }
-
-
-public:
-    BSINumericIndexedVector()
-    {
-        WhichDataType first_which(DataTypeNumber<IndexType>().getTypeId());
-        WhichDataType second_which(DataTypeNumber<ValueType>().getTypeId());
+        WhichDataType second_which(value_type_id);
         if (second_which.isUInt() or second_which.isInt())
         {
             switch (second_which.idx)
@@ -161,27 +190,28 @@ public:
                     integer_bit_num = 64;
                     break;
                 default:
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unsupported ValueType: {}", DataTypeNumber<ValueType>().getName());
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unsupported ValueType: {}", value_type_id);
             }
             fraction_bit_num = 0;
         }
         else
         {
-            integer_bit_num = BSINumericIndexedVector<UInt32, Float64>::DEFAULT_INTEGER_BIT_NUM;
-            fraction_bit_num = BSINumericIndexedVector<UInt32, Float64>::DEFAULT_FRACTION_BIT_NUM;
+            integer_bit_num = DEFAULT_INTEGER_BIT_NUM;
+            fraction_bit_num = DEFAULT_FRACTION_BIT_NUM;
         }
         initialize(integer_bit_num, fraction_bit_num);
     }
 
-    std::string shortDebugString() const
+public:
+    /// `shortDebugString` of `BSINumericIndexedVector`, which knows the name of the type of the values.
+    [[nodiscard]] std::string shortDebugStringImpl(const std::string & value_type_name) const
     {
         JSONBuilder::JSONMap debug_info_map;
 
         /// Basic information.
         debug_info_map.add("vector_type", type);
         debug_info_map.add("index_type", demangle(typeid(IndexType).name()));
-        debug_info_map.add("value_type", demangle(typeid(ValueType).name()));
+        debug_info_map.add("value_type", value_type_name);
         debug_info_map.add("integer_bit_num", integer_bit_num);
         debug_info_map.add("fraction_bit_num", fraction_bit_num);
         /// Zero indexes information.
@@ -235,7 +265,7 @@ public:
                 MAX_TOTAL_BIT_NUM);
     }
 
-    bool isEmpty() const
+    [[nodiscard]] bool isEmpty() const
     {
         if (zero_indexes->size() > 0)
             return false;
@@ -248,9 +278,9 @@ public:
         return true;
     }
 
-    bool isValueTypeSigned() const
+    [[nodiscard]] bool isValueTypeSigned() const
     {
-        WhichDataType second_which(DataTypeNumber<ValueType>().getTypeId());
+        WhichDataType second_which(value_type_id);
         if (second_which.isInt() || second_which.isFloat())
             return true;
         return false;
@@ -271,60 +301,18 @@ public:
         }
     }
 
-    /**
-     * Initialize the BSINumericIndexedVector from another BSINumericIndexedVector and a value.
-     * The result vector's index is the same as source vector rhs and set all indexes to a specific value.
-     */
-    void initializeFromVectorAndValue(const BSINumericIndexedVector & rhs, ValueType value)
+    /// The two outcomes of `initializeFromVectorAndValue` of `BSINumericIndexedVector`: the vector, which is initialized
+    /// and empty, gets all indexes of `rhs`, with a value of zero or with a value that is not zero.
+    /// `scaled_value` is the value in the fixed-point representation of this vector.
+    void setZeroForAllIndexesOf(const BSINumericIndexedVectorBase & rhs)
     {
-        checkValidValue(value);
-        initialize(rhs.integer_bit_num, rhs.fraction_bit_num);
+        zero_indexes->rb_or(*rhs.getAllIndex());
+    }
 
+    void setScaledValueForAllIndexesOf(const BSINumericIndexedVectorBase & rhs, Int64 scaled_value)
+    {
         auto all_index = rhs.getAllIndex();
-
-        if (value == 0)
-        {
-            zero_indexes->rb_or(*all_index);
-            return;
-        }
-
         const UInt32 total_bit_num = getTotalBitNum();
-
-        /** This converts a floating-point value into a fixed-point representation, then store it in data_array using bit-sliced index.
-          * - When value is an UInt/Int, fraction_bit_num is usually set to 0. So when integer_bit_num is set to the number of
-          *   storage bits of Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64(set integer_bit_num = 8 when value type is UInt8/Int8
-          *   and set integer_bit_num = 64 when value type is UInt64/Int64 etc.), the expression of numericIndexedVector is not
-          *   limited and overflow will not occur.
-          * - When value is a Float32/Float64, fraction_bit_num indicates how many bits are used to represent the decimal, Because the
-          *   maximum value of total_bit_num(integer_bit_num + fraction_bit_num) is 64, overflow may occur.
-          */
-        Int64 scaled_value = 0;
-        if constexpr (std::is_same_v<ValueType, UInt64>)
-        {
-            if (value > std::numeric_limits<Int64>::max())
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Value {} does not fit in Int64. It should, even when using UInt64.", value);
-            scaled_value = static_cast<Int64>(value);
-        }
-        else if constexpr (std::is_floating_point_v<ValueType>)
-        {
-            UInt64 scaling = 1ULL << fraction_bit_num;
-            auto scaled = static_cast<Float64>(value * static_cast<ValueType>(scaling));
-            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
-            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
-            if (scaled >= int64_upper || scaled < -int64_upper)
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Value {} is out of range for BSI with integer_bit_num={} and fraction_bit_num={}",
-                    Float64(value),
-                    integer_bit_num,
-                    fraction_bit_num);
-            scaled_value = static_cast<Int64>(value * static_cast<ValueType>(scaling));
-        }
-        else
-        {
-            scaled_value = static_cast<Int64>(value * static_cast<UInt64>(1ULL << fraction_bit_num));
-        }
         for (size_t i = 0; i < total_bit_num; ++i)
         {
             if (scaled_value & (1ULL << i))
@@ -334,7 +322,7 @@ public:
         }
     }
 
-    std::shared_ptr<Roaring> getAllNonZeroIndex() const
+    [[nodiscard]] std::shared_ptr<Roaring> getAllNonZeroIndex() const
     {
         auto bm = std::make_shared<Roaring>();
         const UInt32 total_bit_num = getTotalBitNum();
@@ -345,14 +333,25 @@ public:
         return bm;
     }
 
-    std::shared_ptr<Roaring> getAllIndex() const
+    [[nodiscard]] std::shared_ptr<Roaring> getAllIndex() const
     {
         auto bm = getAllNonZeroIndex();
         bm->rb_or(*zero_indexes);
         return bm;
     }
 
-    void deepCopyFrom(const BSINumericIndexedVector & rhs)
+    /// Whether any bit slice holds the index, that is, whether its value is not zero. `lookup` is the
+    /// index mapped through `make_unsigned`, the domain in which `rb_contains` compares it.
+    [[nodiscard]] bool hasNonZeroValue(UInt64 lookup) const
+    {
+        const UInt32 total_bit_num = getTotalBitNum();
+        for (size_t i = 0; i < total_bit_num; ++i)
+            if (getDataArrayAt(i)->rb_contains(lookup))
+                return true;
+        return false;
+    }
+
+    void deepCopyFrom(const BSINumericIndexedVectorBase & rhs)
     {
         integer_bit_num = rhs.integer_bit_num;
         fraction_bit_num = rhs.fraction_bit_num;
@@ -367,7 +366,7 @@ public:
         }
     }
 
-    void shallowCopyFrom(const BSINumericIndexedVector & rhs)
+    void shallowCopyFrom(const BSINumericIndexedVectorBase & rhs)
     {
         integer_bit_num = rhs.integer_bit_num;
         fraction_bit_num = rhs.fraction_bit_num;
@@ -376,7 +375,7 @@ public:
         data_array = rhs.data_array;
     }
 
-    inline UInt32 getTotalBitNum() const
+    [[nodiscard]] inline UInt32 getTotalBitNum() const
     {
         checkIntergerFractionBitNum(integer_bit_num, fraction_bit_num);
         return integer_bit_num + fraction_bit_num;
@@ -428,7 +427,7 @@ public:
         fraction_bit_num = new_fraction_bit_num;
     }
 
-    static UInt32 promoteBitPrecisionInplace(BSINumericIndexedVector & lhs, BSINumericIndexedVector & rhs)
+    static UInt32 promoteBitPrecisionInplace(BSINumericIndexedVectorBase & lhs, BSINumericIndexedVectorBase & rhs)
     {
         if (lhs.integer_bit_num == rhs.integer_bit_num && lhs.fraction_bit_num == rhs.fraction_bit_num)
         {
@@ -455,32 +454,29 @@ public:
         return max_integer_bit_num + max_fraction_bit_num;
     }
 
+    /// The throw path is kept out of line: `getDataArrayAt` is inlined into thousands of call
+    /// sites across all template instantiations, and inlining the exception construction into
+    /// each of them bloats the object file and slows down compilation.
+    [[noreturn]] NO_INLINE void throwDataArrayIndexOutOfBounds(size_t index) const
+    {
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Array index out of bounds. index: {}; integer_bit_num: {}; fraction_bit_num: {}; data_array_size: {}",
+            index,
+            integer_bit_num,
+            fraction_bit_num,
+            data_array.size());
+    }
     std::shared_ptr<Roaring> & getDataArrayAt(size_t index)
     {
         if (index >= data_array.size())
-        {
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Array index out of bounds. index: {}; integer_bit_num: {}; fraction_bit_num: {}; data_array_size: {}",
-                index,
-                integer_bit_num,
-                fraction_bit_num,
-                data_array.size());
-        }
+            throwDataArrayIndexOutOfBounds(index);
         return data_array[index];
     }
-    const std::shared_ptr<Roaring> & getDataArrayAt(size_t index) const
+    [[nodiscard]] const std::shared_ptr<Roaring> & getDataArrayAt(size_t index) const
     {
         if (index >= data_array.size())
-        {
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Array index out of bounds in const. index: {}; integer_bit_num: {}; fraction_bit_num: {}; data_array_size: {}",
-                index,
-                integer_bit_num,
-                fraction_bit_num,
-                data_array.size());
-        }
+            throwDataArrayIndexOutOfBounds(index);
         return data_array[index];
     }
 
@@ -489,7 +485,7 @@ public:
      * Reference full adder implementation: https://en.wikipedia.org/wiki/Adder_(electronics)#Full_adder
      * - An index that exists in only one operand will be considered to have a value of 0 in the other operand.
      */
-    void pointwiseAddInplace(const BSINumericIndexedVector & rhs)
+    void pointwiseAddInplace(const BSINumericIndexedVectorBase & rhs)
     {
         /// Self-addition requires a deep copy because the full adder logic below
         /// performs in-place XOR on shared bitmaps (`sum->rb_xor(*addend)` where
@@ -498,7 +494,7 @@ public:
         /// produce incorrect results (A XOR A = 0) in release builds.
         if (this == &rhs)
         {
-            BSINumericIndexedVector copy;
+            BSINumericIndexedVectorBase copy(value_type_id);
             copy.deepCopyFrom(rhs);
             pointwiseAddInplace(copy);
             return;
@@ -518,7 +514,7 @@ public:
         auto total_indexes = getAllIndex();
         total_indexes->rb_or(*rhs.getAllIndex());
 
-        BSINumericIndexedVector rhs_ref;
+        BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
         const UInt32 total_bit_num = promoteBitPrecisionInplace(*this, rhs_ref);
 
@@ -550,41 +546,25 @@ public:
         zero_indexes = total_indexes;
     }
 
-    static void pointwiseAdd(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseAdd(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.deepCopyFrom(lhs);
         res.pointwiseAddInplace(rhs);
     }
 
-    /** Performs pointwise addition between a vector and a scalar value rhs.
-     * The result is stored in the current object. (original_vector(this) += rhs)
-     */
-    static void pointwiseAdd(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        if (rhs == 0)
-        {
-            res.deepCopyFrom(lhs);
-            return;
-        }
-        BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
-        res.deepCopyFrom(lhs);
-        res.pointwiseAddInplace(rhs_vec);
-    }
-
-    void merge(const BSINumericIndexedVector & rhs) { pointwiseAddInplace(rhs); }
+    void merge(const BSINumericIndexedVectorBase & rhs) { pointwiseAddInplace(rhs); }
 
     /** Performs pointwise subtraction between two origin vectors directly on the BSI structure.
      * The result is stored in the current object. (original_vector(this) -= original_vector(rhs))
      * Reference full subtractor implementation: https://en.wikipedia.org/wiki/Subtractor#Full_subtractor
      */
-    void pointwiseSubtractInplace(const BSINumericIndexedVector & rhs)
+    void pointwiseSubtractInplace(const BSINumericIndexedVectorBase & rhs)
     {
         /// Self-subtraction requires a deep copy for the same reason as
         /// `pointwiseAddInplace`: in-place XOR on aliased bitmaps is undefined.
         if (this == &rhs)
         {
-            BSINumericIndexedVector copy;
+            BSINumericIndexedVectorBase copy(value_type_id);
             copy.deepCopyFrom(rhs);
             pointwiseSubtractInplace(copy);
             return;
@@ -593,7 +573,7 @@ public:
         auto total_indexes = getAllIndex();
         total_indexes->rb_or(*rhs.getAllIndex());
 
-        BSINumericIndexedVector rhs_ref;
+        BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
         const UInt32 total_bit_num = promoteBitPrecisionInplace(*this, rhs_ref);
 
@@ -621,26 +601,13 @@ public:
         zero_indexes = total_indexes;
     }
 
-    static void pointwiseSubtract(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseSubtract(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.deepCopyFrom(lhs);
         res.pointwiseSubtractInplace(rhs);
     }
 
-    static void pointwiseSubtract(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        if (rhs == 0)
-        {
-            res.deepCopyFrom(lhs);
-            return;
-        }
-        BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
-        res.deepCopyFrom(lhs);
-        res.pointwiseSubtractInplace(rhs_vec);
-    }
-
-    bool allValuesEqualOne() const
+    [[nodiscard]] bool allValuesEqualOne() const
     {
         if (zero_indexes->size() > 0)
             return false;
@@ -676,7 +643,7 @@ public:
         return true;
     }
 
-    void andBitmap(const Roaring & bm, BSINumericIndexedVector & res) const
+    void andBitmap(const Roaring & bm, BSINumericIndexedVectorBase & res) const
     {
         res.initialize(integer_bit_num, fraction_bit_num);
         const UInt32 total_bit_num = getTotalBitNum();
@@ -690,12 +657,13 @@ public:
         res.zero_indexes->rb_and(bm);
     }
 
-    /// Records an explicit zero for every index present in only one of the operands.
-    /// The general `pointwiseRawBinaryOperate` multiply path treats a missing value as zero, so
-    /// such indexes become explicit zeros in its result. The all-ones fast path uses `andBitmap`,
-    /// which keeps only the intersection; this restores the dropped indexes as zeros so the fast
-    /// path stays equivalent to the general path. `res` already holds the (non-zero) products.
-    static void addUnionZeroIndexes(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    /// Records an explicit zero for every index the result carries without a non-zero value. Both
+    /// operands keep all of their indexes: `pointwiseRawBinaryOperate` computes only the intersection
+    /// of the non-zero indexes and treats a missing value as zero, while the all-ones fast path uses
+    /// `andBitmap`, which keeps only the intersection. So the indexes left over, together with those
+    /// whose result came out as zero, are explicit zeros - the rule `pointwiseAddInplace` applies as
+    /// well. `res` already holds the (non-zero) results.
+    static void addUnionZeroIndexes(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         auto result_zero_indexes = lhs.getAllIndex();
         result_zero_indexes->rb_or(*rhs.getAllIndex());
@@ -708,7 +676,7 @@ public:
         VectorWithMemoryTracking<roaring::internal::container_t *> & ctns,
         VectorWithMemoryTracking<UInt8> & types,
         UInt32 container_id,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         const UInt32 total_bit_num = vector.getTotalBitNum();
         for (size_t i = 0; i < total_bit_num; ++i)
@@ -740,7 +708,7 @@ public:
         const UInt32 & length,
         const UInt32 & container_id,
         PaddedPODArray<UInt64> & buffer,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         const UInt32 total_bit_num = vector.getTotalBitNum();
 
@@ -850,7 +818,7 @@ public:
         const UInt32 & length,
         const UInt32 container_id,
         PaddedPODArray<UInt64> & buffer,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         if (vector.getTotalBitNum() > 64)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "vector.total_bit_num must less than or equal 64");
@@ -891,7 +859,7 @@ public:
                 UInt64 row = 0;
                 UInt64 col = val & 0x3f;
 #if defined(__BMI2__) && !defined(__e2k__)
-                ASM_SHIFT_RIGHT(val, shift, row);
+                CROARING_ASM_SHIFT_RIGHT(val, shift, row);
 #else
                 row = val >> shift;
 #endif
@@ -934,7 +902,7 @@ public:
         const UInt32 & length,
         const UInt32 container_id,
         PaddedPODArray<UInt64> & buffer,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         if (vector.getTotalBitNum() > 64)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "vector.total_bit_num must less than or equal 64");
@@ -1006,7 +974,7 @@ public:
                     UInt64 tmp_offset = 0;
                     UInt64 p = bit_buffer[i][j];
 #if defined(__BMI2__) && !defined(__e2k__)
-                    ASM_SHIFT_RIGHT(p, shift, tmp_offset);
+                    CROARING_ASM_SHIFT_RIGHT(p, shift, tmp_offset);
 #else
                     tmp_offset = p >> shift;
 #endif
@@ -1025,7 +993,7 @@ public:
         const UInt32 & length,
         const UInt32 & container_id,
         PaddedPODArray<UInt64> & buffer,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         if (length <= roaring::internal::DEFAULT_MAX_SIZE)
         {
@@ -1053,7 +1021,7 @@ public:
         const PaddedPODArray<Float64> & values,
         const UInt32 & length,
         const UInt32 & container_id,
-        BSINumericIndexedVector & vector)
+        BSINumericIndexedVectorBase & vector)
     {
         PaddedPODArray<UInt64> buffer(65536);
         toVectorCompact(indexes, values, length, container_id, buffer, vector);
@@ -1067,7 +1035,7 @@ public:
      *  return type UInt16 is sufficient.
      */
     static UInt16 valueToColumn(
-        const BSINumericIndexedVector & vector, const std::shared_ptr<Roaring> & mask, const UInt32 & container_id, Float64 * output)
+        const BSINumericIndexedVectorBase & vector, const std::shared_ptr<Roaring> & mask, const UInt32 & container_id, Float64 * output)
     {
         PaddedPODArray<UInt64> buffer(65536);
         PaddedPODArray<UInt32> bit_buffer(65536);
@@ -1089,32 +1057,30 @@ public:
             }
         }
         auto result_cnt = mask->container_to_uint32_array(static_cast<UInt16>(container_id), 0, bit_buffer);
+        for (size_t i = 0; i < result_cnt; ++i)
+        {
+            if (bit_buffer[i] >= 65536)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "bit_buffer index out of bounds. bit_buffer[i]: {}", bit_buffer[i]);
+        }
         if (vector.isValueTypeSigned() && total_bit_num < 64)
         {
             UInt64 bit_mask = ~((1ULL << total_bit_num) - 1);
             for (size_t i = 0; i < result_cnt; ++i)
             {
-                if (bit_buffer[i] >= 65536)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "bit_buffer index out of bounds. bit_buffer[i]: {}", bit_buffer[i]);
                 if ((buffer[bit_buffer[i]] & (1ULL << (total_bit_num - 1))) != 0)
                 {
                     /// sign extend
                     buffer[bit_buffer[i]] |= bit_mask;
                 }
-                output[i] = static_cast<Float64>(static_cast<ValueType>(static_cast<Int64>(buffer[bit_buffer[i]])))
-                    / static_cast<Float64>(1ULL << vector.fraction_bit_num);
             }
         }
-        else
-        {
-            for (size_t i = 0; i < result_cnt; ++i)
-            {
-                if (bit_buffer[i] >= 65536)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "bit_buffer index out of bounds. bit_buffer[i]: {}", bit_buffer[i]);
-                output[i] = static_cast<Float64>(static_cast<ValueType>(static_cast<Int64>(buffer[bit_buffer[i]])))
-                    / static_cast<Float64>(1ULL << vector.fraction_bit_num);
-            }
-        }
+        BSINumericIndexedVectorDetail::scaledValuesToFloat64(
+            vector.value_type_id,
+            buffer.data(),
+            bit_buffer.data(),
+            result_cnt,
+            static_cast<Float64>(1ULL << vector.fraction_bit_num),
+            output);
         return result_cnt;
     }
 
@@ -1124,7 +1090,7 @@ public:
      *      convert NumericIndexedVector to the original vectors and then do multiplication and division.
      */
     static void pointwiseRawBinaryOperate(
-        const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, const UInt32 op_code, BSINumericIndexedVector & res)
+        const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, const UInt32 op_code, BSINumericIndexedVectorBase & res)
     {
         auto lhs_non_zero_indexes = lhs.getAllNonZeroIndex();
         auto rhs_non_zero_indexes = rhs.getAllNonZeroIndex();
@@ -1175,37 +1141,20 @@ public:
             }
             toVector(indexes, res_values, indexes_size, container_id, res);
         }
-        /// zero indexes;
-        res.zero_indexes = std::make_shared<Roaring>();
-        res.zero_indexes->rb_or(*lhs_non_zero_indexes);
-        res.zero_indexes->rb_xor(*rhs_non_zero_indexes);
-        res.zero_indexes->rb_or(*lhs.zero_indexes);
-        res.zero_indexes->rb_or(*rhs.zero_indexes);
+        /// Deriving the zero indexes from the result, rather than from the indexes the operands
+        /// disagree on, also keeps an index whose result came out as zero - `1 / 2` in an integer
+        /// type, or `UInt8(128) * 2`, which wraps around. Such an index is present with a value of
+        /// zero, and dropping it made it indistinguishable from an index that was never there.
+        addUnionZeroIndexes(lhs, rhs, res);
     }
 
     /** Performs pointwise multiplication and division of the original vector and a scalar.
      *  res = lhs * rhs(Example: v_res = v * 3; v_res = v / 3).
+     *  The scalar is not zero, and it is checked by `pointwiseRawBinaryOperate` of `BSINumericIndexedVector`.
      */
-    static void pointwiseRawBinaryOperate(
-        const BSINumericIndexedVector & lhs, const ValueType & rhs, const UInt32 op_code, BSINumericIndexedVector & res)
+    static void pointwiseRawBinaryOperateWithScalar(
+        const BSINumericIndexedVectorBase & lhs, const Float64 rhs, const UInt32 op_code, BSINumericIndexedVectorBase & res)
     {
-        if (rhs == 0)
-        {
-            res.zero_indexes->rb_or(*lhs.getAllIndex());
-            return;
-        }
-        checkValidValue(rhs);
-
-        /// The Float64 conversion below silently clamps to UInt64::max via `float64ToUInt64`.
-        /// Reject UInt64 above Int64::max to stay consistent with `initializeFromVectorAndValue`
-        /// and the other scalar pointwise ops (see PR #102546).
-        if constexpr (std::is_same_v<ValueType, UInt64>)
-        {
-            if (rhs > std::numeric_limits<Int64>::max())
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Value {} does not fit in Int64. It should, even when using UInt64.", rhs);
-        }
-
         auto lhs_non_zero_indexes = lhs.getAllNonZeroIndex();
 
         PaddedPODArray<UInt32> indexes(65536);
@@ -1231,13 +1180,13 @@ public:
                 case multiply_op_code:
                     for (size_t i = 0; i < indexes_size; ++i)
                     {
-                        res_values[i] = lhs_values[i] * static_cast<Float64>(rhs);
+                        res_values[i] = lhs_values[i] * rhs;
                     }
                     break;
                 case divide_op_code:
                     for (size_t i = 0; i < indexes_size; ++i)
                     {
-                        res_values[i] = lhs_values[i] / static_cast<Float64>(rhs);
+                        res_values[i] = lhs_values[i] / rhs;
                     }
                     break;
                 /// If you want to add other operations such as subtraction, please pay attention to the handling of 0.
@@ -1246,13 +1195,19 @@ public:
             }
             toVector(indexes, res_values, indexes_size, container_id, res);
         }
-        res.zero_indexes->merge(*lhs.zero_indexes);
+
+        /// Every index of `lhs` is still present in the result, so the ones whose result came out as
+        /// zero - `1 / 2` in an integer type, or `UInt8(128) * 2`, which wraps around - are explicit
+        /// zeros and not indexes that dropped out.
+        auto result_zero_indexes = lhs.getAllIndex();
+        result_zero_indexes->rb_andnot(*res.getAllNonZeroIndex());
+        res.zero_indexes = result_zero_indexes;
     }
 
     /** Performs pointwise multiplication of two original vectors.
      * The result is stored in the res.
      */
-    static void pointwiseMultiply(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseMultiply(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         if (lhs.allValuesEqualOne())
         {
@@ -1274,28 +1229,21 @@ public:
         res.initialize(max_integer_bit_num, max_fraction_bit_num);
         pointwiseRawBinaryOperate(lhs, rhs, multiply_op_code, res);
     }
-    /** Performs pointwise multiplication of vector and scalar.
-     * The result is stored in the res.
-     */
-    static void pointwiseMultiply(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        if (lhs.allValuesEqualOne())
-        {
-            res.initializeFromVectorAndValue(lhs, rhs);
-            return;
-        }
-        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
-        pointwiseRawBinaryOperate(lhs, rhs, multiply_op_code, res);
-    }
 
     /** Performs pointwise division of two original vectors.
      * The result is stored in the res.
      */
-    static void pointwiseDivide(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseDivide(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         if (rhs.allValuesEqualOne())
         {
-            res.deepCopyFrom(lhs);
+            /// Dividing by one is the identity, but only where `rhs` actually holds a one: a missing
+            /// divisor behaves as a zero and the general path then gives zero, so copying `lhs` whole
+            /// answered with its own value on those indexes. Keep `lhs` on the indexes `rhs` carries
+            /// and record the rest as explicit zeros, the way the all-ones fast path of
+            /// `pointwiseMultiply` just above does.
+            lhs.andBitmap(*rhs.getDataArrayAt(rhs.fraction_bit_num), res);
+            addUnionZeroIndexes(lhs, rhs, res);
             return;
         }
         UInt32 max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
@@ -1307,32 +1255,18 @@ public:
         pointwiseRawBinaryOperate(lhs, rhs, divide_op_code, res);
     }
 
-    /** Performs pointwise division of vector and scalar.
-     * The result is stored in the res.
-     */
-    static void pointwiseDivide(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        if (rhs == 1)
-        {
-            res.deepCopyFrom(lhs);
-            return;
-        }
-        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
-        pointwiseRawBinaryOperate(lhs, rhs, divide_op_code, res);
-    }
-
     /** Performs pointwise equality comparison between two original vectors.
      * The returned Roaring Bitmap contains indexes that satisfy:
      *  original_vector(lhs)[index] == original_vector(rhs)[index].
      */
-    static std::shared_ptr<Roaring> pointwiseEqual(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs)
+    static std::shared_ptr<Roaring> pointwiseEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
         auto res_bm = lhs.getAllIndex();
         res_bm->rb_or(*rhs.zero_indexes);
 
-        BSINumericIndexedVector lhs_ref;
+        BSINumericIndexedVectorBase lhs_ref(lhs.value_type_id);
         lhs_ref.shallowCopyFrom(lhs);
-        BSINumericIndexedVector rhs_ref;
+        BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
         UInt32 total_bit_num = promoteBitPrecisionInplace(lhs_ref, rhs_ref);
         for (size_t i = 0; i < total_bit_num; ++i)
@@ -1346,47 +1280,12 @@ public:
         return res_bm;
     }
 
-    /** Performs pointwise equality comparison between original vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy:
-     *  original_vector(lhs)[index] == rhs. Treat 0 and non-existence differently.
+    /** The comparison of the vector with a scalar that is not zero, for `pointwiseEqual` of `BSINumericIndexedVector`.
+     * `scaled_value` is the scalar in the fixed-point two's complement representation of `lhs`, it is compared bit by bit.
      */
-    static std::shared_ptr<Roaring> pointwiseEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs)
+    static std::shared_ptr<Roaring> pointwiseEqualToScaledValue(const BSINumericIndexedVectorBase & lhs, Int64 scaled_value)
     {
-        std::shared_ptr<Roaring> res_bm = std::make_shared<Roaring>();
-        if (rhs == 0)
-        {
-            res_bm->rb_or(*lhs.zero_indexes);
-            return res_bm;
-        }
-        checkValidValue(rhs);
-
-        res_bm = lhs.getAllNonZeroIndex();
-
-        /// Convert the scalar to the same fixed-point two's complement representation
-        /// used by initializeFromVectorAndValue, then compare bit by bit.
-        UInt64 scaling = 1ULL << lhs.fraction_bit_num;
-
-        Int64 scaled_value = 0;
-        if constexpr (std::is_floating_point_v<ValueType>)
-        {
-            auto scaled = static_cast<Float64>(rhs * static_cast<ValueType>(scaling));
-            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
-            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
-            if (scaled >= int64_upper || scaled < -int64_upper)
-                return std::make_shared<Roaring>(); /// Out of representable range, no element can match.
-            scaled_value = static_cast<Int64>(rhs * static_cast<ValueType>(scaling));
-        }
-        else if constexpr (std::is_same_v<ValueType, UInt64>)
-        {
-            if (rhs > std::numeric_limits<Int64>::max())
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Value {} does not fit in Int64. It should, even when using UInt64.", rhs);
-            scaled_value = static_cast<Int64>(rhs);
-        }
-        else
-        {
-            scaled_value = static_cast<Int64>(rhs * scaling);
-        }
+        auto res_bm = lhs.getAllNonZeroIndex();
 
         UInt64 bit_pattern = static_cast<UInt64>(scaled_value);
 
@@ -1423,33 +1322,26 @@ public:
         return res_bm;
     }
 
-    static void pointwiseEqual(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.initialize(2, 0);
         res.getDataArrayAt(res.fraction_bit_num)->rb_or(*pointwiseEqual(lhs, rhs));
     }
 
-
-    static void pointwiseEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        checkValidValue(rhs);
-        res.initialize(2, 0);
-        res.getDataArrayAt(res.fraction_bit_num)->rb_or(*pointwiseEqual(lhs, rhs));
-    }
 
     /** Performs pointwise inequality comparison between two origin vectors.
      *  The returned Roaring Bitmap contains indexes that satisfy:
      *      original_vector(lhs)[index] != original_vector(rhs)[index].
      */
-    static void pointwiseNotEqual(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseNotEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.initialize(2, 0);
 
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
 
-        BSINumericIndexedVector lhs_ref;
+        BSINumericIndexedVectorBase lhs_ref(lhs.value_type_id);
         lhs_ref.shallowCopyFrom(lhs);
-        BSINumericIndexedVector rhs_ref;
+        BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
         UInt32 total_bit_num = promoteBitPrecisionInplace(lhs_ref, rhs_ref);
 
@@ -1462,26 +1354,11 @@ public:
         }
     }
 
-    /** Performs pointwise inequality comparison between vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy: original_vector(lhs)[index] != rhs
-     */
-    static void pointwiseNotEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    static std::shared_ptr<Roaring> pointwiseLessUnsigned(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
-        /// Do not need checkValidValue(rhs) as this is checked within pointwiseEqual
-        pointwiseEqual(lhs, rhs, res);
-        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
-
-        auto lhs_all_indexes = lhs.getAllIndex();
-        lhs_all_indexes->rb_andnot(*res_bm);
-
-        res_bm = lhs_all_indexes;
-    }
-
-    static std::shared_ptr<Roaring> pointwiseLessUnsigned(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs)
-    {
-        BSINumericIndexedVector lhs_ref;
+        BSINumericIndexedVectorBase lhs_ref(lhs.value_type_id);
         lhs_ref.shallowCopyFrom(lhs);
-        BSINumericIndexedVector rhs_ref;
+        BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
         UInt32 total_bit_num = promoteBitPrecisionInplace(lhs_ref, rhs_ref);
 
@@ -1503,7 +1380,7 @@ public:
         return bin;
     }
 
-    static void filterWithMask(const BSINumericIndexedVector & lhs, const std::shared_ptr<Roaring> & mask, BSINumericIndexedVector & res)
+    static void filterWithMask(const BSINumericIndexedVectorBase & lhs, const std::shared_ptr<Roaring> & mask, BSINumericIndexedVectorBase & res)
     {
         res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
         for (size_t i = 0; i < lhs.getTotalBitNum(); ++i)
@@ -1515,7 +1392,7 @@ public:
         res.zero_indexes->rb_and(*mask);
     }
 
-    static std::shared_ptr<Roaring> numericIndexedVectorAnd(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs)
+    static std::shared_ptr<Roaring> numericIndexedVectorAnd(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
         auto res_bm = std::make_shared<Roaring>();
         res_bm->rb_or(*lhs.getAllIndex());
@@ -1527,7 +1404,7 @@ public:
      * The returned Roaring Bitmap contains indexes that satisfy:
      *  original_vector(lhs)[index] < original_vector(rhs)[index]
      */
-    static std::shared_ptr<Roaring> pointwiseLess(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs)
+    static std::shared_ptr<Roaring> pointwiseLess(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
         if (!lhs.isValueTypeSigned() && !rhs.isValueTypeSigned())
         {
@@ -1543,9 +1420,9 @@ public:
             auto lhs_positive_indexes = std::make_shared<Roaring>();
             lhs_positive_indexes->rb_or(*lhs.getAllNonZeroIndex());
             lhs_positive_indexes->rb_andnot(*lhs_negative_indexes);
-            BSINumericIndexedVector lhs_positive_vector;
+            BSINumericIndexedVectorBase lhs_positive_vector(lhs.value_type_id);
             filterWithMask(lhs, lhs_positive_indexes, lhs_positive_vector);
-            BSINumericIndexedVector lhs_negative_vector;
+            BSINumericIndexedVectorBase lhs_negative_vector(lhs.value_type_id);
             filterWithMask(lhs, lhs_negative_indexes, lhs_negative_vector);
 
             std::shared_ptr<Roaring> rhs_negative_indexes = std::make_shared<Roaring>();
@@ -1556,9 +1433,9 @@ public:
             auto rhs_positive_indexes = std::make_shared<Roaring>();
             rhs_positive_indexes->rb_or(*rhs.getAllNonZeroIndex());
             rhs_positive_indexes->rb_andnot(*rhs_negative_indexes);
-            BSINumericIndexedVector rhs_positive_vector;
+            BSINumericIndexedVectorBase rhs_positive_vector(rhs.value_type_id);
             filterWithMask(rhs, rhs_positive_indexes, rhs_positive_vector);
-            BSINumericIndexedVector rhs_negative_vector;
+            BSINumericIndexedVectorBase rhs_negative_vector(rhs.value_type_id);
             filterWithMask(rhs, rhs_negative_indexes, rhs_negative_vector);
 
             /// (lhs_zero_indexes | lhs_negative_indexes) & rhs_positive_indexes
@@ -1577,9 +1454,9 @@ public:
 
             auto and_negative_indexes = lhs_negative_vector.getAllNonZeroIndex();
             and_negative_indexes->rb_and(*rhs_negative_vector.getAllNonZeroIndex());
-            BSINumericIndexedVector filter_lhs_negative_vector;
+            BSINumericIndexedVectorBase filter_lhs_negative_vector(lhs.value_type_id);
             filterWithMask(lhs_negative_vector, and_negative_indexes, filter_lhs_negative_vector);
-            BSINumericIndexedVector filter_rhs_negative_vector;
+            BSINumericIndexedVectorBase filter_rhs_negative_vector(rhs.value_type_id);
             filterWithMask(rhs_negative_vector, and_negative_indexes, filter_rhs_negative_vector);
             auto bm4 = pointwiseLessUnsigned(filter_lhs_negative_vector, filter_rhs_negative_vector);
             auto res = std::make_shared<Roaring>();
@@ -1597,25 +1474,7 @@ public:
         }
     }
 
-    static std::shared_ptr<Roaring> pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs)
-    {
-        BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
-        return pointwiseLess(lhs, rhs_vec);
-    }
-
-    static void pointwiseLess(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
-    {
-        res.initialize(2, 0);
-        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
-        res_bm = pointwiseLess(lhs, rhs);
-    }
-
-    /** Performs pointwise less comparison between vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy:
-     *  original_vector(lhs)[index] < rhs
-     */
-    static void pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    static void pointwiseLess(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.initialize(2, 0);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
@@ -1627,24 +1486,8 @@ public:
      * The returned Roaring Bitmap contains indexes that satisfy:
      *  original_vector(lhs)[index] <= original_vector(rhs)[index]
      */
-    static void pointwiseLessEqual(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseLessEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
-        auto lt_bm = pointwiseLess(lhs, rhs);
-        auto eq_bm = pointwiseEqual(lhs, rhs);
-
-        res.initialize(2, 0);
-        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
-        res_bm->rb_or(*lt_bm);
-        res_bm->rb_or(*eq_bm);
-    }
-
-    /** Performs pointwise less than or equal comparison between vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy:
-     *  original_vector(lhs)[index] <= rhs
-     */
-    static void pointwiseLessEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        /// Do not need checkValidValue(rhs) as this is checked within pointwiseLess
         auto lt_bm = pointwiseLess(lhs, rhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
 
@@ -1658,25 +1501,11 @@ public:
      * The returned Roaring Bitmap contains indexes that satisfy:
      *  original_vector(lhs)[index] > original_vector(rhs)[index]
      */
-    static void pointwiseGreater(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    static void pointwiseGreater(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         res.initialize(2, 0);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm = pointwiseLess(rhs, lhs);
-    }
-
-    /** Performs pointwise greater than comparison between vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy:
-     *  original_vector(lhs)[index] > rhs
-     */
-    static void pointwiseGreater(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
-    {
-        res.initialize(2, 0);
-        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
-
-        BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
-        res_bm = pointwiseLess(rhs_vec, lhs);
     }
 
     /** Performs pointwise greater than or equal comparison between two origin vectors.
@@ -1684,7 +1513,7 @@ public:
      *  original_vector(lhs)[index] >= original_vector(rhs)[index]
      */
     static void
-    pointwiseGreaterEqual(const BSINumericIndexedVector & lhs, const BSINumericIndexedVector & rhs, BSINumericIndexedVector & res)
+    pointwiseGreaterEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         auto gt_bm = pointwiseLess(rhs, lhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
@@ -1695,89 +1524,35 @@ public:
         res_bm->rb_or(*eq_bm);
     }
 
-    /** Performs pointwise greater than or equal comparison between vector and a scalar value.
-     * The returned Roaring Bitmap contains indexes that satisfy:
-     *  original_vector(lhs)[index] >= rhs
-     */
-    static void pointwiseGreaterEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    /// The two outcomes of `addValue` of `BSINumericIndexedVector`. This one is for a value of zero.
+    void addZeroValue(IndexType index)
     {
-        BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
-
-        auto gt_bm = pointwiseLess(rhs_vec, lhs);
-        auto eq_bm = pointwiseEqual(lhs, rhs);
-
-        res.initialize(2, 0);
-        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
-        res_bm->rb_or(*gt_bm);
-        res_bm->rb_or(*eq_bm);
-    }
-
-    /// original_vector(this)[index] += value.
-    void addValue(IndexType index, ValueType value)
-    {
-        checkValidValue(value);
-
-        if (sizeof(IndexType) > 4)
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "IndexType must be at most 32 bits in BSI format");
-        }
-
-        if (value == 0)
-        {
-            zero_indexes->add(index);
-            return;
-        }
-
-        const UInt32 total_bit_num = getTotalBitNum();
-
         /// `rb_contains` compares in the unsigned domain of the bitmap element type, so map the
         /// index through `make_unsigned` instead of sign-extending it to the storage width.
         const UInt64 lookup = static_cast<std::make_unsigned_t<IndexType>>(index);
 
-        /** This converts a floating-point value into a fixed-point representation, then store it in data_array using bit-sliced index.
-          * - When value is an UInt/Int, fraction_bit_num is usually set to 0. So when integer_bit_num is set to the number of
-          *   storage bits of Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64(set integer_bit_num = 8 when value type is UInt8/Int8
-          *   and set integer_bit_num = 64 when value type is UInt64/Int64 etc.), the expression of numericIndexedVector is not
-          *   limited and overflow will not occur.
-          * - When value is a Float32/Float64, fraction_bit_num indicates how many bits are used to represent the decimal, Because the
-          *   maximum value of total_bit_num(integer_bit_num + fraction_bit_num) is 64, overflow may occur.
-          */
+        /// Adding zero leaves the value alone, but it does make the index exist. `zero_indexes` is
+        /// exactly the set of present indexes whose value is zero - that is what
+        /// `pointwiseAddInplace` recomputes when it merges two states, and `pointwiseEqual` against
+        /// a zero scalar answers straight out of it - so an index that already carries a non-zero
+        /// value has to stay out of it. Otherwise a `0` row after a `5` row would report the index
+        /// as both `5` and equal to zero, and the answer would again depend on how the rows were
+        /// split between the states.
+        if (!hasNonZeroValue(lookup))
+            zero_indexes->add(index);
+    }
 
-        Int64 scaled_value = 0;
-        UInt64 scaling = 1ULL << fraction_bit_num;
+    /// original_vector(this)[index] += value, where the value is not zero and `scaled_value` is its fixed-point representation.
+    void addScaledValue(IndexType index, Int64 scaled_value)
+    {
+        /// `rb_contains` compares in the unsigned domain of the bitmap element type, so map the
+        /// index through `make_unsigned` instead of sign-extending it to the storage width.
+        const UInt64 lookup = static_cast<std::make_unsigned_t<IndexType>>(index);
 
-        /// Check for overflows. (3) With all integer types, value * (1ULL << fraction_bit_num) cannot overflow as fraction_bit_num is
-        /// always 0. (1) Overflow can only occur when value is a UInt64 that is out of bounds of Int64. (2) With floating point value, we
-        /// are concerned that casting Float(32/64) result will overflow Int64 destination.
-        if constexpr (std::is_same_v<ValueType, UInt64>)
-        {
-            if (value > std::numeric_limits<Int64>::max())
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Value {} does not fit in Int64. It should, even when using UInt64.", value);
-
-            scaled_value = static_cast<Int64>(value);
-        }
-        else if constexpr (std::is_same_v<ValueType, Float32> || std::is_same_v<ValueType, Float64>)
-        {
-            auto scaled = static_cast<Float64>(value * static_cast<ValueType>(scaling));
-            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
-            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
-            if (scaled >= int64_upper || scaled < -int64_upper)
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Value {} is out of range for BSI with integer_bit_num={} and fraction_bit_num={}",
-                    Float64(value),
-                    integer_bit_num,
-                    fraction_bit_num);
-
-            scaled_value = static_cast<Int64>(value * static_cast<ValueType>(scaling));
-        }
-        else
-        {
-            scaled_value = static_cast<Int64>(value);
-        }
+        const UInt32 total_bit_num = getTotalBitNum();
 
         UInt8 cin = 0;
+        bool any_bit_set = false;
         for (size_t j = 0; j < total_bit_num; ++j)
         {
             UInt8 augend = getDataArrayAt(j)->rb_contains(lookup) ? 1 : 0;
@@ -1788,18 +1563,38 @@ public:
 
             UInt8 sum = augend ^ addend ^ cin;
 
+            /// The bit of the sum replaces the bit of the augend, so it has to be cleared as well as
+            /// set: leaving a bit that the addition turned off stores `old | (old + new)` instead of
+            /// the sum, and a repeated index then reads back too large a value (5 plus 3 gives 13).
+            /// This is what `pointwiseAddInplace` does with whole bit slices, so the two paths -
+            /// adding rows into one state and merging states - agree, including on the wrap-around of
+            /// a sum that does not fit into `total_bit_num` bits.
             if ((sum & 1) == 1)
             {
                 getDataArrayAt(j)->add(index);
+                any_bit_set = true;
+            }
+            else if (augend)
+            {
+                getDataArrayAt(j)->remove(index);
             }
 
             cin = cin & x_xor_y;
             cin = cin | x_and_y;
         }
+
+        /// The accumulated value can reach zero (`5` and then `-5`), and no bit slice holds the index
+        /// then. `pointwiseAddInplace` records such an index in `zero_indexes` so that the merged state
+        /// still reports it with a value of zero; do the same here, so that the result does not depend
+        /// on how the rows were split between the states.
+        if (any_bit_set)
+            zero_indexes->remove(index);
+        else
+            zero_indexes->add(index);
     }
 
-    /// return origin_vector(this)[index]
-    ValueType getValue(IndexType index) const
+    /// origin_vector(this)[index] in the fixed-point representation, without the extension of the sign.
+    [[nodiscard]] UInt64 getScaledValue(IndexType index) const
     {
         /// `zero_indexes` is not consulted: an index with no bits set is zero anyway, and the set is
         /// not cleared when a later update makes the value non-zero. Deriving the value from the bit
@@ -1818,18 +1613,17 @@ public:
                 scaled_value |= (1ULL << i);
             }
         }
-        return static_cast<ValueType>(scaled_value) / static_cast<ValueType>(1LL << fraction_bit_num);
+        return scaled_value;
     }
 
     /// sum(origin_vector(this))
-    Float64 getAllValueSum() const
+    [[nodiscard]] Float64 getAllValueSum() const
     {
         const UInt32 total_bit_num = getTotalBitNum();
         if (total_bit_num == 0)
             return 0;
         Float64 value = 0;
-        DataTypePtr value_type = std::make_shared<DataTypeNumber<ValueType>>();
-        auto which = WhichDataType(value_type);
+        WhichDataType which(value_type_id);
         if (which.isUInt())
         {
             for (size_t i = 0; i < total_bit_num; ++i)
@@ -1885,7 +1679,7 @@ public:
     }
 
     /// return the number of unique indexes in the vector whose value is exist
-    UInt64 getCardinality() const
+    [[nodiscard]] UInt64 getCardinality() const
     {
         Roaring total_bm;
         const UInt32 total_bit_num = getTotalBitNum();
@@ -1898,24 +1692,18 @@ public:
     }
 
 
-    /** Converts the internal bit-level representation into an index-to-value mapping.
-     * The mapping is then stored into the provided `indexes_pod` and `values_pod` arrays.
-     *
-     * @param indexes_pod    [out] Array that will be filled with the indexes.
-     * @param values_pod     [out] Array that will be filled with the values.
-     * @return               The number of unique indexes in the mapping.
+    /** The first half of `toIndexValueMap` of `BSINumericIndexedVector`: the fixed-point value of every index, ordered by the index.
+     * The values of a signed type are extended with the sign to 64 bits.
+     * Returns false if the vector has no bit slices, and so no indexes.
      */
-    UInt64 toIndexValueMap(PaddedPODArray<IndexType> & indexes_pod, PaddedPODArray<ValueType> & values_pod) const
+    [[nodiscard]] bool toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
     {
         const UInt32 total_bit_num = getTotalBitNum();
         if (total_bit_num == 0)
-            return 0;
-        DataTypePtr value_type = std::make_shared<DataTypeNumber<ValueType>>();
-        auto which = WhichDataType(value_type);
+            return false;
+        WhichDataType which(value_type_id);
         if ((which.isUInt() or which.isInt()) and fraction_bit_num > 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "fraction_bit_num should be zero when value type is Int/UInt");
-
-        MapWithMemoryTracking<IndexType, UInt64> index2value;
 
         PaddedPODArray<IndexType> zero_indexes_array;
         zero_indexes->rb_to_array(zero_indexes_array);
@@ -1934,15 +1722,7 @@ public:
                 index2value[indexes[j]] |= (1ULL << i);
             }
         }
-        if (which.isUInt())
-        {
-            for (auto & [index, value] : index2value)
-            {
-                indexes_pod.emplace_back(index);
-                values_pod.emplace_back(static_cast<ValueType>(value));
-            }
-        }
-        else if (which.isInt() || which.isFloat())
+        if (which.isInt() || which.isFloat())
         {
             Roaring neg_idx_bm;
             if (total_bit_num > 0)
@@ -1958,26 +1738,12 @@ public:
                     index2value[index] |= (1ULL << i);
                 }
             }
-            for (auto & [index, value] : index2value)
-            {
-                indexes_pod.emplace_back(index);
-                if (fraction_bit_num == 0)
-                {
-                    values_pod.emplace_back(static_cast<ValueType>(static_cast<Int64>(value)));
-                }
-                else
-                {
-                    values_pod.emplace_back(
-                        static_cast<ValueType>(
-                            static_cast<Float64>(static_cast<Int64>(value)) / static_cast<Float64>(1ULL << fraction_bit_num)));
-                }
-            }
         }
-        else
+        else if (!which.isUInt())
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value type for toIndexValueMap()");
         }
-        return index2value.size();
+        return true;
     }
 
     void read(DB::ReadBuffer & in)
@@ -2035,6 +1801,427 @@ public:
                 continue;
             getDataArrayAt(i)->write(out);
         }
+    }
+};
+
+/// `BSINumericIndexedVector` is the vector of values of the type `VT`: it has the methods that take or return a value.
+/// They convert the value to or from the fixed-point representation, and the rest is done by `BSINumericIndexedVectorBase`.
+template <typename IT, typename VT>
+class BSINumericIndexedVector : public BSINumericIndexedVectorBase<IT>
+{
+public:
+    using IndexType = IT;
+    using ValueType = VT;
+
+private:
+    using Base = BSINumericIndexedVectorBase<IT>;
+    using Roaring = typename Base::Roaring;
+
+    /// The only way NaN and Inf values can enter BSI is if user adds them as they cannot appear in BSI by any permitted operation.
+    /// Do not allow user to do this as it achieves nothing and is very likely by mistake.
+    constexpr inline static void checkValidValue(const ValueType & value)
+    {
+        if constexpr (std::is_floating_point_v<ValueType>)
+        {
+            if (isnan(value))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "NumericIndexedVector does not support NaN");
+            if (isinf(value))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "NumericIndexedVector does not support Inf");
+        }
+    }
+
+public:
+    /// The methods below have the same names as the methods of the base class for two vectors.
+    using Base::pointwiseAdd;
+    using Base::pointwiseSubtract;
+    using Base::pointwiseRawBinaryOperate;
+    using Base::pointwiseMultiply;
+    using Base::pointwiseDivide;
+    using Base::pointwiseEqual;
+    using Base::pointwiseNotEqual;
+    using Base::pointwiseLess;
+    using Base::pointwiseLessEqual;
+    using Base::pointwiseGreater;
+    using Base::pointwiseGreaterEqual;
+
+    BSINumericIndexedVector()
+        : Base(TypeToTypeIndex<ValueType>)
+    {
+    }
+
+    [[nodiscard]] std::string shortDebugString() const
+    {
+        return this->shortDebugStringImpl(demangle(typeid(ValueType).name()));
+    }
+
+    /**
+     * Initialize the BSINumericIndexedVector from another BSINumericIndexedVector and a value.
+     * The result vector's index is the same as source vector rhs and set all indexes to a specific value.
+     */
+    void initializeFromVectorAndValue(const BSINumericIndexedVector & rhs, ValueType value)
+    {
+        checkValidValue(value);
+        this->initialize(rhs.integer_bit_num, rhs.fraction_bit_num);
+
+        if (value == 0)
+        {
+            this->setZeroForAllIndexesOf(rhs);
+            return;
+        }
+
+        /** This converts a floating-point value into a fixed-point representation, then store it in data_array using bit-sliced index.
+          * - When value is an UInt/Int, fraction_bit_num is usually set to 0. So when integer_bit_num is set to the number of
+          *   storage bits of Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64(set integer_bit_num = 8 when value type is UInt8/Int8
+          *   and set integer_bit_num = 64 when value type is UInt64/Int64 etc.), the expression of numericIndexedVector is not
+          *   limited and overflow will not occur.
+          * - When value is a Float32/Float64, fraction_bit_num indicates how many bits are used to represent the decimal, Because the
+          *   maximum value of total_bit_num(integer_bit_num + fraction_bit_num) is 64, overflow may occur.
+          */
+        Int64 scaled_value = 0;
+        if constexpr (std::is_same_v<ValueType, UInt64>)
+        {
+            if (value > std::numeric_limits<Int64>::max())
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Value {} does not fit in Int64. It should, even when using UInt64.", value);
+            scaled_value = static_cast<Int64>(value);
+        }
+        else if constexpr (std::is_floating_point_v<ValueType>)
+        {
+            UInt64 scaling = 1ULL << this->fraction_bit_num;
+            auto scaled = static_cast<Float64>(value * static_cast<ValueType>(scaling));
+            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
+            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
+            if (scaled >= int64_upper || scaled < -int64_upper)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Value {} is out of range for BSI with integer_bit_num={} and fraction_bit_num={}",
+                    Float64(value),
+                    this->integer_bit_num,
+                    this->fraction_bit_num);
+            scaled_value = static_cast<Int64>(value * static_cast<ValueType>(scaling));
+        }
+        else
+        {
+            scaled_value = static_cast<Int64>(value * static_cast<UInt64>(1ULL << this->fraction_bit_num));
+        }
+        this->setScaledValueForAllIndexesOf(rhs, scaled_value);
+    }
+
+    /** Performs pointwise addition between a vector and a scalar value rhs.
+     * The result is stored in the current object. (original_vector(this) += rhs)
+     */
+    static void pointwiseAdd(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        if (rhs == 0)
+        {
+            res.deepCopyFrom(lhs);
+            return;
+        }
+        BSINumericIndexedVector rhs_vec;
+        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        res.deepCopyFrom(lhs);
+        res.pointwiseAddInplace(rhs_vec);
+    }
+
+    static void pointwiseSubtract(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        if (rhs == 0)
+        {
+            res.deepCopyFrom(lhs);
+            return;
+        }
+        BSINumericIndexedVector rhs_vec;
+        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        res.deepCopyFrom(lhs);
+        res.pointwiseSubtractInplace(rhs_vec);
+    }
+
+    /** Performs pointwise multiplication and division of the original vector and a scalar.
+     *  res = lhs * rhs(Example: v_res = v * 3; v_res = v / 3).
+     */
+    static void pointwiseRawBinaryOperate(
+        const BSINumericIndexedVector & lhs, const ValueType & rhs, const UInt32 op_code, BSINumericIndexedVector & res)
+    {
+        if (rhs == 0)
+        {
+            res.zero_indexes->rb_or(*lhs.getAllIndex());
+            return;
+        }
+        checkValidValue(rhs);
+
+        /// The Float64 conversion below silently clamps to UInt64::max via `float64ToUInt64`.
+        /// Reject UInt64 above Int64::max to stay consistent with `initializeFromVectorAndValue`
+        /// and the other scalar pointwise ops (see PR #102546).
+        if constexpr (std::is_same_v<ValueType, UInt64>)
+        {
+            if (rhs > std::numeric_limits<Int64>::max())
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Value {} does not fit in Int64. It should, even when using UInt64.", rhs);
+        }
+
+        Base::pointwiseRawBinaryOperateWithScalar(lhs, static_cast<Float64>(rhs), op_code, res);
+    }
+
+    /** Performs pointwise multiplication of vector and scalar.
+     * The result is stored in the res.
+     */
+    static void pointwiseMultiply(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        if (lhs.allValuesEqualOne())
+        {
+            res.initializeFromVectorAndValue(lhs, rhs);
+            return;
+        }
+        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
+        pointwiseRawBinaryOperate(lhs, rhs, Base::multiply_op_code, res);
+    }
+
+    /** Performs pointwise division of vector and scalar.
+     * The result is stored in the res.
+     */
+    static void pointwiseDivide(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        if (rhs == 1)
+        {
+            res.deepCopyFrom(lhs);
+            return;
+        }
+        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
+        pointwiseRawBinaryOperate(lhs, rhs, Base::divide_op_code, res);
+    }
+
+    /** Performs pointwise equality comparison between original vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy:
+     *  original_vector(lhs)[index] == rhs. Treat 0 and non-existence differently.
+     */
+    static std::shared_ptr<Roaring> pointwiseEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs)
+    {
+        if (rhs == 0)
+        {
+            std::shared_ptr<Roaring> res_bm = std::make_shared<Roaring>();
+            res_bm->rb_or(*lhs.zero_indexes);
+            return res_bm;
+        }
+        checkValidValue(rhs);
+
+        /// Convert the scalar to the same fixed-point two's complement representation
+        /// used by initializeFromVectorAndValue, then compare bit by bit.
+        UInt64 scaling = 1ULL << lhs.fraction_bit_num;
+
+        Int64 scaled_value = 0;
+        if constexpr (std::is_floating_point_v<ValueType>)
+        {
+            auto scaled = static_cast<Float64>(rhs * static_cast<ValueType>(scaling));
+            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
+            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
+            if (scaled >= int64_upper || scaled < -int64_upper)
+                return std::make_shared<Roaring>(); /// Out of representable range, no element can match.
+            scaled_value = static_cast<Int64>(rhs * static_cast<ValueType>(scaling));
+        }
+        else if constexpr (std::is_same_v<ValueType, UInt64>)
+        {
+            if (rhs > std::numeric_limits<Int64>::max())
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Value {} does not fit in Int64. It should, even when using UInt64.", rhs);
+            scaled_value = static_cast<Int64>(rhs);
+        }
+        else
+        {
+            scaled_value = static_cast<Int64>(rhs * scaling);
+        }
+
+        return Base::pointwiseEqualToScaledValue(lhs, scaled_value);
+    }
+
+    static void pointwiseEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        checkValidValue(rhs);
+        res.initialize(2, 0);
+        res.getDataArrayAt(res.fraction_bit_num)->rb_or(*pointwiseEqual(lhs, rhs));
+    }
+
+    /** Performs pointwise inequality comparison between vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy: original_vector(lhs)[index] != rhs
+     */
+    static void pointwiseNotEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        /// Do not need checkValidValue(rhs) as this is checked within pointwiseEqual
+        pointwiseEqual(lhs, rhs, res);
+        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
+
+        auto lhs_all_indexes = lhs.getAllIndex();
+        lhs_all_indexes->rb_andnot(*res_bm);
+
+        res_bm = lhs_all_indexes;
+    }
+
+    static std::shared_ptr<Roaring> pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs)
+    {
+        BSINumericIndexedVector rhs_vec;
+        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        return pointwiseLess(lhs, rhs_vec);
+    }
+
+    /** Performs pointwise less comparison between vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy:
+     *  original_vector(lhs)[index] < rhs
+     */
+    static void pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        res.initialize(2, 0);
+        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
+        res_bm = pointwiseLess(lhs, rhs);
+    }
+
+    /** Performs pointwise less than or equal comparison between vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy:
+     *  original_vector(lhs)[index] <= rhs
+     */
+    static void pointwiseLessEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        /// Do not need checkValidValue(rhs) as this is checked within pointwiseLess
+        auto lt_bm = pointwiseLess(lhs, rhs);
+        auto eq_bm = pointwiseEqual(lhs, rhs);
+
+        res.initialize(2, 0);
+        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
+        res_bm->rb_or(*lt_bm);
+        res_bm->rb_or(*eq_bm);
+    }
+
+    /** Performs pointwise greater than comparison between vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy:
+     *  original_vector(lhs)[index] > rhs
+     */
+    static void pointwiseGreater(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        res.initialize(2, 0);
+        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
+
+        BSINumericIndexedVector rhs_vec;
+        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        res_bm = pointwiseLess(rhs_vec, lhs);
+    }
+
+    /** Performs pointwise greater than or equal comparison between vector and a scalar value.
+     * The returned Roaring Bitmap contains indexes that satisfy:
+     *  original_vector(lhs)[index] >= rhs
+     */
+    static void pointwiseGreaterEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        BSINumericIndexedVector rhs_vec;
+        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+
+        auto gt_bm = pointwiseLess(rhs_vec, lhs);
+        auto eq_bm = pointwiseEqual(lhs, rhs);
+
+        res.initialize(2, 0);
+        auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
+        res_bm->rb_or(*gt_bm);
+        res_bm->rb_or(*eq_bm);
+    }
+
+    /// original_vector(this)[index] += value.
+    void addValue(IndexType index, ValueType value)
+    {
+        checkValidValue(value);
+
+        if (value == 0)
+        {
+            this->addZeroValue(index);
+            return;
+        }
+
+        /** This converts a floating-point value into a fixed-point representation, then store it in data_array using bit-sliced index.
+          * - When value is an UInt/Int, fraction_bit_num is usually set to 0. So when integer_bit_num is set to the number of
+          *   storage bits of Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64(set integer_bit_num = 8 when value type is UInt8/Int8
+          *   and set integer_bit_num = 64 when value type is UInt64/Int64 etc.), the expression of numericIndexedVector is not
+          *   limited and overflow will not occur.
+          * - When value is a Float32/Float64, fraction_bit_num indicates how many bits are used to represent the decimal, Because the
+          *   maximum value of total_bit_num(integer_bit_num + fraction_bit_num) is 64, overflow may occur.
+          */
+
+        Int64 scaled_value = 0;
+        UInt64 scaling = 1ULL << this->fraction_bit_num;
+
+        /// Check for overflows. (3) With all integer types, value * (1ULL << fraction_bit_num) cannot overflow as fraction_bit_num is
+        /// always 0. (1) Overflow can only occur when value is a UInt64 that is out of bounds of Int64. (2) With floating point value, we
+        /// are concerned that casting Float(32/64) result will overflow Int64 destination.
+        if constexpr (std::is_same_v<ValueType, UInt64>)
+        {
+            if (value > std::numeric_limits<Int64>::max())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Value {} does not fit in Int64. It should, even when using UInt64.", value);
+
+            scaled_value = static_cast<Int64>(value);
+        }
+        else if constexpr (std::is_same_v<ValueType, Float32> || std::is_same_v<ValueType, Float64>)
+        {
+            auto scaled = static_cast<Float64>(value * static_cast<ValueType>(scaling));
+            /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
+            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
+            if (scaled >= int64_upper || scaled < -int64_upper)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Value {} is out of range for BSI with integer_bit_num={} and fraction_bit_num={}",
+                    Float64(value),
+                    this->integer_bit_num,
+                    this->fraction_bit_num);
+
+            scaled_value = static_cast<Int64>(value * static_cast<ValueType>(scaling));
+        }
+        else
+        {
+            scaled_value = static_cast<Int64>(value);
+        }
+
+        this->addScaledValue(index, scaled_value);
+    }
+
+    /// return origin_vector(this)[index]
+    [[nodiscard]] ValueType getValue(IndexType index) const
+    {
+        return static_cast<ValueType>(this->getScaledValue(index)) / static_cast<ValueType>(1LL << this->fraction_bit_num);
+    }
+
+    /** Converts the internal bit-level representation into an index-to-value mapping.
+     * The mapping is then stored into the provided `indexes_pod` and `values_pod` arrays.
+     *
+     * @param indexes_pod    [out] Array that will be filled with the indexes.
+     * @param values_pod     [out] Array that will be filled with the values.
+     * @return               The number of unique indexes in the mapping.
+     */
+    UInt64 toIndexValueMap(PaddedPODArray<IndexType> & indexes_pod, PaddedPODArray<ValueType> & values_pod) const
+    {
+        MapWithMemoryTracking<IndexType, UInt64> index2value;
+        if (!this->toIndexScaledValueMap(index2value))
+            return 0;
+
+        if (this->isValueTypeSigned())
+        {
+            for (auto & [index, value] : index2value)
+            {
+                indexes_pod.emplace_back(index);
+                if (this->fraction_bit_num == 0)
+                {
+                    values_pod.emplace_back(static_cast<ValueType>(static_cast<Int64>(value)));
+                }
+                else
+                {
+                    values_pod.emplace_back(
+                        static_cast<ValueType>(
+                            static_cast<Float64>(static_cast<Int64>(value)) / static_cast<Float64>(1ULL << this->fraction_bit_num)));
+                }
+            }
+        }
+        else
+        {
+            for (auto & [index, value] : index2value)
+            {
+                indexes_pod.emplace_back(index);
+                values_pod.emplace_back(static_cast<ValueType>(value));
+            }
+        }
+        return index2value.size();
     }
 };
 

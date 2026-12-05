@@ -54,11 +54,13 @@ namespace
     /// `SYSTEM DROP COMPILED EXPRESSION CACHE`), so the default-enabled path cannot accumulate unbounded
     /// process-wide state for workloads with many unique patterns.
     std::mutex regexp_seen_counter_mutex;
-    std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
+    [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
+    /// A quantifier with at most this many repetitions scans few bytes anyway, see `emitKnownRunEnd`.
+    constexpr uint32_t MAX_REPEATS_WITHOUT_KNOWN_RUN = 16;
     constexpr uint32_t UNBOUNDED = std::numeric_limits<uint32_t>::max();
 }
 
@@ -164,6 +166,7 @@ public:
         auto * i8_ptr_ptr = i8_ptr->getPointerTo();
         auto * func_type = llvm::FunctionType::get(b.getInt8Ty(), {i8_ptr, i8_ptr, i8_ptr, i8_ptr_ptr, i8_ptr_ptr}, false);
         function = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, "regexp_match", module);
+        setJITFunctionType<JITRegexpMatcherFunc>(*function);
 
         begin_arg = function->getArg(0);
         end_arg = function->getArg(1);
@@ -210,8 +213,8 @@ public:
             /// rejected) at `start`. So the search can resume at that run's end instead of `start + 1`.
             /// Without this, patterns like `[0-9]+a` or `()?[0-9]+a` on non-matching input rescan the run at
             /// every offset and are quadratic. This shortcut is sound only for `max == UNBOUNDED`: a finite
-            /// `max` can still match by aligning its bounded window later in the run, so the bounded case
-            /// relies on the `cursor + max` scan cap in `emitCharQuant` instead.
+            /// `max` can still match by aligning its bounded window later in the run. Every other quantifier
+            /// avoids rescanning with `emitKnownRunEnd`, which keeps the whole search linear.
             for (const Op & op : top_ops)
             {
                 if (isZeroWidthOp(op))
@@ -353,6 +356,14 @@ private:
             module, arr_type, /* isConstant */ true, llvm::GlobalValue::PrivateLinkage, init, "regexp_set");
     }
 
+    /// Whether the byte at `p` is in the set of `set_table` (see `bakeSetTable`).
+    llvm::Value * emitIsInSet(llvm::Value * p, llvm::GlobalVariable * set_table)
+    {
+        auto * table_elem = b.CreateInBoundsGEP(
+            set_table->getValueType(), set_table, {b.getInt64(0), b.CreateZExt(loadByte(p), b.getInt64Ty())});
+        return b.CreateICmpNE(loadByte(table_elem), b.getInt8(0));
+    }
+
     static std::vector<uint8_t> listMembers(const CharSet & set, bool complement)
     {
         std::vector<uint8_t> members;
@@ -467,10 +478,7 @@ private:
         b.CreateCondBr(at_end, done, scalar_test);
 
         b.SetInsertPoint(scalar_test);
-        auto * byte = loadByte(p);
-        auto * table_elem = b.CreateInBoundsGEP(
-            llvm::ArrayType::get(b.getInt8Ty(), 256), set_table, {b.getInt64(0), b.CreateZExt(byte, b.getInt64Ty())});
-        auto * in_set = b.CreateICmpNE(loadByte(table_elem), b.getInt8(0));
+        auto * in_set = emitIsInSet(p, set_table);
         run_end->addIncoming(p, scalar_test);
         b.CreateCondBr(in_set, advance1, done);
 
@@ -480,6 +488,102 @@ private:
         p->addIncoming(p1, advance1);
 
         b.SetInsertPoint(done_phi_block);
+        return run_end;
+    }
+
+    /// The end of the run of `set` from `cursor` up to `scan_limit`, reusing what this code location scanned before.
+    ///
+    /// The unanchored search runs the program from every start position, so a quantifier that it enters inside a
+    /// run already scanned from an earlier start would scan it again: `(?:ab)?[0-9]+x` or `\d\d+x` on a long run
+    /// of digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
+    /// back, see `MAX_NONDET_QUANTIFIERS`), and the cursor it runs at does not decrease from one attempt to the
+    /// next. So the location keeps the range `[run_lo, run_hi)` of bytes of `set` that it scanned last and
+    /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: besides the first byte of an attempt,
+    /// it reads each byte at most once.
+    llvm::Value * emitKnownRunEnd(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool bounded)
+    {
+        /// The run of an empty or a full set (`.` with `dot_all`) is found without a scan: nothing to reuse.
+        if (size_t in_count = set.count(); in_count == 0 || in_count == 256)
+            return emitConsumeRun(cursor, set, scan_limit);
+
+        auto & entry = function->getEntryBlock();
+        llvm::IRBuilder<> entry_builder(&entry, entry.begin());
+        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
+        auto * lo_slot = entry_builder.CreateAlloca(bytePtrTy(), nullptr, "run_lo");
+        auto * hi_slot = entry_builder.CreateAlloca(bytePtrTy(), nullptr, "run_hi");
+        entry_builder.CreateStore(null_ptr, lo_slot);
+        entry_builder.CreateStore(null_ptr, hi_slot);
+        /// Only a bounded scan can stop at `scan_limit` inside a run.
+        llvm::AllocaInst * stops_slot = nullptr;
+        if (bounded)
+        {
+            stops_slot = entry_builder.CreateAlloca(b.getInt1Ty(), nullptr, "run_stops");
+            entry_builder.CreateStore(b.getFalse(), stops_slot);
+        }
+
+        auto * first_block = b.GetInsertBlock();
+        auto * first_test = newBB("run_first");
+        auto * check_block = newBB("run_check");
+        auto * done = newBB("run_done");
+        auto * fresh = newBB("run_scan");
+        b.SetInsertPoint(done);
+        auto * run_end = b.CreatePHI(bytePtrTy(), 5);
+        b.SetInsertPoint(first_block);
+
+        /// An empty run needs no known range, so test the first byte before it: a search for `[-+]?[0-9]+ms` gets
+        /// here from every start position, mostly at a byte that is not a digit, and must not pay for the range.
+        run_end->addIncoming(cursor, first_block);
+        b.CreateCondBr(b.CreateICmpEQ(cursor, scan_limit), done, first_test);
+
+        b.SetInsertPoint(first_test);
+        run_end->addIncoming(cursor, first_test);
+        b.CreateCondBr(emitIsInSet(cursor, bakeSetTable(set)), check_block, done);
+
+        b.SetInsertPoint(check_block);
+        auto * known_hi = b.CreateLoad(bytePtrTy(), hi_slot);
+        auto * inside = b.CreateAnd(
+            b.CreateICmpUGE(cursor, b.CreateLoad(bytePtrTy(), lo_slot)), b.CreateICmpULE(cursor, known_hi));
+
+        auto scan_and_store = [&](llvm::Value * from, bool new_run)
+        {
+            auto * scanned = emitConsumeRun(from, set, scan_limit);
+            if (new_run)
+                b.CreateStore(cursor, lo_slot);
+            b.CreateStore(scanned, hi_slot);
+            if (bounded)
+                b.CreateStore(b.CreateOr(b.CreateICmpNE(scanned, scan_limit), b.CreateICmpEQ(scan_limit, end_arg)), stops_slot);
+            run_end->addIncoming(scanned, b.GetInsertBlock());
+            b.CreateBr(done);
+        };
+
+        if (!bounded)
+        {
+            /// An unbounded scan always goes to the end of the run.
+            run_end->addIncoming(known_hi, check_block);
+            b.CreateCondBr(inside, done, fresh);
+        }
+        else
+        {
+            /// Inside the known range, the run ends at `run_hi` if it stops there, or at `scan_limit` if all bytes
+            /// before it are known. Otherwise, the scan continues from `run_hi`.
+            auto * known = newBB("run_known");
+            auto * extend = newBB("run_extend");
+            b.CreateCondBr(inside, known, fresh);
+
+            b.SetInsertPoint(known);
+            auto * limit_known = b.CreateICmpULE(scan_limit, known_hi);
+            run_end->addIncoming(b.CreateSelect(limit_known, scan_limit, known_hi), known);
+            b.CreateCondBr(b.CreateOr(b.CreateLoad(b.getInt1Ty(), stops_slot), limit_known), done, extend);
+
+            b.SetInsertPoint(extend);
+            scan_and_store(known_hi, /* new_run */ false);
+        }
+
+        /// The byte at `cursor` is in `set`, see above.
+        b.SetInsertPoint(fresh);
+        scan_and_store(gepByte(cursor, 1), /* new_run */ true);
+
+        b.SetInsertPoint(done);
         return run_end;
     }
 
@@ -517,7 +621,11 @@ private:
             scan_limit = b.CreateSelect(b.CreateICmpUGT(max_ptr, end_arg), end_arg, max_ptr);
         }
 
-        llvm::Value * run_end = emitConsumeRun(cursor, op.set, scan_limit);
+        /// The leading unbounded quantifier needs no known run: a failed attempt resumes past its run.
+        const bool use_known_run = !program.anchored_start && &op != leading_quant_op && op.max > MAX_REPEATS_WITHOUT_KNOWN_RUN;
+        llvm::Value * run_end = use_known_run
+            ? emitKnownRunEnd(cursor, op.set, scan_limit, /* bounded */ op.max != UNBOUNDED)
+            : emitConsumeRun(cursor, op.set, scan_limit);
 
         /// A leading unbounded quantifier lets a failed unanchored attempt skip its whole consumed run
         /// at once (see `emit`); record where that run ends at this start position.
@@ -710,6 +818,12 @@ RegexpJITMatcher getRegexpJITMatcher(
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
         return {};
 
+    /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
+    /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
+    auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
+    if (!compiled_expression_cache)
+        return {};
+
     ParseFlags flags;
     flags.case_insensitive = case_insensitive;
     flags.dot_all = dot_all;
@@ -735,21 +849,13 @@ RegexpJITMatcher getRegexpJITMatcher(
     std::shared_ptr<CompiledRegexpHolder> holder;
     try
     {
-        if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
+        auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
         {
-            auto [entry, _] = cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
-            {
-                auto compiled = compileMatcher(*program);
-                compiled_here = true;
-                return compiled;
-            });
-            holder = std::static_pointer_cast<CompiledRegexpHolder>(entry);
-        }
-        else
-        {
-            holder = compileMatcher(*program);
+            auto compiled = compileMatcher(*program);
             compiled_here = true;
-        }
+            return compiled;
+        });
+        holder = std::static_pointer_cast<CompiledRegexpHolder>(entry);
     }
     catch (...)
     {

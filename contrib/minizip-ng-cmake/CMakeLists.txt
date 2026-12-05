@@ -28,9 +28,12 @@ set(MINIZIP_HDR
     ${_MINIZIP_SOURCE_DIR}/mz_strm_split.h
     ${_MINIZIP_SOURCE_DIR}/mz_strm_os.h
     ${_MINIZIP_SOURCE_DIR}/mz_zip.h
-    ${_MINIZIP_SOURCE_DIR}/mz_zip_rw.h)
+    ${_MINIZIP_SOURCE_DIR}/mz_zip_rw.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/mz_config.h)
 
-set(MINIZIP_INC ${_MINIZIP_SOURCE_DIR})
+# `mz.h`, `mz_os.h` and `mz_strm_os_posix.c` include `mz_config.h`, which upstream generates with
+# CMake feature checks. ClickHouse ships a hardcoded copy of it in this directory instead.
+set(MINIZIP_INC ${_MINIZIP_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 
 set(MINIZIP_DEF)
 set(MINIZIP_PUBLIC_DEF)
@@ -69,8 +72,8 @@ endif()
 # Check if liblzma is present
 set(MZ_LZMA ON)
 if(MZ_LZMA)
-    # Use liblzma from ClickHouse contrib
-    list(APPEND MINIZIP_LIB ch_contrib::xz)
+    # LZMA is implemented in ClickHouse itself (see `src/IO/LZMA`), with the API of liblzma for the libraries like this one.
+    list(APPEND MINIZIP_LIB clickhouse_lzma_compat)
 
     list(APPEND MINIZIP_SRC
          ${_MINIZIP_SOURCE_DIR}/mz_strm_lzma.c)

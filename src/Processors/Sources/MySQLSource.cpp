@@ -1,3 +1,6 @@
+#include <Common/VectorWithMemoryTracking.h>
+#include <Formats/FormatSettings.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include "config.h"
 
 #if USE_MYSQL
@@ -23,6 +26,7 @@
 #include <Functions/geometryConverters.h>
 #include <base/range.h>
 #include <Common/logger_useful.h>
+#include <Common/ThreadStatus.h>
 #include <Processors/Sources/MySQLSource.h>
 #include <boost/algorithm/string.hpp>
 
@@ -44,6 +48,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
 }
 
 MySQLStreamSettings::MySQLStreamSettings(const Settings & settings, bool auto_close_, bool fetch_by_name_, size_t max_retry_)
@@ -114,7 +119,7 @@ void MySQLWithFailoverSource::onStart()
         {
             mysqlxx::PoolWithFailover::Entry entry = pool->get();
             mysqlxx::Connection & mysql_conn = entry;
-            mysql_connection_id = mysql_conn.getDriverThreadID();
+            mysql_connection_id = mysql_conn.getConnectionID();
             LOG_TEST(log, "Get data from database");
             connection = std::make_unique<Connection>(entry, query_str);
             break;
@@ -189,8 +194,11 @@ void MySQLWithFailoverSource::onCancel() noexcept
 
         try
         {
-            auto cancel_connection = std::make_unique<Connection>(pool->get(), kill_query);
-            cancel_connection->query.execute();
+            /// May run on a thread of the cancelled query, which would otherwise refuse to acquire a connection.
+            ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+            /// The statement has no result set, so it is not run as a query of a source.
+            mysqlxx::PoolWithFailover::Entry cancel_entry = pool->get();
+            cancel_entry->query(kill_query).execute();
             LOG_DEBUG(log, "Successfully cancelled MySQL query with connection ID {}", connection_id);
         }
         catch (const mysqlxx::ConnectionFailed & e)
@@ -219,6 +227,27 @@ void MySQLWithFailoverSource::onCancel() noexcept
         tryLogCurrentException(log, "Unexpected error in MySQLWithFailoverSource::onCancel");
     }
 }
+
+UInt64 parseMySQLBitValue(std::string_view value)
+{
+    /// The length comes from the MySQL wire protocol, while a `BIT` value holds at most 64 bits.
+    const size_t n = value.size();
+    if (n > sizeof(UInt64))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "MySQL sent {} bytes for a value of a `BIT` column, but at most {} bytes are expected",
+            n, sizeof(UInt64));
+
+    /// The value is transferred in the big-endian order, most significant byte first. Assembling it
+    /// by shifting keeps the result independent of the endianness of the host: writing the bytes
+    /// into the object representation instead would left-align a value shorter than 8 bytes on a
+    /// big-endian host.
+    UInt64 val = 0;
+    for (char c : value)
+        val = (val << 8) | static_cast<UInt8>(c);
+
+    return val;
+}
+
 namespace
 {
     using ValueType = ExternalResultDescription::ValueType;
@@ -239,44 +268,44 @@ namespace
         std::visit([&](const auto & geometry)
         {
             using T = std::decay_t<decltype(geometry)>;
-            if constexpr (std::is_same_v<T, CartesianPoint>)
+            if constexpr (std::is_same_v<T, Geo::Point>)
             {
-                PointSerializer<CartesianPoint> serializer;
+                PointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Point";
             }
-            else if constexpr (std::is_same_v<T, LineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::LineString>)
             {
-                LineStringSerializer<CartesianPoint> serializer;
+                LineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "LineString";
             }
-            else if constexpr (std::is_same_v<T, MultiLineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiLineString>)
             {
-                MultiLineStringSerializer<CartesianPoint> serializer;
+                MultiLineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiLineString";
             }
-            else if constexpr (std::is_same_v<T, Polygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::Polygon>)
             {
-                PolygonSerializer<CartesianPoint> serializer;
+                PolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Polygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPolygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPolygon>)
             {
-                MultiPolygonSerializer<CartesianPoint> serializer;
+                MultiPolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPolygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPoint<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPoint>)
             {
-                MultiPointSerializer<CartesianPoint> serializer;
+                MultiPointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPoint";
@@ -304,7 +333,7 @@ namespace
         }
     }
 
-    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, enum enum_field_types mysql_type, UInt32 max_wkb_geometry_elements)
+    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, mysqlxx::FieldType mysql_type, UInt32 max_wkb_geometry_elements)
     {
         switch (type)
         {
@@ -322,20 +351,10 @@ namespace
                 break;
             case ValueType::vtUInt64:
             {
-                if (mysql_type == enum_field_types::MYSQL_TYPE_BIT)
+                if (mysql_type == mysqlxx::FieldType::Bit)
                 {
-                    size_t n = value.size();
-                    UInt64 val = 0UL;
-                    char * to = reinterpret_cast<char *>(&val);
-                    memcpy(to, const_cast<char *>(value.data()), n);
-
-                    if constexpr (std::endian::native == std::endian::little)
-                    {
-                        char * start = to;
-                        char * end = to + n;
-                        std::reverse(start, end);
-                    }
-                    assert_cast<ColumnUInt64 &>(column).insertValue(val);
+                    const size_t n = value.size();
+                    assert_cast<ColumnUInt64 &>(column).insertValue(parseMySQLBitValue({value.data(), n}));
                     read_bytes_size += n;
                 }
                 else
@@ -359,12 +378,12 @@ namespace
                 break;
             case ValueType::vtInt64:
             {
-                if (mysql_type == enum_field_types::MYSQL_TYPE_TIME)
+                if (mysql_type == mysqlxx::FieldType::Time)
                 {
                     String time_str(value.data(), value.size());
                     bool negative = time_str.starts_with("-");
                     if (negative) time_str = time_str.substr(1);
-                    std::vector<String> hhmmss;
+                    VectorWithMemoryTracking<String> hhmmss;
                     boost::split(hhmmss, time_str, [](char c) { return c == ':'; });
                     Int64 v = 0;
 
@@ -393,11 +412,11 @@ namespace
                 read_bytes_size += 8;
                 break;
             case ValueType::vtEnum8:
-                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.data()).safeGet<Int8>()));
+                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.getString()).safeGet<Int8>()));
                 read_bytes_size += assert_cast<ColumnInt8 &>(column).byteSize();
                 break;
             case ValueType::vtEnum16:
-                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.data()).safeGet<Int16>()));
+                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.getString()).safeGet<Int16>()));
                 read_bytes_size += assert_cast<ColumnInt16 &>(column).byteSize();
                 break;
             case ValueType::vtString:
@@ -433,7 +452,7 @@ namespace
             case ValueType::vtDecimal256:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
-                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, FormatSettings{});
+                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());
                 read_bytes_size += column.sizeOfValueIfFixed();
                 break;
             }
@@ -574,7 +593,7 @@ void MySQLSource::initPositionMappingFromQueryResultStructure()
     else
     {
         const auto & sample_names = description.sample_block.getNames();
-        std::unordered_set<std::string> missing_names(sample_names.begin(), sample_names.end());
+        UnorderedSetWithMemoryTracking<std::string> missing_names(sample_names.begin(), sample_names.end());
 
         size_t fields_size = connection->result.getNumFields();
 

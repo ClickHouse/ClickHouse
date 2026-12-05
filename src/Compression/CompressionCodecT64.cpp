@@ -1,19 +1,21 @@
-#include <cstring>
-
-#include <Common/TargetSpecific.h>
-#include <Common/SipHash.h>
-#include <Compression/ICompressionCodec.h>
-#include <Compression/CompressionFactory.h>
-#include <Compression/registerCompressionCodecs.h>
-#include <DataTypes/IDataType.h>
-#include <base/unaligned.h>
-#include <Parsers/IAST.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTFunction.h>
-#include <IO/WriteHelpers.h>
-#include <Core/Types.h>
+#include <array>
 #include <bit>
+#include <cstring>
+#include <limits>
 #include <type_traits>
+#include <utility>
+#include <Compression/CompressionCodecT64Transpose.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/ICompressionCodec.h>
+#include <Compression/registerCompressionCodecs.h>
+#include <Core/Types.h>
+#include <DataTypes/IDataType.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/IAST.h>
+#include <base/unaligned.h>
+#include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/TargetSpecific.h>
 
 #if defined(__BMI2__) || defined(__PCLMUL__)
 #include <immintrin.h>
@@ -122,7 +124,6 @@ namespace
 
 }
 
-
 namespace DB
 {
 
@@ -170,7 +171,8 @@ public:
     // type_idx_ is required for compression, but not for decompression.
     CompressionCodecT64(std::optional<TypeIndex> type_idx_, Variant variant_);
 
-    uint8_t getMethodByte() const override;
+    [[nodiscard]] uint8_t getMethodByte() const override;
+    [[nodiscard]] ASTPtr getCodecDescription() const override;
     void updateHash(SipHash & hash) const override;
     std::optional<UInt32> tryGetCompressedSize(const char * source, UInt32 source_size) const override;
 
@@ -178,14 +180,14 @@ protected:
     UInt32 doCompressData(const char * src, UInt32 src_size, char * dst) const override;
     UInt32 doDecompressData(const char * src, UInt32 src_size, char * dst, UInt32 uncompressed_size) const override;
 
-    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override
+    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override
     {
         return uncompressed_size + MAX_COMPRESSED_BLOCK_SIZE + COOKIE_SIZE + HEADER_SIZE;
     }
 
-    bool isCompression() const override { return true; }
-    bool isGenericCompression() const override { return false; }
-    String getDescription() const override
+    [[nodiscard]] bool isCompression() const override { return true; }
+    [[nodiscard]] bool isGenericCompression() const override { return false; }
+    [[nodiscard]] String getDescription() const override
     {
         return "Preprocessor. Crops unused high bits; puts them into a 64x64 bit matrix; optimized for 64-bit data types.";
     }
@@ -339,134 +341,6 @@ TypeIndex baseType(TypeIndex type_idx)
     return TypeIndex::Nothing;
 }
 
-TypeIndex typeIdx(const IDataType * data_type)
-{
-    if (!data_type)
-        return TypeIndex::Nothing;
-
-    WhichDataType which(*data_type);
-    switch (which.idx)
-    {
-        case TypeIndex::Int8:
-        case TypeIndex::UInt8:
-        case TypeIndex::Enum8:
-        case TypeIndex::Int16:
-        case TypeIndex::UInt16:
-        case TypeIndex::Enum16:
-        case TypeIndex::Date:
-        case TypeIndex::Date32:
-        case TypeIndex::Int32:
-        case TypeIndex::UInt32:
-        case TypeIndex::IPv4:
-        case TypeIndex::Time:
-        case TypeIndex::Time64:
-        case TypeIndex::DateTime:
-        case TypeIndex::DateTime64:
-        case TypeIndex::Decimal32:
-        case TypeIndex::Int64:
-        case TypeIndex::UInt64:
-        case TypeIndex::Decimal64:
-            return which.idx;
-        default:
-            break;
-    }
-
-    return TypeIndex::Nothing;
-}
-
-void transpose64x8(UInt64 * src_dst)
-{
-    const auto * src8 = reinterpret_cast<const UInt8 *>(src_dst);
-    UInt64 dst[8] = {};
-
-    for (UInt32 i = 0; i < 64; ++i)
-    {
-        UInt64 value = src8[i];
-        dst[0] |= (value & 0x1) << i;
-        dst[1] |= ((value >> 1) & 0x1) << i;
-        dst[2] |= ((value >> 2) & 0x1) << i;
-        dst[3] |= ((value >> 3) & 0x1) << i;
-        dst[4] |= ((value >> 4) & 0x1) << i;
-        dst[5] |= ((value >> 5) & 0x1) << i;
-        dst[6] |= ((value >> 6) & 0x1) << i;
-        dst[7] |= ((value >> 7) & 0x1) << i;
-    }
-
-    memcpy(src_dst, dst, 8 * sizeof(UInt64));
-}
-
-void reverseTranspose64x8(UInt64 * src_dst)
-{
-    UInt8 dst8[64];
-
-    for (UInt32 i = 0; i < 64; ++i)
-    {
-        dst8[i] = static_cast<UInt8>(
-            ((src_dst[0] >> i) & 0x1)
-            | (((src_dst[1] >> i) & 0x1) << 1)
-            | (((src_dst[2] >> i) & 0x1) << 2)
-            | (((src_dst[3] >> i) & 0x1) << 3)
-            | (((src_dst[4] >> i) & 0x1) << 4)
-            | (((src_dst[5] >> i) & 0x1) << 5)
-            | (((src_dst[6] >> i) & 0x1) << 6)
-            | (((src_dst[7] >> i) & 0x1) << 7));
-    }
-
-    memcpy(src_dst, dst8, 8 * sizeof(UInt64));
-}
-
-template <typename T>
-void transposeBytes(T value, UInt64 * matrix, UInt32 col)
-{
-    UInt8 * matrix8 = reinterpret_cast<UInt8 *>(matrix);
-    const UInt8 * value8 = reinterpret_cast<const UInt8 *>(&value);
-
-    if constexpr (sizeof(T) > 4)
-    {
-        matrix8[64 * 7 + col] = value8[7];
-        matrix8[64 * 6 + col] = value8[6];
-        matrix8[64 * 5 + col] = value8[5];
-        matrix8[64 * 4 + col] = value8[4];
-    }
-
-    if constexpr (sizeof(T) > 2)
-    {
-        matrix8[64 * 3 + col] = value8[3];
-        matrix8[64 * 2 + col] = value8[2];
-    }
-
-    if constexpr (sizeof(T) > 1)
-        matrix8[64 * 1 + col] = value8[1];
-
-    matrix8[64 * 0 + col] = value8[0];
-}
-
-template <typename T>
-void reverseTransposeBytes(const UInt64 * matrix, UInt32 col, T & value)
-{
-    const auto * matrix8 = reinterpret_cast<const UInt8 *>(matrix);
-
-    if constexpr (sizeof(T) > 4)
-    {
-        value |= static_cast<UInt64>(matrix8[64 * 7 + col]) << (8 * 7);
-        value |= static_cast<UInt64>(matrix8[64 * 6 + col]) << (8 * 6);
-        value |= static_cast<UInt64>(matrix8[64 * 5 + col]) << (8 * 5);
-        value |= static_cast<UInt64>(matrix8[64 * 4 + col]) << (8 * 4);
-    }
-
-    if constexpr (sizeof(T) > 2)
-    {
-        value |= static_cast<UInt32>(matrix8[64 * 3 + col]) << (8 * 3);
-        value |= static_cast<UInt32>(matrix8[64 * 2 + col]) << (8 * 2);
-    }
-
-    if constexpr (sizeof(T) > 1)
-        value |= static_cast<UInt32>(matrix8[64 * 1 + col]) << (8 * 1);
-
-    value |= static_cast<UInt32>(matrix8[col]);
-}
-
-
 template <typename T>
 void load(const char * src, T * buf, UInt32 tail = 64)
 {
@@ -488,16 +362,19 @@ void load(const char * src, T * buf, UInt32 tail = 64)
 template <typename T>
 void store(const T * buf, char * dst, UInt32 tail = 64)
 {
-    memcpy(dst, buf, tail * sizeof(T));
+    if constexpr (std::endian::native == std::endian::little)
+    {
+        memcpy(dst, buf, tail * sizeof(T));
+    }
+    else
+    {
+        /// The counterpart of `load`: the data is stored as little-endian integers.
+        for (UInt32 i = 0; i < tail; ++i)
+        {
+            unalignedStoreLittleEndian<T>(dst + i * sizeof(T), buf[i]);
+        }
+    }
 }
-
-template <typename T>
-void clear(T * buf)
-{
-    for (UInt32 i = 0; i < 64; ++i)
-        buf[i] = 0;
-}
-
 
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
@@ -508,14 +385,13 @@ void), transposeImpl, MULTITARGET_FUNCTION_BODY((const T * src, char * dst, UInt
     UInt32 part_bits = num_bits % 8;
 
     UInt64 matrix[64] = {};
-    for (UInt32 col = 0; col < tail; ++col)
-        transposeBytes(src[col], matrix, col);
+    T64Transpose::active::transposeMatrixBytes(src, matrix, tail);
 
     if constexpr (full)
     {
         UInt64 * matrix_line = matrix;
         for (UInt32 byte = 0; byte < full_bytes; ++byte, matrix_line += 8)
-            transpose64x8(matrix_line);
+            T64Transpose::active::transpose64x8(matrix_line);
     }
 
     UInt32 full_size = sizeof(UInt64) * (num_bits - part_bits);
@@ -526,7 +402,7 @@ void), transposeImpl, MULTITARGET_FUNCTION_BODY((const T * src, char * dst, UInt
     if (part_bits)
     {
         UInt64 * matrix_line = &matrix[full_bytes * 8];
-        transpose64x8(matrix_line);
+        T64Transpose::active::transpose64x8(matrix_line);
         memcpy(dst, matrix_line, part_bits * sizeof(UInt64));
     }
 })
@@ -536,7 +412,7 @@ void), transposeImpl, MULTITARGET_FUNCTION_BODY((const T * src, char * dst, UInt
 template <typename T, bool full = false>
 ALWAYS_INLINE void transpose(const T * src, char * dst, UInt32 num_bits, UInt32 tail = 64)
 {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
     if (isArchSupported(TargetArch::x86_64_v4))
     {
         transposeImpl_x86_64_v4<T, full>(src, dst, num_bits, tail);
@@ -548,76 +424,172 @@ ALWAYS_INLINE void transpose(const T * src, char * dst, UInt32 num_bits, UInt32 
     }
 }
 
+/// one_bit_expansion[b][j] = bit j of byte b.
+/// With one stored bit, eight consecutive values share a byte. The row unpacks it with one 8-byte load instead of eight shifts.
+constexpr auto one_bit_expansion = []
+{
+    std::array<std::array<UInt8, 8>, 256> table{};
+    for (size_t value = 0; value < table.size(); ++value)
+        for (size_t bit = 0; bit < 8; ++bit)
+            table[value][bit] = (value >> bit) & 1;
+    return table;
+}();
+
+/// `num_bits == 1` (flags, booleans) is common. With one stored bit, there are no planes to transpose, so the transpose is skipped.
+/// Tightly vectorised. Better not to touch this function unless you really know what you are doing.
+template <typename T>
+NO_INLINE void decompressOneBit(const char * src, char * dst, UInt32 num_elements, T common_negative, T common_positive, T sign_bit)
+{
+    const UInt32 full_bytes = num_elements / 8;
+    /// The loop within is vectorised. Vectorising this outer loop gave `Int8`, `Int16` and `Int32` a second copy that spilled registers.
+#pragma clang loop vectorize(disable)
+    for (UInt32 i = 0; i < full_bytes; ++i)
+    {
+        UInt32 byte_index = i;
+        if constexpr (std::endian::native == std::endian::big)
+            byte_index ^= 7;
+        const auto & values = one_bit_expansion[static_cast<UInt8>(src[byte_index])];
+        for (UInt32 bit = 0; bit < 8; ++bit)
+        {
+            T value = T64Transpose::restoreCommonBits(static_cast<T>(values[bit]), common_negative, common_positive, sign_bit);
+            unalignedStore<T>(dst + bit * sizeof(T), value);
+        }
+        dst += 8 * sizeof(T);
+    }
+
+    const UInt32 tail = num_elements % 8;
+    if (tail)
+    {
+        UInt32 byte_index = full_bytes;
+        if constexpr (std::endian::native == std::endian::big)
+            byte_index ^= 7;
+        const auto & values = one_bit_expansion[static_cast<UInt8>(src[byte_index])];
+        for (UInt32 bit = 0; bit < tail; ++bit)
+        {
+            T value = T64Transpose::restoreCommonBits(static_cast<T>(values[bit]), common_negative, common_positive, sign_bit);
+            unalignedStore<T>(dst + bit * sizeof(T), value);
+        }
+    }
+}
+
+using MatrixLine [[gnu::vector_size(64)]] = UInt64;
+
+ALWAYS_INLINE void loadPartialLine(MatrixLine & line, const char * src, UInt32 part)
+{
+    switch (part)
+    {
+        case 7: line[6] = unalignedLoad<UInt64>(src + 48); [[fallthrough]];
+        case 6: line[5] = unalignedLoad<UInt64>(src + 40); [[fallthrough]];
+        case 5: line[4] = unalignedLoad<UInt64>(src + 32); [[fallthrough]];
+        case 4: line[3] = unalignedLoad<UInt64>(src + 24); [[fallthrough]];
+        case 3: line[2] = unalignedLoad<UInt64>(src + 16); [[fallthrough]];
+        case 2: line[1] = unalignedLoad<UInt64>(src + 8); [[fallthrough]];
+        case 1: line[0] = unalignedLoad<UInt64>(src); [[fallthrough]];
+        default: break;
+    }
+}
+
+template <size_t N>
+ALWAYS_INLINE void loadPlanes(UInt64 (&matrix)[N], const char * src, UInt32 num_bits)
+{
+    static_assert(N % 8 == 0);
+    if constexpr (N == 8)
+    {
+        if (num_bits == N)
+        {
+            memcpy(matrix, src, sizeof(matrix));
+            return;
+        }
+        for (UInt32 i = 0; i < N; ++i)
+            matrix[i] = i < num_bits ? unalignedLoad<UInt64>(src + i * sizeof(UInt64)) : 0;
+    }
+    else
+    {
+        const UInt32 full_lines = num_bits / 8;
+#pragma clang loop unroll(full)
+        for (UInt32 line_index = 0; line_index < N / 8; ++line_index)
+        {
+            MatrixLine line = {};
+            if (line_index < full_lines)
+                memcpy(&line, src + sizeof(MatrixLine) * line_index, sizeof(line));
+            else if (line_index == full_lines)
+                loadPartialLine(line, src + sizeof(MatrixLine) * line_index, num_bits % 8);
+            memcpy(&matrix[8 * line_index], &line, sizeof(line));
+        }
+    }
+}
+
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T, bool full>
-void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((const char * src, T * buf, UInt32 num_bits, UInt32 tail) /// NOLINT
+void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
+    const char * src, char * dst, UInt32 num_bits, T common_negative, T common_positive, T sign_bit, UInt32 tail) /// NOLINT
 {
-    UInt64 matrix[64] = {};
-    memcpy(matrix, src, num_bits * sizeof(UInt64));
+    UInt32 part_bits = num_bits % 8;
+
+    /// Small ranges often need at most eight stored bits.
+    /// A 64-byte matrix avoids clearing unused planes and reconstructing zero high bytes.
+    if (num_bits <= 8)
+    {
+        alignas(64) UInt64 matrix[8];
+        loadPlanes(matrix, src, num_bits);
+
+        /// Always the plane loop. The shuffle measured slower here even at six to eight planes.
+        if (full || part_bits)
+            T64Transpose::reverseTransposePlanes(matrix, num_bits);
+
+        const auto * values = reinterpret_cast<const unsigned char *>(matrix);
+        for (UInt32 col = 0; col < tail; ++col)
+        {
+            T value = static_cast<T>(values[col]);
+            value = T64Transpose::restoreCommonBits(value, common_negative, common_positive, sign_bit);
+            unalignedStore<T>(dst + col * sizeof(T), value);
+        }
+        return;
+    }
+
+    /// Aligned to its size, so that the matrix never straddles a page boundary. Otherwise, depending on the stack layout,
+    /// the vector stores filling it may split across two pages on every call, which is very slow.
+    alignas(sizeof(UInt64) * 64) UInt64 matrix[64];
+    loadPlanes(matrix, src, num_bits);
 
     UInt32 full_bytes = num_bits / 8;
-    UInt32 part_bits = num_bits % 8;
 
     if constexpr (full)
     {
         UInt64 * matrix_line = matrix;
         for (UInt32 byte = 0; byte < full_bytes; ++byte, matrix_line += 8)
-            reverseTranspose64x8(matrix_line);
+            T64Transpose::active::reverseTranspose64x8(matrix_line);
     }
 
     if (part_bits)
     {
         UInt64 * matrix_line = &matrix[full_bytes * 8];
-        reverseTranspose64x8(matrix_line);
+        /// The shuffle wins from four planes in the bit variant (`full`) and loses at every count in the byte variant.
+        if (full && part_bits >= 4)
+            T64Transpose::active::reverseTranspose64x8(matrix_line);
+        else
+            T64Transpose::reverseTransposePlanes(matrix_line, part_bits);
     }
 
-    clear(buf);
-    for (UInt32 col = 0; col < tail; ++col)
-        reverseTransposeBytes(matrix, col, buf[col]);
+    T64Transpose::active::reverseTransposeMatrixBytes(matrix, dst, tail, common_negative, common_positive, sign_bit);
 })
 )
 
-/// UInt64[N] transposed matrix -> UIntX[64]
+/// UInt64[N] transposed matrix -> T[tail], upper bits restored
 template <typename T, bool full = false>
-ALWAYS_INLINE void reverseTranspose(const char * src, T * buf, UInt32 num_bits, UInt32 tail = 64)
+ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bits, T common_negative, T common_positive, T sign_bit, UInt32 tail = 64)
 {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
     if (isArchSupported(TargetArch::x86_64_v4))
     {
-        reverseTransposeImpl_x86_64_v4<T, full>(src, buf, num_bits, tail);
+        reverseTransposeImpl_x86_64_v4<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
         return;
     }
 #endif
     {
-        reverseTransposeImpl<T, full>(src, buf, num_bits, tail);
+        reverseTransposeImpl<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
     }
-}
-
-template <typename T, typename MinMaxT = std::conditional_t<is_signed_v<T>, Int64, UInt64>>
-void restoreUpperBits(T * buf, T upper_min, T upper_max [[maybe_unused]], T sign_bit [[maybe_unused]], UInt32 tail = 64)
-{
-    if constexpr (is_signed_v<T>)
-    {
-        /// Restore some data as negatives and others as positives
-        if (sign_bit)
-        {
-            for (UInt32 col = 0; col < tail; ++col)
-            {
-                T & value = buf[col];
-
-                if (value & sign_bit)
-                    value |= upper_min;
-                else
-                    value |= upper_max;
-            }
-
-            return;
-        }
-    }
-
-    for (UInt32 col = 0; col < tail; ++col)
-        buf[col] |= upper_min;
 }
 
 
@@ -669,7 +641,7 @@ void findMasks(const char * src, UInt32 src_size, T & positive_mask, T & negativ
     const char * end = src + src_size;
     for (; src < end; src += sizeof(T))
     {
-        auto current = unalignedLoad<T>(src);
+        auto current = unalignedLoadLittleEndian<T>(src);
         if constexpr (is_signed_v<T>)
         {
             if (current >= 0)
@@ -888,13 +860,14 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     return layout.total_size;
 }
 
-template <typename T, bool full, bool with_mask = false>
-UInt32 decompressData(const char * src, UInt32 bytes_size, char * dst, UInt32 uncompressed_size)
+/// The mask variants: the stored bits of a value are the bits that vary within its sign group, gathered by `pext`.
+/// The planes are transposed back like in the min/max variants, and `pdep` then puts the bits back to their positions.
+template <typename T, bool full>
+UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, UInt32 uncompressed_size)
 {
-    static constexpr UInt32 header_size = with_mask ? 4 * sizeof(T) : CompressionCodecT64::HEADER_SIZE;
+    static constexpr UInt32 header_size = 4 * sizeof(T);
 
     const char * const original_dst = dst;
-
     UInt8 bytes_to_skip = uncompressed_size % sizeof(T);
     if (bytes_to_skip > bytes_size)
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data: compressed size ({}) is smaller"
@@ -906,59 +879,112 @@ UInt32 decompressData(const char * src, UInt32 bytes_size, char * dst, UInt32 un
     src += bytes_to_skip;
     dst += bytes_to_skip;
 
-    if (uncompressed_size % sizeof(T) != 0)
-        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data, unexpected uncompressed size ({})"
-                        " isn't a multiple of the data type size ({})",
-                        uncompressed_size, sizeof(T));
-
     if (uncompressed_size == 0)
         return static_cast<UInt32>(dst - original_dst);
 
     UInt64 num_elements = uncompressed_size / sizeof(T);
-    MinMaxType<T> min = 0;
-    MinMaxType<T> max = 0;
-
-    UInt32 num_bits = 0;
-
-    T positive_mask [[maybe_unused]] = 0;
-    T negative_mask [[maybe_unused]] = 0;
-    T positive [[maybe_unused]] = 0;
-    T negative [[maybe_unused]] = 0;
-    T negative_bit [[maybe_unused]] = 0;
 
     if (bytes_size < header_size)
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data: compressed size ({}) is too small"
                         " to contain the header ({} bytes)", bytes_size, header_size);
 
     /// Read header
-    if constexpr (with_mask)
-    {
-        T header[4] = {0, 0, 0, 0}; /// positive_mask, negative_mask, positive, negative
-        memcpy(&header, src, 4 * sizeof(T));
-        src += header_size;
-        bytes_size -= header_size;
+    T header[4]; /// positive_mask, negative_mask, positive, negative
+    load<T>(src, header, 4);
+    src += header_size;
+    bytes_size -= header_size;
 
-        positive_mask = header[0];
-        negative_mask = header[1];
-        positive = header[2];
-        negative = header[3];
+    const T positive_mask = header[0];
+    const T negative_mask = header[1];
+    const T positive = header[2];
+    const T negative = header[3];
 
-        negative_bit = negative_mask || header[3]; // in-out: has-negatives -> negative-bit-position
-        num_bits = getMaskBitsNumber(positive_mask, negative_mask, negative_bit);
-    }
-    else
-    {
-        memcpy(&min, src, sizeof(MinMaxType<T>));
-        memcpy(&max, src + 8, sizeof(MinMaxType<T>));
-        src += header_size;
-        bytes_size -= header_size;
-
-        num_bits = getValuableBitsNumber(min, max);
-    }
+    T negative_bit = negative_mask || negative; // in-out: has-negatives -> negative-bit-position
+    const UInt32 num_bits = getMaskBitsNumber(positive_mask, negative_mask, negative_bit);
 
     if (!num_bits)
     {
-        T min_value = with_mask ? positive : static_cast<T>(min);
+        for (UInt32 i = 0; i < num_elements; ++i, dst += sizeof(T))
+            unalignedStoreLittleEndian<T>(dst, positive);
+        return static_cast<UInt32>(dst - original_dst);
+    }
+
+    UInt32 src_shift = sizeof(UInt64) * num_bits;
+    UInt32 dst_shift = sizeof(T) * CompressionCodecT64::MATRIX_SIZE;
+
+    if (!bytes_size || bytes_size % src_shift)
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data, data size ({}) is not a multiplier of {}",
+                        bytes_size, src_shift);
+
+    UInt32 num_full = bytes_size / src_shift;
+    UInt32 tail = num_elements % CompressionCodecT64::MATRIX_SIZE;
+    if (tail)
+        --num_full;
+
+    UInt64 expected = static_cast<UInt64>(num_full) * CompressionCodecT64::MATRIX_SIZE + tail;    /// UInt64 to avoid overflow.
+    if (expected != num_elements)
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress, the number of elements in the compressed data ({})"
+                        " is not equal to the expected number of elements in the decompressed data ({})",
+                        expected, num_elements);
+
+    T buf[CompressionCodecT64::MATRIX_SIZE];
+    for (UInt32 i = 0; i < num_full; ++i)
+    {
+        reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{});
+        pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, CompressionCodecT64::MATRIX_SIZE);
+        store<T>(buf, dst, CompressionCodecT64::MATRIX_SIZE);
+        src += src_shift;
+        dst += dst_shift;
+    }
+
+    if (tail)
+    {
+        reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{}, tail);
+        pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, tail);
+        store<T>(buf, dst, tail);
+        dst += tail * sizeof(T);
+    }
+
+    return static_cast<UInt32>(dst - original_dst);
+}
+
+template <typename T, bool full>
+UInt32 decompressData(const char * src, UInt32 bytes_size, char * dst, UInt32 uncompressed_size)
+{
+    const char * const original_dst = dst;
+    UInt8 bytes_to_skip = uncompressed_size % sizeof(T);
+    if (bytes_to_skip > bytes_size)
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data: compressed size ({}) is smaller"
+                        " than the trailing unaligned bytes ({})", bytes_size, static_cast<UInt32>(bytes_to_skip));
+    memcpy(dst, src, bytes_to_skip);
+
+    uncompressed_size -= bytes_to_skip;
+    bytes_size -= bytes_to_skip;
+    src += bytes_to_skip;
+    dst += bytes_to_skip;
+
+    if (uncompressed_size == 0)
+        return static_cast<UInt32>(dst - original_dst);
+
+    UInt64 num_elements = uncompressed_size / sizeof(T);
+    MinMaxType<T> min;
+    MinMaxType<T> max;
+
+    /// Read header
+    {
+        if (bytes_size < CompressionCodecT64::HEADER_SIZE)
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress T64-encoded data: compressed size ({}) is too small"
+                            " to contain the min/max header ({} bytes)", bytes_size, CompressionCodecT64::HEADER_SIZE);
+        memcpy(&min, src, sizeof(MinMaxType<T>));
+        memcpy(&max, src + 8, sizeof(MinMaxType<T>));
+        src += CompressionCodecT64::HEADER_SIZE;
+        bytes_size -= CompressionCodecT64::HEADER_SIZE;
+    }
+
+    UInt32 num_bits = getValuableBitsNumber(min, max);
+    if (!num_bits)
+    {
+        T min_value = static_cast<T>(min);
         for (UInt32 i = 0; i < num_elements; ++i, dst += sizeof(T))
             unalignedStore<T>(dst, min_value);
         return static_cast<UInt32>(dst - original_dst);
@@ -982,46 +1008,38 @@ UInt32 decompressData(const char * src, UInt32 bytes_size, char * dst, UInt32 un
                         " is not equal to the expected number of elements in the decompressed data ({})",
                         expected, num_elements);
 
-    T upper_min [[maybe_unused]] = 0;
-    T upper_max [[maybe_unused]] = 0;
-    T sign_bit [[maybe_unused]] = 0;
+    T common_negative = 0;
+    T common_positive = 0;
+    T sign_bit = 0;
+    if (num_bits < 64)
+        common_negative = static_cast<T>(static_cast<UInt64>(min) >> num_bits << num_bits);
 
-    if constexpr (!with_mask)
+    if constexpr (is_signed_v<T>)
     {
-        if (num_bits < 64)
-            upper_min = static_cast<T>(static_cast<UInt64>(min) >> num_bits << num_bits);
-
-        if constexpr (is_signed_v<T>)
+        if (min < 0 && max >= 0 && num_bits < 64)
         {
-            if (min < 0 && max >= 0 && num_bits < 64)
-            {
-                sign_bit = static_cast<T>(1ull << (num_bits - 1));
-                upper_max = static_cast<T>(static_cast<UInt64>(max) >> num_bits << num_bits);
-            }
+            sign_bit = static_cast<T>(1ull << (num_bits - 1));
+            common_positive = static_cast<T>(static_cast<UInt64>(max) >> num_bits << num_bits);
         }
     }
 
-    T buf[CompressionCodecT64::MATRIX_SIZE];
+    if (num_bits == 1)
+    {
+        decompressOneBit(src, dst, static_cast<UInt32>(num_elements), common_negative, common_positive, sign_bit);
+        dst += uncompressed_size;
+        return static_cast<UInt32>(dst - original_dst);
+    }
+
     for (UInt32 i = 0; i < num_full; ++i)
     {
-        reverseTranspose<T, full>(src, buf, num_bits);
-        if constexpr (with_mask)
-            pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, CompressionCodecT64::MATRIX_SIZE);
-        else
-            restoreUpperBits(buf, upper_min, upper_max, sign_bit);
-        store<T>(buf, dst, CompressionCodecT64::MATRIX_SIZE);
+        reverseTranspose<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit);
         src += src_shift;
         dst += dst_shift;
     }
 
     if (tail)
     {
-        reverseTranspose<T, full>(src, buf, num_bits, tail);
-        if constexpr (with_mask)
-            pdep(buf, positive_mask, negative_mask, positive, negative, negative_bit, tail);
-        else
-            restoreUpperBits(buf, upper_min, upper_max, sign_bit, tail);
-        store<T>(buf, dst, tail);
+        reverseTranspose<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
         dst += tail * sizeof(T);
     }
 
@@ -1068,9 +1086,9 @@ UInt32 decompressData(const char * src, UInt32 src_size, char * dst, UInt32 unco
         case Variant::Bit:
             return decompressData<T, true>(src, src_size, dst, uncompressed_size);
         case Variant::ByteMask:
-            return decompressData<T, false, true>(src, src_size, dst, uncompressed_size);
+            return decompressDataWithMask<T, false>(src, src_size, dst, uncompressed_size);
         case Variant::BitMask:
-            return decompressData<T, true, true>(src, src_size, dst, uncompressed_size);
+            return decompressDataWithMask<T, true>(src, src_size, dst, uncompressed_size);
     }
 }
 
@@ -1184,28 +1202,38 @@ CompressionCodecT64::CompressionCodecT64(std::optional<TypeIndex> type_idx_, Var
     : type_idx(type_idx_)
     , variant(variant_)
 {
+}
+
+ASTPtr CompressionCodecT64::getCodecDescription() const
+{
     switch (variant)
     {
         case Variant::Byte:
-            setCodecDescription("T64");
-            break;
+            return makeCodecDescription("T64");
         case Variant::Bit:
-            setCodecDescription("T64", {make_intrusive<ASTLiteral>("bit")});
-            break;
+            return makeCodecDescription("T64", {make_intrusive<ASTLiteral>("bit")});
         case Variant::ByteMask:
-            setCodecDescription("T64", {make_intrusive<ASTLiteral>("byte_mask")});
-            break;
+            return makeCodecDescription("T64", {make_intrusive<ASTLiteral>("byte_mask")});
         case Variant::BitMask:
-            setCodecDescription("T64", {make_intrusive<ASTLiteral>("bit_mask")});
-            break;
+            return makeCodecDescription("T64", {make_intrusive<ASTLiteral>("bit_mask")});
     }
 }
 
 void CompressionCodecT64::updateHash(SipHash & hash) const
 {
-    getCodecDesc()->updateTreeHash(hash, /*ignore_aliases=*/ true);
+    getCodecDescription()->updateTreeHash(hash, /*ignore_aliases=*/ true);
     hash.update(type_idx.value_or(TypeIndex::Nothing));
     hash.update(variant);
+}
+
+namespace
+{
+
+bool isApplicableToType(const IDataType & type)
+{
+    return baseType(type.getTypeId()) != TypeIndex::Nothing;
+}
+
 }
 
 void registerCodecT64(CompressionCodecFactory & factory)
@@ -1222,18 +1250,19 @@ void registerCodecT64(CompressionCodecFactory & factory)
 
             const auto children = arguments->children;
             const auto * literal = children[0]->as<ASTLiteral>();
-            if (!literal)
+            if (!literal || literal->value.getType() != Field::Types::String)
                 throw Exception(
                     ErrorCodes::ILLEGAL_CODEC_PARAMETER, "Wrong modification for T64. Expected: 'bit', 'byte', 'bit_mask', 'byte_mask')");
             String name = literal->value.safeGet<String>();
 
-            if (name == "byte")
+            /// The variant is a keyword and is matched case-insensitively, like the codec name itself.
+            if (equalsCaseInsensitive(name, "byte"))
                 variant = Variant::Byte;
-            else if (name == "bit")
+            else if (equalsCaseInsensitive(name, "bit"))
                 variant = Variant::Bit;
-            else if (name == "byte_mask")
+            else if (equalsCaseInsensitive(name, "byte_mask"))
                 variant = Variant::ByteMask;
-            else if (name == "bit_mask")
+            else if (equalsCaseInsensitive(name, "bit_mask"))
                 variant = Variant::BitMask;
             else
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "Wrong modification for T64: {}", name);
@@ -1242,14 +1271,14 @@ void registerCodecT64(CompressionCodecFactory & factory)
         std::optional<TypeIndex> type_idx;
         if (type)
         {
-            type_idx = typeIdx(type);
-            if (type_idx == TypeIndex::Nothing)
+            type_idx = type->getTypeId();
+            if (!isApplicableToType(*type))
                 throw Exception(
                     ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE, "T64 codec is not supported for specified type {}", type->getName());
         }
         return std::make_shared<CompressionCodecT64>(type_idx, variant);
     };
 
-    factory.registerCompressionCodecWithType("T64", codecId(), reg_func);
+    factory.registerCompressionCodecWithType("T64", codecId(), reg_func, {.is_applicable_to_type = isApplicableToType});
 }
 }
