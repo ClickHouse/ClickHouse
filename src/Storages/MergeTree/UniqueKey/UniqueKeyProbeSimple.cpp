@@ -66,7 +66,7 @@ std::vector<ProbeResult> UniqueKeyProbeSimple::probeBatch(const Block & keys, co
             continue;
 
         target->findRowIndexBatch(views, batch_out);
-        const IMergeTreeDataPart * underlying = target->getUnderlyingPart();
+        const auto & underlying = target->getUnderlyingPart();
 
         for (size_t i = 0; i < n; ++i)
         {

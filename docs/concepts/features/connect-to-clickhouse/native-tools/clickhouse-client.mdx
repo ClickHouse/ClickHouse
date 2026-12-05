@@ -435,7 +435,7 @@ To answer a question, the assistant uses a set of tools:
 - **Recent queries** — it is given the last queries you ran in this session, with their results truncated to the first and last rows and any error messages, and it can read further back from the [`system.user_query_log`](/reference/system-tables/user_query_log) table. When you say "my query" or "that error", it knows what you mean.
 - **Schema exploration** — it lists databases and tables and reads `CREATE TABLE` statements instead of guessing column names. The credentials of external-engine tables are always masked in what the assistant sees: every query it runs — confirmed or not — forces [`format_display_secrets_in_show_and_select = 0`](/reference/settings/formats/format#format_display_secrets_in_show_and_select), even when the session enables it, and where that setting cannot travel with the query (a `readonly = 1` session that displays secrets, or a server that does not support the setting) the tools refuse instead of showing the definition unmasked. A query of the assistant that changes `format_display_secrets_in_show_and_select` itself — in a `SETTINGS` clause, or with a `SET` next to the statement it applies to — is refused as well, because it would undo the masking for the result the assistant is shown; run such a query yourself to see the credentials. This is the one unconfirmed step that can leave this server, and only for metadata: reading the `CREATE TABLE` statement of a database backed by an external system (`MySQL`, `PostgreSQL`, a data-lake catalog) resolves the table the way any query does, so the definition is fetched from that system. Listing does not — the tables of such a database are read from `system.tables` with [`show_remote_databases_in_system_tables = 0`](/reference/settings/session-settings/show#show_remote_databases_in_system_tables) and [`show_data_lake_catalogs_in_system_tables = 0`](/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables), so it is listed as empty and nothing is contacted, except where those settings cannot travel with the query — a `readonly = 1` session, which accepts no setting change, or a server that does not support them — in which case the visibility of the session applies. Set `enable_schema_access` to `false` to take both tools away.
 - **Documentation** — it looks entities up in the embedded documentation (the [`system.documentation`](/operations/system-tables/documentation) table), the same source as the `help` command.
-- **Read-only queries without confirmation** — it runs `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `EXISTS` statements under a sandbox: `readonly = 1`, a 30-second time limit and a 10 GiB memory limit. It may read your ordinary tables, qualified or not — the engine of every table named in the query is checked against `system.tables` first, and the query is only run unconfirmed when each one simply holds data of this server. What requires confirmation instead is anything that can reach further: tables whose engine executes a stored definition or redirects elsewhere (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) or lives in an external system (`S3`, `URL`, `MySQL`, `Kafka`, ...), databases backed by an external catalog, table functions such as `file`, `url`, `s3`, `remote` and `executable`, the AI functions that call external providers, dictionary lookups, the statements about a dictionary (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`), and the few `system` tables whose read goes to Keeper or object storage (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), as well as a structure passed to `values`, `generateRandom` or `format` that declares a column with an expression (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). These queries are displayed and executed on your connection without asking. Their result is printed with every control character made visible (`ESC` as `␛`, for example) and without colors, whatever the output format, so that the data cannot send control sequences to your terminal.
+- **Read-only queries without confirmation** — it runs `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `EXISTS` statements under a sandbox: `readonly = 1`, a 30-second time limit and a 10 GiB memory limit. It may read your ordinary tables, qualified or not — the engine of every table named in the query is checked against `system.tables` first, and the query is only run unconfirmed when each one simply holds data of this server. What requires confirmation instead is anything that can reach further: tables whose engine executes a stored definition or redirects elsewhere (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) or lives in an external system (`S3`, `URL`, `MySQL`, `Kafka`, ...), databases backed by an external catalog, table functions such as `file`, `url`, `s3`, `remote` and `executable`, the AI functions that call external providers, dictionary lookups, the statements about a dictionary (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`), and the few `system` tables whose read goes to Keeper or object storage (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), as well as a structure passed to `values`, `generateRandom` or `format` that declares a column with an expression (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). These queries are displayed and executed on your connection without asking. Their result looks like the result of a query that you type, with the colors and the highlighting of the `Pretty` formats and of `Vertical`, except that every control character of the data is made visible (`ESC` as `␛`, for example), in the values and in the names of the columns, so that the data cannot send control sequences to your terminal. The output of the other formats, which have no colors, is printed with every control character made visible as well.
 - **Any query, with confirmation** — for writes, DDL, `SET`, or heavier read queries, it asks you to confirm before running. The query is shown at the prompt before you decide.
 
 When the session allows the client to set `log_comment`, the queries the assistant runs on its own — schema exploration, documentation lookups and its read-only queries — are tagged in the query log with `log_comment = 'clickhouse-ai-agent'`, so you can tell them apart from the queries you typed yourself. The assistant also excludes them when it reads the query log back; in sessions where that marker cannot be set, the query-log tool is unavailable. A query you confirmed is executed exactly as if you typed it, without the tag.
@@ -474,12 +474,83 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 The assistant needs a model backend. It picks one in this order:
 
 1. An AI provider configured in the client configuration file (see below).
-2. An `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` environment variable.
-3. The [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to (or of `clickhouse-local`), used when no client-side provider is available and the server has default credentials configured for AI functions (the `ai_function_text_default_credentials` setting) and has not disabled them (the `allow_ai_functions` setting, enabled by default). This lets the assistant work without any client-side configuration when the server administrator has already set up AI functions.
+2. The provider you chose with `? login` (see [Choosing a provider interactively](#ai-sql-generation-login)).
+3. An `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY` environment variable.
+4. The [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to (or of `clickhouse-local`), used when no client-side provider is available and the server has default credentials configured for AI functions (the `ai_function_text_default_credentials` setting) and has not disabled them (the `allow_ai_functions` setting, enabled by default). This lets the assistant work without any client-side configuration when the server administrator has already set up AI functions.
 
-If none of these is available, the assistant is disabled and tells you so.
+If none of these is available, the first question of the session offers to set a provider up, as `? login` does.
 
-When the API key comes from an environment variable, the client asks for confirmation once per session before contacting the provider.
+The first time you switch to the assistant with the `?` key in a session, the prompt suggests the `login` command as a hint, unless a provider is set in the client configuration file or was saved by `? login` before. Press `Tab` or `Right` to accept the hint, or type your question: the hint goes away.
+
+When the credential comes from an environment variable, the client asks for confirmation once per session before contacting the provider. The question names the variable and, when a base URL is set, where the requests are going to be sent.
+
+### Choosing a provider interactively {#ai-sql-generation-login}
+
+Type `? login` to choose the provider of the assistant without editing a configuration file:
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+  Google: an API key
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the selected choice, and `Esc` or `Ctrl+C` cancels. The line under the menu tells more about the selected choice. The menu has what the client found on your machine, followed by the ways that need only a key. Nothing is used before you choose it:
+
+- **The `ant` command-line tool of Anthropic**, when it is installed. It signs in to a Claude Console account in the browser, and the usage is billed to that account like usage with an API key. If nobody is signed in, the client offers to run `ant auth login` for you. The client keeps the command that prints a short-lived access token (`ant auth print-credentials --access-token`) and never a token: it runs the command when it needs one.
+- **A model server of your own**: [Ollama](https://ollama.com) (at the address of the `OLLAMA_HOST` environment variable, `127.0.0.1:11434` by default) or [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). A server on your machine is offered when it answers. If `OLLAMA_HOST` names another machine, Ollama there is offered without a request to it, and the client asks it only when you choose it. The client lists the models of the server for you to pick one. The assistant needs a model that supports tool calling.
+- **An API key** of Anthropic, of OpenAI or of the Gemini API of Google, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
+
+The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. The empty `ai.xml.lock` file beside it is a lock: several clients may run at once, and each of them holds it while it changes `ai.xml`. If you decline, the choice is used until the client exits.
+
+Type `? logout` to forget the choice: it removes the file, together with a model chosen with `? model`.
+
+The same menu is shown by the first question of a session when no provider is configured anywhere. A provider set in the client configuration file takes precedence, so `? login` does not offer a choice then.
+
+<Note>
+The client does not read the credentials that other tools keep, such as the Claude or ChatGPT subscription sign-in of Claude Code or Codex. A Claude Console account (through the `ant` tool) and API keys are billed as API usage.
+</Note>
+
+### Choosing a model {#ai-sql-generation-model}
+
+Without a model of your choice, the assistant uses the default model of the provider. Type `? model` to see the models that the provider offers to your credential and to choose one:
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+The menu opens at the model in use. It shows ten models at a time and scrolls with the selection: `Page Up`, `Page Down`, `Home` and `End` work as well. What you type narrows the menu down to the models with the typed text in their names, and `Esc` clears what is typed.
+
+`? model <name>` sets a model without the menu, and a part of a name is enough: `? model luna` sets the only model with `luna` in its name, or shows the models with it for you to choose from. The conversation continues with the new model.
+
+When the provider answers that the model is not available to your credential (for example, the default model is not enabled for your project), the assistant shows the same menu right away and repeats the question with the model you choose.
+
+Where the model is kept depends on where the provider comes from:
+
+- For a provider chosen with `? login` and saved, the model is written to the same `ai.xml` file.
+- For a credential from an environment variable, the client asks whether to remember the model. If you agree, `ai.xml` gets the name of the provider and the model, and never the credential, which stays in the environment.
+- For a provider of the client configuration file and for the server-side `aiGenerate` function, the model is used until the client exits. Set `model` in the `ai` section of the configuration file to keep it.
+
+If the provider does not list its models, `? model <name>` sets the model by the name as you typed it. The server-side `aiGenerate` function has no list either: the name is passed to the function as its `model` parameter.
 
 ### Configuration {#ai-sql-generation-configuration}
 
@@ -492,11 +563,13 @@ For control over the provider, model and generation parameters, configure the `a
 
 #### Environment-based fallback {#ai-sql-generation-fallback}
 
-If no AI provider is specified in the configuration file, ClickHouse Client automatically tries the environment variables:
+If no AI provider is specified in the configuration file and none was chosen with `? login`, ClickHouse Client automatically tries the environment variables:
 
 1. First checks for the `OPENAI_API_KEY` environment variable.
 2. If not found, checks for the `ANTHROPIC_API_KEY` environment variable.
-3. If neither is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
+3. If not found, checks for the `ANTHROPIC_AUTH_TOKEN` environment variable: a bearer token for the Anthropic API or for a gateway in front of it, sent as `Authorization: Bearer` instead of the `x-api-key` header of an API key.
+4. If not found, checks for the `GOOGLE_API_KEY` and then for the `GEMINI_API_KEY` environment variable: a key of the Gemini API of Google. If both are set, `GOOGLE_API_KEY` is used, as in the SDKs of Google.
+5. If none is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
 
 This allows a quick setup without a configuration file:
 ```bash
@@ -507,7 +580,23 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+If the credentials of several providers are set, the first one in the order above is used, and the client names the other ones when it asks for confirmation. To use another one, set `provider` in the configuration file.
+
+When the credential comes from the environment, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable sets where the requests go, as it does for the SDKs of these providers:
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
+The `google` provider has no such variable: the address of a gateway in front of the Gemini API is set with `base_url` in the configuration file.
 
 #### Configuration file {#ai-sql-generation-configuration-file}
 
@@ -519,13 +608,16 @@ clickhouse-client
             <!-- Your API key (or set it via an environment variable) -->
             <api_key>your-api-key-here</api_key>
 
-            <!-- Provider type (openai, anthropic) -->
+            <!-- Or a command that prints the key, to keep it in a password manager -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
+            <!-- Provider type (openai, anthropic, google) -->
             <provider>anthropic</provider>
 
             <!-- Model to use (defaults vary by provider) -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
-            <!-- Optional: custom API endpoint for OpenAI-compatible services -->
+            <!-- Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API or of the Gemini API -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- Let the assistant use schema tools and unconfirmed schema metadata queries (default: true) -->
@@ -552,13 +644,16 @@ clickhouse-client
       # Your API key (or set it via an environment variable)
       api_key: your-api-key-here
 
-      # Provider type (openai, anthropic)
+      # Or a command that prints the key, to keep it in a password manager
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
+      # Provider type (openai, anthropic, google)
       provider: anthropic
 
       # Model to use
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
-      # Optional: custom API endpoint for OpenAI-compatible services
+      # Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API or of the Gemini API
       # base_url: https://openrouter.ai/api/v1
 
       # Let the assistant use schema tools and unconfirmed schema metadata queries
@@ -590,6 +685,25 @@ ai:
   model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
 ```
 
+**Using a model server of your own (e.g., Ollama):**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**Signing in with a Claude Console account instead of an API key (the `ant` command-line tool):**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
 **Minimal configuration examples:**
 
 ```yaml
@@ -598,25 +712,30 @@ ai:
   provider: openai  # Will use OPENAI_API_KEY env var
 
 # No config at all - automatic fallback
-# (Empty or no ai section: tries OPENAI_API_KEY, then ANTHROPIC_API_KEY,
-#  then the server-side aiGenerate function)
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### Parameters {#ai-sql-generation-parameters}
 
 <Accordion title="Provider and model">
-- `provider` - The AI provider: `openai` or `anthropic`. If omitted, uses automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
-- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`); the config file takes precedence over the environment variable.
-- `model` - The model to use (default: provider-specific).
-  - OpenAI: `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`, etc.
-  - Anthropic: `claude-sonnet-4-5`, `claude-opus-4-1`, etc.
-  - OpenRouter: use their model naming, like `anthropic/claude-3.5-sonnet`.
-- `base_url` - Custom API endpoint for OpenAI-compatible services (optional).
+- `provider` - The AI provider: `openai`, `anthropic` or `google` (the Gemini API of Google). If omitted, uses the provider chosen with `? login`, then automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
+- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` and `GEMINI_API_KEY` for the `google` provider); the config file takes precedence over the environment variable.
+- `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already, and neither has the `google` provider, which takes an API key.
+- `api_key_command`, `auth_token_command` - A shell command that prints the API key or the bearer token, for a credential that is kept in a password manager (`op read ...`, `pass show ...`) or is short-lived (`ant auth print-credentials --access-token`). The client runs the command when the assistant first needs the credential, and again when the provider rejects it, so a token that has expired is renewed. Only one of `api_key`, `auth_token`, `api_key_command` and `auth_token_command` can be set, and the commands require `provider`.
+- `model` - The model to use. `? model` lists the models of the provider and sets one without editing the file (see [Choosing a model](#ai-sql-generation-model)). If omitted, the default model of the provider is used:
+  - OpenAI: `gpt-6.2-sol`. Other models: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
+  - Anthropic: `claude-sonnet-5-5`. Other models: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+  - Google: `gemini-4-hydrogen`. `? model` lists the other models that the key can use.
+  - An OpenAI-compatible service has models of its own, so set the model: `anthropic/claude-3.5-sonnet` in the naming of OpenRouter, `qwen3` on a model server of your own.
+- `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, or a gateway in front of the Anthropic API with the `anthropic` provider or of the Gemini API with the `google` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. So is a trailing `/v1beta` with the `google` provider, whose API is under that path. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
+- `api` - Which API of the `openai` provider to use: `responses` (the Responses API, `/v1/responses`) or `chat_completions` (the Chat Completions API, `/v1/chat/completions`). By default, OpenAI itself is asked through the Responses API, where its current models support tool calling, and a custom `base_url` through Chat Completions, which is what OpenAI-compatible services implement. Set it for a gateway in front of OpenAI that serves the Responses API, or to keep Chat Completions with OpenAI. Requires `provider` set to `openai`. With either API every request carries the whole conversation, so the assistant keeps no conversation at the provider. It also asks OpenAI not to store the request and the answer (`store: false`). A service at a custom `base_url` is asked the same over the Responses API. Over Chat Completions it is told nothing about storing, because a compatible service may not accept the parameter: whether the requests are kept is up to that service.
 </Accordion>
 
 <Accordion title="Behavior">
@@ -630,6 +749,8 @@ ai:
 ### Security {#ai-sql-generation-security}
 
 - API keys are never sent to the ClickHouse server; they are read by the client from its configuration or environment.
+- A key that you enter with `? login` is not shown as you type it (a bullet is echoed for every character), and is saved only if you agree, to a file that only you can read (`ai.xml` in the configuration directory of the client). `? logout` removes the file. For the sign-in of the `ant` tool, the file holds the command that prints a token and no token.
+- The commands of `api_key_command` and `auth_token_command` are run with `/bin/sh`, like the command of the `pager` setting: a client configuration file is trusted to say what the client runs.
 - The assistant runs on your connection, so it acts with exactly your permissions and cannot do anything you could not do yourself.
 - Read-only queries run under `readonly = 1` with a 30-second and a 10 GiB limit, and may not use table functions that read external files or servers (`file`, `url`, `s3`, `remote`, `executable`, ...) or the AI functions that call external providers (`aiGenerate`, ...); every other query requires your explicit confirmation, with the query shown before you decide. If the session cannot be constrained to these limits (for example, a `readonly` settings profile forbids changing them), or if the connected server does not support the settings that keep an unconfirmed query inside it (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) and would therefore ignore them, the unconfirmed query fails instead of running without the isolation.
 - An unconfirmed query must say everything it does in its own text. Query parameters (`{t:Identifier}`, `{x:UInt8}`), the settings that the server turns into a part of the query after it is checked (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) and the functions that resolve a table named by a string (`hasColumnInTable`, `joinGet`) require your confirmation. So does the `APPLY` column transformer (`SELECT * APPLY(f)`), which calls a function that the query does not write as a call, and a table function spelled differently from how the server registers it (`NUMBERS` for `numbers`): the server does not resolve such a name to the function, but to a parameterized view of that name. For the same reason every table function of an unconfirmed query is looked up on the connected server first: a server that does not have the function, such as an older one, would read a parameterized view of that name, so the query requires your confirmation there. While the session itself has `additional_table_filters` or `additional_result_filter` set, so does any read-only query; the other settings of this kind that the session holds are reset for the read-only queries and for the internal queries of the assistant, so they are never evaluated behind your back.
