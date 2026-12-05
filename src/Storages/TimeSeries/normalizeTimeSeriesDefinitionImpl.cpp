@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -2467,7 +2468,25 @@ namespace
         }
     }
 
-    /// Reads the types of the inner columns of a stored definition as `getStoredDataType` does.
+    /// Whether a trailing `NULL` or `DEFAULT NULL` makes the declared `type` `Nullable` when the column is created.
+    bool declaresNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        if (column_declaration.null_modifier)
+        {
+            if (!*column_declaration.null_modifier)
+                return false;
+            auto data_type = DataTypeFactory::instance().tryGet(type);
+            return data_type && !data_type->isNullable();
+        }
+        const auto * literal = column_declaration.getDefaultExpression() ? column_declaration.getDefaultExpression()->as<ASTLiteral>() : nullptr;
+        if (column_declaration.default_specifier != ColumnDefaultSpecifier::Default || !literal || !literal->value.isNull())
+            return false;
+        auto data_type = DataTypeFactory::instance().tryGet(type);
+        return data_type && !hasNullable(data_type);
+    }
+
+    /// Reads the types of the inner columns of a stored definition as `getStoredDataType` does,
+    /// and a type made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
     void rewriteStoredInnerColumnTypes(ASTCreateQuery & create_query)
     {
         for (auto kind : getTargetKinds())
@@ -2478,8 +2497,20 @@ namespace
             for (const auto & column : inner_columns->columns->children)
             {
                 auto & column_declaration = column->as<ASTColumnDeclaration &>();
-                if (column_declaration.getType())
-                    column_declaration.setType(getStoredDataTypeAST(column_declaration.getType()));
+                if (!column_declaration.getType())
+                    continue;
+                ASTPtr type = getStoredDataTypeAST(column_declaration.getType());
+                if (declaresNullableType(column_declaration, type))
+                {
+                    const ASTPtr nullable = makeASTDataType("Nullable", type);
+                    const ASTPtr stored = getStoredDataTypeAST(nullable);
+                    if (stored != nullable && DataTypeFactory::instance().tryGet(stored))
+                    {
+                        type = stored;
+                        column_declaration.null_modifier.reset();
+                    }
+                }
+                column_declaration.setType(std::move(type));
             }
         }
     }

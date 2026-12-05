@@ -201,9 +201,12 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     assert old.query("SELECT dictGet('dict', 'v', tuple('a'), toDate('2024-06-01'))") == "\\N\n"
     # A `TimeSeries` table keeps the types of its inner tables in its own definition, which is also in its backup.
     time_series = {"allow_experimental_time_series_table": 1}
+    inner_columns = (
+        "x Nullable(SimpleAggregateFunction(sum, UInt64)), y SimpleAggregateFunction(sum, UInt64) NULL, "
+        "z SimpleAggregateFunction(sum, UInt64) DEFAULT NULL"
+    )
     old.query(
-        "CREATE TABLE ts ENGINE = TimeSeries SAMPLES INNER COLUMNS (x Nullable(SimpleAggregateFunction(sum, UInt64))) "
-        "TAGS INNER COLUMNS (x Nullable(SimpleAggregateFunction(sum, UInt64)))",
+        f"CREATE TABLE ts ENGINE = TimeSeries SAMPLES INNER COLUMNS ({inner_columns}) TAGS INNER COLUMNS ({inner_columns})",
         settings=time_series,
     )
     old.query("INSERT INTO ts (metric_name, tags, samples) VALUES ('m', {'a': 'b'}, [(1, 2.)])", settings=time_series)
@@ -218,6 +221,8 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     old.query("RESTORE TABLE ts AS ts_restored FROM File('/var/lib/clickhouse/backups/ts')", settings=time_series)
     assert old.query("SELECT metric_name, samples[1].2 FROM ts_restored") == "m\t2\n"
     assert (
-        old.query("SELECT DISTINCT type FROM system.columns WHERE database = 'default' AND table LIKE '.inner_id.%' AND name = 'x'")
+        old.query(
+            "SELECT DISTINCT type FROM system.columns WHERE database = 'default' AND table LIKE '.inner_id.%' AND name IN ('x', 'y', 'z')"
+        )
         == "SimpleAggregateFunction(sum, Nullable(UInt64))\n"
     )
