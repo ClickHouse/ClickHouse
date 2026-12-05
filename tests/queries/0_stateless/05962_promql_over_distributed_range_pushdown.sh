@@ -28,7 +28,7 @@ $CLICKHOUSE_CLIENT -q "
     -- The key reads a label of the normalized tags only, so each series is on one shard.
     CREATE TABLE ts_by_series AS shard_0.ts_by_series
         ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_by_series, cityHash64(timeSeriesTagsToMap(tags)['host']));
-    -- The key reads a label of the tags as inserted, which can differ for one series: `map('host', '', 'host', 'a')` reads ''.
+    -- The key reads a label of the tags as inserted, which can differ for one series: map('host', '', 'host', 'a') reads ''.
     CREATE TABLE ts_by_tag AS shard_0.ts_by_tag
         ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_by_tag, cityHash64(tags['host']));
     -- A row of 2 samples goes to one shard and a row of 3 samples to the other, so each series is split.

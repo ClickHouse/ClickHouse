@@ -1,5 +1,6 @@
---- most shards holding one series of ts_by_series, least shards holding one series of ts_split and of ts_by_tags ---
+--- most shards holding one series of ts_by_series, least shards holding one series of ts_split and of ts_by_tags, shards holding dup in ts_by_tag ---
 1
+2
 2
 2
 --- table, query, equal to one local table, its series, queries to the shards, the shards evaluated the function ---
@@ -25,3 +26,9 @@ ts_split	timestamp(m)	1	4	1	0
 ts_split	quantile_over_time(0.5, m[1m])	1	4	1	0
 ts_by_tags	rate(m[40s])	1	4	1	0
 ts_by_series	rate(m[40s]) with optimize_distributed_group_by_sharding_key = 0	1	4	1	0
+ts_by_series	dup	1	1	1	1
+ts_by_series	rate(dup[60s])	1	1	1	1
+ts_by_tag	m	1	4	1	0
+ts_by_tag	rate(m[40s])	1	4	1	0
+ts_by_tag	dup	1	1	1	0
+ts_by_tag	rate(dup[60s])	1	1	1	0
