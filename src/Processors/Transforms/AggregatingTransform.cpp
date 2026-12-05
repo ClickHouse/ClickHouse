@@ -5,6 +5,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnDecimal.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 
 #include <Common/Arena.h>
@@ -116,6 +117,16 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
+    /// Squashing copies states one by one: a partial result holds them, and a final one can, also inside `Dynamic` or `JSON`.
+    bool resultSquashesWithoutStates(const AggregatingTransformParams & params)
+    {
+        return params.final
+            && std::ranges::none_of(
+                params.getHeader(),
+                [](const ColumnWithTypeAndName & column)
+                { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
+    }
+
     const AggregatedChunkInfo * getInfoFromChunk(const Chunk & chunk)
     {
         auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>();
@@ -431,7 +442,8 @@ private:
 /// once the previous one's chunks are gone; the downstream transform forwards them as they come, since the adaptive
 /// output order is free. The task keeps the table of the bucket merged last, which the next bucket takes over.
 /// A claim takes `buckets_per_claim` consecutive buckets, which merge as one (see
-/// `Aggregator::adaptiveMergeBucketsPerClaim`).
+/// `Aggregator::adaptiveMergeBucketsPerClaim`). Without states, chunks below an output stream's share of a block are
+/// squashed across the worker's claims.
 class AdaptiveBucketMergingSource final : public ISource
 {
 public:
@@ -444,7 +456,8 @@ public:
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_,
         AdaptiveAggregationSessionPtr session_,
         Aggregator::ParallelMergeThreshold parallel_merge_,
-        size_t buckets_per_claim_)
+        size_t buckets_per_claim_,
+        size_t output_streams_)
         : ISource(std::make_shared<const Block>(params_->getHeader()), false)
         , params(std::move(params_))
         , data(std::move(data_))
@@ -453,6 +466,9 @@ public:
         , session(std::move(session_))
         , parallel_merge(parallel_merge_)
         , buckets_per_claim(static_cast<UInt32>(buckets_per_claim_))
+        , output_streams(std::max<size_t>(output_streams_, 1))
+        , squash_below_rows(resultSquashesWithoutStates(*params) ? params->params.max_block_size / output_streams : 0)
+        , squash_below_bytes(squash_below_rows ? block_bytes / output_streams : 0)
     {
         parallel_merge.taken = &shared_data->next_bucket_to_merge;
         parallel_merge.total = ConvertingAggregatedToChunksWithMergingSource::NUM_BUCKETS / buckets_per_claim;
@@ -478,9 +494,15 @@ protected:
             const UInt32 claim = shared_data->next_bucket_to_merge.fetch_add(1);
             if (claim >= parallel_merge.total)
             {
-                params->aggregator.releaseAdaptiveMergeTable(*data, task);
-                data.reset();
-                return {};
+                if (data)
+                {
+                    params->aggregator.releaseAdaptiveMergeTable(*data, task);
+                    data.reset();
+                }
+                emitSquashed();
+                if (chunks.empty())
+                    return {};
+                break;
             }
             const UInt32 bucket_num = session->bucketToMerge(claim * buckets_per_claim);
 
@@ -507,7 +529,25 @@ protected:
                 params->aggregator.releaseAdaptiveMergeSources(*data, *session);
 
             for (auto & agg_chunk : agg_chunks)
-                chunks.push_back(convertToChunk(std::move(agg_chunk)));
+            {
+                const size_t rows = agg_chunk.chunk.getNumRows();
+                const size_t bytes = agg_chunk.chunk.bytes();
+                if (rows >= squash_below_rows || bytes >= squash_below_bytes)
+                {
+                    chunks.push_back(convertToChunk(std::move(agg_chunk)));
+                    continue;
+                }
+                chassert(!agg_chunk.is_overflows);
+                if (!rows)
+                    continue;
+                if (squashed_rows + rows > params->params.max_block_size)
+                    emitSquashed();
+                squashed_rows += rows;
+                squashed_bytes += bytes;
+                squashed.push_back(std::move(agg_chunk.chunk));
+            }
+            if (squashed_rows >= squash_below_rows || squashed_bytes >= squash_below_bytes)
+                emitSquashed();
         }
 
         Chunk chunk = std::move(chunks.front());
@@ -525,6 +565,26 @@ private:
     const UInt32 buckets_per_claim;
     DequeWithMemoryTracking<Chunk> chunks;
     AdaptiveMergeTask task;
+
+    /// As for the squashing of a result that is not merged (see `initGenerate`).
+    static constexpr size_t block_bytes = 1024 * 1024;
+
+    size_t output_streams;
+    /// 0 when the result holds states, which are never squashed.
+    size_t squash_below_rows;
+    size_t squash_below_bytes;
+    Chunks squashed;
+    size_t squashed_rows = 0;
+    size_t squashed_bytes = 0;
+
+    void emitSquashed()
+    {
+        if (!squashed.empty())
+            chunks.push_back(convertToChunk(Aggregator::AggregatedChunk{.chunk = Squashing::squashWithoutChunkInfo(std::move(squashed))}));
+        squashed.clear();
+        squashed_rows = 0;
+        squashed_bytes = 0;
+    }
 };
 
 /// Worker of the parallel single-level merge: atomically takes hash partitions one after another, merges them out of
@@ -1451,7 +1511,8 @@ private:
                     updater,
                     adaptive_session,
                     parallel_merge,
-                    adaptive_buckets_per_claim));
+                    adaptive_buckets_per_claim,
+                    output_streams));
                 continue;
             }
 
