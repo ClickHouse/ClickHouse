@@ -1,4 +1,4 @@
-<test run_all_queries="1">
+<test>
     <settings>
         <enable_parallel_replicas>0</enable_parallel_replicas>
         <serialize_query_plan>0</serialize_query_plan>
