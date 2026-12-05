@@ -162,6 +162,12 @@ Ce qui donne la configuration suivante :
   Le même changement s&#39;applique à un scalaire simple substitué via un `<include from_zk="…"/>` intégré sous un paramètre de certificat terminal ou un secret, par exemple `<password><include from_zk="/secret"/></password>` : là aussi, un scalaire est désormais conservé tel quel, octet pour octet. Ainsi, `/secret = a&amp;b` (auparavant décodé en `a&b`) est désormais résolu littéralement en `a&amp;b` et doit être stocké sous forme brute, soit `a&b`. N&#39;entourez pas cette forme d&#39;espaces, car ceux-ci font partie de la valeur du paramètre obtenue ; privilégiez la forme directe `<password from_zk="…"/>` lorsque la valeur exacte à l&#39;octet près est importante. (Une valeur `from_zk` commençant par `<`, ou un sous-arbre YAML référencé avec `<include from_zk="…" yaml="true"/>`, n&#39;est pas concerné — seules les valeurs non marquées ne commençant pas par `<` sont conservées littéralement.)
 </Note>
 
+<Note>
+  **`${...}` dans une valeur est traité comme du texte brut**
+
+  En dehors des substitutions décrites sur cette page, une valeur de la configuration est utilisée telle quelle. En particulier, `${name}` dans une valeur ne fait référence ni à un autre élément de la configuration, ni à une variable d’environnement. Les versions précédentes remplaçaient `${key}` par la valeur de l’élément `key`, et `${system.env.NAME}` par la valeur de la variable d’environnement `NAME`, dans chaque valeur de la configuration. Si votre configuration reposait sur ce comportement, utilisez plutôt les attributs `from_env` et `from_zk`, ou les substitutions avec `incl` et `include`.
+</Note>
+
 <div id="default-values">
   #### Valeurs par défaut {#default-values}
 </div>

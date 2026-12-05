@@ -161,6 +161,12 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
   同样的变化也适用于通过叶元素配置项或机密信息中的内联 `<include from_zk="…"/>` 替换的纯文本标量，例如 `<password><include from_zk="/secret"/></password>`：此处的标量现在也会保留其原始字节，因此 `/secret = a&amp;b` (以前会解码为 `a&b`) 现在会得到原样的 `a&amp;b`，必须改为存储未经编码的 `a&b`。使用这种形式时，不要在其周围添加空白字符，因为这些空白字符也会成为最终配置值的一部分；如果需要确保字节完全一致，优先使用直接指定 `<password from_zk="…"/>` 的形式。 (以 `<` 开头的 `from_zk` 值，以及通过 `<include from_zk="…" yaml="true"/>` 引用的 YAML 子树不受影响——只有未标记且不以 `<` 开头的值会按原样保留。)
 </Note>
 
+<Note>
+  **值中的 `${...}` 是纯文本**
+
+  除本页所述的替换机制外，配置中的值一律按原样使用。具体而言，值中的 `${name}` 既不会引用配置中的其他元素，也不会引用环境变量。早期版本会在配置的所有值中将 `${key}` 替换为元素 `key` 的值，并将 `${system.env.NAME}` 替换为环境变量 `NAME` 的值。如果现有配置依赖此行为，请改用 `from_env` 和 `from_zk` 属性，或通过 `incl` 和 `include` 进行替换。
+</Note>
+
 <div id="default-values">
   #### 默认值 {#default-values}
 </div>
