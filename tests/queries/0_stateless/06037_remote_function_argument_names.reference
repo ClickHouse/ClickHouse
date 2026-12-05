@@ -29,6 +29,8 @@ b.n=1
 -- parallel replicas
 1
 x=1
+x=1
+x=1
 -- named tuple
 {"v":1}
 {"v":1}
@@ -53,3 +55,5 @@ k=2\tb.n=1
 k=3\tb.n=3
 [[12]]
 [[12]]
+2	1
+2	1

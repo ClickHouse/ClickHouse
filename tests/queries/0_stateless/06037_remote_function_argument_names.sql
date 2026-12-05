@@ -61,6 +61,10 @@ SETTINGS enable_parallel_replicas = 1, cluster_for_parallel_replicas = 'test_clu
 SELECT formatRowNoNewline('TSKV', n AS x) FROM t_06037
 SETTINGS enable_parallel_replicas = 1, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0;
+SELECT formatRowNoNewline('TSKV', n AS x) FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), t_06037)
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'custom_key_sampling',
+    parallel_replicas_custom_key = 'k', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', n AS x) FROM t_06037;
 
 SELECT '-- named tuple';
 SET enable_named_columns_in_function_tuple = 1;
@@ -90,6 +94,13 @@ SELECT formatRowNoNewline('TSKV', k, b.n) FROM u_06037 AS a JOIN u_06037 AS b US
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1;
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^n$'))) > 0) + n + y, [1]), [10]) FROM t_06037;
+SELECT formatRowNoNewline('TSKV', toString(k) AS n) FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), t_06037)
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'custom_key_sampling',
+    parallel_replicas_custom_key = 'n', automatic_parallel_replicas_mode = 0, prefer_localhost_replica = 0 FORMAT Null;
+SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_06037) AS d GROUP BY x) WHERE x = 2;
+SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(k) AS n)) AS f
+    FROM t_06037 AS d GROUP BY x) WHERE x = 2;
 
 DROP TABLE d_06037;
 DROP TABLE t_06037;

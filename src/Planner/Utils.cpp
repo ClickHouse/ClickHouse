@@ -317,7 +317,15 @@ void collectIdentifierNames(
     {
         names.insert(identifier->name());
         if (identifier->compound())
+        {
             names.insert(identifier->name_parts.front());
+            String suffix;
+            for (size_t i = identifier->name_parts.size() - 1; i > 0; --i)
+            {
+                suffix = suffix.empty() ? identifier->name_parts[i] : identifier->name_parts[i] + "." + suffix;
+                names.insert(suffix);
+            }
+        }
     }
 
     for (const auto & child : ast->children)
@@ -338,8 +346,8 @@ void collectAliasedNodes(
         collectAliasedNodes(child, alias_to_nodes);
 }
 
-/// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something
-/// else: an identifier of the query, or another expression of the same `SELECT` with that alias.
+/// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something else: an
+/// identifier of the query or its column name (pushed filters drop the table), or another expression of the same `SELECT` with that alias.
 void removeConflictingArgumentNameAliases(
     ASTSelectQuery & select_query,
     const UnorderedSetWithMemoryTracking<const IAST *> & injected,
@@ -388,7 +396,8 @@ void removeConflictingArgumentNameAliasesRecursive(
 
 }
 
-ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
+ASTPtr queryNodeToDistributedSelectQuery(
+    const QueryTreeNodePtr & query_node, const std::function<ASTPtr(uint64_t)> & shard_filter_generator)
 {
     VectorWithMemoryTracking<ASTPtr> argument_name_aliases;
 
@@ -408,6 +417,10 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
         collectIdentifierNames(ast, injected, identifier_names, /*lambda_parameters=*/nullptr);
+        /// Added to `WHERE` after this check; the filter of every replica has the same identifiers.
+        if (shard_filter_generator)
+            if (auto shard_filter = shard_filter_generator(1))
+                collectIdentifierNames(shard_filter, injected, identifier_names, /*lambda_parameters=*/nullptr);
         removeConflictingArgumentNameAliasesRecursive(ast, injected, identifier_names);
     }
 
