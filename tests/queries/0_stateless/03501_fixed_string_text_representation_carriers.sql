@@ -116,3 +116,30 @@ SELECT toString(k), k IN (SELECT 'ab'), k IN ('ab') FROM (SELECT CAST(arrayJoin(
 SELECT '-- The combinators ArgMin and ArgMax read the parameter in the same way as the plain function';
 SELECT sumMapFilteredArgMin([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)], 1);
 SELECT groupArrayInsertAtArgMax(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1, 1);
+
+SELECT '-- A Nullable tuple partition value is read by its element types';
+DROP TABLE IF EXISTS t_fs_partition_nullable_tuple;
+CREATE TABLE t_fs_partition_nullable_tuple (k FixedString(2, 'Base58'), id UInt8, label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (k, id);
+INSERT INTO t_fs_partition_nullable_tuple VALUES ('AKb', 1, 'target'), ('4k8', 1, 'other'), ('AKb', 2, 'other');
+ALTER TABLE t_fs_partition_nullable_tuple DROP PARTITION CAST(tuple(CAST('AKb' AS FixedString(2, 'Base58')), 1) AS Nullable(Tuple(FixedString(2, 'Base58'), UInt8)));
+SELECT k, id, label FROM t_fs_partition_nullable_tuple ORDER BY k, id;
+INSERT INTO t_fs_partition_nullable_tuple VALUES ('AKb', 1, 'target');
+ALTER TABLE t_fs_partition_nullable_tuple DROP PARTITION CAST(tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 1) AS Nullable(Tuple(Dynamic, UInt8)));
+SELECT k, id, label FROM t_fs_partition_nullable_tuple ORDER BY k, id;
+DROP TABLE t_fs_partition_nullable_tuple;
+
+SELECT '-- A subquery that two sets share is parsed for each probe type';
+WITH q AS (SELECT 'ABCD' AS x) SELECT 'ABCD' IN q, CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q;
+WITH q AS (SELECT 'ABCD' AS x) SELECT CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) IN q, 'ABCD' IN q;
+
+SELECT '-- A text that two alternatives of a Variant accept is read as the represented FixedString of a nonconstant probe';
+SELECT toString(k), k = '6162', k IN (SELECT '6162'), k IN ('6162') FROM (SELECT CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1;
+
+SELECT '-- The combinators Resample and Map read the parameter in the same way as the plain function';
+SELECT sumMapFilteredResample([toFixedString('zz', 2)], 0, 1, 1)([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)], 0);
+SELECT groupArrayInsertAtResample(toFixedString('zz', 2), 2, 0, 1, 1)(CAST('4k8' AS FixedString(2, 'Base58')), 1, 0);
+SELECT sumMapFilteredMap([toFixedString('zz', 2)])(map('k', tuple([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)])));
+
+SELECT '-- The aggregate description of the plan keeps the parameter that the function reads';
+SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1) FROM cluster('test_cluster_two_shards_localhost', system.one) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, distributed_aggregation_memory_efficient = 0, enable_analyzer = 1;
+SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1) OVER () FROM system.one;

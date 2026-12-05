@@ -11688,12 +11688,20 @@ static DataTypePtr getPartitionCastTarget(const DataTypePtr & value_type, const 
         return key_reads_text ? key_type : value_element_type;
     };
 
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(value_type.get());
+    /// A tuple can be `Nullable`: its elements are then read the same way, and the target is `Nullable` too.
+    const DataTypePtr nested_value_type = removeNullable(value_type);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_value_type.get());
+    const auto make_tuple_target = [&](DataTypes targets) -> DataTypePtr
+    {
+        DataTypePtr target = std::make_shared<DataTypeTuple>(std::move(targets));
+        return value_type->isNullable() ? makeNullable(target) : target;
+    };
+
     if (key_types.size() == 1)
     {
         /// A cast of a one-element tuple evaluates to a tuple, which is unwrapped unless the key itself is a tuple.
         if (tuple_type && tuple_type->getElements().size() == 1 && !isTuple(key_types[0]))
-            return std::make_shared<DataTypeTuple>(DataTypes{pick(tuple_type->getElement(0), key_types[0])});
+            return make_tuple_target(DataTypes{pick(tuple_type->getElement(0), key_types[0])});
         return pick(value_type, key_types[0]);
     }
 
@@ -11703,7 +11711,7 @@ static DataTypePtr getPartitionCastTarget(const DataTypePtr & value_type, const 
     DataTypes targets;
     for (size_t i = 0; i < key_types.size(); ++i)
         targets.push_back(pick(tuple_type->getElement(i), key_types[i]));
-    return std::make_shared<DataTypeTuple>(targets);
+    return make_tuple_target(std::move(targets));
 }
 
 /// Evaluates a constant partition expression. A `Field` has no type, so when the type holds a `Dynamic` or a `Variant`, the value is cast to
@@ -12005,7 +12013,8 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
                 throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                                 "Wrong number of fields in the partition expression: {}, must be: 1", tuple_value.size());
             partition_key_value = std::move(tuple_value[0]);
-            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+            const DataTypePtr nested_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get());
             partition_key_type = tuple_type ? tuple_type->getElement(0) : nullptr;
         }
 
@@ -12024,7 +12033,8 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Wrong number of fields in the partition expression: {}, must be: {}", tuple.size(), fields_count);
 
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+        const DataTypePtr nested_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get());
         for (size_t i = 0; i < fields_count; ++i)
             partition_row[i] = convertPartitionFieldToType(
                 tuple[i], tuple_type ? tuple_type->getElement(i) : nullptr, key_sample_block.getByPosition(i).type);

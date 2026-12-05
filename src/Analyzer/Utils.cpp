@@ -49,6 +49,7 @@
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionHelpers.h>
@@ -1815,65 +1816,79 @@ Field getFieldFromColumnForFunctionParameter(const ColumnPtr & column, size_t ro
 void adaptFunctionParametersToArgumentTypes(
     const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters)
 {
-    if (argument_types.empty() || parameters.empty() || parameter_nodes.empty())
+    if (argument_types.empty() || parameters.empty() || parameter_nodes.size() != parameters.size())
         return;
 
-    /// The combinators `If`, `State`, `SimpleState`, `OrNull`, `OrDefault`, `Distinct`, `ArgMin` and `ArgMax` keep the first argument as it is. `Array` and `ForEach` apply the function
-    /// to the elements of the arrays that are the arguments, so the first argument of the function is the element of the first argument.
-    std::string_view base_name = function_name;
-    size_t array_levels = 0;
-    for (bool stripped = true; stripped;)
-    {
-        stripped = false;
-        for (std::string_view combinator : {"If", "State", "SimpleState", "OrNull", "OrDefault", "Distinct", "ArgMin", "ArgMax", "Array", "ForEach"})
+    /// Only a parameter that holds a `FixedString`, or a `Dynamic` or a `Variant` that can hold one, can be read in another way than it is given.
+    const bool holds_fixed_string = std::ranges::any_of(
+        parameter_nodes,
+        [](const QueryTreeNodePtr & node)
         {
-            if (base_name.size() > combinator.size() && base_name.ends_with(combinator))
-            {
-                base_name.remove_suffix(combinator.size());
-                array_levels += combinator == "Array" || combinator == "ForEach";
-                stripped = true;
-            }
-        }
-    }
+            const auto * constant = node->as<ConstantNode>();
+            return constant
+                && (hasDynamicOrVariant(*constant->getResultType())
+                    || anyInTypeTree(*constant->getResultType(), [](const IDataType & nested) { return WhichDataType(nested).isFixedString(); }));
+        });
+    if (!holds_fixed_string)
+        return;
 
-    DataTypePtr first_argument_type = argument_types[0];
-    for (size_t level = 0; level < array_levels; ++level)
+    /// Go through the combinators the way the factory does, to get the function that reads the parameters, its arguments and its parameters.
+    /// The factory calls the same functions of the combinators when it creates the function, so an error of a combinator is the same.
+    constexpr std::string_view reading_functions[] = {"groupArrayInsertAt", "sumMapFiltered", "sumMapFilteredWithOverflow"};
+    String name = function_name;
+    DataTypes types = argument_types;
+    Array nested_parameters = parameters;
+    while (std::ranges::find(reading_functions, name) == std::end(reading_functions))
     {
-        const auto * array_type = typeid_cast<const DataTypeArray *>(first_argument_type.get());
-        if (!array_type)
+        const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator)
             return;
-        first_argument_type = array_type->getNestedType();
+        types = combinator->transformArguments(types);
+        nested_parameters = combinator->transformParameters(nested_parameters);
+        name.resize(name.size() - combinator->getName().size());
+        if (types.empty() || nested_parameters.empty())
+            return;
     }
 
-    DataTypePtr target;
-    if (base_name == "groupArrayInsertAt")
-        target = first_argument_type;
-    else if (base_name == "sumMapFiltered" || base_name == "sumMapFilteredWithOverflow")
+    /// The combinators that take parameters, as `Resample`, take the last ones, so the parameters of the function are the first ones.
+    constexpr size_t parameter_index = 0;
+
+    DataTypePtr target = types[0];
+    if (name != "groupArrayInsertAt")
     {
-        target = first_argument_type;
         if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(target.get()); tuple_type && !tuple_type->getElements().empty())
             target = tuple_type->getElement(0);
         if (!typeid_cast<const DataTypeArray *>(target.get()))
             return;
     }
-    else
-        return;
 
-    const auto * constant_node = parameter_nodes[0]->as<ConstantNode>();
+    const auto * constant_node = parameter_nodes[parameter_index]->as<ConstantNode>();
     if (!constant_node)
         return;
 
     const DataTypePtr & type = constant_node->getResultType();
-    const bool holds_fixed_string = hasDynamicOrVariant(*type)
+    const bool parameter_holds_fixed_string = hasDynamicOrVariant(*type)
         || anyInTypeTree(*type, [](const IDataType & nested) { return WhichDataType(nested).isFixedString(); });
-    if (!holds_fixed_string || type->equals(*target))
+    if (!parameter_holds_fixed_string || type->equals(*target))
         return;
     if (!hasFixedStringWithTextRepresentation(*target) && !columnHoldsRepresentedFixedString(*constant_node->getColumn(), type))
         return;
 
     /// A `FixedString` of another size or representation is not comparable, which is an error, and not a value that matches nothing.
     const ColumnPtr converted = castColumnAccurate(ColumnWithTypeAndName{constant_node->getColumn(), type, ""}, target);
-    parameters[0] = getFieldFromColumnForFunctionParameter(converted, 0, target);
+    parameters[parameter_index] = getFieldFromColumnForFunctionParameter(converted, 0, target);
+}
+
+Array getAggregateFunctionParameters(const FunctionNode & function_node)
+{
+    Array parameters;
+    const auto & parameter_nodes = function_node.getParameters().getNodes();
+    parameters.reserve(parameter_nodes.size());
+    for (const auto & parameter_node : parameter_nodes)
+        parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
+
+    adaptFunctionParametersToArgumentTypes(function_node.getFunctionName(), getArgumentNodeTypes(function_node), parameter_nodes, parameters);
+    return parameters;
 }
 
 Field getConstantAsFunctionParameter(const ConstantNode & constant_node)

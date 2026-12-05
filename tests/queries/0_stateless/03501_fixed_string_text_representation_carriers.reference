@@ -73,3 +73,21 @@ cd	0	0
 -- The combinators ArgMin and ArgMax read the parameter in the same way as the plain function
 (['AKb'],[1])
 ['AKb','4k8']
+-- A Nullable tuple partition value is read by its element types
+4k8	1	other
+AKb	2	other
+4k8	1	other
+AKb	2	other
+-- A subquery that two sets share is parsed for each probe type
+1	1
+1	1
+-- A text that two alternatives of a Variant accept is read as the represented FixedString of a nonconstant probe
+6162	1	1	1
+6364	0	0	0
+-- The combinators Resample and Map read the parameter in the same way as the plain function
+[(['AKb'],[1])]
+[['AKb','4k8']]
+{'k':(['AKb'],[1])}
+-- The aggregate description of the plan keeps the parameter that the function reads
+['AKb','4k8']
+['AKb','4k8']

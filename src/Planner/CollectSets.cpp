@@ -10,6 +10,7 @@
 
 #include <Analyzer/ConstantNode.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -141,6 +142,14 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         const DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
+            /// A text that is valid for several alternatives of a `Variant` is read as the first of them, so it is first parsed as the one that
+            /// holds the represented `FixedString`, and then the bytes are put in the `Variant`.
+            if (const DataTypePtr represented = getRepresentedAlternativeOfVariant(target))
+            {
+                const DataTypePtr first_target = isNullableOrLowCardinalityNullable(columns[i].type) ? makeNullable(represented) : represented;
+                auto first_type_name_node = std::make_shared<ConstantNode>(first_target->getName(), std::make_shared<DataTypeString>());
+                node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(first_type_name_node)});
+            }
             auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
             node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(type_name_node)});
             projection_column.type = target;

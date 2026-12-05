@@ -344,6 +344,11 @@ Field getConstantAsFunctionParameter(const ConstantNode & constant_node);
 void adaptFunctionParametersToArgumentTypes(
     const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters);
 
+/// The parameters of an aggregate function node, as the function reads them: the values of the constants, adapted by
+/// `adaptFunctionParametersToArgumentTypes`. The plan of the query keeps these values, so a function that is created again from the plan,
+/// for example on a remote server, reads the same bytes.
+Array getAggregateFunctionParameters(const FunctionNode & function_node);
+
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
 /// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its

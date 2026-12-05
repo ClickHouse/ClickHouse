@@ -100,13 +100,17 @@ extractWindowDescriptions(const QueryTreeNodes & window_function_nodes, const Pl
         window_function.aggregate_function = window_function_node_typed.getAggregateFunction();
         window_function.general_function = window_function_node_typed.getWindowFunction();
 
-        const auto & parameters_nodes = window_function_node_typed.getParameters().getNodes();
-        window_function.function_parameters.reserve(parameters_nodes.size());
-
-        for (const auto & parameter_node : parameters_nodes)
+        /// Function parameters constness validated during analysis stage
+        if (window_function.aggregate_function)
         {
-            /// Function parameters constness validated during analysis stage
-            window_function.function_parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
+            window_function.function_parameters = getAggregateFunctionParameters(window_function_node_typed);
+        }
+        else
+        {
+            const auto & parameters_nodes = window_function_node_typed.getParameters().getNodes();
+            window_function.function_parameters.reserve(parameters_nodes.size());
+            for (const auto & parameter_node : parameters_nodes)
+                window_function.function_parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
         }
 
         const auto & arguments_nodes = window_function_node_typed.getArguments().getNodes();

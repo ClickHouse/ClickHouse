@@ -128,6 +128,10 @@ bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypeP
 /// Throws if two `FixedString` types are not comparable.
 DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs_type, const DataTypePtr & member_type);
 
+/// The alternative of a `Variant` that holds a `FixedString(N, 'representation')`, if it is exactly one, and `nullptr` for any other type.
+/// The text of such a value is then read as this alternative, and not as the first alternative that accepts the text.
+DataTypePtr getRepresentedAlternativeOfVariant(const DataTypePtr & type);
+
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
 
