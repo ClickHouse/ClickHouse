@@ -1,4 +1,5 @@
 #include <atomic>
+#include <limits>
 #include <optional>
 #include <shared_mutex>
 
@@ -8,10 +9,13 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <Common/HashTable/CuckooSet.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/Logger.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -64,6 +68,204 @@ namespace ErrorCodes
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// Whether at least 15 of 16 sampled rows, one pseudo-random row per sixteenth of the block, repeat the previous key.
+bool keysAreSorted(const ColumnRawPtrs & key_columns, size_t rows)
+{
+    static constexpr size_t max_samples = 16;
+    if (rows < 2)
+        return false;
+    const size_t samples = std::min(max_samples, rows - 1);
+    const size_t stride = (rows - 1) / samples;
+    size_t repeats = 0;
+    for (size_t i = 0; i < samples; ++i)
+    {
+        const size_t row = 1 + i * stride + intHash64(i) % stride;
+        bool repeat = true;
+        for (const auto * column : key_columns)
+            repeat = repeat && column->compareAt(row, row - 1, *column, 1) == 0;
+        repeats += repeat;
+    }
+    return repeats * 16 >= samples * 15;
+}
+
+}
+
+/// The keys of a set in a `CuckooSet`, which replaces the hash table once the set is built (see `finishInsert`).
+class Set::CuckooLookup
+{
+public:
+    /// The table is built on the query's critical path, so only small sets get one.
+    static constexpr size_t max_keys = 1 << 15;
+    static constexpr size_t max_bytes = 2 << 20;
+
+    [[nodiscard]] size_t size() const { return num_keys; }
+
+    [[nodiscard]] size_t allocatedBytes() const
+    {
+        return set32.allocatedBytes() + set64.allocatedBytes() + set128.allocatedBytes();
+    }
+
+    /// Builds nothing for other methods, or if the peak memory of a placement would exceed `memory_budget`.
+    template <typename Method>
+    static std::unique_ptr<CuckooLookup> tryCreate(const Method & method, SetVariants::Type type, size_t memory_budget, size_t & attempts)
+    {
+        using Key = typename Method::Key;
+        attempts = 0;
+        if constexpr (IsSetMethodOneNumber<Method>::value || IsSetMethodKeysFixed<Method>::value)
+        {
+            if constexpr (std::is_same_v<Key, UInt32> || std::is_same_v<Key, UInt64> || std::is_same_v<Key, UInt128>)
+            {
+                const size_t size = method.data.size();
+                if (size == 0 || size > max_keys || CuckooSet<Key>::minPeakBytes(size + 1, size) > memory_budget)
+                    return nullptr;
+                auto lookup = std::make_unique<CuckooLookup>();
+                PODArray<Key> keys;
+                copyKeys(method.data, keys);
+                if (!lookup->getSet<Key>().tryBuild(keys, max_bytes, memory_budget, attempts))
+                    return nullptr;
+                lookup->num_keys = size;
+                lookup->type = type;
+                lookup->find_keys = &findKeys<Method>;
+                return lookup;
+            }
+        }
+        return nullptr;
+    }
+
+    /// The same result as `executeImplCase`. With `repeated_keys`, a row whose key equals the previous row's reuses its result.
+    void execute(
+        const ColumnRawPtrs & columns, const Sizes & sizes, ColumnUInt8::Container & vec_res, bool negative,
+        ConstNullMapPtr null_map, bool repeated_keys) const
+    {
+        const size_t rows = vec_res.size();
+        UInt8 * res = vec_res.data();
+        find_keys(*this, columns, sizes, rows, res, repeated_keys);
+
+        /// A row with a NULL key is not in the set, whatever its value.
+        if (null_map)
+        {
+            const UInt8 * is_null = null_map->data();
+            for (size_t i = 0; i < rows; ++i)
+                res[i] = static_cast<UInt8>(res[i] & !is_null[i]);
+        }
+
+        if (negative)
+        {
+            for (size_t i = 0; i < rows; ++i)
+                res[i] ^= 1;
+        }
+    }
+
+    /// The keys in a hash table again, for a set that changes after it is built.
+    [[nodiscard]] std::unique_ptr<SetVariants> toHashTable() const
+    {
+        auto variants = std::make_unique<SetVariants>();
+        variants->init(type);
+        variants->callOnMethod([&]<typename Method>(Method & method)
+        {
+            using Key = typename Method::Key;
+            if constexpr ((IsSetMethodOneNumber<Method>::value || IsSetMethodKeysFixed<Method>::value)
+                          && (std::is_same_v<Key, UInt32> || std::is_same_v<Key, UInt64> || std::is_same_v<Key, UInt128>))
+                getSet<Key>().forEachKey([&](const Key & key) { method.data.insert(key); });
+        });
+        return variants;
+    }
+
+private:
+    template <typename T> struct IsSetMethodOneNumber : std::false_type {};
+    template <typename FieldType, typename Data, bool use_cache>
+    struct IsSetMethodOneNumber<SetMethodOneNumber<FieldType, Data, use_cache>> : std::true_type {};
+
+    template <typename T> struct IsSetMethodKeysFixed : std::false_type {};
+    template <typename Data, bool has_nullable_keys>
+    struct IsSetMethodKeysFixed<SetMethodKeysFixed<Data, has_nullable_keys>> : std::true_type {};
+
+    CuckooSet<UInt32> set32;
+    CuckooSet<UInt64> set64;
+    CuckooSet<UInt128> set128;
+    size_t num_keys = 0;
+    SetVariants::Type type = SetVariants::Type::EMPTY;
+
+    using FindKeys = void (*)(const CuckooLookup &, const ColumnRawPtrs &, const Sizes &, size_t, UInt8 *, bool);
+    FindKeys find_keys = nullptr;
+
+    /// Reads the keys through the method's state, so they are those the hash table would look up.
+    template <typename Method>
+    static void findKeys(
+        const CuckooLookup & lookup, const ColumnRawPtrs & columns, const Sizes & sizes, size_t rows, UInt8 * res, bool repeated_keys)
+    {
+        using Key = typename Method::Key;
+        const auto & set = lookup.getSet<Key>();
+        typename Method::State state(columns, sizes, nullptr);
+        if constexpr (IsSetMethodOneNumber<Method>::value && sizeof(Key) <= sizeof(UInt64))
+        {
+            const IColumn & column = *columns[0];
+            if (column.isFixedAndContiguous() && column.sizeOfValueIfFixed() == sizeof(Key))
+            {
+                static_assert(sizeof(*state.getKeyData()) == sizeof(Key));
+                const char * values = reinterpret_cast<const char *>(state.getKeyData());
+                if (repeated_keys || CuckooSet<Key>::keysChangeRegularly(values, rows))
+                    set.findRepeated(values, rows, res);
+                else
+                    set.find(values, rows, res);
+                return;
+            }
+        }
+        Arena pool;
+        auto get_key = [&](size_t i) -> Key { return state.getKeyHolder(i, pool); };
+        if (repeated_keys)
+            set.findEachRepeated(rows, res, get_key);
+        else
+            set.findEach(rows, res, get_key);
+    }
+
+    template <typename Key>
+    CuckooSet<Key> & getSet()
+    {
+        if constexpr (std::is_same_v<Key, UInt32>)
+            return set32;
+        else if constexpr (std::is_same_v<Key, UInt64>)
+            return set64;
+        else
+        {
+            static_assert(std::is_same_v<Key, UInt128>);
+            return set128;
+        }
+    }
+
+    template <typename Key>
+    [[nodiscard]] const CuckooSet<Key> & getSet() const
+    {
+        return const_cast<CuckooLookup *>(this)->getSet<Key>();
+    }
+
+    /// Reads every cell without branches: an empty cell holds the zero key, which the hash table stores apart.
+    template <typename Table, typename Key>
+    static void copyKeys(const Table & table, PODArray<Key> & keys)
+    {
+        /// One more, since every cell writes the next key.
+        keys.resize_exact(table.size() + 1);
+        size_t size = 0;
+        if (table.hasZero())
+            keys[size++] = Key{};
+        if (const auto * cells_end = table.end().getPtr())
+        {
+            const size_t num_cells = table.getBufferSizeInCells();
+            const auto * cells = cells_end - num_cells;
+            for (size_t i = 0; i < num_cells; ++i)
+            {
+                const Key key = cells[i].getKey();
+                keys[size] = key;
+                size += key != Key{};
+            }
+        }
+        keys.resize(size);
+    }
+};
+
 Set::Set(const SizeLimits & limits_, size_t max_elements_to_fill_, bool transform_null_in_)
     :  limits(limits_), transform_null_in(transform_null_in_), max_elements_to_fill(max_elements_to_fill_)
     , data(std::make_unique<SetVariants>())
@@ -75,7 +277,7 @@ Set::~Set() = default;
 
 bool Set::hasExplicitSetElements() const
 {
-    return fill_set_elements || (!set_elements.empty() && set_elements.front()->size() == data->getTotalRowCount());
+    return fill_set_elements || (!set_elements.empty() && set_elements.front()->size() == getTotalRowCount());
 }
 
 void Set::setSpillSettings(SetSpillSettings spill_settings_)
@@ -95,7 +297,40 @@ void Set::finishInsert()
         is_truncated = disk_set_builder->isTruncated();
         disk_set_builder.reset();
     }
+    else if (data && !isCreated())
+    {
+        using Type = SetVariants::Type;
+        const bool has_suitable_key = data->type == Type::key32 || data->type == Type::key64 || data->type == Type::keys32 || data->type == Type::keys64 || data->type == Type::keys128
+            || data->type == Type::nullable_keys128;
+        /// The table does not spill, so a set that may spill keeps the hash table.
+        const bool may_spill = spill_settings.max_bytes_before_external_set && isLargeEnoughToSpill();
+        if (has_suitable_key && !may_spill)
+            cuckoo_lookup = createCuckooLookup();
+        if (cuckoo_lookup)
+            data.reset();
+    }
     is_created = true;
+}
+
+std::unique_ptr<Set::CuckooLookup> Set::createCuckooLookup() const
+{
+    /// The build takes at most 1/8 of the memory the query can still use and of the memory left before the set spills,
+    /// and no more than the byte limit of the set.
+    size_t memory_budget = limits.max_bytes ? limits.max_bytes : std::numeric_limits<size_t>::max();
+    if (const auto available = getCurrentQueryAvailableMemory())
+        memory_budget = std::min<size_t>(memory_budget, *available / 8);
+    if (const size_t threshold = spill_settings.max_bytes_before_external_set)
+    {
+        const size_t used = static_cast<size_t>(std::max<Int64>(0, getCurrentQueryMemoryUsage()));
+        memory_budget = std::min(memory_budget, (threshold - std::min(threshold, used)) / 8);
+    }
+
+    Stopwatch watch;
+    size_t attempts = 0;
+    auto lookup = data->callOnMethod([&](const auto & method) { return CuckooLookup::tryCreate(method, data->type, memory_budget, attempts); });
+    LOG_TRACE(log, "{} the lookup table for {} keys: {} placements tried, {} bytes, {:.3f} ms",
+        lookup ? "Built" : "Did not build", data->getTotalRowCount(), attempts, lookup ? lookup->allocatedBytes() : 0, watch.elapsedSeconds() * 1000);
+    return lookup;
 }
 
 ProcessorMemoryStats Set::getMemoryStatsUnlocked() const
@@ -441,7 +676,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
 {
     std::lock_guard lock(rwlock);
 
-    if (!data->empty())
+    if (!data || !data->empty())
         return;
 
     keys_size = header.size();
@@ -520,6 +755,7 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
 {
     /// Include explicit-element updates in the critical section: another owner may request a spill.
     std::lock_guard lock(rwlock);
+    moveKeysToHashTable();
     size_t rows = columns.at(0)->size();
 
     SetKeyColumns holder;
@@ -556,8 +792,19 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
 bool Set::insertFromColumns(const Columns & columns, SetKeyColumns & holder)
 {
     std::lock_guard lock(rwlock);
+    moveKeysToHashTable();
     size_t rows_taken = 0;
     return insertFromColumnsImpl(columns, holder, std::numeric_limits<size_t>::max(), rows_taken);
+}
+
+void Set::moveKeysToHashTable()
+{
+    /// A set owned by a table changes after it is built.
+    if (cuckoo_lookup)
+    {
+        data = cuckoo_lookup->toHashTable();
+        cuckoo_lookup.reset();
+    }
 }
 
 bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken)
@@ -847,6 +1094,13 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         return res;
     }
 
+    if (cuckoo_lookup)
+    {
+        /// Keys that repeat the previous row's are looked up only when they change.
+        cuckoo_lookup->execute(key_columns, key_sizes, vec_res, negative, null_map, keysAreSorted(key_columns, vec_res.size()));
+        return res;
+    }
+
     data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, vec_res, negative, vec_res.size(), null_map); });
 
     /// The set is usually built before the rest of the query takes its memory, so it also spills while it is
@@ -860,6 +1114,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         lock.unlock();
         spillAfterBuild(reason);
     }
+
     return res;
 }
 
@@ -894,6 +1149,8 @@ size_t Set::getTotalRowCount() const
 
     if (disk_set)
         return disk_set->getTotalRowCount();
+    if (cuckoo_lookup)
+        return cuckoo_lookup->size();
 
     chassert(data);
     return data->getTotalRowCount();
@@ -905,6 +1162,8 @@ size_t Set::getTotalByteCount() const
 
     if (disk_set)
         return disk_set->getTotalByteCount();
+    if (cuckoo_lookup)
+        return cuckoo_lookup->allocatedBytes();
 
     chassert(data);
     return data->getTotalByteCount();

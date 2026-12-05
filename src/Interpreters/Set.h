@@ -200,6 +200,12 @@ private:
     /// the members that `spillAfterBuild` replaces are `mutable`.
     mutable std::unique_ptr<SetVariants> data;
 
+    /// Replaces `data` in `finishInsert` for small sets of fixed-size keys (see `CuckooLookup` in Set.cpp).
+    class CuckooLookup;
+    std::unique_ptr<CuckooLookup> cuckoo_lookup;
+    std::unique_ptr<CuckooLookup> createCuckooLookup() const;
+    void moveKeysToHashTable();
+
     /// They are kept after the build, so the set can spill while it is used.
     SetSpillSettings spill_settings;
 
