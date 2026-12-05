@@ -77,9 +77,19 @@ void QueryPipelineBuilder::init(Pipe pipe_)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't initialize pipeline with empty pipe");
 
     /// A new pipeline holds the processors of the sources that start its stream, which decide whether it may
-    /// never end. A caller that unites several streams sets `unbounded` from theirs instead.
+    /// never end. A caller that unites several streams sets `unbounded` and `remote_streams` from theirs instead.
     unbounded = std::ranges::any_of(pipe_.getProcessors(), [](const ProcessorPtr & processor) { return processor->isUnboundedSource(); });
+    remote_streams.clear();
+    for (const auto & processor : pipe_.getProcessors())
+        if (const auto * remote = typeid_cast<const RemoteSource *>(processor.get()))
+            remote_streams.push_back(remote->getStreamBoundedness());
     pipe = std::move(pipe_);
+}
+
+void QueryPipelineBuilder::addStreamOf(const QueryPipelineBuilder & other)
+{
+    unbounded = unbounded || other.unbounded;
+    remote_streams.insert(remote_streams.end(), other.remote_streams.begin(), other.remote_streams.end());
 }
 
 void QueryPipelineBuilder::reset()
@@ -279,6 +289,7 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
     size_t max_threads = 0;
     bool concurrency_control = false;
     bool unbounded = false;
+    RemoteStreamsBoundedness remote_streams;
     Pipes pipes;
     QueryPlanResourceHolder resources;
 
@@ -302,6 +313,7 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
         concurrency_control = concurrency_control || pipeline.getConcurrencyControl();
 
         unbounded = unbounded || pipeline.unbounded;
+        remote_streams.insert(remote_streams.end(), pipeline.remote_streams.begin(), pipeline.remote_streams.end());
     }
 
     QueryPipelineBuilder pipeline;
@@ -310,6 +322,7 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
     /// The scan of `init` would also count the sources that only feed dependencies, such as the build side of
     /// a hash join. The united stream may never end exactly when one of the united streams may never end.
     pipeline.unbounded = unbounded;
+    pipeline.remote_streams = std::move(remote_streams);
 
     if (will_limit_max_threads)
     {
@@ -350,7 +363,7 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::mergePipelines(
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
     left->resources = std::move(right->resources);
     /// Both inputs feed the output, so it may never end when one of them may never end.
-    left->unbounded = left->unbounded || right->unbounded;
+    left->addStreamOf(*right);
     return left;
 }
 
@@ -396,6 +409,8 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::selectPipeline(
 
     /// The output comes from one of the two pipelines, and the signal only chooses which.
     signal->unbounded = true_pipeline->unbounded || false_pipeline->unbounded;
+    signal->remote_streams = true_pipeline->remote_streams;
+    signal->remote_streams.insert(signal->remote_streams.end(), false_pipeline->remote_streams.begin(), false_pipeline->remote_streams.end());
 
     signal->pipe.resize(num_streams);
     return signal;
@@ -557,7 +572,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
     left->resources = std::move(right->resources);
     /// A merge join reads both sides together, so the output may never end when one side may never end.
-    left->unbounded = left->unbounded || right->unbounded;
+    left->addStreamOf(*right);
 
     assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Default);
     return left;
@@ -626,6 +641,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesMultiwa
         result->pipe.processors->insert(result->pipe.processors->end(), pipeline->pipe.processors->begin(), pipeline->pipe.processors->end());
         result->pipe.max_parallel_streams = std::max(result->pipe.max_parallel_streams, pipeline->pipe.max_parallel_streams);
         result->resources = std::move(pipeline->resources);
+        /// The join reads all inputs together, like a merge join.
+        result->addStreamOf(*pipeline);
     }
     result->pipe.header = result->pipe.output_ports.front()->getSharedHeader();
 
@@ -1239,6 +1256,8 @@ QueryPipeline QueryPipelineBuilder::getPipeline(QueryPipelineBuilder builder)
     res.setProcessListElement(builder.process_list_element);
     res.setProgressCallback(builder.progress_callback);
     res.setStepProfiler(std::move(builder.step_profiler));
+    /// This server cannot know whether the remote streams it reads end when it sends its first block.
+    res.unbounded = builder.unbounded || !builder.remote_streams.empty();
     return res;
 }
 

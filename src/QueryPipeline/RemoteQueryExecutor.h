@@ -10,6 +10,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Storages/IStorage_fwd.h>
 #include <Interpreters/StorageID.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 #include <sys/types.h>
 #include <atomic>
 
@@ -274,6 +275,8 @@ public:
 
     bool isCancelled() const { LockAndBlocker lock(was_cancelled_mutex); return was_cancelled; }
 
+    const RemoteStreamBoundednessPtr & getStreamBoundedness() const { return stream_boundedness; }
+
 private:
     RemoteQueryExecutor(
         const String & query_,
@@ -382,6 +385,8 @@ private:
       * to decide whether an exception arrived before the shard started returning results.
       */
     bool got_data_from_replica = false;
+
+    const RemoteStreamBoundednessPtr stream_boundedness = std::make_shared<RemoteStreamBoundedness>();
 
     /// Cached `skip_unavailable_shards` settings, read once at construction time.
     const bool skip_unavailable_shards;

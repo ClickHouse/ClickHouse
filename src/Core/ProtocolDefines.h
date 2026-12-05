@@ -439,6 +439,10 @@ static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY
 /// from the columns, and an older receiver rejects a column-less block that declares rows.
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498;
 
+/// The server tells the initiator whether the stream of the query may never end, see the
+/// `from_unbounded_stream` field of `BlockInfo`.
+static constexpr auto DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO = 54499;
+
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -447,5 +451,5 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54498;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54499;
 }

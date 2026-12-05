@@ -115,6 +115,17 @@ bool ExternalGroupLimitTransform<Traits>::isBelowSpillFloor(size_t state_bytes, 
 }
 
 template <typename Traits>
+bool ExternalGroupLimitTransform<Traits>::remoteStreamsEnd() const
+{
+    const auto & streams = params.remote_streams;
+    size_t pos = reported_streams.load(std::memory_order_relaxed);
+    while (pos < streams.size() && streams[pos]->isBounded())
+        ++pos;
+    reported_streams.store(pos, std::memory_order_relaxed);
+    return pos == streams.size();
+}
+
+template <typename Traits>
 const typename ExternalGroupLimitTransform<Traits>::CollectingInput * ExternalGroupLimitTransform<Traits>::getCollectingInput() const
 {
     if (const auto * collecting = std::get_if<CollectingInput>(&state))
@@ -138,7 +149,8 @@ template <typename Traits>
 ProcessorMemoryStats ExternalGroupLimitTransform<Traits>::getMemoryStats() const
 {
     ProcessorMemoryStats res;
-    if (const auto * hashing = std::get_if<Hashing>(&state); hashing && !hashing->input_finished && hashing->filter.getTotalRowCount())
+    if (const auto * hashing = std::get_if<Hashing>(&state);
+        hashing && !hashing->input_finished && hashing->filter.getTotalRowCount() && remoteStreamsEnd())
     {
         res.spillable_memory_bytes = hashing->filter.getTotalByteCount();
         /// Allow the bounded seen-group extraction/sorting workspace.
@@ -609,9 +621,10 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     /// Filtering releases its masks and packed keys before spilling; `spill_memory` already includes
     /// any pending filtered output. The budget covers the larger workspace alongside possible filter-state growth.
     /// A state that stays below the spill floor with this growth keeps hashing whatever the query memory.
+    const bool may_spill_by_threshold = max_bytes_before_external && remoteStreamsEnd();
     auto can_hash_whole_chunk = [&]
     {
-        if (!max_bytes_before_external)
+        if (!may_spill_by_threshold)
             return true;
         const size_t growth = hashing.filter.estimateGrowthMemory(input_chunk);
         return isBelowSpillFloor(hashing.filter.getTotalByteCount(), growth)
@@ -693,7 +706,7 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
 
     /// Actual allocations and concurrent operators can consume more than the pre-insertion estimate.
     const Int64 query_memory_usage_after_insert = getCurrentQueryMemoryUsage();
-    if (max_bytes_before_external && !isBelowSpillFloor(hashing.filter.getTotalByteCount(), 0)
+    if (may_spill_by_threshold && !isBelowSpillFloor(hashing.filter.getTotalByteCount(), 0)
         && query_memory_usage_after_insert > static_cast<Int64>(max_bytes_before_external))
     {
         LOG_TRACE(log, "Switching {} to external mode: query memory exceeded the spill threshold after insertion "

@@ -114,6 +114,10 @@ public:
     bool getConcurrencyControl() const { return concurrency_control; }
     void setConcurrencyControl(bool concurrency_control_) { concurrency_control = concurrency_control_; }
 
+    /// Whether the stream may never end, see `QueryPipelineBuilder::isUnbounded`; a stream read from another
+    /// server counts as such.
+    bool isUnbounded() const { return unbounded; }
+
     void setProcessListElement(QueryStatusPtr elem);
     QueryStatusPtr getProcessListElement() const { return process_list_element; }
     void setProgressCallback(const ProgressCallback & callback);
@@ -194,6 +198,7 @@ private:
 
     size_t num_threads = 0;
     bool concurrency_control = false;
+    bool unbounded = false;
 
     friend class PushingPipelineExecutor;
     friend class PullingPipelineExecutor;

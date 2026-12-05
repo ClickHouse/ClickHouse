@@ -4,6 +4,7 @@
 #include <Processors/IProcessor_fwd.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
 #include <Interpreters/Context_fwd.h>
@@ -261,6 +262,10 @@ public:
     /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
     bool isUnbounded() const { return unbounded; }
 
+    /// The reports of the remote streams on the data path, see `isUnbounded`. Whether such a stream ends is
+    /// known only at run time.
+    const RemoteStreamsBoundedness & getRemoteStreams() const { return remote_streams; }
+
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);
 
@@ -328,6 +333,8 @@ private:
     bool read_stream_count_was_reduced = false;
     /// See `isUnbounded`.
     bool unbounded = false;
+    /// See `getRemoteStreams`.
+    RemoteStreamsBoundedness remote_streams;
 
     QueryStatusPtr process_list_element;
     StepProfilerPtr step_profiler;
@@ -337,6 +344,9 @@ private:
     void checkInitializedAndNotCompleted();
 
     void setCollectedProcessors(Processors * processors);
+
+    /// The stream of `other` feeds the output of this pipeline.
+    void addStreamOf(const QueryPipelineBuilder & other);
 
     /// Merges the streams, sorted by the keys, into one sorted stream.
     static void mergeToSingleSortedStream(

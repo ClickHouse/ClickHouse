@@ -24,8 +24,9 @@ namespace StreamingExchangeProtocol
     /// Wire-format version, exchanged in SourceHello/SinkHello and required to match
     /// exactly on both ends. Bumped on any change to packet layouts. Version 3 carries a
     /// `auth_token` in `SourceHelloBody` for authenticating the connecting source (empty
-    /// when authentication is not used).
-    static constexpr UInt64 PROTOCOL_VERSION = 3;
+    /// when authentication is not used). Version 4: blocks carry `BlockInfo` field 4, see
+    /// `DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO`.
+    static constexpr UInt64 PROTOCOL_VERSION = 4;
 
     /// Sanity cap for the body of a Hello packet.
     static constexpr UInt64 MAX_HELLO_BODY_BYTES = 64 * 1024;

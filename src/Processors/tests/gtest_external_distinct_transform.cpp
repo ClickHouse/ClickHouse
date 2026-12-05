@@ -32,6 +32,7 @@
 #include <Processors/Transforms/ExternalDistinctTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -152,9 +153,9 @@ struct ConnectedDistinct
         TemporaryDataOnDiskScopePtr tmp_data, UInt64 limit_hint = 0, UInt64 threshold = default_spill_threshold,
         DistinctSetMemoryTracker::SharedCounter shared_set_bytes = nullptr, const SizeLimits & key_limits = {},
         DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
-        const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+        const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>(), RemoteStreamsBoundedness remote_streams = {})
         : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
-        , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint}, threshold,
+        , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint, .remote_streams = std::move(remote_streams)}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 2,
             /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
             std::move(shared_set_bytes), key_limits, std::move(estimated_keys))
@@ -311,6 +312,38 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsTailAfterEOF)
         ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
         connected.attachRun();
     });
+}
+
+TEST_F(ExternalDistinctTransformTest, SchedulerSpillsOnlyOverRemoteStreamsThatEnd)
+{
+    for (const bool unbounded : {false, true})
+    {
+        SCOPED_TRACE(::testing::Message() << "unbounded=" << unbounded);
+        withQueryThread([&]
+        {
+            const auto stream = std::make_shared<RemoteStreamBoundedness>();
+            ConnectedDistinct connected(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 0, /*shared_set_bytes=*/ nullptr,
+                /*key_limits=*/ {}, /*estimated_keys=*/ nullptr, std::make_shared<DataTypeUInt64>(), {stream});
+            auto & transform = connected.transform;
+            auto * spillable = transform.getSpillables().front();
+            ASSERT_NO_FATAL_FAILURE(connected.hashChunk({1, 2}));
+
+            /// Nothing can spill before the remote stream reports whether it ends.
+            EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, 0);
+            EXPECT_EQ(spillable->spill(1), 0);
+
+            stream->report(unbounded);
+            if (unbounded)
+            {
+                EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, 0);
+                EXPECT_EQ(spillable->spill(1), 0);
+                return;
+            }
+            ASSERT_GT(spillable->spill(1), 0);
+            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
+            connected.attachRun();
+        });
+    }
 }
 
 TEST_F(ExternalDistinctTransformTest, SpillCompletionIsIndependentOfResultBackpressure)

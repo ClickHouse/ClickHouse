@@ -4,6 +4,7 @@
 #include <Processors/ISource.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 
 #include <Core/UUID.h>
 
@@ -40,6 +41,8 @@ public:
     void onAsyncJobReady() override;
 
     void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_) override;
+
+    const RemoteStreamBoundednessPtr & getStreamBoundedness() const;
 
 protected:
     std::optional<Chunk> tryGenerate() override;

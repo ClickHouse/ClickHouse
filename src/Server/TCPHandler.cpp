@@ -1709,12 +1709,16 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     const bool discard_query_data = state.query_context->getSettingsRef()[Setting::discard_query_data]
         && state.query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
 
+    /// Every block of the result tells an initiator whether it may never end, before its first rows.
+    const bool unbounded = pipeline.isUnbounded();
+
     /// Send header-block, to allow client to prepare output format for data to send.
     {
-        const auto & header = pipeline.getHeader();
+        Block header = pipeline.getHeader();
 
         if (!header.empty())
         {
+            header.info.from_unbounded_stream = unbounded;
             sendData(state, header);
             out->sync();
         }
@@ -1743,6 +1747,7 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                 {
                     if (!block.empty() && !state.io.null_format && !discard_query_data)
                     {
+                        block.info.from_unbounded_stream = unbounded;
                         sendData(state, block);
                         out->sync();
                     }
@@ -1790,6 +1795,7 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                                 client_tcp_protocol_version,
                                 DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
 
+                        block.info.from_unbounded_stream = unbounded;
                         sendData(state, block);
                     }
 
