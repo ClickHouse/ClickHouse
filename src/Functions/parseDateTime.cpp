@@ -188,8 +188,13 @@ namespace
         bool day_of_year_format = false; /// If true, date is composed of year(reuse year), day of year(use day_of_year)
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
-        bool has_year = false; /// Whether year was explicitly specified.
+        bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
+        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
         bool has_calendar_date = false; /// Whether month or day of month or day of year was explicitly specified.
+
+        Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
+        bool has_week_year = false;
+        bool week_year_starts_week_date = false; /// Whether a week-year alone means a week date (Joda `xxxx`) or a plain year (`%G`).
 
         /// Which date fields were parsed. Setters only record them; the date is built from them in buildDateTime.
         bool has_month = false;
@@ -233,6 +238,11 @@ namespace
 
             is_year_of_era = false;
             has_year = false;
+            has_century = false;
+
+            week_year = 1970;
+            has_week_year = false;
+            week_year_starts_week_date = false;
 
             has_month = false;
             has_day_of_month = false;
@@ -272,12 +282,12 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
             year = 100 * century;
-            has_year = true;
+            has_century = true;
             return {};
         }
 
         [[nodiscard]]
-        VoidOrError setYear(Int32 year_, bool is_year_of_era_ = false, bool is_week_year = false)
+        VoidOrError setYear(Int32 year_, bool is_year_of_era_ = false)
         {
             if (!yearIsInValidRange(year_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", year_, min_year, max_year)
@@ -285,7 +295,19 @@ namespace
             year = year_;
             has_year = true;
             is_year_of_era = is_year_of_era_;
-            if (is_week_year)
+            return {};
+        }
+
+        [[nodiscard]]
+        VoidOrError setWeekYear(Int32 week_year_, bool starts_week_date)
+        {
+            if (!yearIsInValidRange(week_year_))
+                RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", week_year_, min_year, max_year)
+
+            week_year = week_year_;
+            has_week_year = true;
+            week_year_starts_week_date = starts_week_date;
+            if (starts_week_date && !has_calendar_date)
             {
                 week_date_format = true;
                 day_of_year_format = false;
@@ -294,7 +316,7 @@ namespace
         }
 
         [[nodiscard]]
-        VoidOrError setYear2(Int32 year_)
+        VoidOrError setYear2(Int32 year_, bool is_week_year = false)
         {
             if (year_ >= 70 && year_ < 100)
                 year_ += 1900;
@@ -303,7 +325,14 @@ namespace
             else
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year2 must be in the range [0, 99]", year_)
 
-            RETURN_ERROR_IF_FAILED(setYear(year_, false, false))
+            if (is_week_year)
+            {
+                RETURN_ERROR_IF_FAILED(setWeekYear(year_, /* starts_week_date = */ false))
+            }
+            else
+            {
+                RETURN_ERROR_IF_FAILED(setYear(year_))
+            }
             return {};
         }
 
@@ -318,11 +347,6 @@ namespace
             week_date_format = false;
             day_of_year_format = false;
             has_calendar_date = true;
-            if (!has_year)
-            {
-                has_year = true;
-                year = 2000;
-            }
             return {};
         }
 
@@ -343,11 +367,6 @@ namespace
                 day_of_year_format = false;
             }
 
-            if (!has_year)
-            {
-                has_year = true;
-                year = 2000;
-            }
             return {};
         }
 
@@ -362,11 +381,6 @@ namespace
             day_of_year_format = true;
             week_date_format = false;
             has_calendar_date = true;
-            if (!has_year)
-            {
-                has_year = true;
-                year = 2000;
-            }
             return {};
         }
 
@@ -381,11 +395,6 @@ namespace
             week_date_format = false;
             day_of_year_format = false;
             has_calendar_date = true;
-            if (!has_year)
-            {
-                has_year = true;
-                year = 2000;
-            }
             return {};
         }
 
@@ -406,11 +415,6 @@ namespace
                 day_of_year_format = false;
             }
 
-            if (!has_year)
-            {
-                has_year = true;
-                year = 2000;
-            }
             return {};
         }
 
@@ -618,6 +622,35 @@ namespace
             return res;
         }
 
+        /// The year used when the format has none: 2000 if any date field was parsed, otherwise 1970.
+        Int32 defaultYear() const
+        {
+            const bool has_date_field = has_month || has_day_of_month || has_day_of_year || has_week || has_day_of_week;
+            return has_date_field ? 2000 : 1970;
+        }
+
+        /// The year of a calendar date or a day of the year: the parsed year, else the week-year, else the century.
+        Int32 calendarYear() const
+        {
+            if (has_year)
+                return year;
+            if (has_week_year)
+                return week_year;
+            if (has_century)
+                return year;
+            return defaultYear();
+        }
+
+        /// The year of an ISO week date: the week-year, else the parsed year or century.
+        Int32 isoWeekYear() const
+        {
+            if (has_week_year)
+                return week_year;
+            if (has_year || has_century)
+                return year;
+            return defaultYear();
+        }
+
         [[nodiscard]]
         NO_SANITIZE_UNSIGNED_OVERFLOW
         Int64OrError buildDateTime(const DateLUTImpl & time_zone)
@@ -628,13 +661,14 @@ namespace
             const Int32 hour_of_day = is_hour_of_half_day && !is_am ? hour + 12 : hour;
 
             // Convert the parsed date/time into a timestamp.
+            const Int32 calendar_year = calendarYear();
             Int32 days_since_epoch = 0;
             if (week_date_format)
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(year, week, day_of_week))
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(isoWeekYear(), week, day_of_week))
             else if (day_of_year_format)
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(year, day_of_year))
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(calendar_year, day_of_year))
             else
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(year, month, day))
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(calendar_year, month, day))
 
             Int64 seconds_since_epoch = days_since_epoch * 86400UZ + hour_of_day * 3600UZ + minute * 60UZ + second;
 
@@ -643,7 +677,7 @@ namespace
             {
                 /// Convert the local time as `toDateTime` does. The offset at `seconds_since_epoch`, which is the local
                 /// time read as UTC, can be the one from the other side of a daylight saving time change.
-                auto local_year = static_cast<Int16>(year);
+                auto local_year = static_cast<Int16>(calendar_year);
                 auto local_month = static_cast<UInt8>(month);
                 auto local_day = static_cast<UInt8>(day);
                 /// For a week date or a day of the year, take the calendar date from the day number.
@@ -1290,7 +1324,7 @@ namespace
             {
                 Int32 year2 = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::Yes>(cur, end, fragment, year2)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setYear2(year2))
+                RETURN_ERROR_IF_FAILED(parsed_value.setYear2(year2, /* is_week_year = */ true))
                 return cur;
             }
 
@@ -1299,7 +1333,7 @@ namespace
             {
                 Int32 year = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber4<Int32, NeedCheckSpace::Yes>(cur, end, fragment, year)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setYear(year))
+                RETURN_ERROR_IF_FAILED(parsed_value.setWeekYear(year, /* starts_week_date = */ false))
                 return cur;
             }
 
@@ -1719,7 +1753,7 @@ namespace
                 Int32 week_year = 0;
                 size_t max_digits = repetitions > 2 ? std::max<size_t>(repetitions, 4) : repetitions;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, true, true, true, repetitions, max_digits, fragment, week_year)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setYear(week_year, false, true))
+                RETURN_ERROR_IF_FAILED(parsed_value.setWeekYear(week_year, /* starts_week_date = */ true))
                 return cur;
             }
 
