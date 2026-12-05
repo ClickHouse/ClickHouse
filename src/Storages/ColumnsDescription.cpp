@@ -882,6 +882,34 @@ Names ColumnsDescription::getNamesOfPhysical() const
     return ret;
 }
 
+/// A subcolumn of the same column with `SELECT` revoked by its own name, whose substream path `subcolumn` extends or
+/// equals: ``REVOKE SELECT(`t.a`)`` covers `t.a.b` and every other spelling of either name.
+static std::optional<String> tryGetRevokedEnclosingSubcolumn(
+    const ColumnsDescription & columns,
+    const NameAndTypePair & subcolumn,
+    const AccessRights & access_rights,
+    const String & database,
+    const String & table)
+{
+    const String & storage_name = subcolumn.getNameInStorage();
+    std::optional<IDataType::SubcolumnInfo> info;
+    for (auto & revoked_name : access_rights.getColumnsWithExplicitRevokeAndPrefix(AccessType::SELECT, database, table, storage_name + '.'))
+    {
+        /// Grants are matched by name, so the revoke counts only on a subcolumn of the same column.
+        auto revoked = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, revoked_name);
+        if (!revoked || !revoked->isSubcolumn() || revoked->getNameInStorage() != storage_name)
+            continue;
+        auto revoked_info = revoked->getTypeInStorage()->tryGetSubcolumnInfo(revoked->getSubcolumnName());
+        if (!info)
+            info = subcolumn.getTypeInStorage()->tryGetSubcolumnInfo(subcolumn.getSubcolumnName());
+        if (revoked_info && info && info->substreams_path.size() >= revoked_info->substreams_path.size()
+            && std::equal(revoked_info->substreams_path.begin(), revoked_info->substreams_path.end(),
+                          info->substreams_path.begin(), ISerialization::isSameSubstream))
+            return std::move(revoked_name);
+    }
+    return {};
+}
+
 Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
     const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
 {
@@ -923,7 +951,8 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
             const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
                 != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
             if (!has_explicit_entry)
-                name_to_check = column->getNameInStorage();
+                name_to_check = tryGetRevokedEnclosingSubcolumn(*this, *column, *access_rights, database, table)
+                                    .value_or(column->getNameInStorage());
         }
 
         if (seen.insert(name_to_check).second)

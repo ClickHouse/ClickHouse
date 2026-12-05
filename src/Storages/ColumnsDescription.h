@@ -236,7 +236,9 @@ public:
     /// parent storage column and `GRANT SELECT(t)` covers `t.a`, `t.b`, etc. This includes dynamic subcolumns of
     /// `Dynamic` / `JSON` / dynamic `Map` columns (e.g. `json.a.b`), which are resolved by the same type-aware,
     /// first-matching-prefix logic as identifier resolution, so the check authorizes exactly the column the query
-    /// reads from. A grant or revoke on the exact subcolumn name takes precedence over its column, so such a
+    /// reads from. A revoke on a subcolumn also applies to the subcolumns read through it (`t.a.b` for `t.a`), whatever
+    /// their spelling, so the revoked name is returned for them instead of the column. A grant or revoke on the exact
+    /// subcolumn name takes precedence over all of them, so such a
     /// subcolumn is returned unchanged. Names that are not subcolumns (real columns, including columns literally
     /// containing a dot, or unknown names such as virtual columns) are returned unchanged. The result is deduplicated
     /// while preserving the order of first appearance.

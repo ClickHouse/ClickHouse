@@ -564,40 +564,41 @@ public:
         }
     }
 
-    /// Collects the names that start with the last name and have an explicit grant of `flags_`, i.e. a grant that
-    /// gives `flags_` the name does not inherit from its enclosing level.
+    /// Collects the names that start with the last name and have an explicit grant of `flags_`, i.e. a grant that gives
+    /// `flags_` the name does not inherit from its enclosing level, or with `revoked`, a revoke of `flags_` it inherits.
     template <typename... Args>
-    void collectExplicitGrantsWithPrefix(Strings & res, const AccessFlags & flags_, std::string_view name, const Args &... subnames) const
+    void collectExplicitEntriesWithPrefix(
+        Strings & res, const AccessFlags & flags_, bool revoked, std::string_view name, const Args &... subnames) const
     {
         const auto next_level = static_cast<Level>(level + 1);
         if constexpr (sizeof...(Args) == 0)
         {
             const auto node = tryGetLeaf(name, next_level, /* return_parent_node= */ true);
-            node.collectExplicitGrantsInSubtree(res, flags_, String{name});
+            node.collectExplicitEntriesInSubtree(res, flags_, revoked, String{name});
         }
         else
         {
             const auto node = tryGetLeaf(name, next_level);
-            node.collectExplicitGrantsWithPrefix(res, flags_, subnames...);
+            node.collectExplicitEntriesWithPrefix(res, flags_, revoked, subnames...);
         }
     }
 
-    /// Collects the full names (`path` is the name of this node) of the leaves in this subtree that have `flags_`
-    /// while their parent node, which carries the flags the leaf inherits, does not.
-    void collectExplicitGrantsInSubtree(Strings & res, const AccessFlags & flags_, const String & path) const
+    /// Collects the full names (`path` is the name of this node) of the leaves in this subtree that have `flags_` while
+    /// their parent node, which carries the flags the leaf inherits, does not (with `revoked`, the other way around).
+    void collectExplicitEntriesInSubtree(Strings & res, const AccessFlags & flags_, bool revoked, const String & path) const
     {
-        if (!children || !max_flags_with_children.contains(flags_))
+        if (!children || (revoked ? min_flags_with_children.contains(flags_) : !max_flags_with_children.contains(flags_)))
             return;
 
         for (const auto & child : *children)
         {
             if (child.isLeaf())
             {
-                if (child.flags.contains(flags_) && !flags.contains(flags_))
+                if (child.flags.contains(flags_) != revoked && flags.contains(flags_) == revoked)
                     res.push_back(path);
             }
             else
-                child.collectExplicitGrantsInSubtree(res, flags_, path + child.node_name);
+                child.collectExplicitEntriesInSubtree(res, flags_, revoked, path + child.node_name);
         }
     }
 
@@ -1789,7 +1790,16 @@ Strings AccessRights::getColumnsWithExplicitGrantAndPrefix(
 {
     Strings res;
     if (root)
-        root->collectExplicitGrantsWithPrefix(res, flags, database, table, prefix);
+        root->collectExplicitEntriesWithPrefix(res, flags, /* revoked= */ false, database, table, prefix);
+    return res;
+}
+
+Strings AccessRights::getColumnsWithExplicitRevokeAndPrefix(
+    const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view prefix) const
+{
+    Strings res;
+    if (root)
+        root->collectExplicitEntriesWithPrefix(res, flags, /* revoked= */ true, database, table, prefix);
     return res;
 }
 
