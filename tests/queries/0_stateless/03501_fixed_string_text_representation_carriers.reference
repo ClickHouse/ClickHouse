@@ -163,3 +163,16 @@ AKb	7A7A
 6566
 -- INSERT VALUES gives the default to a NULL beside a represented FixedString that a Dynamic holds, with null_as_default
 ('AKb',0)
+-- Arrow and ArrowStream keep the bytes of a FixedString with a representation that they store as a binary string
+AKb	7A7A
+6162	6162
+-- Parquet statistics of a FixedString with a representation are bytes: the top-K filter keeps the rows of the result
+AKb	7A7A
+AFA	7979
+5y2	4141
+AKb	7A7A
+AFA	7979
+5y2	4141
+-- A subquery set of a wide key that expands a Variant does not process the product of different sizes
+1
+0

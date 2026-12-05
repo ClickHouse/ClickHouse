@@ -1179,7 +1179,12 @@ Chunk ArrowIPC::buildChunk(
         else
             reinterpretRawByteColumnsImpl(column, header_column.type, src_field, format_settings, /*repair_variants=*/true);
 
-        castColumnToRequestedType(column, header_column.type, cast_settings, i, block_missing_values_ptr);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, so the result is used as a column of the requested type.
+        if (hasFixedStringWithTextRepresentation(*header_column.type))
+            castColumnToRequestedType(column, removeFixedStringTextRepresentation(header_column.type), cast_settings, i, block_missing_values_ptr);
+        else
+            castColumnToRequestedType(column, header_column.type, cast_settings, i, block_missing_values_ptr);
         columns.push_back(std::move(column.column));
     }
 

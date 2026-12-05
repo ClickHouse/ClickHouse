@@ -217,3 +217,19 @@ CREATE TABLE t_fs_values_null_default (x Tuple(FixedString(2, 'Base58'), UInt8))
 INSERT INTO t_fs_values_null_default SETTINGS input_format_values_deduce_templates_of_expressions = 0, input_format_null_as_default = 1 VALUES (tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), NULL));
 SELECT x FROM t_fs_values_null_default;
 DROP TABLE t_fs_values_null_default;
+
+SELECT '-- Arrow and ArrowStream keep the bytes of a FixedString with a representation that they store as a binary string';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.arrow', Arrow, 'x FixedString(2, \'Base58\')') SELECT CAST('AKb' AS FixedString(2, 'Base58')) SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.arrow', Arrow, 'x FixedString(2, \'Base58\')');
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.arrows', ArrowStream, 'x FixedString(2, \'Hex\')') SELECT CAST('6162' AS FixedString(2, 'Hex')) SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 0, engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.arrows', ArrowStream, 'x FixedString(2, \'Hex\')');
+
+SELECT '-- Parquet statistics of a FixedString with a representation are bytes: the top-K filter keeps the rows of the result';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_topk1.parquet', Parquet) SELECT if(number = 0, toFixedString('zz', 2), toFixedString('AA', 2)) AS x FROM numbers(1000) SETTINGS engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_topk2.parquet', Parquet) SELECT toFixedString('yy', 2) AS x SETTINGS engine_file_truncate_on_insert = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_topk{1,2}.parquet', Parquet, 'x FixedString(2, \'Base58\')') ORDER BY x DESC LIMIT 3
+SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 0, query_plan_max_limit_for_top_k_optimization = 1000, max_threads = 1, max_parsing_threads = 1;
+SELECT x, hex(x) FROM file(currentDatabase() || '_03501_topk{1,2}.parquet', Parquet, 'x FixedString(2, \'Base58\')') ORDER BY x DESC LIMIT 3 SETTINGS use_top_k_dynamic_filtering = 0;
+
+SELECT '-- A subquery set of a wide key that expands a Variant does not process the product of different sizes';
+SELECT tuple(k, k, k, k, k, k, k, k, k) IN (SELECT '6162', '6162', '6162', '6162', '6162', '6162', '6162', '6162', '6162') FROM (SELECT CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1 DESC SETTINGS max_rows_in_set = 1000, max_execution_time = 10;

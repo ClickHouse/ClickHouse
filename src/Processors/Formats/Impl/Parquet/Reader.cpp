@@ -766,8 +766,10 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
         /// bound against the threshold compares two different value spaces, so require both bounds
         /// to be exactly representable in the output block type: an interval whose ends both are
         /// representable holds no value that the cast could move.
-        Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-        Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+        /// The bounds of a `FixedString(N, 'representation')` are bytes, as the values that the sort sees: they are not a text to parse.
+        const DataTypePtr bounds_type = removeFixedStringTextRepresentation(output_block_type.getPtr());
+        Field left = tryConvertFieldToType(range.left, *bounds_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+        Field right = tryConvertFieldToType(range.right, *bounds_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
         if (left.isNull() || right.isNull())
             return std::nullopt;
         range.left = std::move(left);
@@ -978,8 +980,10 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
                 column_info.decoder.decodeField(statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_type, range.right);
                 if (range.left.isNull() || range.right.isNull())
                     return std::nullopt;
-                Field left = tryConvertFieldToType(range.left, output_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-                Field right = tryConvertFieldToType(range.right, output_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+                /// The bounds of a `FixedString(N, 'representation')` are bytes: they are not a text to parse.
+                const DataTypePtr bounds_type = removeFixedStringTextRepresentation(output_type.getPtr());
+                Field left = tryConvertFieldToType(range.left, *bounds_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+                Field right = tryConvertFieldToType(range.right, *bounds_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
                 if (left.isNull() || right.isNull())
                     return std::nullopt;
                 if (accurateLess(right, left))

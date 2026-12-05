@@ -11,6 +11,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -157,12 +158,15 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
                     QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
                     values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), as_variant->clone(), std::move(as_alternative)}));
                 }
-                /// Two columns with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
-                /// A repeated value does not change the set, and gives each column its own expression.
-                for (size_t repeat = 0; repeat < i; ++repeat)
-                    values.push_back(as_variant->clone());
                 values.push_back(std::move(as_variant));
-                node = createResolvedFunction(query_context, "arrayJoin", {createResolvedFunction(query_context, "array", std::move(values))});
+                const size_t values_count = values.size();
+                QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
+                /// Two columns with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
+                /// A slice of the length `values_count + i` is the whole array, and gives each column its own expression.
+                auto slice_start_node = std::make_shared<ConstantNode>(static_cast<UInt64>(1), std::make_shared<DataTypeUInt64>());
+                auto slice_length_node = std::make_shared<ConstantNode>(static_cast<UInt64>(values_count + i), std::make_shared<DataTypeUInt64>());
+                all_values = createResolvedFunction(query_context, "arraySlice", {std::move(all_values), std::move(slice_start_node), std::move(slice_length_node)});
+                node = createResolvedFunction(query_context, "arrayJoin", {std::move(all_values)});
             }
             else
             {
