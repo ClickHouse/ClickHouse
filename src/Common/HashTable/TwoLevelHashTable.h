@@ -1,10 +1,24 @@
 #pragma once
 
+#include <optional>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 #include <base/defines.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/HashTable/TwoLevelHashTableBucketAllocator.h>
+#include <Common/MemoryTrackerUtils.h>
+#include <base/arithmeticOverflow.h>
 
+
+namespace DB
+{
+namespace ErrorCodes
+{
+    extern const int CANNOT_ALLOCATE_MEMORY;
+}
+}
 
 /** Two-level hash table.
   * Represents 256 (or 1ULL << BITS_FOR_BUCKET) small hash tables (buckets of the first level).
@@ -21,7 +35,20 @@
   *
   * Buckets share no state.
   * Threads may fill different buckets at the same time when every bucket is written under its own lock.
+  *
+  * Experiment: a table opts in to the grouped growth by using `TwoLevelHashTableGroupedAllocator` as its allocator
+  * (the two-level maps of `Aggregator` do it). The default allocator leaves the buckets and their code as they were.
+  * The buckets of a table that opted in are placed in one memory area and grow together, see `growAllBuckets`.
+  * Then the area is backed by transparent huge pages (see `HugePageAllocator`), but the resizes are not amortized
+  * anymore, and an insert through the table (`emplace`, `insert`, `operator[]`) can move every bucket.
+  * So nobody may touch such a table while another thread inserts through it. Threads may still fill different buckets
+  * at the same time by writing to `impls[bucket]` directly (the merge of aggregation states does it): a bucket
+  * that grows this way moves to a private buffer. A table whose buckets are filled by several threads through
+  * the table itself must not opt in, or it must call `disableGroupedGrowth` first.
   */
+
+/// The allocator of a two-level hash table whose buckets can grow together.
+using TwoLevelHashTableGroupedAllocator = TwoLevelHashTableBucketAllocator<HashTableAllocator>;
 
 /// The buckets grow by 4 times while they are small, and switch to the Robin Hood mode when they become large,
 /// see `HashTableGrowerWithPrecalculationAndRobinHood`.
@@ -111,11 +138,153 @@ public:
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
 
+protected:
+    using BucketAllocator = typename Impl::allocator_type;
+    using BucketGrower = typename Impl::grower_type;
+    static constexpr bool supports_grouped_growth = NUM_BUCKETS > 1 && is_two_level_hash_table_bucket_allocator<BucketAllocator>;
+
+    /// Whether the buckets grow together, see `growAllBuckets`.
+    bool grouped_growth = supports_grouped_growth;
+
+    bool isBucketInArena(size_t bucket) { return impls[bucket].getAllocator().inArena(); }
+
+    /// Whether one more element in `bucket` would make it grow.
+    [[nodiscard]] bool ALWAYS_INLINE isBucketAtFillLimit(size_t bucket) const { return impls[bucket].grower.overflow(impls[bucket].m_size + 1); }
+
+    /// Called before an insert into `bucket`. Grows all buckets at once if the table as a whole is full,
+    /// so that `bucket` does not grow on its own, see `growAllBuckets`.
+    void ALWAYS_INLINE prepareInsertIntoBucket(size_t bucket)
+    {
+        if constexpr (supports_grouped_growth)
+        {
+            if (grouped_growth && unlikely(isBucketAtFillLimit(bucket)))
+                std::ignore = growAllBuckets(bucket);
+        }
+    }
+
+    /// Move every bucket into one new memory area with the same size of every bucket, large enough for
+    /// one more element in `bucket` (or `NUM_BUCKETS` if it is called not for an insert).
+    /// The memory area is allocated at once, so it is large enough for huge pages, see `HugePageAllocator`.
+    ///
+    /// The new area holds all buckets at once and is allocated before the old buffers are released,
+    /// while independent growth needs memory only for the one bucket that grows. So if the area does not fit
+    /// comfortably into the memory limits, the grouped growth is disabled, the buckets are left as they are,
+    /// and the table continues as a table with independent buckets: they leave the shared area one by one as they grow,
+    /// and each gives its part of the area back (see `TwoLevelHashTableBucketAllocator`). Otherwise a query that worked under
+    /// a memory limit (for example, with external aggregation that spills at a smaller threshold) could fail
+    /// with `MEMORY_LIMIT_EXCEEDED`. It is the same for the room below the threshold of external aggregation, which
+    /// `Aggregator` sets with `TwoLevelHashTableGroupedGrowthMemoryThreshold`: otherwise a table that stays in memory
+    /// with independent growth would be spilled. The grouped growth is also disabled without transparent huge pages.
+    ///
+    /// For an insert, the buckets grow together only when the table as a whole is at its fill limit: when the average
+    /// number of elements in a bucket reaches the fill limit of `bucket`. Before that, `bucket` grows on its own
+    /// (and leaves the shared area), as with independent growth. The number of elements in the buckets varies, and when
+    /// it is a bit below the fill limit on average, a few buckets reach it first. Growing all buckets for them would
+    /// multiply the memory of the whole table (by 4 times while the buckets are small), while independent growth
+    /// grows only these few buckets. That is enough to cross the threshold of external aggregation
+    /// (`max_bytes_before_external_group_by`) and to spill a table that otherwise stays in memory.
+    /// Returns whether the buckets were moved.
+    [[nodiscard]] NO_INLINE bool growAllBuckets(size_t bucket, std::optional<BucketGrower> min_grower = {})
+    {
+        if (bucket < NUM_BUCKETS && !min_grower)
+        {
+            size_t total_size = 1;
+            for (size_t i = 0; i < NUM_BUCKETS; ++i)
+                total_size += impls[i].m_size;
+            if (!impls[bucket].grower.overflow((total_size + NUM_BUCKETS - 1) / NUM_BUCKETS))
+                return false;
+        }
+
+        BucketGrower new_grower = min_grower ? *min_grower : impls[bucket < NUM_BUCKETS ? bucket : 0].grower;
+        if (!min_grower)
+            new_grower.increaseSize();
+
+        auto fits = [&]
+        {
+            for (size_t i = 0; i < NUM_BUCKETS; ++i)
+                if (new_grower.bufSize() < impls[i].grower.bufSize() || new_grower.overflow(impls[i].m_size + (i == bucket)))
+                    return false;
+            return true;
+        };
+        while (!fits())
+            new_grower.increaseSize();
+
+        const size_t cells_per_bucket = new_grower.bufSize();
+        const size_t bytes_per_bucket = Impl::allocCheckOverflow(cells_per_bucket);
+        size_t total_bytes = 0;
+        if (common::mulOverflow(bytes_per_bucket, static_cast<size_t>(NUM_BUCKETS), total_bytes))
+            throw DB::Exception(DB::ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Integer overflow trying to allocate memory for TwoLevelHashTable");
+
+        /// Leave at least half of the remaining memory for everything else, including the old buffers.
+        /// The same for the room below the threshold of external aggregation: the buckets that grow together take
+        /// more memory than the buckets that grow on their own, and crossing the threshold spills the table.
+        /// Without transparent huge pages the shared area brings nothing, see `HugePageAllocator`.
+        auto exceeds_half_of = [&](Int64 room) { return total_bytes > static_cast<size_t>(std::max<Int64>(room, 0)) / 2; };
+        const size_t spill_threshold = TwoLevelHashTableGroupedGrowthMemoryThreshold::get();
+        if (HugePageAllocator::hugePageSize() == 0
+            || exceeds_half_of(CurrentMemoryTracker::getHeadroom())
+            || (spill_threshold && exceeds_half_of(static_cast<Int64>(spill_threshold) - getCurrentQueryMemoryUsage())))
+        {
+            grouped_growth = false;
+            return false;
+        }
+
+        TwoLevelHashTableArena * arena = BucketAllocator::createArena(total_bytes);
+        Cell * arena_cells = reinterpret_cast<Cell *>(arena->data);
+
+        /// Nothing below throws.
+        for (size_t i = 0; i < NUM_BUCKETS; ++i)
+        {
+            Impl & impl = impls[i];
+            Cell * old_buf = impl.buf;
+            /// A bucket that gave its buffer away (`clearAndShrink`, a move) is not expected in a table that is inserted into.
+            chassert(old_buf);
+            const size_t old_cells = impl.grower.bufSize();
+            const size_t old_bytes = impl.getBufferSizeInBytes();
+
+            impl.buf = arena_cells + i * cells_per_bucket;
+            impl.grower = new_grower;
+            impl.m_size = impl.hasZero() ? 1 : 0;
+
+            for (size_t j = 0; j < old_cells; ++j)
+                if (!old_buf[j].isZero(impl))
+                    impl.insertUniqueNonZero(&old_buf[j], old_buf[j].getHash(impl));
+
+            /// `fits` guarantees that the bucket did not grow on its own while it was being moved.
+            chassert(impl.buf == arena_cells + i * cells_per_bucket);
+
+            /// The old buffer is either private or the bucket's share of the previous arena. Every bucket leaves
+            /// the previous arena in this loop, so it is unmapped as a whole after the last one, without releasing
+            /// the share of each bucket separately. (If some buckets of that arena were moved to another table,
+            /// the arena stays until they leave it, and it is still accounted for in the memory tracker.)
+            impl.getAllocator().freeLeavingArenaTogether(old_buf, old_bytes);
+            impl.getAllocator().adoptArena(arena);
+        }
+        return true;
+    }
+
+public:
+    /// Lets the buckets grow on their own, as in a table with the default allocator. Must be called before
+    /// threads start to fill different buckets of a table with `TwoLevelHashTableGroupedAllocator` at the same time
+    /// through the table itself (not through `impls[bucket]`): `growAllBuckets` moves every bucket,
+    /// including the ones that other threads are writing.
+    void disableGroupedGrowth() { grouped_growth = false; }
 
     TwoLevelHashTable() = default;
 
     explicit TwoLevelHashTable(size_t size_hint)
     {
+        if constexpr (supports_grouped_growth)
+        {
+            if (grouped_growth)
+            {
+                BucketGrower grower = impls[0].grower;
+                grower.set(size_hint / NUM_BUCKETS);
+                if (grower.bufSize() <= impls[0].grower.bufSize() || growAllBuckets(NUM_BUCKETS, grower))
+                    return;
+            }
+        }
+
         for (auto & impl : impls)
             impl.reserve(size_hint / NUM_BUCKETS);
     }
@@ -140,6 +309,7 @@ public:
             const Cell * cell = it.getPtr();
             size_t hash_value = cell->getHash(src);
             size_t buck = getBucketFromHash(hash_value);
+            prepareInsertIntoBucket(buck);
             impls[buck].insertUniqueNonZero(cell, hash_value);
         }
     }
@@ -336,6 +506,21 @@ public:
                                   bool & inserted, size_t hash_value)
     {
         size_t buck = getBucketFromHash(hash_value);
+        if constexpr (supports_grouped_growth)
+        {
+            if (grouped_growth && unlikely(isBucketAtFillLimit(buck)))
+            {
+                /// Grow all buckets only for a new key: an existing key does not need more space.
+                if (auto existing = impls[buck].find(keyHolderGetKey(key_holder), hash_value))
+                {
+                    keyHolderDiscardKey(key_holder);
+                    it = existing;
+                    inserted = false;
+                    return;
+                }
+                std::ignore = growAllBuckets(buck);
+            }
+        }
         impls[buck].emplace(key_holder, it, inserted, hash_value);
     }
 

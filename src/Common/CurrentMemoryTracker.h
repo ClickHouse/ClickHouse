@@ -20,6 +20,11 @@ struct CurrentMemoryTracker
     [[nodiscard]] static AllocationTrace free(Int64 size);
     static void check();
 
+    /// The smallest distance from the amount of memory to the hard limit among the memory trackers
+    /// of the current thread and their parents (the query, the user, the server).
+    /// `std::numeric_limits<Int64>::max()` if none of them has a hard limit. It can be negative.
+    static Int64 getHeadroom();
+
     /// Throws MEMORY_LIMIT_EXCEEDED (if it's allowed to throw exceptions)
     static void injectFault();
 

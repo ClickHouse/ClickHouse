@@ -7,6 +7,7 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/PerCPUMemory.h>
 
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <tuple>
@@ -150,6 +151,18 @@ AllocationTrace CurrentMemoryTracker::allocImpl(Int64 size, bool enforce_memory_
     }
 
     return AllocationTrace(0);
+}
+
+Int64 CurrentMemoryTracker::getHeadroom()
+{
+    Int64 headroom = std::numeric_limits<Int64>::max();
+    for (MemoryTracker * memory_tracker = getMemoryTracker(); memory_tracker; memory_tracker = memory_tracker->getParent())
+    {
+        const Int64 limit = memory_tracker->getHardLimit();
+        if (limit > 0)
+            headroom = std::min(headroom, limit - memory_tracker->get());
+    }
+    return headroom;
 }
 
 void CurrentMemoryTracker::check()

@@ -11,6 +11,9 @@
 #include <base/errnoToString.h>
 #include <base/getPageSize.h>
 
+#include <atomic>
+#include <tuple>
+
 #include <Poco/Environment.h>
 #include <Poco/Logger.h>
 #include <sys/mman.h> /// MADV_POPULATE_WRITE
@@ -22,6 +25,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int CANNOT_MUNMAP;
     extern const int LOGICAL_ERROR;
 }
 
@@ -55,6 +59,112 @@ bool madviseSupportsMadvPopulateWrite()
 const bool is_supported_by_kernel = madviseSupportsMadvPopulateWrite();
 
 #endif
+
+/// The size of a transparent huge page for `HugePageAllocator`, or 0 if transparent huge pages are not supported.
+size_t readTransparentHugePageSize()
+{
+#if defined(OS_LINUX) && defined(MADV_HUGEPAGE)
+    auto read_first_line = [](const char * path) -> std::string
+    {
+        FILE * f = fopen(path, "r");
+        if (!f)
+            return {};
+        char line[128] = {};
+        std::string result;
+        if (fgets(line, sizeof(line), f))
+            result = line;
+        (void)fclose(f);
+        return result;
+    };
+
+    const std::string enabled = read_first_line("/sys/kernel/mm/transparent_hugepage/enabled");
+    if (enabled.empty() || enabled.contains("[never]"))
+        return 0;
+
+    const std::string huge_page_size_str = read_first_line("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+    if (huge_page_size_str.empty())
+        return 0;
+    char * end = nullptr;
+    errno = 0;
+    const uint64_t value = std::strtoull(huge_page_size_str.c_str(), &end, 10);
+    if (errno != 0 || end == huge_page_size_str.c_str())
+        return 0;
+    const size_t huge_page_size = value;
+
+    /// With 64 KiB base pages a PMD huge page is 512 MiB - too coarse to be useful.
+    if (huge_page_size == 0 || huge_page_size > 32 * 1024 * 1024 || !isPowerOf2(huge_page_size) || huge_page_size <= static_cast<size_t>(::getPageSize()))
+        return 0;
+    return huge_page_size;
+#else
+    return 0;
+#endif
+}
+
+/// Minimum size for which we even consider huge pages, to avoid touching the function-local static on small allocations.
+constexpr size_t MIN_HUGE_PAGE_SIZE = 2 * 1024 * 1024;
+
+size_t transparentHugePageSize()
+{
+    static const size_t value = readTransparentHugePageSize();
+    return value;
+}
+
+/// Whether `HugePageAllocator` maps an area of this size directly.
+bool useHugePages(size_t size)
+{
+    if (size < MIN_HUGE_PAGE_SIZE)
+        return false;
+    const size_t huge_page_size = transparentHugePageSize();
+    return huge_page_size && size >= huge_page_size;
+}
+
+size_t roundUpToPageSize(size_t size)
+{
+    const size_t page_size = static_cast<size_t>(::getPageSize());
+    return (size + page_size - 1) / page_size * page_size;
+}
+
+std::atomic<size_t> directly_mapped_bytes = 0;
+
+/// The memory is zero-filled by the kernel.
+void * mmapWithHugePages(size_t size, size_t alignment)
+{
+#if defined(OS_LINUX) && defined(MADV_HUGEPAGE)
+    const size_t huge_page_size = std::max(transparentHugePageSize(), alignment);
+    const size_t length = roundUpToPageSize(size);
+    const size_t map_length = length + huge_page_size;
+
+    void * map = ::mmap(nullptr, map_length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (MAP_FAILED == map)
+        return nullptr;
+
+    /// Trim the mapping to a huge-page-aligned region.
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(map);
+    const uintptr_t aligned = (begin + huge_page_size - 1) & ~(huge_page_size - 1);
+    const uintptr_t end = begin + map_length;
+    if (aligned != begin)
+        ::munmap(map, aligned - begin);
+    if (aligned + length != end)
+        ::munmap(reinterpret_cast<void *>(aligned + length), end - (aligned + length));
+
+    /// Only an advice: if it fails, the memory is still usable with regular pages.
+    ::madvise(reinterpret_cast<void *>(aligned), length, MADV_HUGEPAGE);
+    directly_mapped_bytes.fetch_add(length, std::memory_order_relaxed);
+    return reinterpret_cast<void *>(aligned);
+#else
+    UNUSED(size, alignment);
+    return nullptr;
+#endif
+}
+
+/// `released` bytes of the area were already subtracted from `directly_mapped_bytes` by `HugePageAllocator::releasePart`.
+void munmapWithHugePages(void * buf, size_t size, size_t released)
+{
+    const size_t length = roundUpToPageSize(size);
+    if (0 != ::munmap(buf, length))
+        DB::ErrnoException::throwWithErrno(DB::ErrorCodes::CANNOT_MUNMAP, errno, "Allocator: Cannot munmap {}.", ReadableSize(size));
+    directly_mapped_bytes.fetch_sub(length - released, std::memory_order_relaxed);
+}
 
 void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
 {
@@ -213,6 +323,104 @@ void * Allocator<clear_memory_, populate>::realloc(void * buf, size_t old_size, 
     return buf;
 }
 
+
+void * HugePageAllocator::alloc(size_t size, size_t alignment)
+{
+    if (!useHugePages(size))
+        return Allocator<true, true>().alloc(size, alignment);
+
+    checkSize(size);
+    auto trace = CurrentMemoryTracker::alloc(size);
+
+    /// Fresh anonymous memory is already zero-filled.
+    void * buf = mmapWithHugePages(size, alignment);
+    if (nullptr == buf) [[unlikely]]
+    {
+        const int mmap_errno = errno;
+        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(size);
+        DB::ErrnoException::throwWithErrno(
+            DB::ErrorCodes::CANNOT_ALLOCATE_MEMORY, mmap_errno, "Allocator: Cannot mmap {}.", ReadableSize(static_cast<double>(size)));
+    }
+
+    prefaultPages(buf, size);
+
+    trace.onAlloc(buf, size);
+    return buf;
+}
+
+void HugePageAllocator::free(void * buf, size_t size, size_t alignment, size_t released)
+{
+    if (!useHugePages(size))
+    {
+        chassert(released == 0);
+        Allocator<true, true>().free(buf, size, alignment);
+        return;
+    }
+
+    try
+    {
+        checkSize(size);
+        chassert(released <= size);
+        munmapWithHugePages(buf, size, released);
+        /// `releasePart` has already subtracted `released` bytes from the memory tracker, so only the rest is subtracted here.
+        /// Subtracting the whole area and adding `released` back would be wrong: `MemoryTracker` clamps the amount
+        /// of a query at zero when it frees more than it holds, and adding the bytes back then charges freed memory to the query.
+        /// `releasePart` did not emit allocation samples: a sample of a free must match the sample of the allocation
+        /// by both pointer and size (see `flameGraph(trace, size, ptr)` over `system.trace_log`), so it is emitted here
+        /// for the whole area.
+        auto trace = CurrentMemoryTracker::free(size - released);
+        trace.onFree(buf, size);
+    }
+    catch (...)
+    {
+        DB::tryLogCurrentException("HugePageAllocator::free");
+        throw;
+    }
+}
+
+size_t HugePageAllocator::releasePart(void * area, size_t area_size, void * part, size_t part_size)
+{
+    if (!useHugePages(area_size))
+        return 0;
+
+    chassert(static_cast<char *>(part) >= static_cast<char *>(area));
+    chassert(static_cast<char *>(part) + part_size <= static_cast<char *>(area) + area_size);
+
+    /// Only the whole pages inside the part: the neighbouring parts of the area are still in use.
+    const uintptr_t page_size = static_cast<uintptr_t>(::getPageSize());
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(part) + page_size - 1) & ~(page_size - 1);
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(part) + part_size) & ~(page_size - 1);
+    if (end <= begin)
+        return 0;
+    const size_t length = end - begin;
+
+#if defined(OS_LINUX)
+    /// The mapping stays, so the final `munmap` of the whole area cannot unmap anything that is mapped in its place.
+    /// The pages are freed immediately, and they would be zero-filled if they were accessed again.
+    /// It cannot fail for a range of a private anonymous mapping; if it does, the memory stays in use and tracked.
+    if (0 != ::madvise(reinterpret_cast<void *>(begin), length, MADV_DONTNEED))
+        return 0;
+
+    directly_mapped_bytes.fetch_sub(length, std::memory_order_relaxed);
+    /// Only the accounting: the allocation sample of the whole area is balanced by `free`, see there.
+    std::ignore = CurrentMemoryTracker::free(length);
+    return length;
+#else
+    /// `useHugePages` is always false here.
+    UNUSED(length);
+    return 0;
+#endif
+}
+
+size_t HugePageAllocator::hugePageSize()
+{
+    return transparentHugePageSize();
+}
+
+size_t getAllocatorDirectlyMappedBytes()
+{
+    return directly_mapped_bytes.load(std::memory_order_relaxed);
+}
 
 template class Allocator<false, false>;
 template class Allocator<true, false>;
