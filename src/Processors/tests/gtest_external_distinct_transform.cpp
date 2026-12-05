@@ -346,8 +346,7 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsOnlyOverRemoteStreamsThatEn
                 stream->reportEnd();
             }
             ASSERT_GT(spillable->spill(1), 0);
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            connected.attachRun();
+            ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
         });
     }
 }
