@@ -225,7 +225,7 @@ TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
 
     try
     {
-        getType(glue_type, /*nullable=*/true);
+        getType(glue_type, /*nullable=*/true, /*time_as_int64=*/false);
         FAIL() << "expected TOO_DEEP_RECURSION";
     }
     catch (const DB::Exception & e)
