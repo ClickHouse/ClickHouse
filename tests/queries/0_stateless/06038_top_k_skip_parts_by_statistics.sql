@@ -86,3 +86,34 @@ SELECT 'patched', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FRO
 SETTINGS max_threads = 1, use_statistics_for_top_k = 0;
 
 DROP TABLE t_top_k_stats;
+
+-- One thread per part: the parts are opened before the threshold exists, and the read records those whose bound ends beyond it.
+DROP TABLE IF EXISTS t_top_k_stats_wave;
+
+CREATE TABLE t_top_k_stats_wave (k UInt64, ts DateTime('UTC'), s String)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 128, index_granularity_bytes = 10485760, auto_statistics_types = 'basic', add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES t_top_k_stats_wave;
+
+-- Four parts of one granule: only the last one holds the top rows, the others end far below them.
+INSERT INTO t_top_k_stats_wave SELECT number, number, toString(number) FROM numbers(0, 100);
+INSERT INTO t_top_k_stats_wave SELECT number, number, toString(number) FROM numbers(100, 100);
+INSERT INTO t_top_k_stats_wave SELECT number, number, toString(number) FROM numbers(200, 100);
+INSERT INTO t_top_k_stats_wave SELECT number, number, toString(number) FROM numbers(1000, 100);
+
+SELECT 'wave', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats_wave WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 4, allow_prefetched_read_pool_for_local_filesystem = 0, allow_prefetched_read_pool_for_remote_filesystem = 0,
+    use_statistics_for_top_k = 1, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1, log_comment = 'top_k_stats_wave_first';
+SELECT 'wave', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats_wave WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 4, allow_prefetched_read_pool_for_local_filesystem = 0, allow_prefetched_read_pool_for_remote_filesystem = 0,
+    use_statistics_for_top_k = 1, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1, log_comment = 'top_k_stats_wave_second';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT log_comment, ProfileEvents['SelectedParts']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('top_k_stats_wave_first', 'top_k_stats_wave_second') AND event_date >= yesterday()
+ORDER BY log_comment;
+
+DROP TABLE t_top_k_stats_wave;
