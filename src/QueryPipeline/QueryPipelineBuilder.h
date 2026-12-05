@@ -262,8 +262,7 @@ public:
     /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
     bool isUnbounded() const { return unbounded; }
 
-    /// The reports of the remote streams on the data path, see `isUnbounded`. Whether such a stream ends is
-    /// known only at run time.
+    /// Run-time reports of the remote streams on the data path, see `isUnbounded`.
     const RemoteStreamsBoundedness & getRemoteStreams() const { return remote_streams; }
 
     void setProcessListElement(QueryStatusPtr elem);

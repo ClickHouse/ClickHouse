@@ -322,12 +322,10 @@ private:
     /// Whether spilled rows carry arrival numbers, which restore the input order when they do not carry its
     /// columns.
     [[nodiscard]] bool attachesArrivalNumbers() const { return preserve_input_order && input_order_description.empty(); }
-    /// Whether every remote stream of `params.remote_streams` has reported that it ends.
     [[nodiscard]] bool remoteStreamsEnd() const;
 
     const GroupLimitParams params;
-    /// The reports are final, so the streams before this position stay reported as ending. Atomic because the
-    /// memory scheduler calls `getMemoryStats` from another thread.
+    /// The streams before this position reported an end, which is final; the memory scheduler reads it from another thread.
     mutable std::atomic<size_t> reported_streams{0};
     /// Outlives the state that owns the filter and its seen-group extractor.
     DistinctSetMemoryTracker filter_memory;

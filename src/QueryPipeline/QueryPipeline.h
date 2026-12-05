@@ -114,8 +114,7 @@ public:
     bool getConcurrencyControl() const { return concurrency_control; }
     void setConcurrencyControl(bool concurrency_control_) { concurrency_control = concurrency_control_; }
 
-    /// Whether the stream may never end, see `QueryPipelineBuilder::isUnbounded`; a stream read from another
-    /// server counts as such.
+    /// Whether the stream may never end, see `QueryPipelineBuilder::isUnbounded`; a stream read from another server counts as such.
     bool isUnbounded() const { return unbounded; }
 
     void setProcessListElement(QueryStatusPtr elem);

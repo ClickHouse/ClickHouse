@@ -34,7 +34,6 @@ struct BlockInfo
 
     /** from_unbounded_stream:
       * The block belongs to the result of a query whose stream may never end, see `QueryPipelineBuilder::isUnbounded`.
-      * The initiator spills `DISTINCT` and `LIMIT BY` over a remote stream only when it ends.
       */
 
 /// The revision argument is expanded only in BlockInfo.cpp, so `ProtocolDefines.h` is not needed

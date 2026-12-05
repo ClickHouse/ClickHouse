@@ -439,8 +439,7 @@ static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY
 /// from the columns, and an older receiver rejects a column-less block that declares rows.
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498;
 
-/// The server tells the initiator whether the stream of the query may never end, see the
-/// `from_unbounded_stream` field of `BlockInfo`.
+/// The server tells the initiator whether the stream may never end, see `BlockInfo::from_unbounded_stream`.
 static constexpr auto DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO = 54499;
 
 

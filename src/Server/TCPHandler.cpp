@@ -1709,7 +1709,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     const bool discard_query_data = state.query_context->getSettingsRef()[Setting::discard_query_data]
         && state.query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
 
-    /// Every block of rows tells an initiator whether the stream may never end.
     const bool unbounded = pipeline.isUnbounded();
 
     /// Send header-block, to allow client to prepare output format for data to send.

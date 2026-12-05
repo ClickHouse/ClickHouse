@@ -1256,7 +1256,6 @@ QueryPipeline QueryPipelineBuilder::getPipeline(QueryPipelineBuilder builder)
     res.setProcessListElement(builder.process_list_element);
     res.setProgressCallback(builder.progress_callback);
     res.setStepProfiler(std::move(builder.step_profiler));
-    /// This server cannot know whether the remote streams it reads end when it sends its first block.
     res.unbounded = builder.unbounded || !builder.remote_streams.empty();
     return res;
 }
