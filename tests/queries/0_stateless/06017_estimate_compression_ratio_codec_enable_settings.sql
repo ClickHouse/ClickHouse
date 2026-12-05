@@ -46,3 +46,11 @@ CREATE TABLE estimate_wallaby_null AS null('s AggregateFunction(estimateCompress
 SET enable_wallaby_codec = 0;
 SELECT count() FROM estimate_wallaby_null;
 DROP TABLE estimate_wallaby_null;
+
+DROP TABLE IF EXISTS estimate_wallaby_file;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_file AS file('06017_estimate_wallaby.tsv', TSV, 's AggregateFunction(estimateCompressionRatio(\'Wallaby\'), Float64)');
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_file;
+ATTACH TABLE estimate_wallaby_file;
+DROP TABLE estimate_wallaby_file;
