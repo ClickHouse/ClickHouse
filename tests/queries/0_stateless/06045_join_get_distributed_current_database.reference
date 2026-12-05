@@ -26,6 +26,12 @@ two	2
 2	two
 3	
 3	
+1	['one']
+1	['one']
+2	['two']
+2	['two']
+3	['']
+3	['']
 1	one
 2	two
 3	
@@ -36,3 +42,4 @@ joinGet(\'join_table\', \'v\', k)
 
 joinGet(\'join_table\', \'v\', k)
 
+<join_table>

@@ -2795,7 +2795,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             }
         }
     }
-    else if (is_special_function_join_get)
+    else if (is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull"))
     {
         auto & arguments = function_node_ptr->getArguments().getNodes();
         const auto * table_name_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
