@@ -50,6 +50,7 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
@@ -6978,11 +6979,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// So these names are bounded by where they can come from instead. A dynamic subcolumn is resolved either
             /// by the prefix type itself or by one of its subcolumns `s` for the names starting with `s.` (the keys of
             /// a `Map` element `m` of a `Tuple` are `m.key_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
-            /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, while `JSON` or
-            /// `Dynamic` may resolve any name. If `or_under` is set, the names under `name` are considered as well.
+            /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, `Dynamic` resolves
+            /// only the names starting with a type name (`d.UInt64`), while `JSON` may resolve any name. If `or_under` is
+            /// set, the names under `name` are considered as well.
             auto may_resolve_dynamically = [](const DataTypePtr & type, const String & name, bool or_under)
             {
-                auto is_source_of = [](const DataTypePtr & source, std::string_view rest)
+                auto is_source_of = [or_under](const DataTypePtr & source, std::string_view rest)
                 {
                     if (!source || !source->hasDynamicSubcolumnsData())
                         return false;
@@ -6999,6 +7001,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     }
                     if (typeid_cast<const DataTypeMap *>(unwrapped))
                         return rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
+                    if (typeid_cast<const DataTypeDynamic *>(unwrapped))
+                        return DataTypeDynamic::mayHaveSubcolumn(rest, or_under);
                     /// A nested type without dynamic subcolumn data of its own (a `Tuple` with a `Map` element) resolves
                     /// dynamic names only through its subcolumns, which are enumerated separately.
                     return unwrapped->hasDynamicSubcolumnsData();

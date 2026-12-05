@@ -44,6 +44,11 @@ public:
     bool hasDynamicStructure() const override { return true; }
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
 
+    /// Whether `subcolumn_name` may name a subcolumn of a `Dynamic` column: its first component must be a valid type
+    /// name, as required by `getDynamicSubcolumnInfo`. If `or_under` is set, the names under `subcolumn_name` (those
+    /// starting with `subcolumn_name.`) are considered as well.
+    static bool mayHaveSubcolumn(std::string_view subcolumn_name, bool or_under);
+
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
 
     void updateHashImpl(SipHash & hash) const override;
