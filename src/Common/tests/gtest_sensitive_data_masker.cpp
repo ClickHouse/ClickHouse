@@ -240,9 +240,9 @@ TEST(Common, ExceptionAddMessageMasked)
 
     // The initial exception message goes through the 2-argument MessageMasked ctor
     // (via the delegating Exception ctor) and was already masked before the fix.
-    // The parameter is not `connection_string`: its whole value is hidden by the built-in
-    // masking of URL parameters, which runs before `query_masking_rules` and would leave
-    // nothing for the configured rule to match.
+    // The parameter is not `connection_string`: the built-in masking of URL parameters, which
+    // runs after `query_masking_rules`, hides its whole value, including the replacement made
+    // by the configured rule.
     std::string sensitive_url = "http://host:9019/?options=jdbc%3Apostgresql%3A%2F%2Fdb%26password%3Ds3cr3t";
 
     try
