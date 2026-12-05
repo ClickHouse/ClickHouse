@@ -210,10 +210,10 @@ public:
     {
     }
 
-    String getName() const override { return inner->getName(); }
+    [[nodiscard]] String getName() const override { return inner->getName(); }
 
 protected:
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (arguments.empty())
             return inner->execute(arguments, result_type, input_rows_count, /*dry_run=*/ false);
@@ -222,7 +222,7 @@ protected:
         return inner->execute(refreshed_arguments, result_type, input_rows_count, /*dry_run=*/ false);
     }
 
-    ColumnPtr executeDryRunImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeDryRunImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (arguments.empty())
             return inner->execute(arguments, result_type, input_rows_count, /*dry_run=*/ true);
@@ -231,12 +231,12 @@ protected:
         return inner->execute(refreshed_arguments, result_type, input_rows_count, /*dry_run=*/ true);
     }
 
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isNullPropagating(const DataTypePtr & result_type) const override { return inner->isNullPropagating(result_type); }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return inner->getArgumentsThatAreAlwaysConstant(); }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return inner->isNullPropagating(result_type); }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return inner->getArgumentsThatAreAlwaysConstant(); }
 
 private:
     ExecutableFunctionPtr inner;
@@ -253,11 +253,11 @@ public:
     {
     }
 
-    String getName() const override { return inner->getName(); }
-    const DataTypes & getArgumentTypes() const override { return original_argument_types; }
-    const DataTypePtr & getResultType() const override { return inner->getResultType(); }
+    [[nodiscard]] String getName() const override { return inner->getName(); }
+    [[nodiscard]] const DataTypes & getArgumentTypes() const override { return original_argument_types; }
+    [[nodiscard]] const DataTypePtr & getResultType() const override { return inner->getResultType(); }
 
-    ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.empty())
             return inner->prepare(arguments);
@@ -273,13 +273,13 @@ public:
         refreshed_source_type->updateHash(hash);
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         return inner->isSuitableForShortCircuitArgumentsExecution(arguments);
     }
 
-    bool hasInformationAboutMonotonicity() const override { return inner->hasInformationAboutMonotonicity(); }
-    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    [[nodiscard]] bool hasInformationAboutMonotonicity() const override { return inner->hasInformationAboutMonotonicity(); }
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         return inner->getMonotonicityForRange(type, left, right);
     }
