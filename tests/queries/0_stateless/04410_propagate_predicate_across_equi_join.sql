@@ -347,3 +347,444 @@ DROP TABLE prop_orders;
 DROP TABLE prop_lineitem;
 DROP TABLE prop_mem;
 DROP TABLE prop_two_key;
+
+-- ASOF: a left row's candidates are the right rows with equal keys, and a key predicate takes whole key groups
+DROP TABLE IF EXISTS prop_asof_trades;
+DROP TABLE IF EXISTS prop_asof_quotes;
+DROP TABLE IF EXISTS prop_asof_fl;
+DROP TABLE IF EXISTS prop_asof_fr;
+
+CREATE TABLE prop_asof_trades (sym LowCardinality(String), ts UInt64, qty UInt64) ENGINE = MergeTree ORDER BY (sym, ts);
+CREATE TABLE prop_asof_quotes (sym LowCardinality(String), ts UInt64, bid UInt64) ENGINE = MergeTree ORDER BY (sym, ts);
+INSERT INTO prop_asof_trades SELECT 's' || toString(number % 100), number * 7 % 1000000, number FROM numbers(10000);
+-- No quote at or before ts 0 for these, so `>=` leaves them unmatched
+INSERT INTO prop_asof_trades SELECT 's' || toString(number), 0, 0 FROM numbers(1, 99);
+INSERT INTO prop_asof_quotes SELECT 's' || toString(number % 100), number, cityHash64(number) % 1000 FROM numbers(1000000);
+
+SELECT 'asof inner',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM (SELECT * FROM prop_asof_trades WHERE sym = 's7') AS t
+    ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+);
+
+-- The filter above the join is pushed to the left input first
+SELECT 'asof inner where',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+    WHERE t.sym = 's7'
+);
+
+SELECT 'asof left where',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    LEFT ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+    WHERE t.sym = 's7'
+);
+
+SELECT 'asof in set',
+       countIf(explain LIKE '%ilter column:%sym IN %s3%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+    WHERE t.sym IN ('s3', 's7')
+    SETTINGS join_algorithm = 'full_sorting_merge'
+);
+
+SELECT 'asof inner rhs',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    ASOF JOIN (SELECT * FROM prop_asof_quotes WHERE sym = 's7') AS q ON t.sym = q.sym AND t.ts >= q.ts
+);
+
+-- LEFT ASOF keeps unmatched left rows, so R->L must not copy
+SELECT 'asof left, filter on rhs',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    LEFT ASOF JOIN (SELECT * FROM prop_asof_quotes WHERE sym = 's7') AS q ON t.sym = q.sym AND t.ts >= q.ts
+);
+
+-- The ASOF column is not an equality key, so a predicate on it decides which row is closest
+SELECT 'asof ts not copied',
+       countIf(explain LIKE '%ilter column:%ts > 500000%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM (SELECT * FROM prop_asof_trades WHERE ts > 500000) AS t
+    ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+);
+
+WITH
+    (SELECT sum(toUInt64OrZero(extract(explain, 'Granules: ([0-9]+)/')))
+     FROM (
+         EXPLAIN PLAN indexes=1
+         SELECT count()
+         FROM prop_asof_trades AS t
+         ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+         WHERE t.sym = 's7'
+         SETTINGS join_algorithm = 'full_sorting_merge'
+     )) AS with_pass,
+    (SELECT sum(toUInt64OrZero(extract(explain, 'Granules: ([0-9]+)/')))
+     FROM (
+         EXPLAIN PLAN indexes=1
+         SELECT count()
+         FROM prop_asof_trades AS t
+         ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+         WHERE t.sym = 's7'
+         SETTINGS join_algorithm = 'full_sorting_merge', query_plan_propagate_predicate_across_join = 0
+     )) AS without_pass
+SELECT 'asof prunes', with_pass < without_pass;
+
+-- Compare the joined values: removing the closest quote would change `sum(q.bid)`, not the count
+WITH
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'hash') AS with_pass,
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof correctness inner hash >=', with_pass, with_pass = without_pass;
+
+WITH
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts < q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'full_sorting_merge') AS with_pass,
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts < q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'full_sorting_merge', query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof correctness inner full_sorting_merge <', with_pass, with_pass = without_pass;
+
+WITH
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t LEFT ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts > q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'hash') AS with_pass,
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t LEFT ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts > q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof correctness left hash >', with_pass, with_pass = without_pass;
+
+WITH
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t LEFT ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts <= q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'full_sorting_merge') AS with_pass,
+    (SELECT (count(), countIf(q.bid = 0 AND q.ts = 0), sum(q.bid), sum(cityHash64(t.qty, q.ts)))
+     FROM prop_asof_trades AS t LEFT ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts <= q.ts
+     WHERE t.sym IN ('s3', 's7') SETTINGS join_algorithm = 'full_sorting_merge', query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof correctness left full_sorting_merge <=', with_pass, with_pass = without_pass;
+
+-- An input whose rows a stateful function numbers gets no copy: pruning its read would renumber them
+DROP TABLE IF EXISTS prop_asof_stl;
+DROP TABLE IF EXISTS prop_asof_str;
+CREATE TABLE prop_asof_stl (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts) SETTINGS index_granularity = 1;
+CREATE TABLE prop_asof_str (k UInt64, z UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO prop_asof_stl VALUES (7, 100);
+INSERT INTO prop_asof_str SELECT number, 99 FROM numbers(10);
+
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_str) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_str) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful input hash', with_pass = without_pass;
+
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_str) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_str) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful input full_sorting_merge', with_pass = without_pass;
+
+-- The same for an INNER JOIN, and when the join computes the numbering itself
+WITH
+    (SELECT sum(q.n)
+     FROM (SELECT * FROM prop_asof_stl WHERE k = 7) AS t ALL INNER JOIN (SELECT k, rowNumberInAllBlocks() AS n FROM prop_asof_str) AS q ON t.k = q.k
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.n)
+     FROM (SELECT * FROM prop_asof_stl WHERE k = 7) AS t ALL INNER JOIN (SELECT k, rowNumberInAllBlocks() AS n FROM prop_asof_str) AS q ON t.k = q.k
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'inner stateful input', with_pass = without_pass;
+
+WITH
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z + rowNumberInAllBlocks()
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z + rowNumberInAllBlocks()
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful join condition', with_pass = without_pass;
+
+-- `sleepEachRow` throws `TOO_SLOW` by the number of rows it sees, so it must see all of them:
+-- 1 = only the left input is filtered, 2 = the copy reached the right one
+SELECT 'asof side effect input',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN (SELECT k, toUInt64(sleepEachRow(0.3)) AS ts FROM prop_asof_str) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN (SELECT k, z AS ts FROM prop_asof_str) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
+
+SELECT 'asof side effect read filters and join',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN (SELECT * FROM prop_asof_str WHERE sleepEachRow(0.3) = 0) AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN (SELECT * FROM prop_asof_str PREWHERE sleepEachRow(0.3) = 0) AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z + sleepEachRow(0.3) WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
+
+DROP ROW POLICY IF EXISTS prop_asof_side_effect_policy ON prop_asof_str;
+CREATE ROW POLICY prop_asof_side_effect_policy ON prop_asof_str USING sleepEachRow(0.3) = 0 TO ALL;
+SELECT 'asof side effect row policy',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge'));
+DROP ROW POLICY prop_asof_side_effect_policy ON prop_asof_str;
+
+-- And when the reader numbers the rows to fill a column the part does not have
+ALTER TABLE prop_asof_str ADD COLUMN ts UInt64 DEFAULT rowNumberInAllBlocks();
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful default', with_pass = without_pass;
+
+-- Or with a function of the block it reads: 1 = no copy, 2 = the copy reached the right input
+ALTER TABLE prop_asof_str ADD COLUMN b UInt64 DEFAULT blockSize();
+SELECT 'asof non-deterministic default',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.b WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
+
+-- Or with a function whose evaluations are observable
+ALTER TABLE prop_asof_str ADD COLUMN se UInt64 DEFAULT sleepEachRow(0);
+SELECT 'asof side effect default',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.se WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.se WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count(), sum(q.se) FROM (SELECT * FROM prop_asof_stl WHERE k = 7) AS t ALL INNER JOIN prop_asof_str AS q
+              ON t.k = q.k SETTINGS join_algorithm = 'hash'));
+
+-- And when it applies a pending mutation that numbers the rows
+DROP TABLE IF EXISTS prop_asof_mut;
+CREATE TABLE prop_asof_mut (k UInt64, x UInt64, ts UInt64 MATERIALIZED x + rowNumberInAllBlocks())
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES prop_asof_mut;
+INSERT INTO prop_asof_mut (k, x) SELECT number, 0 FROM numbers(10);
+ALTER TABLE prop_asof_mut UPDATE x = 1 WHERE 1 SETTINGS mutations_sync = 0;
+SELECT 'asof mutation on fly', countIf(explain LIKE '%ilter column:%k = 7%')
+FROM (EXPLAIN PLAN actions=1
+      SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_mut AS q
+      ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')
+SETTINGS apply_mutations_on_fly = 1;
+SELECT 'asof mutation not on fly', countIf(explain LIKE '%ilter column:%k = 7%')
+FROM (EXPLAIN PLAN actions=1
+      SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_mut AS q
+      ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')
+SETTINGS apply_mutations_on_fly = 0;
+DROP TABLE prop_asof_mut;
+
+-- A pending mutation that cannot be applied on the fly fails only the reads of the parts it changes
+DROP TABLE IF EXISTS prop_asof_pml;
+DROP TABLE IF EXISTS prop_asof_pmr;
+CREATE TABLE prop_asof_pml (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts);
+CREATE TABLE prop_asof_pmr (k UInt64, ts UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 10) ORDER BY k;
+INSERT INTO prop_asof_pml VALUES (17, 100);
+INSERT INTO prop_asof_pmr SELECT number, number FROM numbers(20);
+SYSTEM STOP MERGES prop_asof_pmr;
+ALTER TABLE prop_asof_pmr UPDATE ts = rand() IN PARTITION 0 WHERE 1 SETTINGS mutations_sync = 0;
+SELECT 'asof mutation not applicable on fly',
+       (SELECT count() FROM prop_asof_pml AS t ASOF JOIN (SELECT * FROM prop_asof_pmr WHERE k >= 10) AS q
+        ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 17 SETTINGS join_algorithm = 'hash', apply_mutations_on_fly = 1),
+       (SELECT count() FROM prop_asof_pml AS t ALL INNER JOIN (SELECT * FROM prop_asof_pmr WHERE k >= 10) AS q
+        ON t.k = q.k WHERE t.k = 17 SETTINGS apply_mutations_on_fly = 1);
+DROP TABLE prop_asof_pml;
+DROP TABLE prop_asof_pmr;
+
+-- And for a filter the read evaluates itself
+WITH
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, z FROM prop_asof_str PREWHERE rowNumberInAllBlocks() >= 2) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, z FROM prop_asof_str PREWHERE rowNumberInAllBlocks() >= 2) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful prewhere', with_pass = without_pass;
+
+DROP ROW POLICY IF EXISTS prop_asof_policy ON prop_asof_str;
+CREATE ROW POLICY prop_asof_policy ON prop_asof_str USING rowNumberInAllBlocks() >= 2 TO ALL;
+WITH
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful row policy', with_pass = without_pass;
+DROP ROW POLICY prop_asof_policy ON prop_asof_str;
+
+DROP TABLE prop_asof_stl;
+DROP TABLE prop_asof_str;
+
+-- An absolute `SAMPLE` size or offset is turned into a fraction of the rows the primary key keeps
+DROP TABLE IF EXISTS prop_asof_sml;
+DROP TABLE IF EXISTS prop_asof_smr;
+CREATE TABLE prop_asof_sml (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts) SETTINGS index_granularity = 1;
+CREATE TABLE prop_asof_smr (k UInt64, h UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, h) SAMPLE BY h SETTINGS index_granularity = 1;
+INSERT INTO prop_asof_sml VALUES (7, 1000);
+INSERT INTO prop_asof_smr SELECT number % 10, number * 18446744073709551, number FROM numbers(1000);
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample', with_pass = without_pass;
+WITH
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.01 OFFSET 10 ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof absolute sample offset', with_pass = without_pass;
+WITH
+    (SELECT sum(q.ts)
+     FROM (SELECT * FROM prop_asof_sml WHERE k = 7) AS t ALL INNER JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k
+     SETTINGS max_threads = 1) AS with_pass,
+    (SELECT sum(q.ts)
+     FROM (SELECT * FROM prop_asof_sml WHERE k = 7) AS t ALL INNER JOIN prop_asof_smr AS q SAMPLE 10 ON t.k = q.k
+     SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'inner absolute sample', with_pass = without_pass;
+-- A relative one does not depend on it
+SELECT 'asof relative sample',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+              WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+        WHERE t.k = 7 SETTINGS join_algorithm = 'hash', max_threads = 1)
+     = (SELECT sum(q.ts) FROM prop_asof_sml AS t ASOF JOIN prop_asof_smr AS q SAMPLE 0.1 ON t.k = q.k AND t.ts >= q.ts
+        WHERE t.k = 7 SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0);
+DROP TABLE prop_asof_sml;
+DROP TABLE prop_asof_smr;
+
+-- Float keys are not copied across ASOF: `IN` tells NaN payloads apart, a merge join does not
+CREATE TABLE prop_asof_fl (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
+CREATE TABLE prop_asof_fr (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
+INSERT INTO prop_asof_fl VALUES (0., 10, 'l_pos'), (-0., 10, 'l_neg'), (nan, 10, 'l_nan');
+INSERT INTO prop_asof_fr VALUES (-0., 9, 'r_neg9'), (0., 8, 'r_pos8'), (0., 5, 'r_pos5');
+-- A NaN with another payload than the `nan` literal
+INSERT INTO prop_asof_fr SELECT reinterpret(toUInt64(9221120237041090561), 'Float64'), 7, 'r_nan_payload';
+
+SELECT 'asof float key',
+       countIf(explain LIKE '%ilter column:%k = 0%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM (SELECT * FROM prop_asof_fl WHERE k = 0) AS t
+    ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+    SETTINGS join_algorithm = 'hash'
+);
+
+SELECT 'asof float key rows', t.v, q.v
+FROM (SELECT * FROM prop_asof_fl WHERE k = 0) AS t
+ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+ORDER BY ALL
+SETTINGS join_algorithm = 'hash';
+
+SELECT 'asof float key in',
+       countIf(explain LIKE '%ilter column:%k IN (nan%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
+    ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+    SETTINGS join_algorithm = 'full_sorting_merge'
+);
+
+SELECT 'asof float key in rows', t.v, q.v
+FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
+ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+ORDER BY ALL
+SETTINGS join_algorithm = 'full_sorting_merge';
+
+WITH
+    (SELECT groupArraySorted(10)((t.v, q.v))
+     FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
+     ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+     SETTINGS join_algorithm = 'full_sorting_merge') AS with_pass,
+    (SELECT groupArraySorted(10)((t.v, q.v))
+     FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
+     ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
+     SETTINGS join_algorithm = 'full_sorting_merge', query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof float key in correctness', with_pass = without_pass;
+
+DROP TABLE prop_asof_trades;
+DROP TABLE prop_asof_quotes;
+DROP TABLE prop_asof_fl;
+DROP TABLE prop_asof_fr;
