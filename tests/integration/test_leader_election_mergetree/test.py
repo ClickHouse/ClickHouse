@@ -4531,23 +4531,33 @@ def test_moved_parts_followed_by_follower_refresh(started_cluster):
             "Precondition: the follower must start out holding the partition on the source disk"
         )
 
+        # The first refresh of the follower that replaces the part by its copy fails. The part
+        # must stay in place then, and the next refresh replaces it.
+        follower.query("SYSTEM ENABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
+
         _move_partition_and_wait_for_cleanup(node1, table, "1", "s3_move")
+
+        def follower_follows_the_move():
+            # The rows of the moved part are in the table all the time, so the follower must
+            # never answer without them: it keeps the part until the copy on the new disk is
+            # loaded, and replaces the part by the copy at once. The count is answered from the
+            # metadata of the parts, so it does not read the files that are gone from `s3`.
+            assert follower.query(f"SELECT count() FROM {table}") == "4\n", (
+                "The follower answers without the rows of the part that the leader moved"
+            )
+            return _active_partition_disk(follower, table, "1") == "s3_move"
 
         # The whole point: the follower must follow the part to its new disk. Before the fix it
         # kept pointing at the deleted copy on `s3` indefinitely.
-        assert _wait_until(
-            lambda: _active_partition_disk(follower, table, "1") == "s3_move"
-        ), (
+        assert _wait_until(follower_follows_the_move), (
             "The follower did not follow the moved partition to its new disk, it still reports "
             f"{_active_partition_disk(follower, table, '1')!r}"
         )
         assert follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split() == [
             "1", "2", "3", "4",
         ], "The follower cannot read the partition the leader moved to another disk"
-        # Which pass of the refresh brought the follower there is not asserted. It refreshes its
-        # listings of the two disks separately, so it either finds the part on the new disk and not
-        # on the old one in the same refresh and replaces it at once, or finds it gone from the old
-        # disk first and loads the copy on the new disk in the next refresh.
+        # The follower refreshes its listings of the two disks separately. Whichever of them shows
+        # the move first, the follower does not forget the part before its copy is loaded.
 
         # And the moved partition must survive the failover that the stale disk pointer used to
         # break: the new leader reads and serves it from the disk it is actually on.
@@ -4574,6 +4584,10 @@ def test_moved_parts_followed_by_follower_refresh(started_cluster):
             except Exception:
                 pass
             try:
+                node.query("SYSTEM DISABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
+            except Exception:
+                pass
+            try:
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass
@@ -4589,9 +4603,10 @@ def test_moved_parts_followed_on_takeover(started_cluster):
     The takeover scan is also the path that must not "fix" the move by deleting data. It replays
     the cleanup the read-only follower loaders skip, and a copy whose part info is already in
     memory is reported as a duplicate — which the takeover scan removes from the shared storage.
-    Retiring the stale part before anything is loaded is what keeps the moved copy from being
-    mistaken for such a duplicate, so the `DETACH` / `ATTACH` at the end (a full reload from the
-    shared storage) is the assertion that the only remaining copy of the partition is still there.
+    The scan does not take the moved copy for such a duplicate: the part in memory is not listed
+    on its disk anymore, so the copy replaces it. The `DETACH` / `ATTACH` at the end (a full
+    reload from the shared storage) is the assertion that the only remaining copy of the
+    partition is still there.
 
     The follower's periodic refresh is frozen with `merge_tree_refresh_parts_skip` once it has
     loaded the parts, so it provably keeps its pre-move view while the leader performs the move.

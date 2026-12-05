@@ -1109,30 +1109,26 @@ public:
     /// unused patch parts (`clearUnusedPatchParts`) without publishing a covering part, so the
     /// storage listing is the only record of that removal. Returns the number of retired parts.
     /// See the implementation for why this is what makes coverage-based retirements converge
-    /// across replicas. `Outdated` parts whose directories are gone are forgotten too. With
-    /// `listed_parts`, active parts covered by one of the listed parts are kept.
+    /// across replicas. `Outdated` parts whose directories are gone are forgotten too. The active
+    /// parts for which `should_keep_active_part` returns true are kept; it is called with the lock
+    /// of the parts held.
+    /// A part whose directory is on another disk of the storage policy now (the leader moved it)
+    /// is not forgotten: `loadNewlyAppearedParts` replaces it by the copy on that disk.
     size_t retirePartsVanishedFromStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover,
-        const ActiveDataPartSet * listed_parts = nullptr);
+        const std::function<bool(const DataPartPtr &)> & should_keep_active_part);
 
-    /// Retire (forget) active parts whose directory is gone from the disk this replica holds them
-    /// on and is present on another disk of the storage policy: the leader moved them. Runs before
-    /// `loadNewlyAppearedParts` decides what is newly appeared, so that the copy on the new disk is
-    /// loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`. Returns the number
-    /// of retired parts.
-    size_t retirePartsRelocatedToAnotherDisk(
-        const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover);
-
-    /// Forget the active and outdated parts whose directory is still listed under the same name, but is no longer
+    /// Find the active and outdated parts whose directory is still listed under the same name, but is no longer
     /// the directory this replica loaded (see `IMergeTreeDataPart::shared_storage_incarnation`), so that
     /// the replacement is loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`.
-    /// Returns the number of parts forgotten.
+    /// The outdated parts are forgotten, and their number is returned. The active parts are returned in
+    /// `replaced_active_parts`: `loadNewlyAppearedParts` replaces each of them once the listed directory is loaded.
     /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before the scan, so
     /// it cannot be forgotten. If a listed directory would stay unloaded because of such a part, while it is not
     /// the directory of that part (it replaced it, or it is on another disk), `loadNewlyAppearedParts` refuses the
     /// takeover: it is retried once the operation, which is fenced by the leadership epoch, has given the part up.
     size_t retirePartsReplacedOnStorage(
-        const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover);
+        const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover, DataPartsVector & replaced_active_parts);
 
     /// The identity of the directory of a part on shared storage under `leader_election`: the key prefix
     /// under which the object storage keeps the files of the directory, taken from the key of any file the
