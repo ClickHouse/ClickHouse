@@ -71,7 +71,10 @@ void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value
         addPart(part, value_rows);
     }
     else if (column.isFixedAndContiguous())
-        addPart({.data = column.getRawData().data(), .width = column.sizeOfValueIfFixed(), .offsets = nullptr}, value_rows);
+    {
+        const char * raw_data = column.getRawData().data();
+        addPart({.data = raw_data, .width = column.sizeOfValueIfFixed(), .offsets = nullptr}, value_rows);
+    }
     else
         throw Exception(
             ErrorCodes::LOGICAL_ERROR, "The column {} of a compared aggregate argument does not compare by its bytes", column.getName());

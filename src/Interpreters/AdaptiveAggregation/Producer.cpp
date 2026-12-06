@@ -545,7 +545,7 @@ namespace
         const ConstantKeyMissProbe<RecordKey, kind> probe(
             hash,
             key,
-            kind.ordering == AdaptiveMissOrdering::one ? &adaptive.ordering_ranks[0] : nullptr,
+            kind.ordering == AdaptiveMissOrdering::one ? &adaptive.ordering_ranks.front() : nullptr,
             counts_rows ? size_t{staged_multiplicity_max} : row_end - row_begin);
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
