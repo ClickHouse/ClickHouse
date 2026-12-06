@@ -126,6 +126,12 @@ CI_LOGS_CREDENTIALS_HOOK = (
     "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
 )
 
+# Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
+# the runner (where the CIDB secret is reachable) and hands the result to the
+# in-docker job, so the job never resolves the secret. A no-op for every job
+# that is not a targeted check.
+SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
+
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
@@ -195,7 +201,12 @@ fast_test_digest_config = Job.CacheDigestConfig(
 # must schedule the job (the shared digest above does not cover it).
 darwin_fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=fast_test_digest_config.include_paths
-    + ["./ci/jobs/scripts/fast_test_darwin.sh"],
+    + [
+        "./ci/jobs/scripts/fast_test_darwin.sh",
+        "./ci/jobs/tart_fast_test_job.py",
+        "./ci/jobs/scripts/darwin_tart.py",
+        "./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
+    ],
 )
 
 # The limited clang-tidy check is configured exactly like the full tidy build, so
@@ -239,7 +250,7 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
-    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
@@ -264,10 +275,16 @@ common_ft_job_config = Job.Config(
             # `find_tests.py` selects which tests this job runs, so the digest
             # must cover it.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
             "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/defs/functional_test_selection.py",
             # `find_tests.py` selects the targeted tests from CIDB and reads
             # `Info`, so both modules decide which tests this job runs.
@@ -337,6 +354,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
+    pre_hooks=[SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -347,8 +365,15 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/integration_coverage_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
+            "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/praktika/cidb.py",
             "./ci/praktika/info.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_upload_hook.py",
@@ -356,6 +381,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/promql_compliance_job.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_comment_hook.py",
             "./tests/integration/",
+            # The gRPC tests import these through symlinks.
+            "./utils/grpc-client/pb2",
             "./ci/docker/integration",
             "./ci/jobs/scripts/docker_in_docker.sh",
             "./ci/jobs/scripts/prefetch-integration-test-images",
@@ -418,30 +445,15 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
         runs_on=None,  # from parametrize()
-        # macOS needs 127.0.0.2+ aliased on lo0 (it does not auto-route 127.0.0.0/8)
-        # so remote()/cluster() tests are reachable, and the aliases must be removed
-        # afterwards or the reused runner leaks them into later jobs. That setup and
-        # fail-closed teardown live in a wrapper script (not pre/post hooks, whose
-        # exit codes praktika does not propagate to job status). The script path is
-        # the whole command: an inlined shell command tripped str.format() braces and
-        # the run-command file-path validator. See ci/jobs/scripts/fast_test_darwin.sh.
-        command="./ci/jobs/scripts/fast_test_darwin.sh",
+        command="python3 ./ci/jobs/tart_fast_test_job.py",
         digest_config=darwin_fast_test_digest_config,
         result_name_for_cidb="Tests",
-        pre_hooks=[
-            "sudo rm -rf /Library/Logs/DiagnosticReports/*",
-        ],
-        post_hooks=[
-            # Timeout safety net only: a timed-out command is killed before its
-            # teardown runs, so drop any leaked aliases here (best-effort: a hook
-            # cannot fail the job, and a timed-out job already fails).
-            'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
-            "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
-            "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
-        ],
+        timeout=3600,
+        post_hooks=["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"],
     ).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.ARM_DARWIN,
@@ -519,11 +531,6 @@ class JobConfigs:
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
-            parameter=BuildTypes.AMD_BINARY,
-            provides=[ArtifactNames.CH_AMD_BINARY],
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-        ),
-        Job.ParamSet(
             parameter=BuildTypes.ARM_DEBUG,
             provides=[
                 ArtifactNames.CH_ARM_DEBUG,
@@ -555,22 +562,18 @@ class JobConfigs:
             provides=[ArtifactNames.CH_ARM_MSAN],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
-        Job.ParamSet(
-            parameter=BuildTypes.ARM_BINARY,
-            provides=[ArtifactNames.CH_ARM_BINARY],
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-        ),
     )
     # `clickhouse-examples` (the parser and storage memory profilers of the memory checks) is
-    # built by `arm_binary`, which links without ThinLTO: the ThinLTO backend of a second
-    # binary over the same 10-12k modules cost the `arm_release` build 140-220 CPU-minutes.
+    # built by `arm_debug`, which links without ThinLTO: the ThinLTO backend of a second binary
+    # over the same 10-12k modules would cost the `arm_release` build 140-220 CPU-minutes. The
+    # examples only need to run (they exercise server behavior), so a debug build serves them.
     # Only the workflows that run the memory checks (PR and MasterCI, which provides their
     # master baseline) take this list.
     build_jobs_with_examples = [
         job.set_command(f"{job.command} --build-examples").set_provides(
             ArtifactNames.CLICKHOUSE_EXAMPLES
         )
-        if f"({BuildTypes.ARM_BINARY})" in job.name
+        if f"({BuildTypes.ARM_DEBUG})" in job.name
         else job
         for job in build_jobs
     ]
@@ -1004,25 +1007,28 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
     )
-    # The non-sanitizer (`amd_binary`) stateless flaky check. Runs only in the
+    # The non-sanitizer (`amd_release`) stateless flaky check. Runs only in the
     # pull request workflow, alongside the sanitizer flaky checks above, so a
     # test that is only too slow or only flaky without a sanitizer is caught in
     # the PR. See `ci/workflows/pull_request.py`.
-    stateless_tests_flaky_amd_binary_jobs = common_ft_job_config.parametrize(
+    stateless_tests_flaky_amd_release_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, flaky check",
+            parameter="amd_release, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
     # The merge queue reruns the targeted selection (the changed tests and the tests
     # covering the changed lines) against the merge group state, on the only build
-    # the queue makes. See `ci/workflows/merge_queue.py`.
+    # the queue makes, repeating each selected test with randomized settings. Kept
+    # alongside the full `amd_release` suite (`functional_tests_full_mq_jobs`) for now.
+    # TODO: based on collected statistics, check whether this targeted job catches
+    # anything the full suite misses in the queue; if not, drop it.
     stateless_tests_targeted_mq_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, targeted",
+            parameter="amd_release, targeted",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
     stateless_tests_targeted_pr_jobs = common_ft_job_config.parametrize(
@@ -1244,52 +1250,38 @@ class JobConfigs:
             for batch in range(1, total_batches + 1)
         ],
         Job.ParamSet(
-            parameter="arm_binary, parallel",
+            parameter="arm_release, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         # The sequential tests take about 48 minutes in total, so a single job ended about 25
         # minutes after the rest of `CORE_BLOCKING_JOB_NAMES` in `ci/workflows/pull_request.py`
         # and delayed every job gated by it. Two hash batches take about 24 minutes each.
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, sequential, {batch}/{total_batches}",
+                parameter=f"arm_release, sequential, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_SMALL,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (2,)
             for batch in range(1, total_batches + 1)
         ],
     )
-    # MasterCI-only: run the plain (non-sanitizer) full stateless suite against the
-    # optimized release binary instead of the plain `binary` build that PRs use (the
-    # `arm_binary` jobs of `functional_tests_jobs`). On master we want to exercise the
-    # actual release binary (PGO/BOLT). These replace the `arm_binary` jobs in the
-    # master workflow (see `ci/workflows/master.py`); PR/backport/release keep using
-    # `functional_tests_jobs`. The `arm_binary` build itself stays - integration tests
-    # and Keeper stress need it. The arm runner labels mirror the `arm_binary` jobs;
-    # the amd side has no plain full-suite job before this, so it mirrors `amd_debug`
-    # and is split into 2 batches per parallel/sequential flavor.
-    functional_tests_master_release_jobs = common_ft_job_config.parametrize(
+    # Merge-queue-only: run the full (non-sanitizer) stateless suite against the
+    # optimized `amd_release` binary (the only build the queue makes) on the merge
+    # group state. Unlike the per-PR targeted selection this used to replace, it runs
+    # the entire suite, so a test newly added on `master` and a pull request that
+    # changes that test's output cannot both pass on their own and then break once
+    # combined in the queue. This exercises the actual release binary (PGO/BOLT); PRs
+    # run the plain `arm_release` jobs of `functional_tests_jobs`. The parallel flavor
+    # runs as a single job (it is fast enough not to need batching); the sequential
+    # flavor is split into 2 batches. See `ci/workflows/merge_queue.py`.
+    functional_tests_full_mq_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="arm_release, parallel",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
-            requires=[ArtifactNames.CH_ARM_RELEASE],
+            parameter="amd_release, parallel",
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
-        Job.ParamSet(
-            parameter="arm_release, sequential",
-            runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_RELEASE],
-        ),
-        *[
-            Job.ParamSet(
-                parameter=f"amd_release, parallel, {batch}/{total_batches}",
-                runs_on=RunnerLabels.AMD_MEDIUM_CPU,
-                requires=[ArtifactNames.CH_AMD_RELEASE],
-            )
-            for total_batches in (2,)
-            for batch in range(1, total_batches + 1)
-        ],
         *[
             Job.ParamSet(
                 parameter=f"amd_release, sequential, {batch}/{total_batches}",
@@ -1571,6 +1563,8 @@ class JobConfigs:
                 # upgrade_runner.sh symlinks and runs both of these
                 "./ci/tools/get_previous_release_tag.py",
                 "./ci/tools/download_release_packages.py",
+                # ... and both download through this one
+                "./ci/tools/build_download_helper.py",
             ]
         ),
         timeout=3600 * 2,
@@ -1594,9 +1588,9 @@ class JobConfigs:
         ],
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, distributed plan, {batch}/{total_batches}",
+                parameter=f"arm_release, distributed plan, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_MEDIUM,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (4,)
             for batch in range(1, total_batches + 1)
@@ -1718,47 +1712,47 @@ class JobConfigs:
     # tests are too slow or problematic under coverage.
     functional_test_excluded_from_llvm_job = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary_excluded_from_llvm",
+            parameter="amd_release_excluded_from_llvm",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
 
     integration_test_excluded_from_llvm_job = (
         common_integration_test_job_config.parametrize(
             Job.ParamSet(
-                parameter="amd_binary_excluded_from_llvm",
+                parameter="amd_release_excluded_from_llvm",
                 runs_on=RunnerLabels.AMD_MEDIUM,
-                requires=[ArtifactNames.CH_AMD_BINARY],
+                requires=[ArtifactNames.CH_AMD_RELEASE],
             ),
         )
     )
 
     # Pull requests run the LLVM coverage jobs only with the `ci-coverage` or `ci-llvm-coverage`
-    # label. By default they run the same configurations on the `arm_binary` build instead, which
+    # label. By default they run the same configurations on the `arm_release` build instead, which
     # is several times faster than the coverage build and randomizes settings and runs `long`
     # tests, which the coverage runs do not. The plain coverage batches and `excluded_from_llvm`
     # need no replacement: the full
-    # `arm_binary, parallel`/`sequential` stateless jobs already run the whole suite. The parallel
+    # `arm_release, parallel`/`sequential` stateless jobs already run the whole suite. The parallel
     # jobs use the same runner shape as the coverage jobs (16 vCPU, 64 GiB): with 32 vCPU and the
     # same memory, the stateful data load and the doubled test concurrency exceed the memory limits.
     # The `ParallelReplicas` jobs use the `amd_debug` build instead: every second run they put the
     # whole suite through the automatic parallel replicas optimization (see `functional_tests.py`),
     # and only a debug build checks the invariants (`chassert`, abort on `LOGICAL_ERROR`) on the way.
-    functional_tests_arm_binary_coverage_replacement_pr_jobs = common_ft_job_config.parametrize(
+    functional_tests_arm_release_coverage_replacement_pr_jobs = common_ft_job_config.parametrize(
         *[
             Job.ParamSet(
-                parameter=f"arm_binary, s3 storage, DBReplicated, parallel, {batch}/{total_batches}",
+                parameter=f"arm_release, s3 storage, DBReplicated, parallel, {batch}/{total_batches}",
                 runs_on=RunnerLabels.ARM_MEDIUM,
-                requires=[ArtifactNames.CH_ARM_BINARY],
+                requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (2,)
             for batch in range(1, total_batches + 1)
         ],
         Job.ParamSet(
-            parameter="arm_binary, s3 storage, DBReplicated, sequential",
+            parameter="arm_release, s3 storage, DBReplicated, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
             parameter="amd_debug, ParallelReplicas, s3 storage, parallel",
@@ -1771,29 +1765,29 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
         Job.ParamSet(
-            parameter="arm_binary, AsyncInsert, s3 storage, parallel",
+            parameter="arm_release, AsyncInsert, s3 storage, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
-            parameter="arm_binary, AsyncInsert, s3 storage, sequential",
+            parameter="arm_release, AsyncInsert, s3 storage, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
     # The `ParallelReplicas` configuration with `parallel_replicas_plan_based` enabled. Not a coverage
     # replacement: no coverage job runs it, so `ci-coverage` does not skip it (`ci-llvm-coverage`
     # skips it like every other non-coverage job).
-    functional_tests_arm_binary_plan_based_parallel_replicas_jobs = common_ft_job_config.parametrize(
+    functional_tests_arm_release_plan_based_parallel_replicas_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
-            parameter="arm_binary, ParallelReplicas, plan-based, s3 storage, parallel",
+            parameter="arm_release, ParallelReplicas, plan-based, s3 storage, parallel",
             runs_on=RunnerLabels.ARM_MEDIUM,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
-            parameter="arm_binary, ParallelReplicas, plan-based, s3 storage, sequential",
+            parameter="arm_release, ParallelReplicas, plan-based, s3 storage, sequential",
             runs_on=RunnerLabels.ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_BINARY],
+            requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
     # The same for the full integration run: all test modules, including the ones the coverage
@@ -1802,13 +1796,13 @@ class JobConfigs:
     # left to the targeted amd jobs, which select them by their per-module coverage;
     # `test_ytsaurus` gets that coverage from the per-test coverage run only, see
     # `PER_TEST_COVERAGE_KEEP_PREFIXES` in `integration_tests_configs.py`.
-    integration_test_arm_binary_coverage_replacement_pr_jobs = (
+    integration_test_arm_release_coverage_replacement_pr_jobs = (
         common_integration_test_job_config.parametrize(
             *[
                 Job.ParamSet(
-                    parameter=f"arm_binary, {batch}/{total_batches}",
+                    parameter=f"arm_release, {batch}/{total_batches}",
                     runs_on=RunnerLabels.ARM_MEDIUM,
-                    requires=[ArtifactNames.CH_ARM_BINARY],
+                    requires=[ArtifactNames.CH_ARM_RELEASE],
                 )
                 # With 4 batches a batch took about 93 minutes and was the last job of a third
                 # of the PR runs.
@@ -1830,9 +1824,9 @@ class JobConfigs:
     # build the queue makes. See `ci/workflows/merge_queue.py`.
     integration_test_targeted_mq_jobs = common_integration_test_job_config.parametrize(
         Job.ParamSet(
-            parameter="amd_binary, targeted",
+            parameter="amd_release, targeted",
             runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_BINARY],
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         )
     )
     # Keeper stress job config — shared by PR and nightly workflows.
@@ -1856,7 +1850,7 @@ class JobConfigs:
                 "./src/Coordination/",
             ],
         ),
-        requires=[ArtifactNames.CH_ARM_BINARY],
+        requires=[ArtifactNames.CH_ARM_RELEASE],
         result_name_for_cidb="Keeper Stress",
         timeout=24 * 3600,
         post_hooks=["python3 ./ci/jobs/scripts/ingest_keeper_metrics.py"],
@@ -2149,9 +2143,7 @@ class JobConfigs:
     )
     # One family per architecture: six selected-test shards, or eight full-suite shards.
     # pr-performance requests the full suite on ARM; ci-force-all does so on both architectures.
-    performance_comparison_pr_job = performance_comparison_with_master_head_job.copy()
-    performance_comparison_pr_job.enable_gh_read_token = True
-    performance_comparison_pr_jobs = performance_comparison_pr_job.parametrize(
+    performance_comparison_pr_jobs = performance_comparison_with_master_head_job.parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{arch}_release, master_head, {batch}/{total_batches}",
@@ -2525,14 +2517,14 @@ class JobConfigs:
     # a `master` commit then changes, or `master` fixes an example the pull
     # request has just listed in `known_failures.txt`.
     #
-    # The merge queue builds only the plain `amd_binary` flavor, so this copy
+    # The merge queue builds only the plain `amd_release` flavor, so this copy
     # runs against that binary on an amd runner instead of the `arm_release`
     # build the pull request and master workflows use - the examples exercise
     # server behavior, which is the same either way. The run takes ~1.5 minutes
     # and reuses the build the queue already produces, so it finishes well
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
-        ArtifactNames.CH_AMD_BINARY, reset=True
+        ArtifactNames.CH_AMD_RELEASE, reset=True
     ).set_runs_on(RunnerLabels.FUNC_TESTER_AMD)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
@@ -2559,13 +2551,13 @@ class JobConfigs:
         name=JobNames.JEPSEN_KEEPER,
         runs_on=RunnerLabels.AMD_TINY,
         command="python3 ./ci/jobs/jepsen_check.py keeper",
-        requires=["Build (amd_binary)"],
+        requires=["Build (amd_release)"],
     )
     jepsen_server = Job.Config(
         name=JobNames.JEPSEN_SERVER,
         runs_on=RunnerLabels.AMD_TINY,
         command="python3 ./ci/jobs/jepsen_check.py server",
-        requires=["Build (amd_binary)"],
+        requires=["Build (amd_release)"],
     )
     libfuzzer_job = Job.Config(
         name=JobNames.LIBFUZZER_TEST,
@@ -2715,14 +2707,16 @@ class JobConfigs:
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
         runs_on=RunnerLabels.ARM_SMALL,
-        # stateless-test rather than test-base: the job reads the CI logs
-        # cluster credentials from AWS SSM, and stateless-test is the test
-        # image that ships the aws CLI.
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_profile_diff_job.py"],
+            include_paths=[
+                "./ci/jobs/build_profile_diff_job.py",
+                "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+                "./ci/jobs/scripts/log_export.py",
+            ],
         ),
         timeout=1800,
         enable_gh_auth=True,
