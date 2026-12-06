@@ -127,6 +127,8 @@ public:
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
+    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
+
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
@@ -229,6 +231,9 @@ private:
     /// Load and initialize deduplication logs. Even if deduplication setting
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
+
+    /// Remove the block ids of parts whose data is discarded from the deduplication log.
+    void dropDeduplicationLogParts(const DataPartsVector & parts);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
