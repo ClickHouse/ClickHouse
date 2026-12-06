@@ -914,6 +914,8 @@ void IcebergMetadata::mutate(
 
 void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, const StorageID & storage_id)
 {
+    throwIfIcebergRefSet(context->getSettingsRef(), "TRUNCATE");
+
     if (!context->getSettingsRef()[Setting::allow_insert_into_iceberg].value)
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,

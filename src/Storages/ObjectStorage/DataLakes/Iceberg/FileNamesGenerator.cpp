@@ -41,6 +41,7 @@ FileNamesGenerator::FileNamesGenerator(const FileNamesGenerator & other)
     use_uuid_in_metadata = other.use_uuid_in_metadata;
     compression_method = other.compression_method;
     format_name = other.format_name;
+    metadata_uuid = other.metadata_uuid;
 }
 
 FileNamesGenerator & FileNamesGenerator::operator=(const FileNamesGenerator & other)
@@ -54,6 +55,7 @@ FileNamesGenerator & FileNamesGenerator::operator=(const FileNamesGenerator & ot
     use_uuid_in_metadata = other.use_uuid_in_metadata;
     compression_method = other.compression_method;
     format_name = other.format_name;
+    metadata_uuid = other.metadata_uuid;
 
     return *this;
 }
@@ -100,7 +102,7 @@ GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
     }
     else
     {
-        auto uuid_str = uuid_generator.createRandom().toString();
+        auto uuid_str = metadata_uuid.empty() ? uuid_generator.createRandom().toString() : metadata_uuid;
         return GeneratedMetadataFileWithInfo{
             .path = Iceberg::IcebergPathFromMetadata(
                 fmt::format("{}metadata/{:05d}-{}{}.metadata.json", table_location, used_version, uuid_str, compression_suffix)),

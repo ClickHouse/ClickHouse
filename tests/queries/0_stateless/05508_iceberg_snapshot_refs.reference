@@ -67,5 +67,7 @@ create_without_current
 from_id	branch	0
 if_not_exists_without_current
 from_id	branch	1
+if_not_exists_ignores_expired_snapshot_id
+from_id	branch	1
 create_requires_current
 BAD_ARGUMENTS

@@ -1,6 +1,8 @@
 #include "config.h"
 #if USE_AVRO
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 
@@ -177,6 +179,28 @@ Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, boo
     return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(header)), std::move(chunk)));
 }
 
+bool getUuidMetadataFilename(const String & filename, String & uuid)
+{
+    const auto version_start = filename.starts_with('v') ? 1 : 0;
+    const auto dash_position = filename.find('-');
+    if (dash_position == std::string::npos || dash_position == version_start
+        || !std::all_of(filename.begin() + version_start, filename.begin() + dash_position, [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }))
+        return false;
+
+    constexpr size_t uuid_size = 36;
+    if (filename.size() < dash_position + 1 + uuid_size + 1 || filename[dash_position + 1 + uuid_size] != '.')
+        return false;
+
+    uuid = filename.substr(dash_position + 1, uuid_size);
+    for (size_t i = 0; i < uuid.size(); ++i)
+    {
+        const bool is_separator = i == 8 || i == 13 || i == 18 || i == 23;
+        if (is_separator ? uuid[i] != '-' : !std::isxdigit(static_cast<unsigned char>(uuid[i])))
+            return false;
+    }
+    return true;
+}
+
 void touchLastUpdatedMs(Poco::JSON::Object::Ptr metadata)
 {
     auto now = std::chrono::system_clock::now();
@@ -202,7 +226,9 @@ bool commitFileMetadata(
     /// Preserve the metadata filename scheme already used by this table. Catalog-backed tables use UUID names,
     /// but standalone tables may also have been created by another Iceberg implementation with UUID names.
     const auto metadata_filename = std::filesystem::path(metadata_path).filename().string();
-    const bool use_uuid_in_metadata = catalog != nullptr || !metadata_filename.starts_with('v');
+    String metadata_uuid;
+    const bool has_uuid_in_metadata = getUuidMetadataFilename(metadata_filename, metadata_uuid);
+    const bool use_uuid_in_metadata = catalog != nullptr || has_uuid_in_metadata;
     FileNamesGenerator filename_generator(
         persistent_table_components.path_resolver.getTableLocation(),
         use_uuid_in_metadata,
@@ -210,6 +236,8 @@ bool commitFileMetadata(
         write_format);
     filename_generator.setVersion(last_version + 1);
     filename_generator.setCompressionMethod(compression_method);
+    if (!catalog && has_uuid_in_metadata)
+        filename_generator.setMetadataUuid(metadata_uuid);
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     const Int64 commit_timestamp = std::max<Int64>(
