@@ -373,7 +373,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchHitsExactKeyOnly)
     std::vector<std::string_view> views{
         {e20.data(), e20.size()}, {e30.data(), e30.size()}};
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), 2u);
     EXPECT_FALSE(out[0].has_value());
@@ -396,7 +396,7 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchOutOfRangeKeysMiss)
         {e30.data(), e30.size()}, {e99.data(), e99.size()}};
 
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), 4u);
     EXPECT_FALSE(out[0].has_value()) << "below-min key must miss";
@@ -443,11 +443,53 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchExceedsMultiGetBatchLimit)
         views.emplace_back(e.data(), e.size());
 
     std::vector<std::optional<UInt64>> out;
-    t->findRowIndexBatch(views, out);
+    t->findRowIndexBatch(EncodedKeyBatch(views), out);
 
     ASSERT_EQ(out.size(), expected.size());
     for (size_t i = 0; i < expected.size(); ++i)
         EXPECT_EQ(out[i], expected[i]) << "mismatch at batch row " << i;
+}
+
+TEST_F(UniqueKeyProbeTest, FindRowIndexBatchEmptyBatchIsNoOp)
+{
+    auto t = makeTarget({{10, 0}});
+    ASSERT_NE(t, nullptr);
+
+    std::vector<std::optional<UInt64>> out{7};
+    t->findRowIndexBatch(EncodedKeyBatch({}), out);
+    EXPECT_TRUE(out.empty());
+}
+
+/// Keys the bloom filter rejects never reach `multiGet`, so they must still
+/// read as misses, whatever `out` held before.
+TEST_F(UniqueKeyProbeTest, FindRowIndexBatchAllAbsentKeysMiss)
+{
+    constexpr UInt64 N = 100;
+    std::vector<std::pair<UInt64, UInt32>> kv;
+    kv.reserve(N);
+    for (UInt64 i = 0; i < N; ++i)
+        kv.emplace_back(i * 10, static_cast<UInt32>(i));
+    auto reader = makeReader("all_absent_part", std::move(kv));
+
+    std::vector<String> storage;
+    storage.reserve(N);
+    for (UInt64 i = 0; i < N; ++i)
+        storage.push_back(encodeKey(i * 10 + 5));
+
+    std::vector<rocksdb::Slice> keys(storage.begin(), storage.end());
+    const auto may_match = std::make_unique<bool[]>(N);
+    reader->mayMatch(keys, may_match.get());
+    EXPECT_LE(std::count(may_match.get(), may_match.get() + N, true), static_cast<std::ptrdiff_t>(N / 10))
+        << "the bloom filter must reject most absent keys";
+
+    SSTProbeTargetPart target(/*part=*/nullptr, std::make_shared<DeleteBitmap>(), std::move(reader));
+    std::vector<std::string_view> views(storage.begin(), storage.end());
+    std::vector<std::optional<UInt64>> out(N, 0);
+    target.findRowIndexBatch(EncodedKeyBatch(views), out);
+
+    ASSERT_EQ(out.size(), N);
+    for (size_t i = 0; i < N; ++i)
+        EXPECT_FALSE(out[i].has_value()) << "absent key at batch row " << i;
 }
 
 /// `BlockBasedTable::MultiGet` asserts on an empty range - an empty batch
@@ -474,7 +516,7 @@ TEST_F(UniqueKeyProbeTest, InvalidReaderHandleFailsClosed)
     const String e = encodeKey(1);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target->findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target->findRowIndexBatch(EncodedKeyBatch(views), out));
 
     auto probe = probeOver({target});
     EXPECT_ANY_THROW(probe.probeBatch(makeKeyBlock({1}), "p0"));
@@ -497,7 +539,7 @@ TEST_F(UniqueKeyProbeTest, CorruptValueSizeFailsClosed)
     const String e = encodeKey(1);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target.findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target.findRowIndexBatch(EncodedKeyBatch(views), out));
 }
 
 /// ---------- factory switch ----------
@@ -566,7 +608,7 @@ TEST_F(UniqueKeyProbeTest, DecodedRowOutOfPartBoundsThrows)
     const String e = encodeKey(42);
     std::vector<std::string_view> views{{e.data(), e.size()}};
     std::vector<std::optional<UInt64>> out;
-    EXPECT_ANY_THROW(target.findRowIndexBatch(views, out));
+    EXPECT_ANY_THROW(target.findRowIndexBatch(EncodedKeyBatch(views), out));
 }
 
 /// ---------- single-live-part invariant ----------

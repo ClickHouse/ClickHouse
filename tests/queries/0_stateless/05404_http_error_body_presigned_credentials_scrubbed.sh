@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-darwin
-# no-darwin: in the Tart VM, `socket.getfqdn("127.0.0.1")` of the Python HTTP server takes 35 s, longer than the wait for its port file.
 
 # A presigned URL carries its credentials in the query string, and a server rejecting it can echo them outside the
 # URL: an S3 `SignatureDoesNotMatch` body has `<AWSAccessKeyId>` and `<SignatureProvided>`. That body is copied into
@@ -21,7 +19,8 @@ python3 - "$PORT_FILE" <<'EOF' &
 import os
 import sys
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -89,7 +88,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Server(ThreadingHTTPServer):
+# Not `ThreadingHTTPServer`: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
+class Server(ThreadingTCPServer):
     # A failed parallel read resets the connections of its other readers.
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], ConnectionError):
