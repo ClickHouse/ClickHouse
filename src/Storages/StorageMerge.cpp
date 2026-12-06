@@ -2099,6 +2099,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         const auto & storage_columns = storage_snapshot_->metadata->getColumns();
 
         std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
+        std::unordered_map<std::string, QueryTreeNodePtr> filter_column_name_to_node;
         for (const auto & column_name : required_column_names)
         {
             if (column_name_to_node.contains(column_name))
@@ -2217,19 +2218,11 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     ApplyAliasColumnExpressionsVisitor visitor(replacement_table_expression);
                     visitor.visit(column_node);
 
-                    /// The query reads the column under the type the `Merge` table declares.
+                    column_name_to_node.emplace(column, column_node);
+                    /// A filter compares the values under the type the `Merge` table declares.
                     auto merge_column = merge_storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
                     if (merge_column && !readKeepsStoredValues(column_type, merge_column->type))
-                    {
-                        /// The alias moves to the cast, so a re-analyzed query does not define it twice.
-                        auto expression = column_node->clone();
-                        expression->removeAlias();
-                        auto cast_node = buildCastFunction(expression, merge_column->type, modified_context);
-                        cast_node->setAlias(column_node->getAlias());
-                        column_name_to_node.emplace(column, std::move(cast_node));
-                    }
-                    else
-                        column_name_to_node.emplace(column, column_node);
+                        filter_column_name_to_node.emplace(column, buildCastFunction(column_node->clone(), merge_column->type, modified_context));
                     /// `aliases` keeps the child's type: `convertAndFilterSourceStream` converts the output to the `Merge` type.
                     aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
                 }
@@ -2274,6 +2267,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
+        }
+
+        /// Only filters are cast: the output is converted later, and a cast in the projection would define the alias twice.
+        if (!filter_column_name_to_node.empty())
+        {
+            auto & query_node = modified_query_info.query_tree->as<QueryNode &>();
+            if (query_node.hasPrewhere())
+                replaceColumns(query_node.getPrewhere(), replacement_table_expression, filter_column_name_to_node);
+            if (query_node.hasWhere())
+                replaceColumns(query_node.getWhere(), replacement_table_expression, filter_column_name_to_node);
         }
 
         if (!column_name_to_node.empty())

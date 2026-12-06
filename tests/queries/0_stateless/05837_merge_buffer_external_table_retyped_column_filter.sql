@@ -52,3 +52,10 @@ CREATE TABLE m_inner (id UInt32, a UInt32 ALIAS id) ENGINE = Merge(currentDataba
 CREATE TABLE m_outer (id UInt32, a UInt8) ENGINE = Merge(currentDatabase(), '^m_inner$');
 SELECT id, a FROM m_outer;
 SELECT id, a FROM m_outer WHERE a = 0;
+
+-- A retyped ALIAS that another ALIAS of the child reads.
+CREATE TABLE m_inner_chain (id UInt32, b UInt32 ALIAS id, a UInt32 ALIAS b + 1) ENGINE = Merge(currentDatabase(), '^d_leaf$');
+CREATE TABLE m_outer_chain (id UInt32, b UInt64, a UInt64) ENGINE = Merge(currentDatabase(), '^m_inner_chain$');
+CREATE TABLE m_outer_chain_b (id UInt32, b UInt64, a UInt32) ENGINE = Merge(currentDatabase(), '^m_inner_chain$');
+SELECT id, b, a FROM m_outer_chain;
+SELECT id, b, a FROM m_outer_chain_b;
