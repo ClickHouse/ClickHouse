@@ -85,11 +85,11 @@ SELECT 'f,s', 'two-level', count(), sum(cityHash64((f, s, c, sx))) FROM (SELECT 
 DROP TABLE t_npk_fs;
 -- Aggregation in order builds a state for each run of equal `k`: runs of 2 and of 150 rows pack their rows one by one, runs of
 -- 600 rows in a batch, and a run split by a block does both. A NULL holds a non-empty string or a non-zero number, and `kl`
--- is a LowCardinality(Nullable) fixed-width key.
+-- and `kf` are LowCardinality fixed-width keys.
 DROP TABLE IF EXISTS t_npk_io;
 SET allow_suspicious_low_cardinality_types = 1;
-CREATE TABLE t_npk_io (k UInt32, kl LowCardinality(Nullable(UInt32)), sn Nullable(String), x UInt64, kn Nullable(UInt32), sl LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_npk_io SELECT multiIf(number < 4000, intDiv(number, 2), number < 10000, 2000 + intDiv(number - 4000, 150), 2040 + intDiv(number - 10000, 600)), if(number % 4 = 0, NULL, number % 9), if(number % 3 = 0, NULL, concat('w', toString(number % 17))), number, if(number % 5 = 0, NULL, number % 7), if(number % 3 = 1, NULL, toString(number % 11)) FROM numbers(13000) SETTINGS short_circuit_function_evaluation = 'disable';
+CREATE TABLE t_npk_io (k UInt32, kl LowCardinality(Nullable(UInt32)), sn Nullable(String), x UInt64, kn Nullable(UInt32), sl LowCardinality(Nullable(String)), kf LowCardinality(FixedString(2))) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_npk_io SELECT multiIf(number < 4000, intDiv(number, 2), number < 10000, 2000 + intDiv(number - 4000, 150), 2040 + intDiv(number - 10000, 600)), if(number % 4 = 0, NULL, number % 9), if(number % 3 = 0, NULL, concat('w', toString(number % 17))), number, if(number % 5 = 0, NULL, number % 7), if(number % 3 = 1, NULL, toString(number % 11)), toFixedString(toString(number % 9), 2) FROM numbers(13000) SETTINGS short_circuit_function_evaluation = 'disable';
 SELECT 'in order', 'k,sn', 'in order', count(), sum(cityHash64((k, sn, c, sx))) FROM (SELECT k, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, sn) SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 1000;
 SELECT 'in order', 'k,sn', 'hash', count(), sum(cityHash64((k, sn, c, sx))) FROM (SELECT k, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, sn) SETTINGS optimize_aggregation_in_order = 0, max_block_size = 1000;
 SELECT 'in order', 'k,kl,sn', 'in order', count(), sum(cityHash64((k, kl, sn, c, sx))) FROM (SELECT k, kl, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kl, sn) SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 1000;
@@ -98,6 +98,10 @@ SELECT 'in order', 'k,kn,sn', 'in order', count(), sum(cityHash64((k, kn, sn, c,
 SELECT 'in order', 'k,kn,sn', 'hash', count(), sum(cityHash64((k, kn, sn, c, sx))) FROM (SELECT k, kn, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kn, sn) SETTINGS optimize_aggregation_in_order = 0, max_block_size = 1000;
 SELECT 'in order', 'k,kn,sl', 'in order', count(), sum(cityHash64((k, kn, sl, c, sx))) FROM (SELECT k, kn, sl, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kn, sl) SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 1000;
 SELECT 'in order', 'k,kn,sl', 'hash', count(), sum(cityHash64((k, kn, sl, c, sx))) FROM (SELECT k, kn, sl, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kn, sl) SETTINGS optimize_aggregation_in_order = 0, max_block_size = 1000;
+SELECT 'in order', 'k,kf,sn', 'in order', count(), sum(cityHash64((k, kf, sn, c, sx))) FROM (SELECT k, kf, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kf, sn) SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 1000;
+SELECT 'in order', 'k,kf,sn', 'hash', count(), sum(cityHash64((k, kf, sn, c, sx))) FROM (SELECT k, kf, sn, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kf, sn) SETTINGS optimize_aggregation_in_order = 0, max_block_size = 1000;
+SELECT 'in order', 'k,kl,kf,sl', 'in order', count(), sum(cityHash64((k, kl, kf, sl, c, sx))) FROM (SELECT k, kl, kf, sl, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kl, kf, sl) SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 1000;
+SELECT 'in order', 'k,kl,kf,sl', 'hash', count(), sum(cityHash64((k, kl, kf, sl, c, sx))) FROM (SELECT k, kl, kf, sl, count() AS c, sum(x) AS sx FROM t_npk_io GROUP BY k, kl, kf, sl) SETTINGS optimize_aggregation_in_order = 0, max_block_size = 1000;
 DROP TABLE t_npk_io;
 -- 82 MB of strings, 8 MB of them not under NULL, in one block: both methods must fit the same memory limit.
 SELECT 'long strings under NULL', 'default', count(), sum(c) FROM (SELECT toUInt32(number % 7) AS k, if(number % 10 != 0, NULL, repeat('abcdefgh', 512)) AS s, count() AS c FROM numbers(20000) GROUP BY k, s) SETTINGS short_circuit_function_evaluation = 'disable', max_block_size = 20000, max_threads = 1, enable_adaptive_aggregator = 0, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, max_memory_usage = 140000000;

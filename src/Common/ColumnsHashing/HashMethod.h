@@ -402,8 +402,9 @@ protected:
 /// The key and its hash are the same as from a `String` column, so shards that store the column as `String`
 /// and as `LowCardinality(String)` number the two-level buckets alike, which the merge of a distributed query
 /// over both needs. A `LowCardinality` fixed-width key column is materialized, as the packing reads the
-/// values in place. A state of a sub-range of the block materializes only its rows. Aggregation in order
-/// builds such a state for every run of equal sorting key values, so its work stays proportional to the run.
+/// values in place. A state of a sub-range of the block materializes only its rows, or, for a short one, reads
+/// the column at the row's position in its dictionary. Aggregation in order builds such a state for every run
+/// of equal sorting key values, so its work stays proportional to the run.
 /// A nullable key adds a byte of null flags after the fixed-width values, bit `i` for the `i`-th key in the order of
 /// `shuffleKeyColumns`; a NULL packs as zero bytes or an empty string. `Nullable(String)` and
 /// `LowCardinality(Nullable(String))` build the same key, so shards that store the column either way bucket alike.
@@ -444,7 +445,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
     /// The fixed-width key columns and the sizes of their values (1, 2, 4, 8 or 16 bytes), in the order of
     /// the key columns. A `LowCardinality` column is replaced by its copy materialized into
     /// `materialized_columns`, except in a state of a sub-range, which packs a copy of its rows (see
-    /// `packCopyOfSubRange`).
+    /// `packCopyOfSubRange`), or, for a short one, by the values of its dictionary (see `fixed_low_cardinality`).
     ColumnRawPtrs fixed_columns;
     Sizes fixed_sizes;
     Columns materialized_columns;
@@ -455,8 +456,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
     /// The fixed-width values of the block, packed longest first (see `packFixedBatch`). A state built for a
     /// sub-range of the block holds those of the sub-range, from row `prepared_keys_begin` on. It holds none
-    /// for a sub-range shorter than `min_rows_to_batch_pack_sub_range` without a `LowCardinality` fixed-width
-    /// key, whose rows it packs one by one.
+    /// for a sub-range shorter than `min_rows_to_batch_pack_sub_range`, whose rows it packs one by one.
     PaddedPODArray<Keys> prepared_keys;
     size_t prepared_keys_begin = 0;
 
@@ -476,6 +476,12 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
     /// The null map of a `Nullable(String)` key whose strings under NULL a short sub-range reads in place, as empty strings.
     const UInt8 * null_map_of_kept_strings = nullptr;
+
+    /// The `LowCardinality` fixed-width key columns (null for the others), with bit `j` set if the dictionary of column `j`
+    /// is nullable. A state of a short sub-range reads their rows as positions in the dictionary values that `fixed_columns` holds.
+    std::array<const ColumnLowCardinality *, sizeof(Keys)> fixed_low_cardinality{};
+    UInt16 nullable_dictionaries = 0;
+    bool reads_dictionary_positions = false;
 
     bool has_null_flags = false;
 
@@ -548,8 +554,21 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
             }
             else
             {
-                has_low_cardinality_fixed_key |= low_cardinality != nullptr;
-                has_null_flags |= low_cardinality ? low_cardinality->getDictionary().nestedColumnIsNullable() : column->isNullable();
+                if (low_cardinality)
+                {
+                    has_low_cardinality_fixed_key = true;
+                    chassert(fixed_columns.size() < fixed_low_cardinality.size());
+                    fixed_low_cardinality[fixed_columns.size()] = low_cardinality;
+                    if (low_cardinality->getDictionary().nestedColumnIsNullable())
+                    {
+                        has_null_flags = true;
+                        nullable_dictionaries |= static_cast<UInt16>(1u << fixed_columns.size());
+                    }
+                }
+                else
+                {
+                    has_null_flags |= column->isNullable();
+                }
                 fixed_columns.push_back(column);
                 fixed_sizes.push_back(key_sizes[i]);
             }
@@ -564,8 +583,12 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
 
         if (has_low_cardinality_fixed_key && sub_range)
         {
-            packCopyOfSubRange(rows.begin, rows_end);
-            return;
+            if (batch_packs_sub_range)
+            {
+                packCopyOfSubRange(rows.begin, rows_end);
+                return;
+            }
+            readDictionaryPositions();
         }
 
         if (has_null_flags)
@@ -580,7 +603,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
             }
         }
 
-        if (!has_null_flags && fixed_columns.size() == 1 && fixed_sizes[0] == sizeof(Keys))
+        if (!has_null_flags && !reads_dictionary_positions && fixed_columns.size() == 1 && fixed_sizes[0] == sizeof(Keys))
         {
             column_keys = reinterpret_cast<const Keys *>(
                 static_cast<const ColumnFixedSizeHelper *>(fixed_columns[0])->getRawDataBegin<sizeof(Keys)>());
@@ -845,6 +868,47 @@ private:
         }
     }
 
+    /// For a state of a short sub-range: replaces the `LowCardinality` fixed-width key columns with their dictionary values.
+    void readDictionaryPositions()
+    {
+        reads_dictionary_positions = true;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+            if (fixed_low_cardinality[j])
+                fixed_columns[j] = fixed_low_cardinality[j]->getDictionary().getNestedNotNullableColumn().get();
+    }
+
+    /// Packs the fixed-width values of the row as `packFixedLongestFirst` does, reading a `LowCardinality` column at the
+    /// row's position in its dictionary. Position 0 of a nullable dictionary is the NULL: zero bytes and its null flag.
+    [[nodiscard]] NO_INLINE Keys packFixedKeysAtDictionaryPositions(ssize_t row) const
+    {
+        Keys keys{};
+        auto * bytes = reinterpret_cast<UInt8 *>(&keys);
+        size_t offset = 0;
+        for (const size_t size : {16, 8, 4, 2, 1})
+        {
+            for (size_t j = 0; j < fixed_columns.size(); ++j)
+            {
+                if (fixed_sizes[j] != size)
+                    continue;
+                size_t position = static_cast<size_t>(row);
+                if (fixed_low_cardinality[j])
+                {
+                    position = fixed_low_cardinality[j]->getIndexAt(position);
+                    if (position == 0 && ((nullable_dictionaries >> j) & 1u))
+                    {
+                        bytes[null_flags_offset] |= static_cast<UInt8>(1u << null_bits[j]);
+                        offset += size;
+                        continue;
+                    }
+                }
+                const char * values = static_cast<const ColumnFixedSizeHelper *>(fixed_columns[j])->getRawDataBegin<1>();
+                memcpy(bytes + offset, values + position * size, size);
+                offset += size;
+            }
+        }
+        return keys;
+    }
+
     /// Packs the fixed-width values of rows [begin, end) into `prepared_keys`, for a state of a sub-range
     /// with a `LowCardinality` fixed-width key. It packs a copy of these rows only, with the
     /// `LowCardinality` columns materialized, as the packing reads the values in place.
@@ -889,7 +953,8 @@ private:
     /// of line, so the accessors stay small enough to inline into the per-row loops.
     [[nodiscard]] NO_INLINE Keys packFixedKeys(ssize_t row) const
     {
-        Keys keys = packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
+        Keys keys = reads_dictionary_positions ? packFixedKeysAtDictionaryPositions(row)
+                                               : packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
         if (!has_null_flags)
             return keys;
         auto * bytes = reinterpret_cast<UInt8 *>(&keys);
