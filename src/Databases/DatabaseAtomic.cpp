@@ -69,7 +69,7 @@ public:
         : DatabaseTablesSnapshotIterator(std::move(base))
     {
     }
-    UUID uuid() const override { return table()->getStorageID().uuid; }
+    [[nodiscard]] UUID uuid() const override { return table()->getStorageID().uuid; }
 };
 
 DatabaseAtomic::DatabaseAtomic(
@@ -255,7 +255,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameTable");
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(&to_database))
         {
@@ -572,7 +572,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 {
     auto db_disk = getDisk();
 
-    if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
+    if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
         return;
 
     if (!db_disk->isSymlinkSupported())
@@ -610,7 +610,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
         fmt::format("startup Atomic database {}", getDatabaseName()),
         [this, mode, db_disk](AsyncLoader &, const LoadJobPtr &)
         {
-            if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
+            if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
                 return;
             NameToPathMap table_names;
             {
@@ -963,7 +963,8 @@ void registerDatabaseAtomic(DatabaseFactory & factory)
         DatabaseMetadataDiskSettings database_metadata_disk_settings;
         auto * engine_define = args.create_query.storage;
         chassert(engine_define);
-        database_metadata_disk_settings.loadFromQuery(*engine_define, args.context, args.isLoadingFromExistingMetadata());
+        database_metadata_disk_settings.loadFromQuery(
+            *engine_define, args.context, args.isLoadingFromExistingMetadata(), /* stored_definition */ args.create_query.attach_short_syntax);
 
         return make_shared<DatabaseAtomic>(
             args.database_name, args.metadata_path, args.uuid, args.context, database_metadata_disk_settings);

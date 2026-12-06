@@ -20,6 +20,7 @@
 #include <vector>
 #include <base/defines.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -53,7 +54,7 @@ public:
 
     size_t estimatedKeysCount() override;
 
-    void setJoinRuntimeFilters(const RuntimeFilterIndexAnalysisDescriptors & descriptors, RuntimeFilterLookupPtr lookup) override;
+    void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> predicate) override;
 
     ~IcebergIterator() override;
 
@@ -62,6 +63,10 @@ private:
     Iceberg::ProcessedManifestFileEntryPtr nextDataFileEntry();
     Iceberg::ManifestIteratorPtr createManifestIterator(
         const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const;
+    void checkDeletionVectorBlob(
+        const Iceberg::DeletionVectorObject & deletion_vector,
+        const Iceberg::IcebergPathFromMetadata & puffin_file,
+        const Iceberg::IcebergPathFromMetadata & data_file);
 
     LoggerPtr logger;
     ObjectStoragePtr object_storage;
@@ -76,6 +81,10 @@ private:
     /// Filled under `deletes_mutex` and never mutated after `deletes_ready`, so `next` may read them
     /// unguarded once it has gone through `ensureDeletesReady`.
     std::vector<Iceberg::ProcessedManifestFileEntryPtr> position_deletes_files;
+    /// `position_deletes_files` grouped by the storage identity of the data file both bounds name.
+    Iceberg::PositionDeletesByDataFile position_deletes_by_data_file;
+    /// `positionDeleteMatchKey` of the lower and upper `file_path` bounds of `position_deletes_by_data_file.other[i]`.
+    std::vector<std::pair<Iceberg::PositionDeleteMatchKey, Iceberg::PositionDeleteMatchKey>> position_delete_bound_keys;
     std::vector<Iceberg::ProcessedManifestFileEntryPtr> equality_deletes_files;
     std::mutex deletes_mutex;
     std::condition_variable delete_manifest_parsed;
@@ -95,6 +104,11 @@ private:
     std::exception_ptr data_files_exception TSA_GUARDED_BY(data_files_mutex);
 
     std::unique_ptr<Iceberg::RuntimeFilterFilePruning> runtime_filter_pruning;
+
+    struct PuffinFooterOnce;
+    std::mutex puffin_footers_mutex;
+    /// Footers of the Puffin files of the attached deletion vectors, read once per query.
+    UnorderedMapWithMemoryTracking<String, std::shared_ptr<PuffinFooterOnce>> puffin_footers TSA_GUARDED_BY(puffin_footers_mutex);
 };
 }
 

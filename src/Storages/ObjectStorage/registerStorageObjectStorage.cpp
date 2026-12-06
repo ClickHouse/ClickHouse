@@ -1,6 +1,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
 #include <Databases/DataLake/DataLakeConstants.h>
+#include <Databases/DataLake/DatabaseDataLake.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -15,6 +16,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
@@ -24,6 +28,11 @@
 #include <Disks/DiskType.h>
 
 #include <algorithm>
+
+#include "config.h"
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedSystemDatabase.h>
+#endif
 
 namespace DB
 {
@@ -126,14 +135,12 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     /// `{_partition_id}` tables as wildcard (see `initPartitionStrategy`).
     configuration->is_create_query = args.mode == LoadingStrictnessLevel::CREATE;
 
-    /// Server-internal log-pipeline object storage tables live in the `system` database and are named
-    /// `<log>_s3` (the plain S3 engine sink) or `<log>_s3queue`. Users cannot create tables there, so this is a
-    /// safe internal marker. These tables must never abort server startup when server-managed credentials are
-    /// restricted: force the anonymous-load fallback in `getClient` even if the operator disabled
-    /// `s3_load_table_anonymously_if_credentials_restricted`. Their bootstrap re-credentials the client afterwards.
-    if (args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE
-        && (args.table_id.table_name.ends_with("_s3") || args.table_id.table_name.ends_with("_s3queue")))
+#if CLICKHOUSE_CLOUD
+    /// The tables of the system log pipeline must never abort the startup when server-managed credentials are
+    /// restricted. The catalog builds the current ones with the server credentials.
+    if (SharedSystemDatabase::isPipelineTable(args.table_id))
         configuration->force_anonymous_load_fallback = true;
+#endif
 
     auto storage = std::make_shared<StorageObjectStorage>(
         configuration,
@@ -158,7 +165,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     {
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
         auto metadata = *metadata_snapshot;
-        metadata.settings_changes = args.storage_def->settings->ptr();
+        metadata.setSettingsChanges(args.storage_def->settings->ptr());
         storage->setInMemoryMetadata(metadata);
     }
 
@@ -195,8 +202,15 @@ This engine provides an integration with [Azure Blob Storage](https://azure.micr
 ## Create table {#create-table}
 
 ```sql
+-- Account key
 CREATE TABLE azure_blob_storage_table (name String, value UInt32)
-    ENGINE = AzureBlobStorage(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, partition_strategy, partition_columns_in_data_file, extra_credentials(client_id=, tenant_id=)])
+    ENGINE = AzureBlobStorage(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, partition_strategy, partition_columns_in_data_file])
+    [PARTITION BY expr]
+    [SETTINGS ...]
+
+-- Workload identity (mutually exclusive with account_name / account_key)
+CREATE TABLE azure_blob_storage_table (name String, value UInt32)
+    ENGINE = AzureBlobStorage(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression, partition_strategy, partition_columns_in_data_file])
     [PARTITION BY expr]
     [SETTINGS ...]
 ```
@@ -210,11 +224,11 @@ CREATE TABLE azure_blob_storage_table (name String, value UInt32)
 - `blobpath` - file path. Supports following wildcards in readonly mode: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc'`, `'def'` — strings.
 - `account_name` - if storage_account_url is used, then account name can be specified here
 - `account_key` - if storage_account_url is used, then account key can be specified here
-- `format` — The [format](/reference/formats) of the file.
+- `format` — The [format](/reference/formats/index) of the file.
 - `compression` — Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. By default, it will autodetect compression by file extension. (same as setting to `auto`). For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
 - `partition_strategy` – Options: `wildcard` or `hive`. `wildcard` requires a `{_partition_id}` in the path, which is replaced with the partition key. `hive` does not allow wildcards, assumes the path is the table root, and generates Hive-style partitioned directories with Snowflake IDs as filenames and the file format as the extension. Without an explicit strategy, a path with `{_partition_id}` uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
 - `partition_columns_in_data_file` - Only used with `hive` partition strategy. Tells ClickHouse whether to expect partition columns to be written in the data file. Defaults `false`.
-- `extra_credentials` - Use `client_id` and `tenant_id` for authentication. If extra_credentials are provided, they are given priority over `account_name` and `account_key`.
+- `extra_credentials` - Use `client_id` and `tenant_id` for Azure workload identity authentication. Mutually exclusive with `account_name` / `account_key`, and requires `storage_account_url` (not `connection_string`).
 
 **Example**
 
@@ -318,7 +332,9 @@ select _path, * from azure_table;
 [Azure Blob Storage Table Function](/reference/functions/table-functions/azureBlobStorage)
 )DOCS_MD",
         .syntax = "ENGINE = AzureBlobStorage(connection_string | storage_account_url, container_name, blobpath, "
-            "[account_name, account_key,] format [, compression])",
+            "[account_name, account_key,] format [, compression])\n"
+            "ENGINE = AzureBlobStorage(storage_account_url, container_name, blobpath, "
+            "extra_credentials(client_id=, tenant_id=), format [, compression])",
         .related = {"S3", "HDFS"}});
 }
 #endif
@@ -367,12 +383,14 @@ CREATE TABLE s3_engine_table (name String, value UInt32)
 
 - `path` — Bucket url with path to file. Supports following wildcards in readonly mode: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc'`, `'def'` — strings. For more information see [below](#wildcards-in-path).
 - `NOSIGN` - If this keyword is provided in place of credentials, all the requests will not be signed.
-- `format` — The [format](/reference/formats#formats-overview) of the file.
+- `format` — The [format](/reference/formats/index#formats-overview) of the file.
 - `aws_access_key_id`, `aws_secret_access_key` - Long-term credentials for the [AWS](https://aws.amazon.com/) account user.  You can use these to authenticate your requests. Parameter is optional. If credentials are not specified, they are used from the configuration file. For more information see [Using S3 for Data Storage](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-s3).
 - `compression` — Compression type. Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. Parameter is optional. By default, it will auto-detect compression by file extension. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
 - `partition_strategy` – Options: `wildcard` or `hive`. `wildcard` requires a `{_partition_id}` in the path, which is replaced with the partition key. `hive` does not allow wildcards, assumes the path is the table root, and generates Hive-style partitioned directories with Snowflake IDs as filenames and the file format as the extension. Without an explicit strategy, a path with `{_partition_id}` uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
 - `partition_columns_in_data_file` - Only used with `hive` partition strategy. Tells ClickHouse whether to expect partition columns to be written in the data file. Defaults `false`.
 - `storage_class_name` - Options: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER_IR`, `EXPRESS_ONEZONE`. Only S3 storage classes that allow immediate retrieval are supported (archival classes such as `GLACIER` and `DEEP_ARCHIVE` are not). Allows to specify [AWS S3 Intelligent Tiering](https://aws.amazon.com/s3/storage-classes/intelligent-tiering/).
+- `upload_checksum_algorithm` - Optional. Checksum algorithm for uploads: `MD5` (sent as `Content-MD5`), `CRC32` or `SHA256` (sent as `x-amz-checksum-*`). Empty uses `Content-MD5`, or `CRC32` for S3Express buckets. Ignored for GCS.
+- `delete_checksum_algorithm` - Optional. Checksum algorithm for batch `DeleteObjects` requests: `MD5` (sent as `Content-MD5`), `CRC32` or `SHA256`. Empty uses `MD5`, `CRC32` for S3Express buckets, or `SHA256` when `MD5` is unavailable (FIPS mode) or rejected by the server. Ignored for GCS.
 - `extra_credentials` - Optional. Used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.
 
 ### Data cache {#data-cache}
@@ -482,7 +500,7 @@ in subsets, hence partitioned writes.
 </Note>
 
 #### Create the table {#create-the-table}
-```sql
+```sql highlight={8}
 CREATE TABLE p
 (
     `column1` UInt32,
@@ -490,7 +508,6 @@ CREATE TABLE p
     `column3` UInt32
 )
 ENGINE = S3(
--- highlight-next-line
            'http://minio:10000/clickhouse//test_{_partition_id}.csv',
            'minioadmin',
            'minioadminpassword',
@@ -686,6 +703,7 @@ The following settings can be specified in configuration file for given endpoint
 - `use_insecure_imds_request` — If set to `true`, S3 client will use insecure IMDS request while obtaining credentials from Amazon EC2 metadata. Optional, default value is `false`.
 - `expiration_window_seconds` — Grace period for checking if expiration-based credentials have expired. Optional, default value is `120`.
 - `no_sign_request` - Ignore all the credentials so requests are not signed. Useful for accessing public buckets.
+- `request_payer` - Set to `requester` to access a requester-pays bucket: every request to the given endpoint carries the header `x-amz-request-payer: requester`. Optional. Takes precedence over the [`s3_request_payer`](/reference/settings/session-settings/s3#s3_request_payer) setting.
 - `header` —  Adds specified HTTP header to a request to given endpoint. Optional, can be specified multiple times.
 - `access_header` - Adds specified HTTP header to a request to given endpoint, in cases where there are no other credentials from another source.
 - `server_side_encryption_customer_key_base64` — If specified, required headers for accessing S3 objects with SSE-C encryption will be set. Optional.
@@ -802,6 +820,9 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
     factory.registerStorage(name, [=](const StorageFactory::Arguments & args)
     {
         checkStorageSettingNames(args);
+        /// `use_native_gcs` is a session setting, whereas table metadata must describe a stable
+        /// backend across `ATTACH` and server restart. Keep the table engine on the established
+        /// S3-compatible implementation until native backend selection is persisted in metadata.
         auto configuration = std::make_shared<StorageS3Configuration>();
         return createStorageObjectStorage(args, configuration);
     },
@@ -860,8 +881,6 @@ static void registerStorageHDFS(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # HDFS table engine
 
 <CloudNotSupportedBadge/>
@@ -882,7 +901,7 @@ ENGINE = HDFS(URI, format)
 - `format` - specifies one of the available file formats. To perform
 `SELECT` queries, the format must be supported for input, and to perform
 `INSERT` queries – for output. The available formats are listed in the
-[Formats](/reference/formats#formats-overview) section.
+[Formats](/reference/formats/index#formats-overview) section.
 - [PARTITION BY expr]
 
 ### PARTITION BY {#partition-by}
@@ -954,8 +973,6 @@ Constructions with `{}` are similar to the [remote](/reference/functions/table-f
 
 1.  There are several ways to make a table consisting of all six files:
 
-<!-- -->
-
 ```sql
 CREATE TABLE table_with_range (name String, value UInt32) ENGINE = HDFS('hdfs://hdfs1:9000/{some,another}_dir/some_file_{1..3}', 'TSV')
 ```
@@ -1003,51 +1020,53 @@ Similar to GraphiteMergeTree, the HDFS engine supports extended configuration us
 
 ### Configuration options {#configuration-options}
 
-#### Supported by libhdfs3 {#supported-by-libhdfs3}
+#### Supported parameters {#supported-by-libhdfs3}
+
+The names and the defaults of the parameters are the same as in libhdfs3, the HDFS client library that ClickHouse used before.
+The timeouts are in milliseconds.
 
 | **parameter**                                         | **default value**       |
 | -                                                  | -                    |
 | rpc\_client\_connect\_tcpnodelay                      | true                    |
-| dfs\_client\_read\_shortcircuit                       | true                    |
-| output\_replace-datanode-on-failure                   | true                    |
-| input\_notretry-another-node                          | false                   |
-| input\_localread\_mappedfile                          | true                    |
-| dfs\_client\_use\_legacy\_blockreader\_local          | false                   |
-| rpc\_client\_ping\_interval                           | 10  * 1000              |
 | rpc\_client\_connect\_timeout                         | 600 * 1000              |
 | rpc\_client\_read\_timeout                            | 3600 * 1000             |
 | rpc\_client\_write\_timeout                           | 3600 * 1000             |
+| rpc\_client\_timeout                                  | 3600 * 1000             |
 | rpc\_client\_socket\_linger\_timeout                  | -1                      |
 | rpc\_client\_connect\_retry                           | 10                      |
-| rpc\_client\_timeout                                  | 3600 * 1000             |
+| rpc\_client\_max\_idle                                | 10 * 1000               |
+| dfs\_client\_failover\_max\_attempts                  | 15                      |
 | dfs\_default\_replica                                 | 3                       |
-| input\_connect\_timeout                               | 600 * 1000              |
-| input\_read\_timeout                                  | 3600 * 1000             |
-| input\_write\_timeout                                 | 3600 * 1000             |
-| input\_localread\_default\_buffersize                 | 1 * 1024 * 1024         |
+| dfs\_default\_blocksize                               | 64 * 1024 * 1024        |
 | dfs\_prefetchsize                                     | 10                      |
+| dfs\_client\_use\_datanode\_hostname                  | false                   |
+| dfs\_client\_read\_shortcircuit                       | true                    |
+| dfs\_domain\_socket\_path                             | ""                      |
+| dfs\_client\_use\_legacy\_blockreader\_local          | false                   |
+| input\_connect\_timeout                               | 60 * 1000               |
+| input\_read\_timeout                                  | 60 * 1000               |
+| input\_write\_timeout                                 | 60 * 1000               |
 | input\_read\_getblockinfo\_retry                      | 3                       |
-| input\_localread\_blockinfo\_cachesize                | 1000                    |
 | input\_read\_max\_retry                               | 60                      |
+| input\_notretry-another-node                          | false                   |
 | output\_default\_chunksize                            | 512                     |
 | output\_default\_packetsize                           | 64 * 1024               |
 | output\_default\_write\_retry                         | 10                      |
+| output\_replace-datanode-on-failure                   | true                    |
 | output\_connect\_timeout                              | 600 * 1000              |
 | output\_read\_timeout                                 | 3600 * 1000             |
 | output\_write\_timeout                                | 3600 * 1000             |
 | output\_close\_timeout                                | 3600 * 1000             |
-| output\_packetpool\_size                              | 1024                    |
-| output\_heartbeat\_interval                          | 10 * 1000               |
-| dfs\_client\_failover\_max\_attempts                  | 15                      |
-| dfs\_client\_read\_shortcircuit\_streams\_cache\_size | 256                     |
-| dfs\_client\_socketcache\_expiryMsec                  | 3000                    |
-| dfs\_client\_socketcache\_capacity                    | 16                      |
-| dfs\_default\_blocksize                               | 64 * 1024 * 1024        |
+| output\_heartbeat\_interval                           | 10 * 1000               |
 | dfs\_default\_uri                                     | "hdfs://localhost:9000" |
 | hadoop\_security\_authentication                      | "simple"                |
 | hadoop\_security\_kerberos\_ticket\_cache\_path       | ""                      |
-| dfs\_client\_log\_severity                            | "INFO"                  |
-| dfs\_domain\_socket\_path                             | ""                      |
+
+The parameters of libhdfs3 that tune its internal caches, thread pools and logging are accepted and ignored:
+`input_localread_mappedfile`, `input_localread_default_buffersize`, `input_localread_blockinfo_cachesize`,
+`rpc_client_ping_interval`, `output_packetpool_size`, `dfs_client_read_shortcircuit_streams_cache_size`,
+`dfs_client_socketcache_expiryMsec`, `dfs_client_socketcache_capacity`, `dfs_client_read_striped_thread-pool_size`,
+`dfs_client_log_severity`.
 
 [HDFS Configuration Reference](https://hawq.apache.org/docs/userguide/2.3.0.0-incubating/reference/HDFSConfigurationParameterReference.html) might explain some parameters.
 
@@ -1058,24 +1077,37 @@ Similar to GraphiteMergeTree, the HDFS engine supports extended configuration us
 |hadoop\_kerberos\_keytab                               | ""                      |
 |hadoop\_kerberos\_principal                            | ""                      |
 |libhdfs3\_conf                                         | ""                      |
+|dfs\_namenode\_kerberos\_principal                     | ""                      |
+|dfs\_datanode\_kerberos\_principal                     | ""                      |
+|ipc\_client\_fallback-to-simple-auth-allowed           | false                   |
 
 ### Limitations {#limitations}
 * `hadoop_security_kerberos_ticket_cache_path` and `libhdfs3_conf` can be global only, not user specific
+* The connections are authenticated, but neither signed nor encrypted: the RPC protection (`hadoop.rpc.protection`) must be `authentication`,
+and the data transfer between ClickHouse and the datanodes is not protected by SASL (`dfs.data.transfer.protection` must not be set).
+* Erasure-coded files are supported with the `RS` and `XOR` codecs. A write of an erasure-coded file continues if up to the number of parity units
+of a block group fail.
+* HDFS disks with the `plain` metadata type are not supported.
 
 ## Kerberos support {#kerberos-support}
 
 If the `hadoop_security_authentication` parameter has the value `kerberos`, ClickHouse authenticates via Kerberos.
 Parameters are [here](#clickhouse-extras) and `hadoop_security_kerberos_ticket_cache_path` may be of help.
-Note that due to libhdfs3 limitations only old-fashioned approach is supported,
-datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
-security approach). Use `tests/integration/test_storage_kerberized_hdfs/hdfs_configs/bootstrap.sh` for reference.
+Only the authentication is supported, datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
+security approach).
 
-If `hadoop_kerberos_keytab`, `hadoop_kerberos_principal` or `hadoop_security_kerberos_ticket_cache_path` are specified, Kerberos authentication will be used. `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are mandatory in this case.
+If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket with `kinit` and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
+
+As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
+for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,
+where `_HOST` is replaced with the canonical name of the server. They are also read from `libhdfs3_conf`, so a copy of `hdfs-site.xml` of the cluster has them.
+A server without security is refused, unless `ipc_client_fallback-to-simple-auth-allowed` is `true`.
 ## HDFS Namenode HA support {#namenode-ha}
 
-libhdfs3 support HDFS namenode HA.
+ClickHouse supports HDFS namenode HA: a request is sent to the next namenode of a nameservice if a namenode is in the standby state or cannot be reached,
+up to `dfs_client_failover_max_attempts` times.
 
-- Copy `hdfs-site.xml` from an HDFS node to `/etc/clickhouse-server/`.
+- Copy `hdfs-site.xml` from an HDFS node to `/etc/clickhouse-server/`. ClickHouse reads `dfs.ha.namenodes.<nameservice>` and `dfs.namenode.rpc-address.<nameservice>.<namenode>` from it.
 - Add following piece to ClickHouse config file:
 
 ```xml
@@ -1092,7 +1124,7 @@ libhdfs3 support HDFS namenode HA.
 - `_file` — Name of the file. Type: `LowCardinality(String)`.
 - `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
 - `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
-- `_etag` — ETag of the file. Type: `LowCardinality(String)`. HDFS has no native ETag, so the value is synthesized from the file's modification time and size as `<mtime_seconds>_<size>`. Because `libhdfs3` exposes the modification time only at one-second precision, a rewrite within the same second that keeps the same size yields the same value; for that reason this synthesized ETag is not used as a content-cache key.
+- `_etag` — ETag of the file. Type: `LowCardinality(String)`. HDFS has no native ETag, so the value is synthesized from the file's modification time and size as `<mtime_seconds>_<size>`. Because the modification time is used at one-second precision, a rewrite within the same second that keeps the same size yields the same value; for that reason this synthesized ETag is not used as a content-cache key.
 
 ## Storage settings {#storage-settings}
 
@@ -1137,6 +1169,24 @@ void registerStorageObjectStorage(StorageFactory & factory)
 
 #if USE_AVRO /// StorageIceberg depending on Avro to parse metadata with Avro format.
 
+/// A table created in a `DataLakeCatalog` database takes the settings of the database, like all its tables, unless the
+/// query sets them. For example, the storage factory creates the table when the location is in the engine arguments.
+static DataLakeStorageSettingsPtr getIcebergStorageSettings(const StorageFactory::Arguments & args)
+{
+    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
+#if USE_PARQUET
+    if (args.mode == LoadingStrictnessLevel::CREATE)
+    {
+        const String database_name = args.table_id.hasDatabase() ? args.table_id.database_name : args.getLocalContext()->getCurrentDatabase();
+        if (const auto datalake_database = std::dynamic_pointer_cast<DatabaseDataLake>(DatabaseCatalog::instance().tryGetDatabase(database_name)))
+            storage_settings->loadFromSettingsChanges(datalake_database->getSettingsForTables());
+    }
+#endif
+    if (args.storage_def->settings)
+        storage_settings->loadFromQuery(*args.storage_def->settings);
+    return storage_settings;
+}
+
 void registerStorageIceberg(StorageFactory & factory);
 void registerStorageIceberg(StorageFactory & factory)
 {
@@ -1144,7 +1194,7 @@ void registerStorageIceberg(StorageFactory & factory)
         IcebergDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1152,12 +1202,18 @@ void registerStorageIceberg(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
                     case ObjectStorageType::S3:
                         configuration = std::make_shared<StorageS3IcebergConfiguration>(storage_settings);
+                        break;
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+                    case ObjectStorageType::GCS:
+                        configuration = std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
                         break;
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -1204,7 +1260,7 @@ The Iceberg Table Engine is available but may have limitations. ClickHouse wasn'
 
 </Warning>
 
-This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, HDFS and locally stored tables.
+This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, Google Cloud Storage, HDFS and locally stored tables.
 
 ## Create table {#create-table}
 
@@ -1260,7 +1316,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Aliases {#aliases}
 
-The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
+The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. A native [Google Cloud Storage](/operations/storing-data#native-gcs-storage) disk is also supported, and is only reachable this way: there is no backend-named `IcebergGCS`, and `IcebergS3` uses the S3-compatible XML API instead. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
 
 ## Data types {#data-types}
 
@@ -1278,9 +1334,9 @@ The following table shows how Iceberg data types are mapped to ClickHouse data t
 | `date` | `Date32` | |
 | `time` | `Int64` | Microseconds since midnight |
 | `timestamp` | `DateTime64(6)` | Microseconds, no timezone |
-| `timestamptz` | `DateTime64(6, 'UTC')` | Microseconds, UTC timezone |
+| `timestamptz` | `DateTime64(6, 'UTC')` | Microseconds, the time zone is set by the table setting `iceberg_timezone_for_timestamptz` |
 | `timestamp_ns` | `DateTime64(9)` | Nanoseconds, no timezone (since Iceberg v3 only) |
-| `timestamptz_ns` | `DateTime64(9, 'UTC')` | Nanoseconds, UTC timezone (since Iceberg v3 only) |
+| `timestamptz_ns` | `DateTime64(9, 'UTC')` | Nanoseconds, the time zone is set by the table setting `iceberg_timezone_for_timestamptz` (since Iceberg v3 only) |
 | `string`, `binary` | `String` | |
 | `uuid` | `UUID` | |
 | `fixed(N)` | `FixedString(N)` | |
@@ -1303,7 +1359,7 @@ The data type mappings above apply to reads. The following limitations apply whe
 - ClickHouse cannot create an Iceberg schema containing `UInt64` either: the widest Iceberg integer type is the signed 64-bit `long`, which cannot represent every `UInt64` value. Use `Int64` or `Decimal(20, 0)`. Creating a table with a `UInt64` column, including a nested one such as `Array(UInt64)`, fails with an exception even if the Iceberg table already exists at the path. A `UInt32` column is widened to Iceberg `long` for the same reason, and is therefore read back as `Int64`.
 - When ClickHouse creates or evolves an Iceberg schema, it maps every `DateTime` and `DateTime64` column to Iceberg `timestamp`, which has microsecond precision and no timezone. ClickHouse cannot generate `timestamptz`, `timestamp_ns`, or `timestamptz_ns` schema types, so higher precision and timezone semantics are not represented in the Iceberg schema.
 - ClickHouse cannot write to an Iceberg table that uses a `decimal`, `fixed`, `timestamp_ns`, or `timestamptz_ns` column as a direct partition field. The operation fails with an unsupported-type exception.
-- For data files containing types whose bounds ClickHouse cannot serialize, such as `Float32`, `Float64`, and `UUID`, ClickHouse omits the lower and upper bounds of those columns from the Iceberg manifest entry. Column sizes and null counts are still included, and the data remains correct, but readers cannot use manifest-level min-max pruning for those files.
+- For data files containing types whose bounds ClickHouse cannot serialize, such as `UUID`, ClickHouse omits the lower and upper bounds of those columns from the Iceberg manifest entry. Column sizes and null counts are still included, and the data remains correct, but readers cannot use manifest-level min-max pruning for those files.
 
 ## Schema evolution {#schema-evolution}
 ClickHouse supports reading Iceberg tables whose schema has evolved over time. This includes tables where columns have been added, removed, or reordered, as well as columns changed from required to nullable. Additionally, the following type casts are supported:
@@ -1377,8 +1433,7 @@ ClickHouse supports reading Iceberg tables that use the following deletion metho
 - [Equality deletes](https://iceberg.apache.org/spec/#equality-delete-files) (supported from version 25.8+)
 - [Deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3)
 
-Deletion vector support is read-only. ClickHouse does not write, update, or compact deletion vectors.
-`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` are not supported for Iceberg format-version 3 tables.
+`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` require a `Parquet` write format and `Parquet` data files in the current snapshot. For format-version 2 tables, they write position delete files. For format-version 3 tables, they write deletion vectors, because format-version 3 forbids new position delete files. A snapshot holds at most one deletion vector per data file, so a mutation of a data file that already has deleted rows writes a new deletion vector with all of them, including the rows deleted by the position delete files of a table upgraded from format-version 2, and removes the previous deletion vector. The rows changed by `ALTER TABLE ... UPDATE` keep their `_row_id`. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 ```sql
@@ -1555,6 +1610,7 @@ After identifying candidate files using the above rules, the system determines w
 * Otherwise:
   * The file with the highest version number is selected
   * (Version appears as `V` in filenames formatted as `V.metadata.json` or `V-uuid.metadata.json`)
+  * When reading, a file whose name has no version number (a name other than `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`) is skipped
 
 **Note**: All mentioned settings (unless explicitly specified otherwise) are engine-level settings and must be specified during table creation as shown below:
 
@@ -1573,6 +1629,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## Metadata cache {#metadata-cache}
 
 `Iceberg` table engine and table function support metadata cache storing the information of manifest files, manifest list and metadata json. The cache is stored in memory. This feature is controlled by setting `use_iceberg_metadata_files_cache`, which is enabled by default.
+
+## Truncate {#truncate}
+
+ClickHouse supports `TRUNCATE TABLE` for Iceberg tables. The table schema is preserved, and all visible rows are cleared. No files are removed from object storage. Instead we create an empty metadata file preserving the table schema. For a catalog-backed table the new metadata file is committed atomically through the catalog; for a table read directly from object storage it is written together with the version hint.
+
+This requires `allow_insert_into_iceberg = 1`. The setting was named `allow_experimental_insert_into_iceberg` before it moved to Beta in 26.2, and that name still works as an alias.
+
+`TRUNCATE` is refused in two cases. In both of them the new metadata file would not be the one readers resolve, so the truncate would be invisible:
+
+- The table is not backed by a catalog and pins a metadata file with `iceberg_metadata_file_path`. Such a table is frozen at that metadata file for time travel and reproducible reads.
+- The table root was derived as a proper descendant of the queried path, that is, the real table directory sits below the path the table was created with. Create the table against the table directory itself instead.
 
 ## Asynchronous metadata prefetching {#async-metadata-prefetch}
 
@@ -1607,9 +1674,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 The settings which are stored only in the table definition, and not in the Iceberg metadata, can be changed for an existing table with `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING`:
 
 - the lookup of the metadata file: `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` and `iceberg_metadata_async_prefetch_period_ms`;
-- the background compaction and the cleanup after it: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_compaction_max_rows_in_data_file`, `iceberg_compaction_max_bytes_in_data_file`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction` and `iceberg_data_file_size_upper_threshold_compaction`.
+- the background compaction and the cleanup after it: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` and `iceberg_compaction_max_rows_to_merge`.
 
-The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not support modifying settings.
+The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not have individual table definitions, so these table-only settings cannot be modified. Only settings that the database applies to every table can be changed with `ALTER DATABASE ... MODIFY SETTING`; see [table settings](/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
@@ -1629,7 +1696,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergS3Definition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1637,7 +1704,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -1669,7 +1737,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergAzureDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1677,7 +1745,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::Azure:
@@ -1709,7 +1778,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergHDFSDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             auto configuration = std::make_shared<StorageHDFSIcebergConfiguration>(storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
@@ -1730,7 +1799,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
         IcebergLocalDefinition::storage_engine_name,
         [&](const StorageFactory::Arguments & args)
         {
-            const auto storage_settings = getDataLakeStorageSettings(*args.storage_def);
+            const auto storage_settings = getIcebergStorageSettings(args);
             const auto disk_name = storage_settings && (*storage_settings)[DataLakeStorageSetting::disk].changed
                 ? (*storage_settings)[DataLakeStorageSetting::disk].value
                 : "";
@@ -1738,7 +1807,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -1771,7 +1841,7 @@ void registerStoragePaimon(StorageFactory & factory)
 {
     auto check_paimon_storage_engine_enabled = [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::enable_paimon_storage_engine])
         {
             throw Exception(
@@ -1794,7 +1864,8 @@ void registerStoragePaimon(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
@@ -2211,7 +2282,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2259,7 +2331,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2332,7 +2405,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -2385,7 +2459,8 @@ void registerStorageDeltaLake(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2417,9 +2492,6 @@ void registerStorageDeltaLake(StorageFactory & factory)
         },
         Documentation{
             .description = R"DOCS_MD(
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 # DeltaLake table engine
 
 This engine provides an integration with existing [Delta Lake](https://github.com/delta-io/delta) tables in S3, GCP and Azure storage and supports both reads and writes (writes for S3 and GCS from v25.10, for Azure from v26.9).
@@ -2429,7 +2501,7 @@ This engine provides an integration with existing [Delta Lake](https://github.co
 By default the Delta Lake table must already exist in S3, GCP or Azure storage, and the commands below attach to it without DDL column definitions. With `allow_delta_lake_create_table = 1`, a `CREATE TABLE` with explicit columns against a location that has no `_delta_log` instead creates a new Delta Lake table by writing the initial commit through `delta-kernel-rs` (creating a partitioned table is not supported yet), and inside a Unity `DataLakeCatalog` database the table is also registered in the catalog.
 
 <Tabs>
-<TabItem value="S3" label="S3" default>
+<Tab title="S3">
 
 **Syntax**
 
@@ -2471,9 +2543,9 @@ Using named collections:
 CREATE TABLE deltalake
 ENGINE = DeltaLake(deltalake_conf, filename = 'test_table')
 ```
-</TabItem>
+</Tab>
 
-<TabItem value="GCP" label="GCP" default>
+<Tab title="GCP">
 
 **Syntax**
 
@@ -2508,15 +2580,20 @@ CREATE TABLE gcpDeltaLake
 ENGINE = DeltaLake(gcs_creds, url = 'https://storage.googleapis.com/<bucket>/<path>')
 ```
 
-</TabItem>
+</Tab>
 
-<TabItem value="Azure" label="Azure" default>
+<Tab title="Azure">
 
 **Syntax**
 
 ```sql
+-- Account key
 CREATE TABLE table_name
-ENGINE = DeltaLake(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])
+ENGINE = DeltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])
+
+-- Workload identity (mutually exclusive with account_name / account_key)
+CREATE TABLE table_name
+ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression])
 ```
 
 **Arguments**
@@ -2527,8 +2604,35 @@ ENGINE = DeltaLake(connection_string|storage_account_url, container_name, blobpa
 - `blobpath` — Path to the Delta Lake table within the container
 - `account_name` — Azure storage account name
 - `account_key` — Azure storage account key
+- `extra_credentials` — Optional alternative to `account_name` / `account_key`. Use `client_id` and `tenant_id` for Azure workload identity authentication. Cannot be combined with account credentials. This is not the S3 `role_arn` form of `extra_credentials`.
 
-</TabItem>
+Engine parameters can be specified using [Named Collections](/concepts/features/configuration/server-config/named-collections). Named collections accept the same `client_id` and `tenant_id` keys.
+
+**Workload identity**
+
+The delta-kernel Azure path also requires environment variables:
+
+- `AZURE_FEDERATED_TOKEN_FILE` — required (the projected token file, e.g. on AKS)
+- `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` — required unless passed via `extra_credentials` or a named collection
+- `AZURE_AUTHORITY_HOST` — optional
+
+Workload identity uses the server's own identity, so it is refused by default: each session that creates or queries the table needs `allow_server_credentials_in_user_queries` enabled, either with `SET` or in its settings profile.
+
+```sql
+SET allow_server_credentials_in_user_queries = 1;
+
+CREATE NAMED COLLECTION azure_wi AS
+    storage_account_url = 'https://<account>.blob.core.windows.net',
+    container = 'mycontainer',
+    blob_path = 'path/to/table',
+    client_id = '<client-id>',
+    tenant_id = '<tenant-id>';
+
+CREATE TABLE azureDeltaLake
+ENGINE = DeltaLakeAzure(azure_wi)
+```
+
+</Tab>
 </Tabs>
 
 ## Write data using a DeltaLake table {#insert-data}
@@ -2547,7 +2651,6 @@ Delta Lake writes are a Beta feature disabled by default and must be enabled wit
 <Note>
 Writing using the table engine is supported only through delta kernel.
 Writes work for S3 and GCS, and for Azure from version 26.9.
-Azure workload identity authentication (`extra_credentials(client_id = ..., tenant_id = ...)`) is not supported by delta kernel.
 </Note>
 
 ### Data cache {#data-cache}
@@ -2572,7 +2675,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -2614,7 +2718,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2637,7 +2742,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
         },
         Documentation{
             .description = "Provides an integration with existing Delta Lake tables stored in Microsoft Azure Blob Storage, supporting both reads and writes (writes from version 26.9).",
-            .syntax = "ENGINE = DeltaLakeAzure(connection_string | storage_account_url, container_name, blobpath)",
+            .syntax = "ENGINE = DeltaLakeAzure(connection_string | storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])\n"
+                      "ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression])",
             .related = {"DeltaLake"}});
 #    endif
     factory.registerStorage(
@@ -2652,7 +2758,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:

@@ -426,7 +426,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromStorageKafka2"; }
+    [[nodiscard]] String getName() const override { return "ReadFromStorageKafka2"; }
 
 private:
     Pipe makePipe() final
@@ -560,7 +560,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
     auto producer = std::make_unique<KafkaProducer>(
-        std::make_shared<cppkafka::Producer>(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
+        std::move(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
 
     LOG_TRACE(log, "Kafka producer created");
 
@@ -1031,14 +1031,18 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto input_format = FormatFactory::instance().getInput(
-        getFormatName(),
-        empty_buf,
-        non_virtual_header,
-        modified_context,
-        poll_max_block_size,
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef()));
+    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef());
+    auto create_format = [&]
+    {
+        return FormatFactory::instance().getInput(
+            getFormatName(),
+            empty_buf,
+            non_virtual_header,
+            modified_context,
+            poll_max_block_size,
+            std::nullopt,
+            parser_shared_resources);
+    };
 
     std::optional<std::string> exception_message;
     size_t total_rows = 0;
@@ -1050,12 +1054,20 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // `on_error` in case of an exception happens. Doing the same through a member variable would be worse, because then
     // we would need to think about multiple threads.
     const KeeperHandlingConsumer::MessageInfo * current_msg_info = nullptr;
+    bool retry_batch = false;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
-        ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
+        const auto mode = getHandleKafkaErrorMode();
+        /// A memory limit is a state of the server, not a property of the message: only a retry hands it to the error mode.
+        const bool memory_limit_of_the_server = mode != StreamingHandleErrorMode::DEFAULT && !retry_batch
+            && isMemoryAllocationError(e);
+        if (memory_limit_of_the_server)
+            consumer.markCurrentPartitionForRetry();
+        else
+            ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
 
-        switch (getHandleKafkaErrorMode())
+        switch (memory_limit_of_the_server ? StreamingHandleErrorMode::DEFAULT : mode)
         {
             case StreamingHandleErrorMode::STREAM:
             {
@@ -1066,7 +1078,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                     result_columns[i]->rollback(*checkpoints[i]);
 
                     // all data columns will get default value in case of error
-                    result_columns[i]->insertDefault();
+                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
                 }
                 return 1;
             }
@@ -1094,7 +1106,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         }
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, input_format, std::move(on_error));
+    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
 
     const auto storage_id = getStorageID();
     const Field table_name = storage_id.getTableName();
@@ -1117,7 +1129,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return true;
     };
 
-    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent) mutable
+    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent, bool retry) mutable
     {
         size_t new_rows = 0;
         exception_message.reset();
@@ -1126,6 +1138,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         if (buf)
         {
             current_msg_info = &msg_info;
+            retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
         }
