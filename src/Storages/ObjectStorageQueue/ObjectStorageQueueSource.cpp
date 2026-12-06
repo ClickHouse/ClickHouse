@@ -1076,7 +1076,8 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     bool is_direct_select_,
     bool add_deduplication_info_,
     bool is_deduplication_v2_,
-    IStreamingStorage & streaming_storage_)
+    IStreamingStorage & streaming_storage_,
+    std::shared_ptr<CommittingSelectLockHandle> committing_select_reading_)
     : ISource(std::make_shared<const Block>(read_from_format_info_.source_header))
     , WithContext(context_)
     , name(std::move(name_))
@@ -1099,6 +1100,7 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     , storage_id(storage_id_)
     , commit_once_processed(commit_once_processed_)
     , is_direct_select(is_direct_select_)
+    , committing_select_reading(std::move(committing_select_reading_))
     , streaming_storage(streaming_storage_)
     , cancel_epoch(streaming_storage_.currentCancelEpoch())
     , add_deduplication_info(add_deduplication_info_)
@@ -1117,13 +1119,29 @@ String ObjectStorageQueueSource::getName() const
 Chunk ObjectStorageQueueSource::generate()
 {
     auto component_guard = Coordination::setCurrentComponent("ObjectStorageQueueSource::generate");
+    /// The walk must see this reader as busy (inside `generate()`, possibly on slow object-storage I/O) for the
+    /// whole call, so an in-flight block is never mistaken for a gated pipeline holder.
+    if (committing_select_reading)
+        committing_select_reading->setGenerating(true);
+    /// The queue lock of a committing SELECT is deferred to execution time if it could not be taken while the pipeline was built. Take it now, before the first chunk: `lock` keeps the wait safe (no unit of any queue is held while waiting,
+    /// or the query fails with a clear error). If it still cannot be taken (a timeout with `timeout_overflow_mode = 'break'`, or a killed query), read nothing.
+    bool read_nothing = committing_select_reading
+        && committing_select_reading->needsUnitAcquisition()
+        && !committing_select_reading->acquireUnit(getContext());
+    /// The wait-graph walk treats a unit with no produced blocks for a while as held by a gated pipeline; tell it
+    /// this queue is still making progress.
+    if (committing_select_reading)
+        committing_select_reading->touchUnitProgress();
     Chunk chunk;
     try
     {
-        chunk = generateImpl();
+        if (!read_nothing)
+            chunk = generateImpl();
     }
     catch (...)
     {
+        if (committing_select_reading)
+            committing_select_reading->setGenerating(false);
         if (commit_once_processed)
             commit(false, getCurrentExceptionMessage(true), getCurrentExceptionCode());
 
@@ -1138,11 +1156,19 @@ Chunk ObjectStorageQueueSource::generate()
         }
         catch (...)
         {
+            if (committing_select_reading)
+                committing_select_reading->setGenerating(false);
             LOG_ERROR(log, "Failed to commit data: {}", getCurrentExceptionMessage(false));
             throw;
         }
+        /// Release the locks as soon as the files are committed, so another reader (e.g. a loopback secondary
+        /// query) can start reading what is left without waiting for this pipeline to be destroyed.
+        if (committing_select_reading)
+            committing_select_reading->finishEarly();
     }
 
+    if (committing_select_reading)
+        committing_select_reading->setGenerating(false);
     return chunk;
 }
 
@@ -1534,7 +1560,8 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     PartitionLastProcessedFileInfoMap & file_map,
     LastProcessedFileInfoMapPtr created_nodes,
     const std::string & exception_message,
-    int error_code)
+    int error_code,
+    bool rows_persisted)
 {
     if (processed_files.empty())
         return;
@@ -1549,6 +1576,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     const bool use_buckets_for_processing = file_iterator->useBucketsForProcessing();
     const bool has_partitioning = files_metadata->getPartitioningMode() != ObjectStorageQueuePartitioningMode::NONE;
     std::map<size_t, size_t> last_processed_file_idx_per_bucket;
+    std::map<size_t, ObjectStorageQueueIFileMetadata::ProcessedPointerSnapshot> processed_pointer_per_bucket;
 
     /// For Ordered mode collect a map: bucket_id -> max_processed_path.
     /// If no buckets are used, we still do this for Ordered mode,
@@ -1570,6 +1598,15 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             {
                 it->second = i;
             }
+        }
+
+        /// For a destination-less batch: snapshot each bucket's processed pointer once before
+        /// the per-file loop so every file of the batch sees the same value.
+        if (!rows_persisted)
+        {
+            for (const auto & [bucket, max_idx] : last_processed_file_idx_per_bucket)
+                processed_pointer_per_bucket[bucket] =
+                    processed_files[max_idx].metadata->getProcessedPointerSnapshot();
         }
     }
 
@@ -1599,6 +1636,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     for (size_t i = 0; i < processed_files.size(); ++i)
     {
         const auto & [file_state, file_metadata, exception_during_read, exception_during_read_code, last_modified_] = processed_files[i];
+        file_metadata->setCommitRowsPersisted(rows_persisted);
         switch (file_state)
         {
             case FileState::Processed:
@@ -1612,22 +1650,67 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                         /// only one max_processed_file per each bucket,
                         /// for all other files we only remove Processing nodes.
                         const auto bucket = use_buckets_for_processing ? file_metadata->getBucket() : 0;
-                        if (last_processed_file_idx_per_bucket[bucket] == i)
+                        const bool is_max = last_processed_file_idx_per_bucket[bucket] == i;
+                        if (has_partitioning)
+                        {
+                            /// A destination-less batch discards every file's rows, so it must not write the
+                            /// partition pointers at all: advancing one would hide the files the batch returns
+                            /// for a re-read. The pointers are written by the commit of the re-read instead.
+                            file_metadata->preparePartitionProcessedMap(
+                                file_map,
+                                /* advance */rows_persisted);
+                        }
+                        /// In a destination-less batch every file's rows are lost. A file is Failed only
+                        /// when its own pointer is already strictly past it: then it can never be re-read.
+                        bool hidden_by_pointer = false;
+                        if (!rows_persisted)
+                        {
+                            if (auto it = file_map.find(file_metadata->getProcessedNodePath());
+                                has_partitioning && it != file_map.end())
+                            {
+                                /// With partitioning a file is hidden by its partition's child node.
+                                hidden_by_pointer = !it->second.observed_pointer.empty()
+                                    && it->second.observed_pointer > file_metadata->getPath();
+                            }
+                            else
+                            {
+                                /// No partition entry (no partitioning, or the regex did not match): the
+                                /// file's own pointer is the bucket node, so compare it against the value.
+                                hidden_by_pointer = processed_pointer_per_bucket[bucket].bucket_value.has_value()
+                                    && *processed_pointer_per_bucket[bucket].bucket_value > file_metadata->getPath();
+                            }
+                        }
+                        if (is_max)
                         {
                             file_metadata->prepareProcessedRequests(requests, created_nodes);
+                        }
+                        else if (hidden_by_pointer)
+                        {
+                            file_metadata->markOvertakenWithoutPersistence();
+                            file_metadata->prepareFailedRequests(
+                                requests,
+                                ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage,
+                                /* reduce_retry_count */true);
                         }
                         else
                         {
                             file_metadata->prepareResetProcessingRequests(requests);
                         }
-                        if (has_partitioning)
-                            file_metadata->preparePartitionProcessedMap(file_map);
+                        /// A destination-less batch loses every file's rows. A file that is still re-readable
+                        /// (its own pointer is behind it) is returned to the queue for a re-read instead of
+                        /// being consumed; this commit writes no pointers, so the file will be re-listed.
+                        if (!rows_persisted && !file_metadata->wasOvertakenWithoutPersistence())
+                            file_metadata->markReturnedForReread();
                     }
                     else
                     {
                         file_metadata->prepareProcessedRequests(requests);
                     }
-                    successful_files.push_back(StoredObject(file_metadata->getPath()));
+                    /// An overtaken file whose reader had no destination is finalized as Failed with its rows nowhere,
+                    /// and a returned-for-reread file is not consumed at all: keep both out of
+                    /// `successful_files` so the destructive `after_processing` action is not run on the only copy.
+                    if (!file_metadata->wasOvertakenWithoutPersistence() && !file_metadata->wasReturnedForReread())
+                        successful_files.push_back(StoredObject(file_metadata->getPath()));
                 }
                 else
                 {
@@ -1687,6 +1770,46 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             }
         }
     }
+
+    /// A destination-less batch writes no pointer, so check this batch's pointer node(s) in
+    /// the multi: a concurrent advance between the snapshot and the commit must fail it.
+    if (insert_succeeded && is_ordered_mode && !rows_persisted)
+    {
+        /// pointer node path -> observed version (-1: the node did not exist)
+        std::map<std::string, int32_t> pointer_versions;
+        if (has_partitioning)
+        {
+            /// A file with a partition entry is hidden only by its partition child node; a file
+            /// without one (the regex did not match) is hidden only by its bucket pointer, so
+            /// both node kinds must be checked.
+            for (const auto & [partition_processed_path, info] : file_map)
+                pointer_versions[partition_processed_path] = info.version;
+            for (const auto & file : processed_files)
+            {
+                if (file_map.contains(file.metadata->getProcessedNodePath()))
+                    continue;
+                pointer_versions[file.metadata->getProcessedBucketPath()] =
+                    processed_pointer_per_bucket[file.metadata->getBucket()].bucket_version.value_or(-1);
+            }
+        }
+        else
+        {
+            for (const auto & [bucket, snapshot] : processed_pointer_per_bucket)
+                pointer_versions[
+                    processed_files[last_processed_file_idx_per_bucket[bucket]].metadata->getProcessedBucketPath()] =
+                    snapshot.bucket_version.value_or(-1);
+        }
+        for (const auto & [pointer_path, version] : pointer_versions)
+        {
+            /// A node that did not exist at snapshot time needs a check_not_exists: a plain
+            /// check with version -1 asserts that the node exists (any version).
+            auto zk_client = files_metadata->getZooKeeper();
+            if (version == -1)
+                zkutil::addCheckNotExistsRequest(requests, *zk_client, pointer_path);
+            else
+                requests.push_back(zkutil::makeCheckRequest(pointer_path, version));
+        }
+    }
 }
 
 void ObjectStorageQueueSource::preparePartitionProcessedRequests(
@@ -1695,10 +1818,18 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
 {
     for (const auto & [partition_processed_path, last_processed_file_info] : last_processed_file_per_partition)
     {
+        if (!last_processed_file_info.rewrite)
+        {
+            /// The pointer is already strictly ahead of this batch's partition files: a write
+            /// would move it backwards, so the node is left untouched.
+            continue;
+        }
         if (last_processed_file_info.exists)
         {
+            /// Conditional on the observed version: if a concurrent committer advanced the
+            /// pointer in between, the commit fails and is retried instead of regressing it.
             requests.push_back(zkutil::makeSetRequest(
-                partition_processed_path, last_processed_file_info.file_path, -1));
+                partition_processed_path, last_processed_file_info.file_path, last_processed_file_info.version));
         }
         else
         {
@@ -1706,6 +1837,14 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
                 partition_processed_path, last_processed_file_info.file_path, zkutil::CreateMode::Persistent));
         }
     }
+}
+
+void ObjectStorageQueueSource::prepareRaceLostRequests(Coordination::Requests & requests, const std::string & message)
+{
+    for (auto & [file_state, file_metadata, exception_during_read, exception_during_read_code, last_modified] : processed_files)
+        /// A file that failed to be read keeps its own (more specific) failure message.
+        file_metadata->prepareFailedRequestsNoRetry(
+            requests, file_state == FileState::ErrorOnRead ? exception_during_read : message);
 }
 
 void ObjectStorageQueueSource::setUncertainCommit()
@@ -1748,6 +1887,19 @@ void ObjectStorageQueueSource::finalizeCommit(
                             /// The rows were inserted, but the after_processing action failed for
                             /// this object, so do not record it as processed.
                             file_metadata->finalizeFailed("The after_processing action did not complete");
+                        }
+                        else if (file_metadata->wasOvertakenWithoutPersistence())
+                        {
+                            /// The rows were consumed by a destination-less reader and the file was overtaken
+                            /// before its commit: mark it Failed; the pointer is past it, so it will not be reprocessed.
+                            file_metadata->finalizeFailed(ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage);
+                        }
+                        else if (file_metadata->wasReturnedForReread())
+                        {
+                            /// The batch had no destination (rows lost) but this file's own pointer is
+                            /// still behind it: the processing node was reset, the file is back in the
+                            /// queue, and it will be re-read.
+                            file_metadata->finalizeResetProcessing();
                         }
                         else
                         {
@@ -1855,12 +2007,12 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
 {
     /// This method is only used for SELECT query, not for streaming to materialized views.
     /// Which is defined by passing a flag commit_once_processed.
-
     Coordination::Requests requests;
     StoredObjects successful_objects;
     PartitionLastProcessedFileInfoMap last_processed_file_per_partition;
     // `created_nodes` is nullptr here, because it is required only in mutithread case,
     // when `requests` is filled with several `prepareCommitRequests` calls.
+    // The query result is the reader's output, so the rows are persisted by definition.
     prepareCommitRequests(
         requests,
         insert_succeeded,
@@ -1868,13 +2020,16 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
         last_processed_file_per_partition,
         /* created_nodes */ nullptr,
         exception_message,
-        error_code);
+        error_code,
+        /* rows_persisted */ true);
     preparePartitionProcessedRequests(requests, last_processed_file_per_partition);
 
     const auto after_processing = files_metadata->getTableMetadata().after_processing.load();
 
     if (mode != ObjectStorageQueueMode::EXCLUSIVE && requests.empty() && successful_objects.empty())
+    {
         return;
+    }
 
     UnorderedSetWithMemoryTracking<String> post_processing_failed_paths;
 

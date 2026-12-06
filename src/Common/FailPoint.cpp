@@ -114,7 +114,9 @@ namespace DB
     ONCE(object_storage_queue_skip_one_file_in_batch) \
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
+    PAUSEABLE(object_storage_queue_pause_in_background) \
     ONCE(object_storage_queue_fail_tags_fetch) \
+    ONCE(object_storage_queue_fail_after_committing_select_lock) \
     ONCE(distributed_cache_fail_continue_request) \
     ONCE(distributed_cache_temp_drop_publication_response) \
     ONCE(distributed_cache_temp_fail_owner_handoff) \
@@ -191,6 +193,7 @@ namespace DB
     REGULAR(object_storage_queue_fail_in_the_middle_of_file) \
     PAUSEABLE_ONCE(object_storage_queue_pause_after_commit) \
     PAUSEABLE_ONCE(object_storage_queue_pause_in_direct_select) \
+    PAUSEABLE_ONCE(object_storage_queue_pause_before_commit) \
     PAUSEABLE_ONCE(replicated_merge_tree_insert_retry_pause) \
     PAUSEABLE_ONCE(columns_cache_reader_pause_before_later_range) \
     ONCE(replicated_merge_tree_restore_attach_retry) \

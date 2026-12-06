@@ -141,7 +141,15 @@ namespace
     {
         auto bucket_path = getProcessedBucketPath(zk_path, path, buckets_num, bucketing_mode, partitioning_mode, parser);
         if (hasPartitioningMode(partitioning_mode))
-            return std::filesystem::path(std::move(bucket_path)) / getPartitionKey(path, partitioning_mode, parser);
+        {
+            /// A file may have no partition key (a REGEX miss, or a HIVE file outside the partitioned
+            /// directories): it has no partition child node, only its bucket pointer. Appending the
+            /// empty key would yield a trailing-slash path that ZK reads as a phantom node.
+            const String partition_key = getPartitionKey(path, partitioning_mode, parser);
+            if (partition_key.empty())
+                return bucket_path;
+            return std::filesystem::path(std::move(bucket_path)) / partition_key;
+        }
         return bucket_path;
     }
 
@@ -438,7 +446,7 @@ ObjectStorageQueueOrderedFileMetadata::ObjectStorageQueueOrderedFileMetadata(
     , bucket_info(bucket_info_)
     , partitioning_mode(partitioning_mode_)
     , parser(parser_)
-    , processed_bucket_path(getProcessedBucketPath(zk_path_, path_, buckets_num_, bucketing_mode_, partitioning_mode_, parser_))
+    , processed_bucket_path(DB::getProcessedBucketPath(zk_path_, path_, buckets_num_, bucketing_mode_, partitioning_mode_, parser_))
 {
     chassert(hasPartitioningMode(partitioning_mode) || processed_bucket_path == processed_node_path);
 
@@ -465,6 +473,31 @@ ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueOrderedFileMetadata
     if (state.is_processed)
         return PathState::Processed;
     return PathState::Unknown;
+}
+
+bool ObjectStorageQueueOrderedFileMetadata::isOvertakenByProcessedPointer() const
+{
+    /// In partitioned mode this reads the partition's child node, so files from different
+    /// partitions are checked against their own pointer.
+    auto state = getProcessingStateFromKeeper(/* check_failed */ false, log);
+    return state.last_processed_path.has_value()
+        && !state.last_processed_path->empty()
+        && path < *state.last_processed_path;
+}
+
+ObjectStorageQueueIFileMetadata::ProcessedPointerSnapshot
+ObjectStorageQueueOrderedFileMetadata::getProcessedPointerSnapshot() const
+{
+    /// In partitioned mode the overtaken decision reads the partition's child node; the version
+    /// reported is that of the bucket node (the partition children are checked from the map).
+    auto state = getProcessingStateFromKeeper(/* check_failed */ false, log);
+    return {
+        /* overtaken */state.last_processed_path.has_value()
+            && !state.last_processed_path->empty()
+            && path < *state.last_processed_path,
+        /* bucket_version */state.processed_bucket_version,
+        /* bucket_value */state.processed_bucket_value,
+    };
 }
 
 std::vector<std::string> ObjectStorageQueueOrderedFileMetadata::getMetadataPaths(size_t buckets_num)
@@ -571,6 +604,13 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
     if (responses[0].data.empty())
     {
         ProcessingStateFromKeeper state(is_failed);
+        /// An existing node may hold no pointer yet (empty data): its version is still the
+        /// one a version-checked commit request must be conditional on (nullopt: no node).
+        if (responses[0].error == Coordination::Error::ZOK)
+        {
+            state.processed_bucket_version = responses[0].stat.version;
+            state.processed_bucket_value = String{};
+        }
         if (is_failed && !responses[1].data.empty())
             state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
         return state;
@@ -585,6 +625,7 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
 
     ProcessingStateFromKeeper state(file_path, last_processed_path, is_failed);
     state.processed_bucket_version = responses[0].stat.version;
+    state.processed_bucket_value = result.file_path;
     if (is_failed && !responses[1].data.empty())
         state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
     return state;
@@ -864,6 +905,35 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
     {
         if (state.is_processed)
         {
+            if (path <= *state.last_processed_path)
+            {
+                if (commit_rows_persisted)
+                {
+                    /// The other committer's rows were durable (the pointer at or past this file proves it persisted them), so the
+                    /// data is not lost: treat the file as processed without moving the pointer (also covers the shared-max case).
+                    LOG_WARNING(
+                        log,
+                        "File {} was overtaken by the processed pointer (current max processed file: {}): "
+                        "the data was already inserted and the file is treated as processed without moving the pointer",
+                        path, *state.last_processed_path);
+                    /// No pointer update is needed, but this committer's claim on the file (its processing node)
+                    /// must still be released, otherwise it would be left behind for an already-processed file.
+                    if (created_processing_node)
+                        requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
+                    return;
+                }
+                /// The reader had no destination (no views): its rows were consumed and discarded, so mark the
+                /// file Failed to make the loss visible; the pointer is at or past it, so it will not be reprocessed.
+                LOG_WARNING(
+                    log,
+                    "File {} was overtaken by the processed pointer (current max processed file: {}) while "
+                    "its reader had no destination: the rows were not persisted anywhere, marking the file Failed",
+                    path, *state.last_processed_path);
+                markOvertakenWithoutPersistence();
+                prepareFailedRequests(requests, OvertakenWithoutPersistenceMessage, /* reduce_retry_count */true);
+                return;
+            }
+
             LOG_TRACE(
                 log, "File {} is already processed, current max processed file: {}",
                 path, *state.last_processed_path);
@@ -871,6 +941,7 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             if (ignore_if_exists)
                 return;
 
+            /// The file is strictly ahead of the pointer yet already marked processed: an inconsistent state, which must not happen.
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "File ({}) is already processed, while expected it not to be (path: {})",
@@ -882,13 +953,26 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             state.last_processed_path.value(), path);
     }
 
+    /// A destination-less commit discards every file's rows: it must not write the processed
+    /// pointer, or it would hide the files it returns for a re-read. The pointer is written by
+    /// the commit of the re-read instead (a persisted batch, or a destination-less one that
+    /// loses nothing further).
+    const bool write_pointer = commit_rows_persisted;
     Coordination::RequestPtr request;
     if (state.processed_bucket_version.has_value())
         request = zkutil::makeSetRequest(processed_node_path_, node_metadata.toString(), *state.processed_bucket_version);
     else
         request = zkutil::makeCreateRequest(processed_node_path_, node_metadata.toString(), zkutil::CreateMode::Persistent);
 
-    if (created_nodes)
+    if (!write_pointer)
+    {
+        LOG_WARNING(
+            log,
+            "File {} will not move the processed pointer: the commit had no destination, its rows "
+            "were discarded, and the file is returned to the queue for a re-read",
+            path);
+    }
+    else if (created_nodes)
     {
         if (auto it = created_nodes->find(processed_node_path_); it != created_nodes->end())
         {
@@ -939,7 +1023,9 @@ void ObjectStorageQueueOrderedFileMetadata::prepareProcessedRequestsImpl(
     doPrepareProcessedRequests(requests, processed_bucket_path, /* ignore_if_exists */false, created_nodes);
 }
 
-void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & last_processed_file_per_partition)
+void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(
+    PartitionLastProcessedFileInfoMap & last_processed_file_per_partition,
+    bool advance)
 {
     if (!hasPartitioningMode(partitioning_mode))
         return;
@@ -957,21 +1043,50 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
     if (auto it = last_processed_file_per_partition.find(partition_processed_path);
         it != last_processed_file_per_partition.end())
     {
-        auto & last_processed_path = it->second.file_path;
-        if (last_processed_path < node_metadata.file_path)
-            last_processed_path = node_metadata.file_path;
+        if (!advance)
+            return;
+        auto & info = it->second;
+        if (info.file_path < node_metadata.file_path)
+        {
+            /// A file strictly newer than the recorded value cannot be overtaken, so the node
+            /// is written again with it.
+            info.file_path = node_metadata.file_path;
+            info.rewrite = true;
+        }
     }
     else
     {
         auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
         zk_retry.retryLoop([&]
         {
-            bool processed_path_exists = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->exists(partition_processed_path);
-            last_processed_file_per_partition.emplace(
-                partition_processed_path,
-                PartitionLastProcessedFileInfo({
-                    processed_path_exists,
-                    /* last_processed_path */node_metadata.file_path}));
+            String current_value;
+            Coordination::Stat stat;
+            const bool processed_path_exists =
+                ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryGet(partition_processed_path, current_value, &stat);
+            if (processed_path_exists && current_value >= node_metadata.file_path)
+            {
+                /// The pointer is at or past this file (overtaken by another committer; the equal case is a shared max,
+                /// where the node already holds the value to write): leave the node untouched.
+                last_processed_file_per_partition.emplace(
+                    partition_processed_path,
+                    PartitionLastProcessedFileInfo({
+                        /* exists */true,
+                        /* last_processed_path */current_value,
+                        /* version */stat.version,
+                        /* rewrite */false,
+                        /* observed_pointer */current_value}));
+            }
+            else
+            {
+                last_processed_file_per_partition.emplace(
+                    partition_processed_path,
+                    PartitionLastProcessedFileInfo({
+                        processed_path_exists,
+                        /* last_processed_path */node_metadata.file_path,
+                        /* version */processed_path_exists ? stat.version : -1,
+                        /* rewrite */advance,
+                        /* observed_pointer */processed_path_exists ? current_value : String{}}));
+            }
         });
     }
 }

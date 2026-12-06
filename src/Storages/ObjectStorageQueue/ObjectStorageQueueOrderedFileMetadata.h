@@ -51,6 +51,12 @@ public:
     [[nodiscard]] size_t getBucket() const override { chassert(useBucketsForProcessing() && bucket_info); return bucket_info->bucket; }
 
     PathState getPathState(std::string & failure_message) const override;
+    /// Whether the processed pointer (the bucket pointer, or the partition's child node when
+    /// partitioning is active) is already strictly ahead of this file, so it can no longer be
+    /// re-read.
+    [[nodiscard]] bool isOvertakenByProcessedPointer() const override;
+    [[nodiscard]] ProcessedPointerSnapshot getProcessedPointerSnapshot() const override;
+    [[nodiscard]] const std::string & getProcessedBucketPath() const override { return processed_bucket_path; }
 
     static BucketHolderPtr tryAcquireBucket(
         const std::filesystem::path & zk_path,
@@ -96,6 +102,8 @@ public:
         std::string failure_message;
         /// Version of the bucket-level processed pointer node (`processed_bucket_path`).
         std::optional<int32_t> processed_bucket_version;
+        /// Value (the max processed file) of the bucket node (nullopt: the node is absent).
+        std::optional<std::string> processed_bucket_value;
     };
 
     /// Removes from `paths` the files that are already processed or failed.
@@ -162,7 +170,9 @@ private:
         bool ignore_if_exists,
         LastProcessedFileInfoMapPtr created_nodes = nullptr);
 
-    void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & last_processed_file_per_partition) override;
+    void preparePartitionProcessedMap(
+        PartitionLastProcessedFileInfoMap & last_processed_file_per_partition,
+        bool advance) override;
 };
 
 struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private boost::noncopyable

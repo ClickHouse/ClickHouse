@@ -61,6 +61,11 @@ public:
 
     static ObjectStorageQueueMetadataFactory & instance();
 
+    /// The key of a queue in the factory (and in the committing-SELECT lock registry): the keeper path,
+    /// prefixed with the zookeeper profile name when it is not the default one. All tables of the path
+    /// share the key, so it identifies the queue's processed pointer.
+    static std::string makeMetadataKey(const std::string & zookeeper_name, const std::string & zookeeper_path);
+
     /// Get a metadata instance if exists, otherwise create a new one.
     /// Registers table in keeper in persistent node.
     FilesMetadataPtr getOrCreate(
