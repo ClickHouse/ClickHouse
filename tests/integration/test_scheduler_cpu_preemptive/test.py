@@ -16,7 +16,8 @@ node = cluster.add_instance(
     "node",
     stay_alive=True,
     main_configs=[
-        "configs/cpu_slot_settings.xml",
+        # Sorts before the 99-custom_config.xml of with_custom_config, so that file overrides it.
+        "configs/00_cpu_slot_preemption.xml",
     ],
     with_zookeeper=True,
 )
@@ -63,6 +64,8 @@ def with_custom_config(request):
             ]
         )
         node.query("system reload config")
+        for setting, value in server_settings.items():
+            assert node.query(f"select value from system.server_settings where name = '{setting}'") == f"{value}\n", setting
     yield
     for name, server_settings in request.param.items():
         node = cluster.instances[name]
@@ -685,13 +688,14 @@ def test_worker_replaced_after_downscale(with_custom_config):
     competitor = threading.Thread(target=run, args=("competitor", competitor_id, "competitor"))
     try:
         victim.start()
-        wait_for(lambda: victim_event("ConcurrencyControlSlotsAcquired") >= 4, "the victim to take all slots")
+        wait_for(lambda: victim_event("ConcurrencyControlUpscales") >= 4, "the victim to take all slots")
+        # The victim holds all slots, so any later upscale replaces a downscaled worker, even one replaced before the kill.
+        upscales = victim_event("ConcurrencyControlUpscales")
 
         # The competitor takes its share, so the victim's workers are preempted and downscaled after the timeout.
         competitor.start()
         wait_for(lambda: victim_event("ConcurrencyControlDownscales") >= 1, "the victim to be downscaled")
 
-        upscales = victim_event("ConcurrencyControlUpscales")
         node.query(f"kill query where query_id = '{competitor_id}' sync")
         wait_for(
             lambda: victim_event("ConcurrencyControlUpscales") > upscales,
