@@ -275,8 +275,9 @@ Just like for `clickhouse-server`, the `.xml`, `.yaml`, `.yml` and `.conf` files
 directories next to the main configuration file are merged into it: `config.d` and `conf.d` for
 `config.xml`, `clickhouse-local.d` and `conf.d` for `clickhouse-local.yaml`, and so on.
 
-If automatic discovery finds no main configuration file, `clickhouse-local` merges `./config.d`
-and `./conf.d` into a minimal configuration embedded in the binary. For example, with
+The merge directories of the current directory apply even when there is no main configuration file:
+`./config.d` and `./conf.d` are merged into a minimal configuration embedded in the binary. This
+makes a directory self-describing - for example, with
 
 ```yaml title="config.d/datasets.yaml"
 storage_configuration:
