@@ -66,6 +66,14 @@ if (NOT SANITIZE AND OS_LINUX)
         # no-ops on cores without pointer authentication.
         #
         # The checks are strict, so that an update of the library cannot lose the change without a notice.
+        #
+        # With `ENABLE_BTI`, every object must be marked as compatible with BTI, or `-z bti-report` fails the link. The
+        # compiler marks the objects it compiles, but not the hand-written assembly, so every kernel file is compiled
+        # with the note of `programs/aarch64_branch_protection_note.inc` included. The note is correct only because the
+        # kernels have the landing pads: `bti c` at the entry of every function, and `bti j` at every target of the
+        # only indirect branch, the jump table of the delta kernel of the entropy format. The checks below make sure
+        # that it stays so.
+        set (ASM_KERNELS_SRCS "")
         foreach (FORMAT light heavy)
             set (KERNELS_FILE "${SRC_DIR}/decompressor_zoo/${FORMAT}_safe_kernels/aarch64.inc")
             set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${KERNELS_FILE}")
@@ -74,13 +82,30 @@ if (NOT SANITIZE AND OS_LINUX)
                 message (FATAL_ERROR "misa77: the AArch64 kernels of the ${FORMAT} format use the link register now. "
                     "Check that they do not keep an unsigned return address on the stack")
             endif ()
-            list (APPEND SRCS "${SRC_DIR}/decompressor_zoo/${FORMAT}_safe_kernels/aarch64_neon.S")
+            if (KERNELS MATCHES "[ \t](br|blr|braa|brab|blraa|blrab)[ \t]")
+                message (FATAL_ERROR "misa77: the AArch64 kernels of the ${FORMAT} format have an indirect branch now. "
+                    "Check that every target of it starts with `bti j`")
+            endif ()
+            if (NOT KERNELS MATCHES "\nSYM\\(KERNEL_NAME\\):\n[ \t]+hint[ \t]+#34[ \t]")
+                message (FATAL_ERROR "misa77: the AArch64 kernel of the ${FORMAT} format does not start with `bti c`")
+            endif ()
+            list (APPEND ASM_KERNELS_SRCS "${SRC_DIR}/decompressor_zoo/${FORMAT}_safe_kernels/aarch64_neon.S")
         endforeach ()
 
         set (ENTROPY_KERNELS_DIR "${SRC_DIR}/decompressor_zoo/entropy_safe_kernels")
         set (SIGNED_KERNELS_DIR "${CMAKE_CURRENT_BINARY_DIR}/entropy_safe_kernels_signed")
         set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ENTROPY_KERNELS_DIR}/aarch64.inc")
         file (READ "${ENTROPY_KERNELS_DIR}/aarch64.inc" KERNELS)
+
+        string (REGEX MATCHALL "[ \t](br|blr|braa|brab|blraa|blrab)[ \t]" INDIRECT_BRANCHES "${KERNELS}")
+        list (LENGTH INDIRECT_BRANCHES INDIRECT_BRANCHES_COUNT)
+        if (NOT INDIRECT_BRANCHES_COUNT EQUAL 1 OR NOT KERNELS MATCHES "\nL\\(delta_\\\\s\\):\n[ \t]+hint[ \t]+#36[ \t]")
+            message (FATAL_ERROR "misa77: the indirect branches of the AArch64 kernels of the entropy format have changed. "
+                "Check that every target of them starts with `bti j`")
+        endif ()
+        if (NOT KERNELS MATCHES "\\\\name:\n[ \t]+hint[ \t]+#34[ \t]")
+            message (FATAL_ERROR "misa77: the AArch64 kernels of the entropy format do not start with `bti c`")
+        endif ()
 
         string (REGEX MATCHALL "st[rp][ \t]+(x[0-9]+,[ \t]*)?x30," LINK_REGISTER_STORES "${KERNELS}")
         list (LENGTH LINK_REGISTER_STORES LINK_REGISTER_STORES_COUNT)
@@ -117,7 +142,11 @@ if (NOT SANITIZE AND OS_LINUX)
         endif ()
         # This file includes "aarch64.inc", which is found next to it: the copy with the signed return address.
         configure_file ("${ENTROPY_KERNELS_DIR}/aarch64_neon.S" "${SIGNED_KERNELS_DIR}/aarch64_neon.S" COPYONLY)
-        list (APPEND SRCS "${SIGNED_KERNELS_DIR}/aarch64_neon.S")
+        list (APPEND ASM_KERNELS_SRCS "${SIGNED_KERNELS_DIR}/aarch64_neon.S")
+
+        set_source_files_properties (${ASM_KERNELS_SRCS} PROPERTIES
+            COMPILE_OPTIONS "-include;${ClickHouse_SOURCE_DIR}/programs/aarch64_branch_protection_note.inc")
+        list (APPEND SRCS ${ASM_KERNELS_SRCS})
     endif ()
 endif ()
 
