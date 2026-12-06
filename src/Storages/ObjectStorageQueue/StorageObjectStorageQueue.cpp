@@ -1069,12 +1069,22 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
         /// polling backoff may exceed the TTL, so wake up no later than the earliest recheck.
         /// Only cycles that consume may be capped: a paused or streaming-disabled cycle never
         /// touches the iterator, so an overdue recheck would make it reschedule immediately forever.
+        /// Computing the recheck time allocates; an exception escaping here would skip
+        /// `scheduleAfter` below and leave the task unscheduled for good, so it is only logged
+        /// and the next cycle runs after the regular polling interval.
         std::optional<time_t> recheck_time;
         if (consumed_this_cycle)
         {
-            std::lock_guard streaming_lock(streaming_mutex);
-            if (streaming_file_iterator)
-                recheck_time = streaming_file_iterator->earliestForeignProcessingRecheckTime();
+            try
+            {
+                std::lock_guard streaming_lock(streaming_mutex);
+                if (streaming_file_iterator)
+                    recheck_time = streaming_file_iterator->earliestForeignProcessingRecheckTime();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Failed to compute the earliest foreign processing recheck time");
+            }
         }
         if (recheck_time.has_value())
         {
