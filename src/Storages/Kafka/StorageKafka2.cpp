@@ -1,9 +1,11 @@
 #include <Storages/Kafka/StorageKafka2.h>
 
+#include <Access/DefinerDependencies.h>
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
+#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/EmptyReadBuffer.h>
@@ -19,6 +21,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -26,6 +29,7 @@
 #include <Processors/Sources/BlocksListSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/Kafka/Kafka2Source.h>
@@ -41,6 +45,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -126,7 +131,6 @@ namespace KafkaSetting
     extern const KafkaSettingsString kafka_topic_list;
 }
 
-namespace fs = std::filesystem;
 
 namespace FailPoints
 {
@@ -158,8 +162,10 @@ StorageKafka2::StorageKafka2(
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
+    const ASTPtr & sql_security_,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_)
+    const String & collection_name_,
+    bool schema_from_named_collection_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , keeper(getContext()->getZooKeeper())
@@ -184,6 +190,7 @@ StorageKafka2::StorageKafka2(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
+    , schema_from_named_collection(schema_from_named_collection_)
     , active_node_identifier(toString(ServerUUID::get()))
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKafka2::StorageKafka2");
@@ -203,6 +210,8 @@ StorageKafka2::StorageKafka2(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(StorageKafkaUtils::createVirtuals(getHandleKafkaErrorMode()));
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     auto task_count = thread_per_consumer ? num_consumers : 1;
@@ -223,6 +232,9 @@ StorageKafka2::StorageKafka2(
 
     activating_task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (activating task)", [this]() { activateAndReschedule(); });
     activating_task->deactivate();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageKafka2::~StorageKafka2()
@@ -300,7 +312,7 @@ bool StorageKafka2::activate()
         {
             auto zookeeper = getZooKeeper();
 
-            String is_active_path = fs::path(replica_path) / "is_active";
+            String is_active_path = zkutil::joinZooKeeperPath(replica_path, "is_active");
             zookeeper->deleteEphemeralNodeIfContentMatches(is_active_path, active_node_identifier);
 
             try
@@ -426,7 +438,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromStorageKafka2"; }
+    [[nodiscard]] String getName() const override { return "ReadFromStorageKafka2"; }
 
 private:
     Pipe makePipe() final
@@ -560,7 +572,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
     auto producer = std::make_unique<KafkaProducer>(
-        std::make_shared<cppkafka::Producer>(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
+        std::move(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
 
     LOG_TRACE(log, "Kafka producer created");
 
@@ -636,6 +648,25 @@ void StorageKafka2::shutdown(bool)
 void StorageKafka2::drop()
 {
     dropReplica();
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
+}
+
+void StorageKafka2::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+}
+
+void StorageKafka2::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    auto table_id = getStorageID();
+    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
+    params.apply(new_metadata, local_context);
+    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
+    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
+    setInMemoryMetadata(new_metadata);
 }
 
 void StorageKafka2::parsePartitionAffinitySettings()
@@ -1014,7 +1045,8 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     KeeperHandlingConsumer & consumer,
     const Stopwatch & watch,
     const ContextPtr & modified_context,
-    size_t poll_max_block_size)
+    size_t poll_max_block_size,
+    const std::optional<FormatSettings> & format_settings)
 {
     if (poll_max_block_size == 0)
         poll_max_block_size = getMaxBlockSize();
@@ -1031,14 +1063,18 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto input_format = FormatFactory::instance().getInput(
-        getFormatName(),
-        empty_buf,
-        non_virtual_header,
-        modified_context,
-        poll_max_block_size,
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef()));
+    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef());
+    auto create_format = [&]
+    {
+        return FormatFactory::instance().getInput(
+            getFormatName(),
+            empty_buf,
+            non_virtual_header,
+            modified_context,
+            poll_max_block_size,
+            format_settings,
+            parser_shared_resources);
+    };
 
     std::optional<std::string> exception_message;
     size_t total_rows = 0;
@@ -1050,12 +1086,20 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // `on_error` in case of an exception happens. Doing the same through a member variable would be worse, because then
     // we would need to think about multiple threads.
     const KeeperHandlingConsumer::MessageInfo * current_msg_info = nullptr;
+    bool retry_batch = false;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
-        ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
+        const auto mode = getHandleKafkaErrorMode();
+        /// A memory limit is a state of the server, not a property of the message: only a retry hands it to the error mode.
+        const bool memory_limit_of_the_server = mode != StreamingHandleErrorMode::DEFAULT && !retry_batch
+            && isMemoryAllocationError(e);
+        if (memory_limit_of_the_server)
+            consumer.markCurrentPartitionForRetry();
+        else
+            ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
 
-        switch (getHandleKafkaErrorMode())
+        switch (memory_limit_of_the_server ? StreamingHandleErrorMode::DEFAULT : mode)
         {
             case StreamingHandleErrorMode::STREAM:
             {
@@ -1066,7 +1110,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                     result_columns[i]->rollback(*checkpoints[i]);
 
                     // all data columns will get default value in case of error
-                    result_columns[i]->insertDefault();
+                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
                 }
                 return 1;
             }
@@ -1094,8 +1138,10 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         }
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, input_format, std::move(on_error));
+    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
 
+    const auto storage_id = getStorageID();
+    const Field table_name = storage_id.getTableName();
 
     Poco::Timespan max_execution_time = (*kafka_settings)[KafkaSetting::kafka_flush_interval_ms].changed
         ? (*kafka_settings)[KafkaSetting::kafka_flush_interval_ms]
@@ -1115,7 +1161,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return true;
     };
 
-    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled) mutable
+    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent, bool retry) mutable
     {
         size_t new_rows = 0;
         exception_message.reset();
@@ -1124,6 +1170,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         if (buf)
         {
             current_msg_info = &msg_info;
+            retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
         }
@@ -1171,7 +1218,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 }
                 virtual_columns[6]->insert(headers_names);
                 virtual_columns[7]->insert(headers_values);
-                virtual_columns[8]->insert(getStorageID().getTableName());
+                virtual_columns[8]->insert(table_name);
 
                 if (getHandleKafkaErrorMode() == StreamingHandleErrorMode::STREAM)
                 {
@@ -1192,7 +1239,6 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
             {
                 chassert(exception_message);
                 const auto time_now = std::chrono::system_clock::now();
-                auto storage_id = getStorageID();
 
                 auto dead_letter_queue = getContext()->getDeadLetterQueue();
                 if (!dead_letter_queue)
@@ -1234,8 +1280,14 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 msg_info.currentOffset());
         }
 
+        /// A replayed batch is bounded by its intent instead of the row limit: the intent may
+        /// legitimately contain more than `poll_max_block_size` rows (e.g. when messages contain
+        /// multiple rows), and the broker may deliver the intended messages in several smaller
+        /// pulls. Closing a replay at the row limit would cut it short of the intent and discard
+        /// it, over and over again. The flush interval and the failed poll limit still bound it.
+        const bool batch_is_full = !replaying_intent && total_rows >= poll_max_block_size;
         if (!has_more_polled_messages
-            && (total_rows >= poll_max_block_size || !check_time_limit() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS))
+            && (batch_is_full || !check_time_limit() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS))
         {
             LOG_TRACE(
                 log,
@@ -1567,10 +1619,20 @@ std::optional<size_t> StorageKafka2::streamFromConsumer(KeeperHandlingConsumer &
         /* async_insert */ false);
     auto block_io = interpreter.execute();
 
-    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context);
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto format_settings
+        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, schema_from_named_collection);
+    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context, /*poll_max_block_size=*/0, format_settings);
 
     if (isConsumeCancelRequested(cycle_epoch))
     {
+        /// The batch (if there is one) is abandoned before the insert started. If it is a fresh
+        /// batch, nobody tried to insert its messages, so there is nothing to deduplicate and its
+        /// intent is discarded; otherwise the next batch would needlessly replay exactly the same
+        /// messages. If the batch replays an existing intent, the intent is preserved, because the
+        /// insert of an earlier attempt may have committed the rows.
+        if (maybe_blocks_and_guard.has_value())
+            maybe_blocks_and_guard->guard.rollbackBeforeInsert();
         block_io.onCancelOrConnectionLoss();
         return std::nullopt;
     }

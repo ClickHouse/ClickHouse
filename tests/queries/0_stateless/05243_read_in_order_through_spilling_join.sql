@@ -7,6 +7,8 @@
 -- (which scatters rows into buckets by hash). The pin makes the read-in-order-through-join
 -- optimization applicable even when the join spills to disk.
 
+-- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
+SET force_primary_key_reverse_order = 0;
 SET explain_query_plan_default = 'legacy';
 SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
@@ -63,7 +65,7 @@ SELECT groupArray(trim(explain)) FROM (
     SELECT events.t, payloads.payload FROM events
     LEFT JOIN payloads ON events.id = payloads.id
     ORDER BY events.t LIMIT 3
-    SETTINGS join_algorithm = 'parallel_hash'
+    SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel'
 ) WHERE explain LIKE '%ReadType%';
 
 SELECT '-- LIMIT over the spilled join reads only a prefix of the left table';
@@ -122,7 +124,7 @@ SELECT '-- Concurrent build: parallel_hash switches to MergeJoin from multiple t
 SELECT count(), uniqExact(t), arraySort(groupArray(materialize(t))) = groupArray(materialize(t)) FROM (
     SELECT events.t AS t FROM events INNER JOIN payloads ON events.id = payloads.id
     ORDER BY events.t
-    SETTINGS join_algorithm = 'parallel_hash', max_threads = 8
+    SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 8
 );
 
 SELECT '-- The spilled results match the non-spilled hash join (INNER/LEFT x ALL/ANY)';

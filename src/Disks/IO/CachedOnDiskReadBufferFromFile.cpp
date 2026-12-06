@@ -20,6 +20,7 @@
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace ProfileEvents
@@ -906,7 +907,7 @@ bool CachedOnDiskReadBufferFromFile::completeFileSegmentAndGetNext()
     /// Downloader ownership of this segment has already been released in `nextImplStep`, so another
     /// thread may pick up the reusable remote reader as the next downloader and start mutating it. If
     /// we keep `state->buf` pointing at that reader and something below throws — for example
-    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLogBase::add`, or preparing the next
+    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLog::add`, or preparing the next
     /// segment — the diagnostics in `nextImplStep`'s SCOPE_EXIT (`getInfoForLog`) would read the
     /// reader concurrently with the new downloader — a data race.
     const auto completed_read_type = state->read_type;
@@ -1511,7 +1512,8 @@ bool CachedOnDiskReadBufferFromFile::nextImplStep()
     if (size)
         file_offset_of_buffer_end += size;
 
-    working_buffer = Buffer(internal_buffer.begin(), internal_buffer.begin() + size);
+    setWorkingBufferFromInternal();
+    working_buffer.resize(size);
 
     /// The reader stays in the segment, so drop our reference before the next downloader can take it over.
     if (state->read_type == ReadType::REMOTE_FS_READ_AND_PUT_IN_CACHE)
@@ -2056,7 +2058,10 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
             "Current offset {}, seek offset: {}", file_offset_of_buffer_end, offset);
     }
 
-    size_t new_pos = offset;
+    if (whence == SEEK_SET && offset < 0)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
+
+    size_t new_pos = static_cast<size_t>(offset);
 
     if (allow_seeks_after_first_read)
     {
@@ -2067,7 +2072,11 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
 
         if (whence == SEEK_CUR)
         {
-            new_pos = file_offset_of_buffer_end - (working_buffer.end() - pos) + offset;
+            /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
+            off_t target = 0;
+            if (common::addOverflow(static_cast<off_t>(file_offset_of_buffer_end) - (working_buffer.end() - pos), offset, target) || target < 0)
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", file_offset_of_buffer_end - (working_buffer.end() - pos), offset);
+            new_pos = static_cast<size_t>(target);
         }
 
         if (new_pos + (working_buffer.end() - pos) == file_offset_of_buffer_end)
