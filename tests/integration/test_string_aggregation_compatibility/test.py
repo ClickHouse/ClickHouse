@@ -20,7 +20,7 @@ node268 = cluster.add_instance(
     with_installed_binary=True,
 )
 # A release that has the methods of fixed-width keys and one `String` key (revision 54497) but uses
-# `nullable_prealloc_serialized` for a nullable key (below revision 54499).
+# `nullable_prealloc_serialized` for a nullable key (below revision 54500).
 node2611 = cluster.add_instance(
     "node2611",
     image="clickhouse/clickhouse-server",
@@ -382,7 +382,7 @@ def test_fixed_and_string_keys_aggregation_compatibility(started_cluster):
 def test_nullable_fixed_and_string_keys_aggregation_compatibility(started_cluster):
     # As `test_fixed_and_string_keys_aggregation_compatibility`, with a `Nullable(String)` key: a current server
     # takes `keys64_packed_string` with a byte of null flags, while the 26.11 node, at revision 54497, uses
-    # `nullable_prealloc_serialized`, so revision 54499 fences it off.
+    # `nullable_prealloc_serialized`, so revision 54500 fences it off.
     def create_tables(table, node, other_node_name):
         node.query(
             f"DROP TABLE IF EXISTS {table} SYNC; CREATE TABLE {table} (k UInt64, s Nullable(String)) ENGINE = MergeTree ORDER BY k"
