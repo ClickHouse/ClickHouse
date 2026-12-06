@@ -65,8 +65,11 @@ private:
 StoragePtr TableFunctionMSSQL::executeImpl(
     const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
-    /// Before the storage is created, so that the query is not sent to SQL Server only to learn its structure.
-    if (is_insert_query && configuration->table_or_query.isQuery())
+    /// `INSERT INTO FUNCTION` is refused before the storage is created, so that the query is not sent to SQL Server
+    /// only to learn its structure. It is the only caller that sets `is_insert_query` and passes no columns:
+    /// `CREATE TABLE ... AS mssql(...)` sets it as well, with the columns of the table, and such a table is read.
+    /// An insert into it is refused by the storage.
+    if (is_insert_query && cached_columns.empty() && configuration->table_or_query.isQuery())
         throw Exception(ErrorCodes::INCORRECT_QUERY,
             "Cannot INSERT into the `mssql` table function: it represents the result of a query passed to SQL Server, which is read-only");
 
