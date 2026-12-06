@@ -276,7 +276,7 @@ public:
 
     /// The right column of `additional_filter_required_rhs_pos[rhs_idx]` of a ref from the hash table: its block and the
     /// position of the column in it.
-    std::pair<const StoredBlock *, size_t> filterColumnOf(UInt64 ref_word, size_t rhs_idx) const
+    [[nodiscard]] std::pair<const StoredBlock *, size_t> filterColumnOf(UInt64 ref_word, size_t rhs_idx) const
     {
         if (filter_column_copies)
             return {filter_column_copies[refWordBlockNo(ref_word)], rhs_idx};
@@ -284,17 +284,17 @@ public:
     }
 
     /// Whether the hash table refers to the rows of `RightTableData::filter_columns_by_key`, not to the stored rows.
-    bool refersToFilterColumnCopies() const { return filter_column_copies != nullptr; }
+    [[nodiscard]] bool refersToFilterColumnCopies() const { return filter_column_copies != nullptr; }
 
     /// How many rows of the key of a match word no left row has used yet, when the hash table refers to the copies.
-    std::atomic<UInt32> & unusedRowsOf(UInt64 match_word) const
+    [[nodiscard]] std::atomic<UInt32> & unusedRowsOf(UInt64 match_word) const
     {
         const UInt64 first_row = RowRefList::fromWord(match_word).firstWord();
         return joined_data->filter_columns_by_key->unused_rows[refWordBlockNo(first_row)][refWordRowNo(first_row)];
     }
 
     /// The stored row of a ref from the hash table.
-    UInt64 storedRowOf(UInt64 ref_word) const
+    [[nodiscard]] UInt64 storedRowOf(UInt64 ref_word) const
     {
         if (!filter_column_copies)
             return ref_word;

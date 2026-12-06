@@ -94,7 +94,7 @@ class EqualRowGroups::BlockKeys
 public:
     BlockKeys(const ColumnRawPtrs & columns_, Sizes sizes_) : columns(columns_), sizes(std::move(sizes_)) {}
 
-    Key key(size_t row) const { return packFixedLongestFirst<Key>(row, columns.size(), columns, sizes); }
+    [[nodiscard]] Key key(size_t row) const { return packFixedLongestFirst<Key>(row, columns.size(), columns, sizes); }
 
     /// The keys of the ascending `rows`, at the same positions.
     std::span<const Key> keys(std::span<const UInt32> rows)

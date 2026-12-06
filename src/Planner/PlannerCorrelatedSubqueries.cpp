@@ -1471,13 +1471,13 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
 /// A `Filter` step can run one filter for each conjunct, and then a row with a NULL conjunct does not get to the later
 /// conjuncts. The join evaluates its condition with one `and`, which evaluates the next argument after a NULL. So a NULL
 /// conjunct becomes false: a filter and a join keep a row only when the condition is true, so the result is the same.
-const ActionsDAG::Node & nullAsFalse(ActionsDAG & dag, const ActionsDAG::Node & conjunct, const ContextPtr & context)
+const ActionsDAG::Node * nullAsFalse(ActionsDAG & dag, const ActionsDAG::Node * conjunct, const ContextPtr & context)
 {
-    if (!removeLowCardinality(conjunct.result_type)->isNullable())
+    if (!removeLowCardinality(conjunct->result_type)->isNullable())
         return conjunct;
     auto false_type = std::make_shared<DataTypeUInt8>();
     const auto & false_node = dag.addColumn(false_type->createColumnConst(1, Field(UInt64(0))), false_type, "0_UInt8");
-    return dag.addFunction(FunctionFactory::instance().get("ifNull", context), {&conjunct, &false_node}, {});
+    return &dag.addFunction(FunctionFactory::instance().get("ifNull", context), {conjunct, &false_node}, {});
 }
 
 /// Returns the conditions when the `EXISTS` can be evaluated with one join between the outer query and the input of the
@@ -1582,7 +1582,7 @@ std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
                 }
             }
             has_other_correlated_condition |= reads_outer;
-            conditions.push_back(&nullAsFalse(dag, *conjunct, context));
+            conditions.push_back(nullAsFalse(dag, conjunct, context));
         }
 
         result.conditions.push_back(ActionsDAG::cloneSubDAG(conditions, /*remove_aliases=*/ false));

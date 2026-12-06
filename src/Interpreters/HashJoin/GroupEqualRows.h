@@ -139,7 +139,7 @@ private:
         typename Groups<Key>::Map::LookupResult & group,
         bool & inserted);
 
-    size_t shardOf(size_t hash) const { return (hash >> 32) % num_shards; }
+    [[nodiscard]] size_t shardOf(size_t hash) const { return (hash >> 32) % num_shards; }
 
     const size_t num_shards;
 

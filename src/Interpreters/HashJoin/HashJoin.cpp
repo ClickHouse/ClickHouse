@@ -1223,7 +1223,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
             }
 
             if (join_equal_rows_once && join_mask_col.getKind() != JoinCommon::JoinMask::Kind::AllFalse)
-                groupEqualBuildRows(block, key_columns, null_map, *stored_columns, join_mask_col, data_allocated_bytes);
+                groupEqualBuildRows(block, key_columns, null_map, *stored_columns, join_mask_col);
 
             bool is_inserted = false;
 
@@ -2179,8 +2179,7 @@ void HashJoin::groupEqualBuildRows(
     const ColumnRawPtrs & key_columns,
     ConstNullMapPtr null_map,
     StoredBlock & stored_block,
-    JoinCommon::JoinMask & join_mask,
-    size_t & stored_block_bytes)
+    JoinCommon::JoinMask & join_mask)
 {
     Columns filter_columns;
     for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
@@ -2194,11 +2193,9 @@ void HashJoin::groupEqualBuildRows(
     if (added.insert_mask)
         join_mask = JoinCommon::JoinMask(added.insert_mask);
 
-    /// The groups grow with the rows of this block, so their bytes count as bytes of the block.
-    const size_t group_bytes = added.added_bytes;
-    data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + group_bytes);
-    stored_block_bytes += group_bytes;
-    data->addBytes(data->allocated_size, group_bytes);
+    /// The groups grow with the stored rows, so the estimate of the bytes still to come includes them.
+    data->growth_budget.addStoredBlock(0, added.added_bytes);
+    data->addBytes(data->row_groups_and_copies_bytes, added.added_bytes);
 }
 
 std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_block) const
@@ -2384,19 +2381,35 @@ bool HashJoin::canCopyFilterColumnsByKey() const
 /// The pairs of a key with fewer rows are few, so their random reads cost less than the copy.
 static constexpr size_t min_average_rows_per_key_to_copy_filter_columns = 8;
 
-void HashJoin::copyFilterColumnsByKey()
+bool HashJoin::isCopyOfFilterColumnsWorthIt() const
 {
-    HashJoinTable & table = *data->tables.front();
     size_t keys = 0;
     size_t rows = 0;
-    table.forEachMapped<MapsAll>([&](const RowRefList & list)
+    data->tables.front()->forEachMapped<MapsAll>([&](const RowRefList & list)
     {
         ++keys;
         rows += list.rows();
     });
     if (keys == 0 || rows < keys * min_average_rows_per_key_to_copy_filter_columns)
-        return;
+        return false;
 
+    const size_t max_bytes = table_join->sizeLimits().max_bytes;
+    if (!max_bytes)
+        return true;
+    /// The copy is not needed for the result, so it must not take the join over its limit.
+    size_t copy_bytes = rows * (sizeof(UInt64) + sizeof(std::atomic<UInt32>));
+    for (const auto & stored_block : data->build_streams.front().columns)
+        for (const auto & [_, saved_pos] : additional_filter_required_rhs_pos)
+            copy_bytes += stored_block.columns[saved_pos]->byteSize();
+    if (getTotalByteCount() + copy_bytes <= max_bytes)
+        return true;
+    LOG_DEBUG(log, "Do not copy the right columns of the additional filter: {} would exceed `max_bytes_in_join`", ReadableSize(copy_bytes));
+    return false;
+}
+
+void HashJoin::copyFilterColumnsByKey()
+{
+    HashJoinTable & table = *data->tables.front();
     const StoredBlock * const * stored_blocks = data->stored_columns_index->blocksData();
     const StoredBlock & first_block = data->build_streams.front().columns.front();
     MutableColumns empty_columns;
@@ -2426,8 +2439,10 @@ void HashJoin::copyFilterColumnsByKey()
         keys_of_block.clear();
     };
 
+    size_t keys = 0;
     table.forEachMapped<MapsAll>([&](RowRefList & list)
     {
+        ++keys;
         if (!block || columns.front()->size() >= DEFAULT_BLOCK_SIZE)
         {
             finish_block();
@@ -2456,10 +2471,14 @@ void HashJoin::copyFilterColumnsByKey()
     });
     finish_block();
 
+    size_t rows = 0;
     size_t copy_bytes = 0;
     for (const auto & copy_block : copy->blocks)
+    {
+        rows += copy_block.blockRows();
         copy_bytes += copy_block.allocatedBytes() + copy_block.blockRows() * sizeof(std::atomic<UInt32>);
-    data->addBytes(data->allocated_size, copy_bytes);
+    }
+    data->addBytes(data->row_groups_and_copies_bytes, copy_bytes);
     data->filter_columns_by_key = std::move(copy);
     LOG_DEBUG(log, "Copied the right columns of the additional filter by key: {} rows of {} keys, {}", rows, keys, ReadableSize(copy_bytes));
 }
@@ -2666,7 +2685,7 @@ bool HashJoin::hasPostBuildPhase() const
 void HashJoin::runPostBuildPhase()
 {
     tryRerangeRightTableData();
-    if (canCopyFilterColumnsByKey())
+    if (canCopyFilterColumnsByKey() && isCopyOfFilterColumnsWorthIt())
         copyFilterColumnsByKey();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();

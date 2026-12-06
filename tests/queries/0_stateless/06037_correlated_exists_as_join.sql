@@ -155,7 +155,9 @@ SETTINGS correlated_subqueries_exists_as_join = 1, short_circuit_function_evalua
 SELECT count() FROM values('k Int32, a Int32', (1, 1)) AS o
 WHERE EXISTS (SELECT 1 FROM values('k Int32, n Nullable(Int32), d Int32', (1, 5, 1), (1, NULL, 0)) AS i
     WHERE i.k = o.k AND i.n > o.a AND intDiv(100, i.d) >= o.a)
-SETTINGS correlated_subqueries_exists_as_join = 0, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash';
+-- Without the rewrite, the division is evaluated for the row with the NULL condition when the filters are not merged.
+SETTINGS correlated_subqueries_exists_as_join = 0, short_circuit_function_evaluation = 'force_enable', join_algorithm = 'hash',
+    query_plan_merge_filters = 1;
 
 SELECT 'Join algorithm without support of other conditions';
 SELECT EXISTS (SELECT 1 FROM values('k UInt8, n UInt8', (1, 1)) AS i WHERE i.k = o.k AND i.n != o.n)

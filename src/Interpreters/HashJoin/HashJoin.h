@@ -671,16 +671,19 @@ public:
         /// `HashJoin::copyFilterColumnsByKey`.
         std::unique_ptr<FilterColumnsByKey> filter_columns_by_key;
 
+        /// The bytes of the stored blocks: the sum of their `allocatedBytes`, which `doDebugAsserts` checks.
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
+        /// The bytes of `equal_row_groups` and `filter_columns_by_key`.
+        std::atomic<size_t> row_groups_and_copies_bytes = 0;
         /// Number of rows of right table to join
         std::atomic<size_t> rows_to_join = 0;
         /// A running total: summing the buckets would read what other build threads are mutating.
         /// `bucket_bytes` accumulates deltas, so a post-build step that swaps maps must recompute it.
         std::atomic<size_t> bucket_bytes = 0;
 
-        /// `allocated_size + nullmaps_allocated_size + bucket_bytes` in one atomic: summing the three while build threads
-        /// update them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
+        /// The sum of the byte counts above in one atomic: summing them while build threads update them can under-count
+        /// `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
         std::atomic<size_t> total_bytes = 0;
 
         /// Add `total_bytes` first so a concurrent size-limit check cannot under-count.
@@ -938,7 +941,7 @@ private:
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
 
     /// The finder of equal left rows of `left_block`, over the left columns of the additional filter.
-    std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
+    [[nodiscard]] std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
 
     /// Adds the rows of `stored_block` to `RightTableData::equal_row_groups` and removes the rows that join an earlier group
     /// from `join_mask`.
@@ -947,15 +950,17 @@ private:
         const ColumnRawPtrs & key_columns,
         ConstNullMapPtr null_map,
         StoredBlock & stored_block,
-        JoinCommon::JoinMask & join_mask,
-        size_t & stored_block_bytes);
+        JoinCommon::JoinMask & join_mask);
     bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
 
     bool isRightTableRerangeEnabled() const;
     bool rightTableCanBeReranged() const;
 
-    /// Fills `RightTableData::filter_columns_by_key` when the keys have many rows on average.
-    bool canCopyFilterColumnsByKey() const;
+    /// Whether the join can read its additional filter from `RightTableData::filter_columns_by_key`.
+    [[nodiscard]] bool canCopyFilterColumnsByKey() const;
+    /// Whether the keys have enough rows for the copy to pay off, and the copy fits in `max_bytes_in_join`.
+    [[nodiscard]] bool isCopyOfFilterColumnsWorthIt() const;
+    /// Fills `RightTableData::filter_columns_by_key` and points the hash table at it.
     void copyFilterColumnsByKey();
     void tryRerangeRightTableData();
 
