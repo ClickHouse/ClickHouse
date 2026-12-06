@@ -48,6 +48,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -1159,13 +1160,35 @@ static bool applyTextIndexInject(
     return is_rewritten;
 }
 
-bool hasTextSearchFunction(const ActionsDAG & dag)
+static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & metadata)
 {
-    return std::ranges::any_of(dag.getNodes(), [](const auto & node)
+    const Names partition_columns = metadata.getPartitionKey().expression->getRequiredColumns();
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index)
+    {
+        if (index.type != "text")
+            return false;
+        const Names index_columns = index.expression->getRequiredColumns();
+        const auto json_argument_types = collectJSONIndexArgumentTypes(*index.expression);
+        return std::ranges::any_of(partition_columns, [&](const String & column)
+        {
+            /// A text index on `JSONAllValues(j)` also serves the subcolumns of `j`.
+            return std::ranges::contains(index_columns, column)
+                || tryMatchJSONSubcolumnToIndex(column, index.sample_block, "JSONAllValues", json_argument_types);
+        });
+    });
+}
+
+bool hasTextSearchFunctionOnTextIndexedPartitionKey(const StorageInMemoryMetadata & metadata, const ActionsDAG & dag)
+{
+    if (!metadata.hasPartitionKey())
+        return false;
+
+    const bool has_text_search_function = std::ranges::any_of(dag.getNodes(), [](const auto & node)
     {
         return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
             && TextIndexDAGReplacer::needTransformFunction(node.function_base->getName());
     });
+    return has_text_search_function && partitionKeyReadsTextIndexedColumn(metadata);
 }
 
 static bool processAndOptimizeTextIndexFunctionsInPrewhere(

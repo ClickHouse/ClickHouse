@@ -1,2 +1,4 @@
 alter_delete	[1,3]
 lightweight_update	[(1,0),(2,1),(3,0),(4,0)]
+replicated_alter_delete	[1,3]
+replicated_lightweight_update	[(1,0),(2,1),(3,0),(4,0)]

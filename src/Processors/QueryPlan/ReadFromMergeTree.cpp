@@ -74,7 +74,6 @@
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
-#include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
@@ -3765,24 +3764,6 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
-static bool partitionKeyReadsTextIndexedColumn(const StorageInMemoryMetadata & metadata)
-{
-    const Names partition_columns = metadata.getPartitionKey().expression->getRequiredColumns();
-    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index)
-    {
-        if (index.type != "text")
-            return false;
-        const Names index_columns = index.expression->getRequiredColumns();
-        const auto json_argument_types = collectJSONIndexArgumentTypes(*index.expression);
-        return std::ranges::any_of(partition_columns, [&](const String & column)
-        {
-            /// A text index on `JSONAllValues(j)` also serves the subcolumns of `j`.
-            return std::ranges::contains(index_columns, column)
-                || tryMatchJSONSubcolumnToIndex(column, index.sample_block, "JSONAllValues", json_argument_types);
-        });
-    });
-}
-
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -3802,9 +3783,8 @@ void ReadFromMergeTree::buildIndexes(
 
     /// Partition analysis and the partition values folded into the key and skip index conditions evaluate text-search
     /// functions without the text index tokenizer, preprocessor and postprocessor that the rows get.
-    const bool skip_text_search_partition_pruning = metadata_snapshot->hasPartitionKey() && filter.dag->predicate
-        && partitionKeyReadsTextIndexedColumn(*metadata_snapshot)
-        && QueryPlanOptimizations::hasTextSearchFunction(*filter.dag->dag);
+    const bool skip_text_search_partition_pruning = filter.dag->predicate
+        && QueryPlanOptimizations::hasTextSearchFunctionOnTextIndexedPartitionKey(*metadata_snapshot, *filter.dag->dag);
     if (skip_text_search_partition_pruning)
         filter.skip_constant_folding = true;
 
