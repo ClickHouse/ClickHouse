@@ -116,6 +116,18 @@ SELECT 'repeated keys', round(sum(1 / blockSize())) BETWEEN 16 AND 32
 FROM (SELECT number % 200000 AS k FROM numbers(1000000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'repeated keys';
 
+-- 200000 keys of 1000000 rows merge in 64 claims of 4 buckets, whose chunks of about 3125 rows of 70-byte keys pass
+-- 1 MiB / 8 bytes: none is squashed.
+SELECT 'wide repeated keys', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k, count() FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'wide repeated keys', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k, count() FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1;
+SELECT 'wide repeated keys', round(sum(1 / blockSize()))
+FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide repeated keys';
+
 -- The shards merge their partial results by bucket: with 200000 and 30000 keys they would span different buckets.
 SELECT 'partial', count(), sum(cityHash64(*))
 FROM
@@ -134,11 +146,22 @@ FROM
 SETTINGS enable_adaptive_aggregator = 1, distributed_aggregation_memory_efficient = 0,
     enable_memory_bound_merging_of_aggregation_results = 0;
 
+-- 10 keys with counts of 1000 to 10000 among 200000 keys with 5: a top-K by one column, which the bucket top-K serves.
 SELECT 'top-K', groupArray((k, c))
-FROM (SELECT if(number % 1000 = 0, number % 37, number % 200000) AS k, count() AS c FROM numbers(1000000) GROUP BY k ORDER BY c DESC, k LIMIT 10)
+FROM
+(
+    SELECT if(number % 1000 < 55, 1000000 + arrayFirstIndex(x -> x > number % 1000, [1, 3, 6, 10, 15, 21, 28, 36, 45, 55]),
+        number % 200000) AS k, count() AS c
+    FROM numbers(1000000) GROUP BY k ORDER BY c DESC LIMIT 10
+)
 SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'top-K', groupArray((k, c))
-FROM (SELECT if(number % 1000 = 0, number % 37, number % 200000) AS k, count() AS c FROM numbers(1000000) GROUP BY k ORDER BY c DESC, k LIMIT 10)
+FROM
+(
+    SELECT if(number % 1000 < 55, 1000000 + arrayFirstIndex(x -> x > number % 1000, [1, 3, 6, 10, 15, 21, 28, 36, 45, 55]),
+        number % 200000) AS k, count() AS c
+    FROM numbers(1000000) GROUP BY k ORDER BY c DESC LIMIT 10
+)
 SETTINGS enable_adaptive_aggregator = 1;
 
 SYSTEM FLUSH LOGS query_log;
@@ -147,5 +170,5 @@ SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froz
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'uniq states', 'wide keys',
-        'one thread', 'four threads', 'repeated keys')
+        'one thread', 'four threads', 'repeated keys', 'wide repeated keys')
 ORDER BY log_comment;
