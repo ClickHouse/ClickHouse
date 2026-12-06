@@ -2,6 +2,7 @@
 #include <Processors/Sources/ArrowFlightSource.h>
 
 #if USE_ARROWFLIGHT
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
@@ -78,9 +79,20 @@ FormatSettings readSettings()
 /// The messages being read: the buffer the reader reads them through, and the reader.
 struct ArrowFlightSource::Stream
 {
+    /// Releasing a gRPC call allocates, and an exception must not leave a destructor.
+    struct DeleteWithoutMemoryException
+    {
+        template <typename T>
+        void operator()(T * ptr) const
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+            delete ptr;
+        }
+    };
+
     /// The `DoGet` call the messages come from, if any. Declared first: the reader reads from it.
     std::shared_ptr<grpc::ClientContext> call_context;
-    std::unique_ptr<grpc::ClientReader<arrow::flight::protocol::FlightData>> reader;
+    std::unique_ptr<grpc::ClientReader<arrow::flight::protocol::FlightData>, DeleteWithoutMemoryException> reader;
     bool finished = false;
 
     std::unique_ptr<ArrowIPC::IPCMessagesReadBuffer> buffer;
@@ -89,6 +101,8 @@ struct ArrowFlightSource::Stream
 
     ~Stream()
     {
+        /// The teardown allocates, and an exception must not leave a destructor.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         executor.reset();
         pipeline.reset();
         /// A call has to be finished; one that is not read to the end is cancelled first.
@@ -97,6 +111,7 @@ struct ArrowFlightSource::Stream
             call_context->TryCancel();
             reader->Finish();
         }
+        buffer.reset();
     }
 };
 
@@ -200,7 +215,7 @@ bool ArrowFlightSource::nextEndpoint()
         ticket.set_ticket(tickets[current_endpoint]);
 
         auto stub = connection->getStub(request_timeout_sec);
-        auto new_call_context = std::make_shared<grpc::ClientContext>();
+        std::shared_ptr<grpc::ClientContext> new_call_context(new grpc::ClientContext, Stream::DeleteWithoutMemoryException{});
         connection->prepareCall(*new_call_context, request_timeout_sec);
         {
             std::lock_guard lock{call_mutex};
@@ -212,7 +227,8 @@ bool ArrowFlightSource::nextEndpoint()
         if (isCancelled())
             new_call_context->TryCancel();
 
-        auto reader = stub->DoGet(new_call_context.get(), ticket);
+        std::unique_ptr<grpc::ClientReader<arrow::flight::protocol::FlightData>, Stream::DeleteWithoutMemoryException> reader(
+            stub->DoGet(new_call_context.get(), ticket).release());
 
         /// The first message, the schema, is read here, so that a stream that cannot start is reported as such.
         auto first = std::make_shared<arrow::flight::protocol::FlightData>();
@@ -290,6 +306,8 @@ bool ArrowFlightSource::nextEndpoint()
 
 void ArrowFlightSource::onCancel() noexcept
 {
+    /// Cancelling the call and releasing the context allocate, and an exception must not leave this function.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     /// Runs in parallel with generate, which blocks inside the read. The mutex may therefore only cover the
     /// handover, never the call itself, and the copy keeps the context alive for the duration of TryCancel.
     std::shared_ptr<grpc::ClientContext> context_to_cancel;
