@@ -272,7 +272,7 @@ public:
     void addRowToPlace(
         AggregateDataPtr __restrict place,
         const IColumn ** nested,
-        const IColumn::Offsets & offsets,
+        IColumn::OffsetsView offsets,
         const absl::InlinedVector<const IColumn::Offsets *, 5> & trailing_offsets,
         size_t row,
         Arena * arena) const

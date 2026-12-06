@@ -95,6 +95,11 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     bool in_reverse_order,
     const LoggerPtr & logger);
 
+/// Whether `splitIntersectingPartsRangesIntoLayers` would likely read the parts like the streams of a plain read in order:
+/// parts overlap by at most a granule, and the key changes at the layer borders and between most neighbouring marks.
+bool canSplitIntoLayersLikeStreams(
+    const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order);
+
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,

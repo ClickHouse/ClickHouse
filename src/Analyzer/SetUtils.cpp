@@ -150,7 +150,7 @@ bool nativeBatchApplicable(const DataTypePtr & source_type, const DataTypePtr & 
 
 /// Build an `IColumn::filter` (1 = keep) that drops the NULL rows of `null_map` (keeps row `i` where
 /// `null_map[i] == 0`); `kept` receives the number of kept rows.
-IColumn::Filter keepNotNullFilter(const NullMap & null_map, size_t & kept)
+IColumn::Filter keepNotNullFilter(NullMapView null_map, size_t & kept)
 {
     IColumn::Filter filter(null_map.size());
     kept = 0;

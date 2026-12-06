@@ -140,6 +140,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [remote_fs_zero_copy_zookeeper_path](/reference/settings/merge-tree-settings/remote-fs#remote_fs_zero_copy_zookeeper_path) | `/clickhouse/zero_copy` |
 | [remove_rolled_back_parts_immediately](/reference/settings/merge-tree-settings/remove#remove_rolled_back_parts_immediately) | `1` |
 | [unique_key_conflict_action](/reference/settings/merge-tree-settings/other#unique_key_conflict_action) | `overwrite` |
+| [use_native_gcs](/reference/settings/session-settings/use#use_native_gcs) | `0` |
 | [use_reader_executor](/reference/settings/session-settings/use#use_reader_executor) | `0` |
 | [reader_executor_use_long_connections](/reference/settings/session-settings/reader-executor#reader_executor_use_long_connections) | `0` |
 | [reader_executor_min_bytes_for_seek](/reference/settings/session-settings/reader-executor#reader_executor_min_bytes_for_seek) | `2097152` |
@@ -155,6 +156,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [log_query_plans_join_matches](/reference/settings/session-settings/log-query#log_query_plans_join_matches) | `0` |
 | [query_plan_optimize_join_order_max_searched_plans](/reference/settings/session-settings/query-plan#query_plan_optimize_join_order_max_searched_plans) | `100000` |
 | [query_plan_optimize_join_order_randomize](/reference/settings/session-settings/query-plan#query_plan_optimize_join_order_randomize) | `0` |
+| [query_plan_join_shard_by_partitions](/reference/settings/session-settings/query-plan#query_plan_join_shard_by_partitions) | `0` |
 | [query_plan_join_multiway_merge](/reference/settings/session-settings/query-plan#query_plan_join_multiway_merge) | `0` |
 | [log_query_plans_max_size](/reference/settings/session-settings/log-query#log_query_plans_max_size) | `1048576` |
 | [ast_fuzzer_runs](/reference/settings/session-settings/ast-fuzzer#ast_fuzzer_runs) | `0` |
@@ -186,8 +188,10 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_ipcrypt](/reference/settings/session-settings/enable#enable_ipcrypt) | `0` |
 | [enable_xgboost](/reference/settings/session-settings/enable#enable_xgboost) | `0` |
 | [enable_elasticsearch](/reference/settings/session-settings/enable#enable_elasticsearch) | `0` |
+| [enable_pulsar](/reference/settings/session-settings/enable#enable_pulsar) | `0` |
 | [unique_key_max_encoded_size](/reference/settings/session-settings/unique-key#unique_key_max_encoded_size) | `256` |
 | [unique_key_probe_implementation](/reference/settings/session-settings/unique-key#unique_key_probe_implementation) | `auto` |
+| [unique_key_sst_reader_cache_max_probe_rows](/reference/settings/session-settings/unique-key#unique_key_sst_reader_cache_max_probe_rows) | `128` |
 | [enable_unique_key](/reference/settings/session-settings/enable#enable_unique_key) | `0` |
 | [enable_quantized_codec](/reference/settings/session-settings/enable#enable_quantized_codec) | `0` |
 | [enable_sz3_codec](/reference/settings/session-settings/enable#enable_sz3_codec) | `0` |

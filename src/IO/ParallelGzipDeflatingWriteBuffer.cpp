@@ -1,4 +1,6 @@
 #include <IO/ParallelGzipDeflatingWriteBuffer.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/Deflate/Compressor.h>
 #include <IO/SharedThreadPools.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -131,74 +133,29 @@ void ParallelGzipDeflatingWriteBuffer::writeTrailer()
         out->write(static_cast<char>((ulen >> (8 * i)) & 0xff));
 }
 
-void ParallelGzipDeflatingWriteBuffer::deflateEngine(z_stream & strm, WriteBuffer & out_buf, int flush)
+ParallelGzipDeflatingWriteBuffer::CompressedBuf ParallelGzipDeflatingWriteBuffer::compressBlock(unsigned char * in_buf, size_t in_len, bool last_block_flag) const
 {
-    int rc = Z_OK;
-    do
-    {
-        out_buf.nextIfAtEnd();
-        strm.next_out = reinterpret_cast<unsigned char *>(out_buf.position());
-        strm.avail_out = static_cast<unsigned>(out_buf.buffer().end() - out_buf.position());
-        rc = deflate(&strm, flush);
-        out_buf.position() = out_buf.buffer().end() - strm.avail_out;
+    /// The levels are the ones of zlib.
+    const int level = compression_level == -1 ? 6 : compression_level;
+    if (level < 0 || level > 9)
+        throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Compression level {} is out of range for gzip", compression_level);
 
-        if (rc != Z_OK && rc != Z_STREAM_END)
-            throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "deflate failed: {}; zlib version: {}", zError(rc), ZLIB_VERSION);
-    } while (strm.avail_in > 0 || strm.avail_out == 0 || (flush == Z_FINISH && rc != Z_STREAM_END));
-}
+    Deflate::Compressor compressor(Deflate::Compressor::optionsForZlibLevel(level));
+    if (!compressor.isValid())
+        throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot allocate memory for the compressor with the level {}", level);
 
-ParallelGzipDeflatingWriteBuffer::CompressedBuf ParallelGzipDeflatingWriteBuffer::compressBlock(unsigned char * in_buf, size_t in_len, bool last_block_flag)
-{
-    auto mem = std::make_shared<Memory<>>(in_len + 64);
-    BufferWithOutsideMemory<WriteBuffer> out_buf(*mem);
+    auto mem = std::make_shared<Memory<>>(std::max(Deflate::Compressor::compressBound(in_len), Deflate::Compressor::compressChunkBound(in_len)));
 
-    z_stream strm;
-    strm.zalloc = Z_NULL;
-    strm.zfree = Z_NULL;
-    strm.opaque = Z_NULL;
+    /// The blocks are compressed independently, to raw DEFLATE: the wrapper of gzip is written by this class.
+    /// A block that is not the last one ends at a byte boundary and without a final block of DEFLATE,
+    /// so the results can be concatenated. The last block terminates the stream.
+    const size_t len = last_block_flag
+        ? compressor.compress(in_buf, in_len, mem->data(), mem->size())
+        : compressor.compressChunk(in_buf, in_len, mem->data(), mem->size());
+    if (len == 0)
+        throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot compress a block of {} bytes", in_len);
 
-    /// Raw deflate (windowBits = -15): no zlib/gzip wrapper, the wrapper is written by this class.
-    int rc = deflateInit2(&strm, compression_level, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY);
-    if (rc != Z_OK)
-        throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "deflateInit2 failed: {}; zlib version: {}", zError(rc), ZLIB_VERSION);
-
-    /// deflateInit2 allocated the zlib stream state; release it on every path. Without this guard a
-    /// throw between here and the end of the function (deflateEngine on a zlib error, or an out_buf
-    /// resize hitting the query memory tracker) would leak one zlib stream per failed block, and there
-    /// can be up to `max_generic_compression_threads` blocks in flight.
-    /// deflateEnd legitimately returns Z_DATA_ERROR for the non-final, flush-terminated blocks (the
-    /// stream is intentionally not finished), so its result is not an error condition here.
-    /// The call is wrapped in a lambda because zlib-ng defines `deflateEnd` as a self-referential
-    /// macro, which `-Wdisabled-macro-expansion` rejects when expanded inside the `SCOPE_EXIT` macro.
-    auto end_deflate_stream = [&strm] { deflateEnd(&strm); };
-    SCOPE_EXIT({ end_deflate_stream(); });
-
-    strm.next_in = in_buf;
-    strm.avail_in = static_cast<unsigned>(in_len);
-
-    /// Non-final blocks end with a full flush so that they form independent, concatenable raw-deflate
-    /// segments. The final block closes the stream.
-    if (!last_block_flag)
-    {
-        deflateEngine(strm, out_buf, Z_BLOCK);
-        deflateEngine(strm, out_buf, Z_SYNC_FLUSH);
-        deflateEngine(strm, out_buf, Z_FULL_FLUSH);
-    }
-    else
-    {
-        deflateEngine(strm, out_buf, Z_FINISH);
-    }
-
-    /// out_buf wrote directly into `mem`; finalize() is a no-op flush here but is required by the
-    /// WriteBuffer contract before the buffer is destroyed.
-    out_buf.finalize();
-
-    return {mem, out_buf.count()};
-}
-
-size_t ParallelGzipDeflatingWriteBuffer::calcCheck(const unsigned char * buf, size_t len)
-{
-    return crc32_z(0L, buf, len);
+    return {mem, len};
 }
 
 void ParallelGzipDeflatingWriteBuffer::compressAndWrite(unsigned char * in_buf, size_t in_len, bool final_compression_flag)
@@ -285,9 +242,9 @@ void ParallelGzipDeflatingWriteBuffer::compressAndWriteImpl(unsigned char * in_b
 
     /// Compute the CRC-32 of this pass on the calling thread, concurrently with the block deflations
     /// scheduled above. It is folded into the running checksum only after the pass has been written.
-    size_t pass_check = 0;
+    UInt32 pass_check = 0;
     if (!exception)
-        pass_check = calcCheck(in_buf, in_len);
+        pass_check = Deflate::crc32(0, in_buf, in_len);
 
     /// Collect results in order. Every scheduled task must be awaited before leaving this function,
     /// even on error, because the tasks reference memory owned by this buffer.
@@ -321,7 +278,7 @@ void ParallelGzipDeflatingWriteBuffer::compressAndWriteImpl(unsigned char * in_b
         out->write(results[i].mem->data(), results[i].len);
 
     /// The trailer must describe only the data whose compressed form has reached the nested buffer.
-    check = crc32_combine(check, pass_check, static_cast<z_off_t>(in_len));
+    check = Deflate::crc32Combine(check, pass_check, in_len);
     ulen += in_len;
     ++passes_written;
 }

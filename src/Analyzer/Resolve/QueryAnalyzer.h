@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
@@ -121,12 +122,23 @@ struct Settings;
 class QueryAnalyzer
 {
 public:
+    /// `identifier_typo_hint_columns_` restricts the `maybe you meant` suggestions for an unresolved
+    /// identifier to these names. A caller that analyzes an expression over every column of a table
+    /// but whose own subsequent check accepts only a part of them (@sa `KeyDescription::getKeyFromAST`)
+    /// uses it so that the suggestion names a column the expression may actually use. Unset means
+    /// every identifier visible in the scope is a candidate.
+    ///
+    /// `typo_correction_columns_` are additional candidates for the `maybe you meant` suggestions, for a
+    /// caller that resolves an expression over a part of the columns it accepts (@sa `buildExpressionCoreDAG`).
+    /// The list must outlive the analyzer.
     explicit QueryAnalyzer(
         bool only_analyze_,
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        std::optional<Names> identifier_typo_hint_columns_ = {},
+        const NamesAndTypesList * typo_correction_columns_ = nullptr);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -303,6 +315,10 @@ private:
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
 
+    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
+    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
+    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
@@ -413,6 +429,12 @@ private:
     std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
 
     const bool only_analyze;
+
+    /// @sa the constructor.
+    const std::optional<Names> identifier_typo_hint_columns;
+
+    /// @sa the constructor.
+    const NamesAndTypesList * const typo_correction_columns;
 
     /// Not passed to the analyzers of inlined views and their row policies: those queries are not printed from a resolved tree.
     const bool positional_arguments_already_resolved;
