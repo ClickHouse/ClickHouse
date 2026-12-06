@@ -74,8 +74,8 @@ struct ReverseImpl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -113,7 +113,7 @@ struct ReverseImpl
         }
     }
 
-    static void vectorFixed(const ColumnString::Chars & data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
+    static void vectorFixed(ColumnString::CharsView data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
     {
         res_data.resize_exact(input_rows_count * n);
 

@@ -8,8 +8,8 @@ namespace DB
 
 struct ExtractURLParameterImpl
 {
-    static void vector(const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+    static void vector(ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         std::string pattern,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)

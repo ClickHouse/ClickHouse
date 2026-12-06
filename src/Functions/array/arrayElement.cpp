@@ -235,7 +235,7 @@ private:
     static bool gatherReplicated(
         const IColumn & index_column,
         const ColumnIndex & replication_indexes,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const IColumn & data,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder);
@@ -250,7 +250,7 @@ private:
     static ColumnPtr executeNumber(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        PaddedSpan<const IndexType> indices,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     /// Optimize arrayElement when first argument has type Array(T) or Array(Nullable(T)) in which T is number type
@@ -265,7 +265,7 @@ private:
     static ColumnPtr executeArrayNumber(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        PaddedSpan<const IndexType> indices,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     static ColumnPtr
@@ -273,7 +273,7 @@ private:
 
     template <typename IndexType>
     static ColumnPtr executeString(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     /// Optimize arrayElement when first argument has type Array(String) or Array(Nullable(String))
     static ColumnPtr
@@ -282,7 +282,7 @@ private:
     /// Optimize arrayElement when first argument has type Array(String) or Array(Nullable(String))
     template <typename IndexType>
     static ColumnPtr executeArrayString(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     static ColumnPtr
     executeGenericConst(const ColumnsWithTypeAndName & arguments, const Field & index, ArrayImpl::NullMapBuilder<mode> & builder);
@@ -291,13 +291,13 @@ private:
 
     template <typename IndexType>
     static ColumnPtr executeGeneric(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     template <typename IndexType>
     static ColumnPtr executeConst(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        PaddedSpan<const IndexType> indices,
         ArrayImpl::NullMapBuilder<mode> & builder,
         size_t input_rows_count);
 
@@ -441,7 +441,7 @@ struct ArrayElementNumImpl
     template <bool negative>
     static NO_INLINE void vectorConst(
         const char * data,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
         char * __restrict result,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -478,8 +478,8 @@ struct ArrayElementNumImpl
     template <typename TIndex>
     static NO_INLINE void vector(
         const char * data,
-        const ColumnArray::Offsets & offsets,
-        const PaddedPODArray<TIndex> & indices,
+        ColumnArray::OffsetsView offsets,
+        PaddedSpan<const TIndex> indices,
         char * __restrict result,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
@@ -528,8 +528,8 @@ struct ArrayElementArrayNumImpl
     static void vectorConst(
         const char * data,
         size_t element_size,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
         const NullMap * number_null_map,
         const ColumnArray::Offset index,
         ColumnFixedSizeHelper & result_column,
@@ -591,10 +591,10 @@ struct ArrayElementArrayNumImpl
     static void vector(
         const char * data,
         size_t element_size,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
         const NullMap * number_null_map,
-        const PaddedPODArray<TIndex> & indices,
+        PaddedSpan<const TIndex> indices,
         ColumnFixedSizeHelper & result_column,
         ColumnArray::Offsets & result_offsets,
         NullMap * result_number_null_map,
@@ -677,10 +677,10 @@ struct ArrayElementArrayStringImpl
     /// nullable_string is true when process input with type Array(Array(Nullable(String)))
     template <bool negative, bool nullable_string>
     static void vectorConst(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
+        ColumnString::OffsetsView string_offsets,
         const NullMap * string_null_map,
         const ColumnArray::Offset index,
         ColumnString::Chars & result_data,
@@ -760,12 +760,12 @@ struct ArrayElementArrayStringImpl
       */
     template <typename TIndex, bool nullable_string>
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
+        ColumnString::OffsetsView string_offsets,
         const NullMap * string_null_map,
-        const PaddedPODArray<TIndex> & indices,
+        PaddedSpan<const TIndex> indices,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
         ColumnArray::Offsets & result_string_offsets,
@@ -862,9 +862,9 @@ struct ArrayElementStringImpl
 {
     template <bool negative>
     static void vectorConst(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets,
         const ColumnArray::Offset index,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
@@ -924,10 +924,10 @@ struct ArrayElementStringImpl
       */
     template <typename TIndex>
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets,
-        const PaddedPODArray<TIndex> & indices,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets,
+        PaddedSpan<const TIndex> indices,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -993,7 +993,7 @@ struct ArrayElementGenericImpl
     template <bool negative>
     static void vectorConst(
         const IColumn & data,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -1027,8 +1027,8 @@ struct ArrayElementGenericImpl
     template <typename TIndex>
     static void vector(
         const IColumn & data,
-        const ColumnArray::Offsets & offsets,
-        const PaddedPODArray<TIndex> & indices,
+        ColumnArray::OffsetsView offsets,
+        PaddedSpan<const TIndex> indices,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
@@ -1127,7 +1127,7 @@ template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeNumber(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    PaddedSpan<const IndexType> indices,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
@@ -1410,7 +1410,7 @@ template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    PaddedSpan<const IndexType> indices,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
@@ -1478,7 +1478,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeString(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
 
@@ -1507,7 +1507,7 @@ ColumnPtr FunctionArrayElement<mode>::executeString(
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeArrayString(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
@@ -1609,7 +1609,7 @@ ColumnPtr FunctionArrayElement<mode>::removeNullableIfNeeded(const ColumnPtr & c
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeGeneric(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
 
@@ -1630,7 +1630,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 ColumnPtr FunctionArrayElement<mode>::executeConst(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    PaddedSpan<const IndexType> indices,
     ArrayImpl::NullMapBuilder<mode> & builder,
     size_t input_rows_count)
 {
@@ -3720,7 +3720,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 bool FunctionArrayElement<mode>::gatherReplicated(
     const IColumn & index_column,
     const ColumnIndex & replication_indexes,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & data,
     IColumn & result,
     ArrayImpl::NullMapBuilder<mode> & builder)

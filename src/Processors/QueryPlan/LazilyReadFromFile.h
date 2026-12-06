@@ -4,6 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/prepareReadingFromFormat.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -61,7 +62,7 @@ struct FileLazyMaterializingRows : public ILazyMaterializingRows
 
     explicit FileLazyMaterializingRows(LazyFileRegistryPtr file_registry_);
 
-    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
+    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
 };
 
 using FileLazyMaterializingRowsPtr = std::shared_ptr<FileLazyMaterializingRows>;

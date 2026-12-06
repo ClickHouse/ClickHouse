@@ -8,6 +8,7 @@
 #include <Interpreters/StorageID.h>
 
 #include <optional>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -60,7 +61,7 @@ struct ObjectStorageLazyMaterializingRows : public ILazyMaterializingRows
 
     explicit ObjectStorageLazyMaterializingRows(LazyObjectStorageFileRegistryPtr file_registry_);
 
-    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
+    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
 };
 
 using ObjectStorageLazyMaterializingRowsPtr = std::shared_ptr<ObjectStorageLazyMaterializingRows>;
