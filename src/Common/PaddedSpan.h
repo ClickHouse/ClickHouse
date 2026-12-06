@@ -79,7 +79,8 @@ public:
     }
 
     [[nodiscard]] T & front() const { return start[0]; }
-    [[nodiscard]] T & back() const { return start[count - 1]; }
+    /// Same as in `PODArray`, it is the element at the index -1 if the span is empty.
+    [[nodiscard]] T & back() const { return end()[-1]; }
 
     [[nodiscard]] iterator begin() const { return start; }
     [[nodiscard]] iterator end() const { return start + count; }

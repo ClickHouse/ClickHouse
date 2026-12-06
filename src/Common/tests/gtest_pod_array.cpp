@@ -624,7 +624,7 @@ namespace
 UInt64 sumOfSizes(PaddedSpan<const UInt64> offsets)
 {
     UInt64 res = 0;
-    for (size_t i = 0; i < offsets.size(); ++i)
+    for (ssize_t i = 0; i < static_cast<ssize_t>(offsets.size()); ++i)
         res += offsets[i] - offsets[i - 1];
     return res;
 }
@@ -663,6 +663,9 @@ TEST(Common, PaddedSpan)
         EXPECT_EQ(span.data(), arr.data());
         EXPECT_EQ(span.begin(), span.end());
         EXPECT_EQ(span[-1], 0);
+        /// Same as in the array, `back` of an empty span is the -1th element.
+        EXPECT_EQ(arr.back(), 0);
+        EXPECT_EQ(&span.back(), &arr.back());
         EXPECT_EQ(sumOfSizes(arr), 0);
     }
 
