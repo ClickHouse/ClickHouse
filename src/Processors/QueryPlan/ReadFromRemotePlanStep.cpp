@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/LimitStep.h>
 
 #include <fmt/format.h>
@@ -100,6 +101,53 @@ QueryPlanPtr ReadFromRemotePlanStep::extractInnerPlan()
     auto plan = std::move(inner_plan);
     inner_plan.reset();
     return plan;
+}
+
+static ITransformingStep::Traits getRemotePlanScopeBoundaryTraits()
+{
+    return ITransformingStep::Traits
+    {
+        {
+            .returns_single_stream = false,
+            .preserves_number_of_streams = true,
+            .preserves_sorting = true,
+        },
+        {
+            .preserves_number_of_rows = true,
+        }
+    };
+}
+
+RemotePlanScopeBoundaryStep::RemotePlanScopeBoundaryStep(const SharedHeader & input_header_)
+    : ITransformingStep(input_header_, input_header_, getRemotePlanScopeBoundaryTraits())
+{
+}
+
+void addRemotePlanScopeBoundaryIfNeeded(QueryPlan & plan)
+{
+    if (!plan.isInitialized() || plan.isCompleted())
+        return;
+
+    VectorWithMemoryTracking<QueryPlan::Node *> stack = {plan.getRootNode()};
+    while (!stack.empty())
+    {
+        auto * node = stack.back();
+        stack.pop_back();
+
+        const auto * step = node->step.get();
+        /// A nested subquery has already sealed the placeholders below it.
+        if (typeid_cast<const RemotePlanScopeBoundaryStep *>(step))
+            continue;
+
+        if (typeid_cast<const ReadFromRemotePlanStep *>(step))
+        {
+            plan.addStep(std::make_unique<RemotePlanScopeBoundaryStep>(plan.getCurrentHeader()));
+            return;
+        }
+
+        for (auto * child : node->children)
+            stack.push_back(child);
+    }
 }
 
 }

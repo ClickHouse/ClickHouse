@@ -53,6 +53,7 @@
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
+#include <Processors/QueryPlan/ReadFromRemotePlanStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -372,6 +373,10 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The steps that an outer query adds on top must stay out of the shard plans of this subquery.
+    if (select_query_options.is_subquery)
+        addRemotePlanScopeBoundaryIfNeeded(query_plan);
 
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }

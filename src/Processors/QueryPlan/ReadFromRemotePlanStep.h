@@ -6,6 +6,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ISourceStep.h>
+#include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/StreamLocalLimits.h>
 
@@ -95,5 +96,28 @@ private:
     bool limit_copied = false;
     std::optional<DistributedTopKCoordination> distributed_top_k_coordination;
 };
+
+/// Marks the end of the query that reads the `Distributed` table through a `ReadFromRemotePlanStep`.
+/// The steps above it belong to an outer query: their expressions were built with the settings of that
+/// query and may share state across the initiator's streams (`rowNumberInAllBlocks`), so they must not
+/// be absorbed into the shard plan, which is built with the settings of the inner query and runs once per shard.
+/// The step blocks the pushdown and the optimizations that would move outer expressions below it,
+/// and is removed when the placeholders are finalized.
+class RemotePlanScopeBoundaryStep : public ITransformingStep
+{
+public:
+    explicit RemotePlanScopeBoundaryStep(const SharedHeader & input_header_);
+
+    [[nodiscard]] String getName() const override { return "RemotePlanScopeBoundary"; }
+
+    void transformPipeline(QueryPipelineBuilder &, const BuildQueryPipelineSettings &) override { }
+
+private:
+    void updateOutputHeader() override { output_header = input_headers.front(); }
+};
+
+/// Adds a `RemotePlanScopeBoundaryStep` on top of the plan of a subquery if it reads through a
+/// `ReadFromRemotePlanStep` that is not already sealed by a boundary of a nested subquery.
+void addRemotePlanScopeBoundaryIfNeeded(QueryPlan & plan);
 
 }

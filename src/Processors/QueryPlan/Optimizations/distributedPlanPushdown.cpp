@@ -380,6 +380,14 @@ void finalizeReadFromRemotePlan(QueryPlan::Node & root, bool walk_child_plans)
         auto * node = stack.back();
         stack.pop_back();
 
+        /// The boundary has done its job: the pushdown is over. Replace it with its input.
+        while (typeid_cast<const RemotePlanScopeBoundaryStep *>(node->step.get()))
+        {
+            chassert(node->children.size() == 1);
+            /// The old node remains in `QueryPlan::Nodes`.
+            std::swap(*node, *node->children.front());
+        }
+
         if (auto * placeholder = typeid_cast<ReadFromRemotePlanStep *>(node->step.get()))
         {
             finalizeNode(*node, *placeholder);
