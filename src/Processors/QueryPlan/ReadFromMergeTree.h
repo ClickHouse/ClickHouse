@@ -634,7 +634,6 @@ public:
         const ContextPtr & query_context);
 
     /// Builds the offset, skip-index conditions and derived flags into `indexes`; needs `buildKeyConditions` first (reads `key_condition_rpn_template`).
-    /// Text indexes analyze `text_index_filter`.
     static void buildOffsetAndSkipIndexConditions(
         ReadFromMergeTree::Indexes & indexes,
         const IndexAnalysisFilter & filter,

@@ -3578,8 +3578,7 @@ void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const Read
         addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
 }
 
-/// The text-search functions whose rows `processAndOptimizeTextIndexFunctions` evaluates with the transforms of a text
-/// index on the haystack; the index tokenizer applies only to the last three, when the call names none.
+/// Text-search functions whose rows `processAndOptimizeTextIndexFunctions` evaluates with the haystack's text index transforms.
 static bool isTextIndexTransformedFunction(const String & name)
 {
     return name == "hasToken" || name == "hasAnyTokens" || name == "hasAllTokens" || name == "hasPhrase";
@@ -3980,8 +3979,7 @@ void ReadFromMergeTree::buildIndexes(
     const auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
     const auto other_indexes_filter = hideTextIndexTransformedCalls(filter, metadata_snapshot, *data.getSettings(), query_context);
-    /// Partition folding is off when a call is hidden: the disjunction analysis matches the results of all indexes by RPN
-    /// position, and the text index must not fold a call it transforms.
+    /// The disjunction analysis matches all index conditions by RPN position, so none folds partition values if a call is hidden.
     const IndexAnalysisFilter text_index_filter{filter.dag, filter.skip_constant_folding || other_indexes_filter.dag != filter.dag};
 
     buildKeyConditions(indexes, other_indexes_filter, metadata_snapshot, query_context);
