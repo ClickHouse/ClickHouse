@@ -1,0 +1,101 @@
+#!/usr/bin/expect -f
+
+# The history file of the line editor: the entries are ordered by their times, from the entries with the same text
+# the latest one is left, a multi-line entry is one line of the file, and the entries that another client has added
+# to the file in the meantime are kept.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+proc history_lines {history_file} {
+    # The line feeds of a multi-line entry are written as the character ETB.
+    return [exec bash -c "grep -v '^### ' $history_file | tr '\\027' '|'"]
+}
+
+proc check_history {history_file expected} {
+    set content [history_lines $history_file]
+    if {$content ne $expected} {
+        puts "Unexpected history:\n$content\nExpected:\n$expected"
+        exit 1
+    }
+    set all [exec bash -c "wc -l < $history_file"]
+    set with_time [exec bash -c "grep -c -E '^### \[0-9\]{4}-\[0-9\]{2}-\[0-9\]{2} \[0-9\]{2}:\[0-9\]{2}:\[0-9\]{2}\\.\[0-9\]{3}\$' $history_file"]
+    if {$all != 2 * $with_time} {
+        puts "Unexpected lines of the history: $all lines, $with_time of them with the time"
+        exit 1
+    }
+}
+
+# The entries are not in the order of time, one is repeated, one is of two lines.
+exec bash -c "printf '### 2026-01-01 00:00:03.000\\nSELECT \\x27third\\x27\\n### 2026-01-01 00:00:01.000\\nSELECT \\x27first\\x27\\n### 2026-01-01 00:00:02.000\\nSELECT \\x27multi\\x27,\\027       \\x27line\\x27\\n### 2026-01-01 00:00:04.000\\nSELECT \\x27first\\x27\\n' > $history_file"
+
+set client "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --progress no --highlight 0 --history_file=$history_file"
+
+spawn bash -c $client
+expect ":) "
+
+# The latest entry is the repeated one.
+send -- "\033\[A"
+expect "SELECT 'first'"
+send -- "\033\[A"
+expect "SELECT 'third'"
+# The entry of two lines is shown as two lines.
+send -- "\033\[A"
+expect "SELECT 'multi',"
+expect "       'line'"
+send -- "\r"
+expect "multi"
+expect "line"
+expect ":) "
+send -- "SELECT 'new'\r"
+expect "new"
+expect ":) "
+send -- "\004"
+expect eof
+
+check_history $history_file "SELECT 'third'\nSELECT 'first'\nSELECT 'multi',|       'line'\nSELECT 'new'"
+
+# Two clients with the same file.
+spawn bash -c $client
+set first $spawn_id
+expect -i $first ":) "
+spawn bash -c $client
+set second $spawn_id
+expect -i $second ":) "
+
+send -i $second -- "SELECT 'from the second'\r"
+expect -i $second "from the second"
+expect -i $second ":) "
+send -i $first -- "SELECT 'from the first'\r"
+expect -i $first "from the first"
+expect -i $first ":) "
+# An entry that is already in the file moves to the end.
+send -i $second -- "SELECT 'third'\r"
+expect -i $second "third"
+expect -i $second ":) "
+
+send -i $first -- "\004"
+expect -i $first eof
+send -i $second -- "\004"
+expect -i $second eof
+
+check_history $history_file "SELECT 'first'\nSELECT 'multi',|       'line'\nSELECT 'new'\nSELECT 'from the second'\nSELECT 'from the first'\nSELECT 'third'"
+
+exec bash -c "rm -f $history_file"

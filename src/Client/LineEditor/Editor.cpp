@@ -1,0 +1,2184 @@
+#include <Client/LineEditor/Editor.h>
+
+#include <Client/LineEditor/Layout.h>
+#include <Client/LineEditor/Unicode.h>
+#include <Common/MapWithMemoryTracking.h>
+
+#include <base/scope_guard.h>
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <istream>
+
+#include <strings.h>
+
+namespace DB::LineEditor
+{
+
+namespace
+{
+
+/// What `Editor::action` does after the function of an action.
+enum ActionTrait : UInt64
+{
+    NOOP = 0,
+    WANT_REFRESH = 1,
+    MOVE_CURSOR = 2,
+    RESET_KILL_ACTION = 4,
+    SET_KILL_ACTION = 8,
+    DONT_RESET_PREFIX = 16,
+    DONT_RESET_COMPLETIONS = 32,
+    HISTORY_RECALL_MOST_RECENT = 64,
+    DONT_RESET_HIST_YANK_INDEX = 128,
+};
+
+/// All whitespaces and all non-alphanumeric characters of ASCII, except the underscore.
+constexpr std::string_view default_word_break_characters = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
+/// The same with the underscore: a subword is a part of an identifier.
+constexpr std::string_view default_subword_break_characters = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?_";
+
+/// A redraw is skipped if the previous one was less than this time ago.
+constexpr Int64 RAPID_REFRESH_MS = 1;
+constexpr Int64 RAPID_REFRESH_US = RAPID_REFRESH_MS * 1000;
+
+/// With more completions than this, the user is asked whether to show them.
+constexpr size_t COMPLETION_COUNT_CUTOFF = 100;
+
+constexpr std::u32string_view forward_search_prompt = U"(i-search)`";
+constexpr std::u32string_view reverse_search_prompt = U"(reverse-i-search)`";
+constexpr std::u32string_view end_of_search_prompt = U"': ";
+
+Int64 nowMicroseconds()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/// The terminals that do not understand the control sequences.
+bool isUnsupportedTerminal()
+{
+    const char * term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
+    if (!term)
+        return false;
+    for (const char * unsupported : {"dumb", "cons25", "emacs"})
+        if (0 == strcasecmp(term, unsupported))
+            return true;
+    return false;
+}
+
+/// A text of a hint or of a completion comes from the outside, and goes to the terminal:
+/// a control character must not get there as it is.
+void appendPrintable(std::u32string & out, std::u32string_view text)
+{
+    for (char32_t c : text)
+    {
+        if (isControlCode(c))
+        {
+            out.push_back(U'^');
+            out.push_back(controlToCaret(c));
+        }
+        else
+            out.push_back(c);
+    }
+}
+
+}
+
+void Editor::Prompt::setText(std::u32string text_, const Terminal & terminal_)
+{
+    cursor_row_offset -= extra_lines;
+    screen_columns = terminal_.getScreenColumns();
+
+    ScreenPosition end;
+    text.clear();
+    advanceOverDisplayText(end, text_, screen_columns, &text, terminal_.isOutputInteractive());
+    extra_lines = end.row;
+    indentation = end.column;
+
+    cursor_row_offset += extra_lines;
+}
+
+void Editor::Prompt::write(Terminal & terminal_) const
+{
+    terminal_.write(std::u32string_view(text));
+}
+
+void Editor::SearchPrompt::update(const Terminal & terminal_)
+{
+    std::u32string new_text(direction > 0 ? forward_search_prompt : reverse_search_prompt);
+    new_text += search_text;
+    new_text += end_of_search_prompt;
+    setText(std::move(new_text), terminal_);
+}
+
+Editor::Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd)
+    : terminal(in_fd, out_fd, err_fd)
+    , input_stream(input_stream_)
+    , last_refresh_time_us(nowMicroseconds())
+    , word_break_characters(default_word_break_characters)
+    , subword_break_characters(default_subword_break_characters)
+{
+    auto bind = [this](char32_t key, Action action_)
+    {
+        bindKey(key, [this, action_](char32_t code) { return invoke(action_, code); });
+    };
+
+    bind(Key::control('A'), Action::MoveCursorToBeginningOfLine);
+    bind(Key::HOME, Action::MoveCursorToBeginningOfLine);
+    bind(Key::control('E'), Action::MoveCursorToEndOfLine);
+    bind(Key::END, Action::MoveCursorToEndOfLine);
+    bind(Key::control('B'), Action::MoveCursorLeft);
+    bind(Key::LEFT, Action::MoveCursorLeft);
+    bind(Key::control('F'), Action::MoveCursorRight);
+    bind(Key::RIGHT, Action::MoveCursorRight);
+    bind(Key::meta('b'), Action::MoveCursorOneWordLeft);
+    bind(Key::meta('B'), Action::MoveCursorOneSubwordLeft);
+    bind(Key::control(Key::LEFT), Action::MoveCursorOneWordLeft);
+    bind(Key::meta(Key::LEFT), Action::MoveCursorOneWordLeft);
+    bind(Key::meta('f'), Action::MoveCursorOneWordRight);
+    bind(Key::meta('F'), Action::MoveCursorOneSubwordRight);
+    bind(Key::control(Key::RIGHT), Action::MoveCursorOneWordRight);
+    bind(Key::meta(Key::RIGHT), Action::MoveCursorOneWordRight);
+    bind(Key::meta(Key::BACKSPACE), Action::KillToWhitespaceOnLeft);
+    bind(Key::meta('d'), Action::KillToEndOfWord);
+    bind(Key::meta('D'), Action::KillToEndOfSubword);
+    bind(Key::control('W'), Action::KillToBeginningOfWord);
+    bind(Key::meta('W'), Action::KillToBeginningOfSubword);
+    bind(Key::control('U'), Action::KillToBeginningOfLine);
+    bind(Key::control('K'), Action::KillToEndOfLine);
+    bind(Key::control('Y'), Action::Yank);
+    bind(Key::meta('y'), Action::YankCycle);
+    bind(Key::meta('Y'), Action::YankCycle);
+    bind(Key::meta('.'), Action::YankLastArgument);
+    bind(Key::meta('c'), Action::CapitalizeWord);
+    bind(Key::meta('C'), Action::CapitalizeSubword);
+    bind(Key::meta('l'), Action::LowercaseWord);
+    bind(Key::meta('L'), Action::LowercaseSubword);
+    bind(Key::meta('u'), Action::UppercaseWord);
+    bind(Key::meta('U'), Action::UppercaseSubword);
+    bind(Key::control('T'), Action::TransposeCharacters);
+    bind(Key::control('C'), Action::AbortLine);
+    bind(Key::control('D'), Action::SendEOF);
+    bind(Key::INSERT, Action::ToggleOverwriteMode);
+    bind(Key::DELETE, Action::DeleteCharacterUnderCursor);
+    bind(Key::BACKSPACE, Action::DeleteCharacterLeftOfCursor);
+    bind(Key::control('J'), Action::NewLine);
+    bind(Key::meta(Key::ENTER), Action::NewLine);
+    bind(Key::ENTER, Action::CommitLine);
+    bind(Key::control('L'), Action::ClearScreen);
+    bind(Key::control('N'), Action::CompleteNext);
+    bind(Key::control('P'), Action::CompletePrevious);
+    bind(Key::DOWN, Action::LineNext);
+    bind(Key::UP, Action::LinePrevious);
+    bind(Key::meta(Key::DOWN), Action::HistoryNext);
+    bind(Key::meta(Key::UP), Action::HistoryPrevious);
+    bind(Key::meta('<'), Action::HistoryFirst);
+    bind(Key::PAGE_UP, Action::HistoryFirst);
+    bind(Key::meta('>'), Action::HistoryLast);
+    bind(Key::PAGE_DOWN, Action::HistoryLast);
+    bind(Key::control('G'), Action::HistoryRestoreCurrent);
+    bind(Key::meta('g'), Action::HistoryRestore);
+    bind(Key::control(Key::UP), Action::HintPrevious);
+    bind(Key::control(Key::DOWN), Action::HintNext);
+    bind(Key::control('V'), Action::VerbatimInsert);
+    bind(Key::control('Z'), Action::Suspend);
+    bind(Key::TAB, Action::CompleteLine);
+    bind(Key::control('R'), Action::HistoryIncrementalSearch);
+    bind(Key::control('S'), Action::HistoryIncrementalSearch);
+    bind(Key::meta('r'), Action::HistorySeededIncrementalSearch);
+    bind(Key::meta('p'), Action::HistoryCommonPrefixSearch);
+    bind(Key::meta('P'), Action::HistoryCommonPrefixSearch);
+    bind(Key::meta('n'), Action::HistoryCommonPrefixSearch);
+    bind(Key::meta('N'), Action::HistoryCommonPrefixSearch);
+    bind(Key::PASTE_START, Action::BracketedPaste);
+}
+
+Editor::~Editor()
+{
+    disableBracketedPaste();
+}
+
+void Editor::enableBracketedPaste()
+{
+    if (bracketed_paste)
+        return;
+    terminal.enableBracketedPaste();
+    bracketed_paste = true;
+}
+
+void Editor::disableBracketedPaste()
+{
+    if (!bracketed_paste)
+        return;
+    terminal.disableBracketedPaste();
+    bracketed_paste = false;
+}
+
+void Editor::bindKey(char32_t key, KeyHandler handler, int mode)
+{
+    key_handlers[mode][key] = std::move(handler);
+}
+
+void Editor::bindDefaultKey(KeyHandler handler, int mode)
+{
+    default_key_handlers[mode] = std::move(handler);
+}
+
+ActionResult Editor::invoke(Action action_, char32_t key)
+{
+    switch (action_)
+    {
+        case Action::LineNext:
+        case Action::LinePrevious:
+        case Action::HistoryNext:
+        case Action::HistoryPrevious:
+        case Action::HistoryFirst:
+        case Action::HistoryLast:
+        case Action::HistoryRestoreCurrent:
+        case Action::HistoryRestore:
+        case Action::HistoryIncrementalSearch:
+        case Action::HistorySeededIncrementalSearch:
+        case Action::HistoryCommonPrefixSearch:
+            history_recalled = false;
+            break;
+        default:
+            break;
+    }
+
+    switch (action_)
+    {
+        case Action::InsertCharacter:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::insertCharacter, key);
+        case Action::NewLine:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::newLine, key);
+        case Action::DeleteCharacterUnderCursor:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::deleteCharacter, key);
+        case Action::DeleteCharacterLeftOfCursor:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::backspaceCharacter, key);
+        case Action::KillToEndOfLine:
+            return action(WANT_REFRESH | SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killToEndOfLine, key);
+        case Action::KillToBeginningOfLine:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killToBeginningOfLine, key);
+        case Action::KillToEndOfWord:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killWordToRight<false>, key);
+        case Action::KillToBeginningOfWord:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killWordToLeft<false>, key);
+        case Action::KillToEndOfSubword:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killWordToRight<true>, key);
+        case Action::KillToBeginningOfSubword:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killWordToLeft<true>, key);
+        case Action::KillToWhitespaceOnLeft:
+            return action(SET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::killToWhitespaceToLeft, key);
+        case Action::Yank:
+            return action(HISTORY_RECALL_MOST_RECENT, &Editor::yank, key);
+        case Action::YankCycle:
+            return action(HISTORY_RECALL_MOST_RECENT, &Editor::yankCycle, key);
+        case Action::YankLastArgument:
+            return action(HISTORY_RECALL_MOST_RECENT | DONT_RESET_HIST_YANK_INDEX, &Editor::yankLastArgument, key);
+        case Action::MoveCursorToBeginningOfLine:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::goToBeginningOfLine, key);
+        case Action::MoveCursorToEndOfLine:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::goToEndOfLine, key);
+        case Action::MoveCursorOneWordLeft:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneWordLeft<false>, key);
+        case Action::MoveCursorOneWordRight:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneWordRight<false>, key);
+        case Action::MoveCursorOneSubwordLeft:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneWordLeft<true>, key);
+        case Action::MoveCursorOneSubwordRight:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneWordRight<true>, key);
+        case Action::MoveCursorLeft:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneCharLeft, key);
+        case Action::MoveCursorRight:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::moveOneCharRight, key);
+        case Action::LineNext:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::lineNext, key);
+        case Action::LinePrevious:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::linePrevious, key);
+        case Action::HistoryNext:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyNext, key);
+        case Action::HistoryPrevious:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyPrevious, key);
+        case Action::HistoryFirst:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyFirst, key);
+        case Action::HistoryLast:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyLast, key);
+        case Action::HistoryRestoreCurrent:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyRestoreCurrent, key);
+        case Action::HistoryRestore:
+            return action(MOVE_CURSOR | RESET_KILL_ACTION, &Editor::historyRestore, key);
+        case Action::HistoryIncrementalSearch:
+        case Action::HistorySeededIncrementalSearch:
+            return action(NOOP, &Editor::incrementalHistorySearch, key);
+        case Action::HistoryCommonPrefixSearch:
+            return action(RESET_KILL_ACTION | DONT_RESET_PREFIX, &Editor::commonPrefixSearch, key);
+        case Action::HintNext:
+            return action(NOOP, &Editor::hintNext, key);
+        case Action::HintPrevious:
+            return action(NOOP, &Editor::hintPrevious, key);
+        case Action::CapitalizeWord:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::capitalizeWord<false>, key);
+        case Action::LowercaseWord:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::lowercaseWord<false>, key);
+        case Action::UppercaseWord:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::uppercaseWord<false>, key);
+        case Action::CapitalizeSubword:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::capitalizeWord<true>, key);
+        case Action::LowercaseSubword:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::lowercaseWord<true>, key);
+        case Action::UppercaseSubword:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::uppercaseWord<true>, key);
+        case Action::TransposeCharacters:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::transposeCharacters, key);
+        case Action::ToggleOverwriteMode:
+            return action(NOOP, &Editor::toggleOverwriteMode, key);
+        case Action::VerbatimInsert:
+            return action(WANT_REFRESH | RESET_KILL_ACTION, &Editor::verbatimInsert, key);
+        case Action::Suspend:
+            return action(WANT_REFRESH, &Editor::suspend, key);
+        case Action::BracketedPaste:
+            return action(WANT_REFRESH | RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::bracketedPaste, key);
+        case Action::ClearScreen:
+            return action(NOOP, &Editor::clearScreen, key);
+        case Action::ClearSelf:
+            clearSelfToEndOfScreen(prompt);
+            return ActionResult::Continue;
+        case Action::Repaint:
+            repaint();
+            return ActionResult::Continue;
+        case Action::CompleteLine:
+            return action(HISTORY_RECALL_MOST_RECENT, &Editor::completeLine, key);
+        case Action::CompleteNext:
+            return action(RESET_KILL_ACTION | DONT_RESET_COMPLETIONS | HISTORY_RECALL_MOST_RECENT, &Editor::completeNext, key);
+        case Action::CompletePrevious:
+            return action(RESET_KILL_ACTION | DONT_RESET_COMPLETIONS | HISTORY_RECALL_MOST_RECENT, &Editor::completePrevious, key);
+        case Action::CommitLine:
+            return action(RESET_KILL_ACTION, &Editor::commitLine, key);
+        case Action::AbortLine:
+            return action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::abortLine, key);
+        case Action::SendEOF:
+            return action(HISTORY_RECALL_MOST_RECENT, &Editor::sendEOF, key);
+    }
+    return ActionResult::Bail;
+}
+
+std::string Editor::getText() const
+{
+    return encodeUTF8(data);
+}
+
+void Editor::setText(std::string_view text, int cursor_position)
+{
+    setCodePoints(decodeUTF8(text), cursor_position);
+}
+
+void Editor::setCodePoints(std::u32string text, int cursor_position)
+{
+    data = std::move(text);
+    if (cursor_position >= 0)
+        pos = cursor_position;
+    pos = std::min(pos, length());
+    invalidateHints();
+}
+
+void Editor::invalidateHints()
+{
+    modified_state = true;
+    hint_context_length = -1;
+}
+
+void Editor::historyAdd(const std::string & line)
+{
+    history.add(decodeUTF8(line));
+}
+
+std::vector<std::string> Editor::getHistoryLines() const
+{
+    std::vector<std::string> res;
+    res.reserve(history.size());
+    for (const auto & entry : history.getEntries())
+        res.push_back(encodeUTF8(entry.scratch));
+    return res;
+}
+
+void Editor::print(std::string_view text)
+{
+    terminal.write(text);
+}
+
+void Editor::setPrompt(const std::string & prompt_text)
+{
+    if (!reading)
+        return;
+    /// The old prompt tells where the drawing begins, the new one can take another number of rows.
+    clearSelfToEndOfScreen(prompt);
+    prompt.setText(decodeUTF8(prompt_text), terminal);
+    repaint();
+}
+
+InputResult Editor::readFromStream(std::string & line)
+{
+    std::getline(input_stream, line);
+    /// The last line of the input may have no line feed.
+    if (input_stream.fail() && line.empty())
+        return InputResult::EndOfInput;
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+        line.pop_back();
+    return InputResult::Line;
+}
+
+InputResult Editor::readLine(const std::string & prompt_text, std::string & line)
+{
+    line.clear();
+
+    /// The input is redirected: there is nothing to edit.
+    if (!terminal.isInputInteractive())
+        return readFromStream(line);
+
+    if (isUnsupportedTerminal())
+    {
+        terminal.write(std::string_view(prompt_text));
+        return readFromStream(line);
+    }
+
+    if (!terminal.enableRawMode())
+        return InputResult::EndOfInput;
+
+    reading = true;
+    SCOPE_EXIT({
+        reading = false;
+        terminal.disableRawMode();
+    });
+
+    terminal.resetWriteFailure();
+    /// Always draw from the beginning of the row, whatever was printed into it before.
+    terminal.jumpCursor(0, 0);
+    prompt.setText(decodeUTF8(prompt_text), terminal);
+    clear();
+
+    InputResult result = editLine();
+    if (result == InputResult::Line)
+    {
+        terminal.write(std::string_view("\n"));
+        line = encodeUTF8(data);
+    }
+    /// The terminal is gone: nobody has seen what was typed.
+    if (terminal.hasWriteFailed())
+        return InputResult::EndOfInput;
+    return result;
+}
+
+InputResult Editor::editLine()
+{
+    /// The last entry of the history is the line that is edited.
+    history.add(data);
+    history.jump(false, false);
+    temporary_history_entry = !history.empty();
+    /// Whatever ends the editing, also an exception of a callback, the line is not a part of the history by itself.
+    SCOPE_EXIT({ dropTemporaryHistoryEntry(); });
+
+    prompt.write(terminal);
+    /// The cursor is at the end of the prompt.
+    prompt.cursor_row_offset = prompt.extra_lines;
+
+    kill_ring.last_action = KillRing::Action::Other;
+    bail_result = InputResult::EndOfInput;
+    pending_key.reset();
+
+    ActionResult next = ActionResult::Continue;
+    while (next == ActionResult::Continue)
+    {
+        if (terminal.hasWriteFailed())
+            return InputResult::EndOfInput;
+
+        /// The input can end before the line is entered only if the terminal is gone.
+        const auto key = readKey();
+        if (!key)
+            return InputResult::EndOfInput;
+
+        /// A sequence of a key that the editor does not know.
+        if (*key == Key::UNKNOWN)
+            continue;
+
+        /// A copy: the function may bind the keys anew.
+        KeyHandler handler;
+        auto & handlers = key_handlers[editing_mode];
+        if (auto it = handlers.find(*key); it != handlers.end())
+            handler = it->second;
+        else if (auto default_it = default_key_handlers.find(editing_mode); default_it != default_key_handlers.end())
+            handler = default_it->second;
+
+        if (handler)
+        {
+            next = handler(*key);
+            if (modified_state)
+                refreshLine();
+        }
+        else if (editing_mode == 0)
+        {
+            next = action(RESET_KILL_ACTION | HISTORY_RECALL_MOST_RECENT, &Editor::insertCharacter, *key);
+        }
+    }
+
+    return next == ActionResult::Return ? InputResult::Line : bail_result;
+}
+
+void Editor::dropTemporaryHistoryEntry()
+{
+    if (!temporary_history_entry)
+        return;
+    temporary_history_entry = false;
+    history.dropLast();
+}
+
+std::optional<char32_t> Editor::readKey()
+{
+    if (pending_key)
+    {
+        const char32_t key = *pending_key;
+        pending_key.reset();
+        return key;
+    }
+
+    /// A redraw that was skipped is done as soon as the keys stop coming.
+    int timeout_ms = refresh_skipped ? static_cast<int>(RAPID_REFRESH_MS * 2) : 0;
+    while (true)
+    {
+        const Terminal::Event event = terminal.waitForInput(timeout_ms);
+        if (event == Terminal::Event::Input)
+            break;
+
+        if (event == Terminal::Event::Timeout)
+        {
+            refreshLine(refresh_skipped ? HintAction::Regenerate : HintAction::Repaint);
+            timeout_ms = 0;
+            refresh_skipped = false;
+            continue;
+        }
+
+        /// The size of the window has changed.
+        prompt.screen_columns = terminal.getScreenColumns();
+        refreshLine(HintAction::Repaint);
+    }
+    return terminal.readKey();
+}
+
+void Editor::clear()
+{
+    pos = 0;
+    prefix = 0;
+    completions.clear();
+    completion_context_length = 0;
+    completion_selection = -1;
+    data.clear();
+    hint_selection = -1;
+    display.clear();
+    display_input_size = 0;
+}
+
+void Editor::callModifyCallback()
+{
+    if (!modify_callback)
+        return;
+
+    const std::string original = encodeUTF8(data);
+    std::string line = original;
+    int position = pos;
+    modify_callback(line, position);
+
+    if (position != pos || line != original)
+    {
+        data = decodeUTF8(line);
+        pos = std::clamp(position, 0, length());
+        modified_state = true;
+    }
+}
+
+void Editor::appendColor(Color color)
+{
+    std::string sequence;
+    appendColorSequence(sequence, color);
+    display.append(sequence.begin(), sequence.end());
+}
+
+void Editor::render(HintAction hint_action)
+{
+    if (hint_action == HintAction::Trim)
+    {
+        display.resize(display_input_size);
+        modified_state = false;
+        return;
+    }
+    if (hint_action == HintAction::Skip)
+        return;
+
+    has_newlines = false;
+    display.clear();
+
+    Colors colors(data.size(), Color::Default);
+    if (highlighter_callback)
+    {
+        highlighter_callback(encodeUTF8(data), colors, pos);
+        if (colors.size() < data.size())
+            colors.resize(data.size(), Color::Default);
+    }
+    else if (const auto bracket = findMatchingBracket())
+    {
+        colors[bracket->first] = bracket->second ? (Color::Red | bg(Color::BrightRed)) : Color::BrightRed;
+    }
+
+    Color current_color = Color::Default;
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if (colors[i] != current_color)
+        {
+            current_color = colors[i];
+            appendColor(current_color);
+        }
+        appendRendered(display, data[i]);
+        if (data[i] == U'\n')
+            has_newlines = true;
+    }
+    appendColor(Color::Default);
+
+    display_input_size = display.size();
+    modified_state = false;
+}
+
+void Editor::handleHints(HintAction hint_action)
+{
+    if (!hint_callback)
+        return;
+    if (hint_action == HintAction::Skip || hint_action == HintAction::Trim)
+        return;
+    /// The hints continue the text: they are shown only when the cursor is at its end.
+    if (pos != length())
+        return;
+
+    if (hint_action == HintAction::Regenerate)
+        hint_selection = -1;
+
+    std::string seed = encodeUTF8(data);
+    if (seed != hint_seed || hint_context_length < 0)
+    {
+        hint_seed = std::move(seed);
+        hint_context_length = contextLength();
+        hint_color = Color::Gray;
+        const Hints hints = hint_callback(hint_seed, hint_context_length, hint_color);
+        hint_context_length = std::clamp(hint_context_length, 0, pos);
+
+        hints_cache.clear();
+        hints_cache.reserve(hints.size());
+        for (const auto & hint : hints)
+        {
+            std::u32string printable;
+            appendPrintable(printable, decodeUTF8(hint));
+            hints_cache.push_back(std::move(printable));
+        }
+    }
+
+    const int hint_count = static_cast<int>(hints_cache.size());
+    if (hint_count == 1)
+    {
+        /// A single hint is shown in the line, after the cursor.
+        const std::u32string & hint = hints_cache.front();
+        if (static_cast<int>(hint.size()) > hint_context_length)
+        {
+            appendColor(hint_color);
+            display.append(hint, hint_context_length);
+            appendColor(Color::Default);
+        }
+    }
+    else if (max_hint_rows > 0 && hint_count > 0)
+    {
+        /// Several hints are shown as a list below the line, under the word that they continue.
+        const int position_in_line = positionInLine();
+        int start_column = (position_in_line == pos ? prompt.indentation : 0) + position_in_line;
+        const int max_column = prompt.screen_columns;
+        start_column -= hint_context_length;
+        if (start_column >= max_column)
+            start_column %= max_column;
+
+        if (hint_selection < -1)
+            hint_selection = hint_count - 1;
+        else if (hint_selection >= hint_count)
+            hint_selection = -1;
+
+        if (hint_selection != -1)
+        {
+            /// The selected hint is shown in the line as well.
+            const std::u32string & hint = hints_cache[hint_selection];
+            const int size = std::min(static_cast<int>(hint.size()), max_column - (start_column - hint_context_length));
+            if (hint_context_length < size)
+            {
+                appendColor(hint_color);
+                display.append(hint, hint_context_length, size - hint_context_length);
+                appendColor(Color::Default);
+            }
+        }
+
+        for (int hint_row = 0; hint_row < std::min(hint_count, max_hint_rows); ++hint_row)
+        {
+            display.push_back(U'\n');
+            int column = 0;
+            for (int i = 0; i < start_column && column < max_column; ++i, ++column)
+                display.push_back(U' ');
+            appendColor(hint_color);
+
+            /// The list goes around: after the last hint there is what is typed, and then the first hint.
+            int hint_number = hint_row + hint_selection + 1;
+            if (hint_number == hint_count)
+            {
+                for (int i = pos - hint_context_length; i < pos && column < max_column; ++i, ++column)
+                    display.push_back(data[i]);
+                continue;
+            }
+            if (hint_number > hint_count)
+                --hint_number;
+
+            const std::u32string & hint = hints_cache[hint_number % hint_count];
+            for (size_t i = 0; i < hint.size() && column < max_column; ++i, ++column)
+                display.push_back(hint[i]);
+            appendColor(Color::Default);
+        }
+    }
+    appendColor(Color::Default);
+}
+
+std::optional<std::pair<int, bool>> Editor::findMatchingBracket() const
+{
+    if (pos >= length())
+        return std::nullopt;
+
+    const char32_t under_cursor = data[pos];
+    int direction = 0;
+    char32_t closing = 0;
+    char32_t opening = 0;
+    if (under_cursor == U'}' || under_cursor == U']' || under_cursor == U')')
+        direction = -1;
+    else if (under_cursor == U'{' || under_cursor == U'[' || under_cursor == U'(')
+        direction = 1;
+    else
+        return std::nullopt;
+
+    if (under_cursor == U'}' || under_cursor == U'{')
+    {
+        closing = U'}';
+        opening = U'{';
+    }
+    else if (under_cursor == U']' || under_cursor == U'[')
+    {
+        closing = U']';
+        opening = U'[';
+    }
+    else
+    {
+        closing = U')';
+        opening = U'(';
+    }
+
+    int unmatched = direction;
+    int unmatched_other = 0;
+    for (int i = pos + direction; i >= 0 && i < length(); i += direction)
+    {
+        const char32_t c = data[i];
+        if (c == U'}' || c == U']' || c == U')')
+        {
+            if (c == closing)
+                --unmatched;
+            else
+                --unmatched_other;
+        }
+        else if (c == U'{' || c == U'[' || c == U'(')
+        {
+            if (c == opening)
+                ++unmatched;
+            else
+                ++unmatched_other;
+        }
+
+        if (unmatched == 0)
+            return std::pair(i, unmatched_other != 0);
+    }
+    return std::nullopt;
+}
+
+/// Draws the line after the prompt, which is on the screen already.
+void Editor::refreshLine(HintAction hint_action, bool refresh_prompt)
+{
+    const Int64 now = nowMicroseconds();
+    if (now - last_refresh_time_us < RAPID_REFRESH_US)
+    {
+        last_refresh_time_us = now;
+        refresh_skipped = true;
+        return;
+    }
+    refresh_skipped = false;
+
+    /// The window can be resized without a notification, e.g. when the handler of the signal is not installed.
+    prompt.screen_columns = terminal.getScreenColumns();
+
+    render(hint_action);
+    handleHints(hint_action);
+
+    /// Where the cursor has to be.
+    ScreenPosition cursor{prompt.indentation, 0};
+    advanceOverEditedText(cursor, std::u32string_view(data).substr(0, pos), prompt.screen_columns);
+
+    /// Where what is drawn ends.
+    ScreenPosition end{prompt.indentation, 0};
+    advanceOverDisplayText(end, display, prompt.screen_columns);
+
+    const std::u32string_view display_view(display);
+
+    Terminal::Frame frame(terminal);
+    terminal.setCursorVisible(false);
+    if (refresh_prompt)
+    {
+        terminal.jumpCursor(0, -prompt.cursor_row_offset);
+        prompt.write(terminal);
+        prompt.cursor_row_offset = prompt.extra_lines;
+    }
+    else
+    {
+        terminal.jumpCursor(prompt.indentation, -(prompt.cursor_row_offset - prompt.extra_lines));
+    }
+
+    if (has_newlines)
+    {
+        terminal.clearToEndOfScreen();
+        terminal.write(display_view);
+    }
+    else
+    {
+        terminal.write(display_view.substr(0, display_input_size));
+        terminal.clearToEndOfScreen();
+        terminal.write(display_view.substr(display_input_size));
+    }
+
+    /// A terminal moves the cursor to the next row only with the next character after the last column.
+    if (end.column == 0 && end.row > 0 && !data.empty() && data.back() != U'\n')
+        terminal.write(std::string_view("\n"));
+
+    terminal.jumpCursor(cursor.column, -(end.row - cursor.row));
+    terminal.setCursorVisible(true);
+    prompt.cursor_row_offset = prompt.extra_lines + cursor.row;
+
+    last_refresh_time_us = nowMicroseconds();
+    old_pos = pos;
+}
+
+int Editor::contextLength() const
+{
+    int prefix_length = pos;
+    while (prefix_length > 0 && !isWordBreakCharacter<false>(data[prefix_length - 1]))
+        --prefix_length;
+    return pos - prefix_length;
+}
+
+void Editor::repaint()
+{
+    Terminal::Frame frame(terminal);
+    prompt.write(terminal);
+    for (int i = prompt.extra_lines; i < prompt.cursor_row_offset; ++i)
+        terminal.write(std::string_view("\n"));
+    /// It has to be drawn now: a redraw that is skipped is done only by the loop that reads the keys.
+    last_refresh_time_us = 0;
+    refreshLine(HintAction::Repaint);
+}
+
+void Editor::clearSelfToEndOfScreen(const Prompt & drawn_prompt)
+{
+    terminal.jumpCursor(0, -drawn_prompt.cursor_row_offset);
+    terminal.clearToEndOfScreen();
+}
+
+/// Replaces what is on the screen with another prompt and a text after it, without colors and hints.
+void Editor::dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, std::u32string_view text, int position)
+{
+    Terminal::Frame frame(terminal);
+    clearSelfToEndOfScreen(old_prompt);
+
+    const ScreenPosition end_of_prompt{new_prompt.indentation, new_prompt.extra_lines};
+
+    ScreenPosition cursor = end_of_prompt;
+    advanceOverEditedText(cursor, text.substr(0, position), new_prompt.screen_columns);
+
+    ScreenPosition end = end_of_prompt;
+    advanceOverEditedText(end, text, new_prompt.screen_columns);
+
+    std::u32string rendered;
+    rendered.reserve(text.size());
+    for (char32_t c : text)
+        appendRendered(rendered, c);
+
+    new_prompt.write(terminal);
+    terminal.write(std::u32string_view(rendered));
+    if (end.column == 0 && end.row > 0 && !text.empty() && text.back() != U'\n')
+        terminal.write(std::string_view("\n"));
+
+    terminal.jumpCursor(cursor.column, -(end.row - cursor.row));
+    new_prompt.cursor_row_offset = cursor.row;
+}
+
+ActionResult Editor::action(UInt64 traits, Handler handler, char32_t key)
+{
+    const ActionResult res = (this->*handler)(key);
+    callModifyCallback();
+
+    if (traits & HISTORY_RECALL_MOST_RECENT)
+        history.resetRecallMostRecent();
+    if (traits & RESET_KILL_ACTION)
+        kill_ring.last_action = KillRing::Action::Other;
+    if (traits & SET_KILL_ACTION)
+        kill_ring.last_action = KillRing::Action::Kill;
+    if (!(traits & DONT_RESET_PREFIX))
+        prefix = pos;
+    if (!(traits & DONT_RESET_COMPLETIONS))
+    {
+        completions.clear();
+        completion_selection = -1;
+        completion_context_length = 0;
+    }
+    if (!(traits & DONT_RESET_HIST_YANK_INDEX))
+        history.resetYankPosition();
+    if (traits & WANT_REFRESH)
+        modified_state = true;
+    /// A move of the cursor changes the picture as well: the highlighting depends on the position
+    /// of the cursor (the paired brackets), and the hints are shown only at the end of the text.
+    if (traits & MOVE_CURSOR)
+        modified_state = pos != old_pos;
+    return res;
+}
+
+ActionResult Editor::insertCharacter(char32_t c)
+{
+    /// A key with a modifier or a functional key that is not bound to anything, or a control character.
+    if (c >= Key::BASE || (isControlCode(c) && c != U'\n' && c != U'\t'))
+    {
+        terminal.beep();
+        return ActionResult::Continue;
+    }
+
+    if (!overwrite || pos >= length())
+        data.insert(pos, 1, c);
+    else
+        data[pos] = c;
+    old_pos = pos;
+    ++pos;
+    callModifyCallback();
+
+    const Int64 now = nowMicroseconds();
+    if (now - last_refresh_time_us < RAPID_REFRESH_US)
+    {
+        last_refresh_time_us = now;
+        refresh_skipped = true;
+        return ActionResult::Continue;
+    }
+
+    ScreenPosition end{prompt.indentation, 0};
+    advanceOverEditedText(end, data, prompt.screen_columns);
+    if (pos == length() && !modified_state && !highlighter_callback && !hint_callback && end.row == 0)
+    {
+        /// The simple case: a character at the end of a single row, nothing else changes on the screen.
+        std::u32string rendered;
+        appendRendered(rendered, c);
+        display += rendered;
+        display_input_size = display.size();
+        terminal.write(std::u32string_view(rendered));
+    }
+    else
+    {
+        refreshLine();
+    }
+    last_refresh_time_us = nowMicroseconds();
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::newLine(char32_t)
+{
+    return insertCharacter(U'\n');
+}
+
+/// In a multi-line text, goes to the beginning of the line, and from there to the beginning of the text.
+ActionResult Editor::goToBeginningOfLine(char32_t key)
+{
+    if (has_newlines)
+    {
+        const bool on_newline = pos > 0 && pos < length() && data[pos] == U'\n';
+        const int start_position = on_newline ? pos - 1 : pos;
+        const int new_position = previousNewlinePosition(start_position) + 1;
+        pos = (new_position == pos && key == Key::control('A')) ? 0 : new_position;
+    }
+    else
+    {
+        pos = 0;
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::goToEndOfLine(char32_t key)
+{
+    if (has_newlines)
+    {
+        const int new_position = nextNewlinePosition(pos);
+        pos = (new_position < 0 || (new_position == pos && key == Key::control('E'))) ? length() : new_position;
+    }
+    else
+    {
+        pos = length();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::moveOneCharLeft(char32_t)
+{
+    if (pos > 0)
+        --pos;
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::moveOneCharRight(char32_t)
+{
+    if (pos < length())
+        ++pos;
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::moveOneWordLeft(char32_t)
+{
+    while (pos > 0 && isWordBreakCharacter<subword>(data[pos - 1]))
+        --pos;
+    while (pos > 0 && !isWordBreakCharacter<subword>(data[pos - 1]))
+        --pos;
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::moveOneWordRight(char32_t)
+{
+    while (pos < length() && isWordBreakCharacter<subword>(data[pos]))
+        ++pos;
+    while (pos < length() && !isWordBreakCharacter<subword>(data[pos]))
+        ++pos;
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::killWordToLeft(char32_t)
+{
+    if (pos > 0)
+    {
+        const int starting_position = pos;
+        while (pos > 0 && isWordBreakCharacter<subword>(data[pos - 1]))
+            --pos;
+        while (pos > 0 && !isWordBreakCharacter<subword>(data[pos - 1]))
+            --pos;
+        kill_ring.kill(std::u32string_view(data).substr(pos, starting_position - pos), false);
+        data.erase(pos, starting_position - pos);
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::killWordToRight(char32_t)
+{
+    if (pos < length())
+    {
+        int ending_position = pos;
+        while (ending_position < length() && isWordBreakCharacter<subword>(data[ending_position]))
+            ++ending_position;
+        while (ending_position < length() && !isWordBreakCharacter<subword>(data[ending_position]))
+            ++ending_position;
+        kill_ring.kill(std::u32string_view(data).substr(pos, ending_position - pos), true);
+        data.erase(pos, ending_position - pos);
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::killToWhitespaceToLeft(char32_t)
+{
+    if (pos > 0)
+    {
+        const int starting_position = pos;
+        while (pos > 0 && isWhitespace(data[pos - 1]))
+            --pos;
+        while (pos > 0 && !isWhitespace(data[pos - 1]))
+            --pos;
+        kill_ring.kill(std::u32string_view(data).substr(pos, starting_position - pos), false);
+        data.erase(pos, starting_position - pos);
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::killToEndOfLine(char32_t)
+{
+    int to = length();
+    if (has_newlines)
+    {
+        to = nextNewlinePosition(pos);
+        if (to < 0 || to == pos)
+            to = length();
+    }
+    kill_ring.kill(std::u32string_view(data).substr(pos, to - pos), true);
+    data.erase(pos, to - pos);
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::killToBeginningOfLine(char32_t)
+{
+    if (pos <= 0)
+        return ActionResult::Continue;
+
+    int new_position = 0;
+    if (has_newlines)
+    {
+        const bool on_newline = pos < length() && data[pos] == U'\n';
+        const int start_position = on_newline ? pos - 1 : pos;
+        new_position = previousNewlinePosition(start_position) + 1;
+        if (new_position == pos)
+            new_position = 0;
+    }
+    kill_ring.kill(std::u32string_view(data).substr(new_position, pos - new_position), false);
+    data.erase(new_position, pos - new_position);
+    pos = new_position;
+    refreshLine();
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::yank(char32_t)
+{
+    if (const std::u32string * text = kill_ring.yank())
+    {
+        data.insert(pos, *text);
+        pos += static_cast<int>(text->size());
+        refreshLine();
+        kill_ring.last_action = KillRing::Action::Yank;
+        last_yank_size = static_cast<int>(text->size());
+    }
+    else
+    {
+        terminal.beep();
+    }
+    return ActionResult::Continue;
+}
+
+/// Replaces the text that was just yanked with the one that was killed before it.
+ActionResult Editor::yankCycle(char32_t)
+{
+    if (kill_ring.last_action != KillRing::Action::Yank)
+    {
+        terminal.beep();
+        return ActionResult::Continue;
+    }
+    const std::u32string * text = kill_ring.yankPop();
+    if (!text)
+    {
+        terminal.beep();
+        return ActionResult::Continue;
+    }
+    pos -= last_yank_size;
+    data.erase(pos, last_yank_size);
+    data.insert(pos, *text);
+    pos += static_cast<int>(text->size());
+    last_yank_size = static_cast<int>(text->size());
+    refreshLine();
+    return ActionResult::Continue;
+}
+
+/// Inserts the last word of the previous line of the history. Pressed again, replaces it with
+/// the last word of the line before that one, and so on.
+ActionResult Editor::yankLastArgument(char32_t)
+{
+    if (history.size() < 2)
+        return ActionResult::Continue;
+    if (history.nextYankPosition())
+        last_yank_size = 0;
+
+    const std::u32string & history_line = history.yankLine();
+    int end_position = static_cast<int>(history_line.size());
+    while (end_position > 0 && isWhitespace(history_line[end_position - 1]))
+        --end_position;
+    int start_position = end_position;
+    while (start_position > 0 && !isWhitespace(history_line[start_position - 1]))
+        --start_position;
+
+    pos -= last_yank_size;
+    data.erase(pos, last_yank_size);
+    last_yank_size = end_position - start_position;
+    data.insert(pos, history_line, start_position, last_yank_size);
+    pos += last_yank_size;
+    refreshLine();
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::capitalizeWord(char32_t)
+{
+    if (pos < length())
+    {
+        while (pos < length() && isWordBreakCharacter<subword>(data[pos]))
+            ++pos;
+        if (pos < length() && !isWordBreakCharacter<subword>(data[pos]))
+        {
+            data[pos] = toUpperCase(data[pos]);
+            ++pos;
+        }
+        while (pos < length() && !isWordBreakCharacter<subword>(data[pos]))
+        {
+            data[pos] = toLowerCase(data[pos]);
+            ++pos;
+        }
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::lowercaseWord(char32_t)
+{
+    if (pos < length())
+    {
+        while (pos < length() && isWordBreakCharacter<subword>(data[pos]))
+            ++pos;
+        while (pos < length() && !isWordBreakCharacter<subword>(data[pos]))
+        {
+            data[pos] = toLowerCase(data[pos]);
+            ++pos;
+        }
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+ActionResult Editor::uppercaseWord(char32_t)
+{
+    if (pos < length())
+    {
+        while (pos < length() && isWordBreakCharacter<subword>(data[pos]))
+            ++pos;
+        while (pos < length() && !isWordBreakCharacter<subword>(data[pos]))
+        {
+            data[pos] = toUpperCase(data[pos]);
+            ++pos;
+        }
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::transposeCharacters(char32_t)
+{
+    if (pos > 0 && length() > 1)
+    {
+        const size_t left = (pos == length()) ? pos - 2 : pos - 1;
+        std::swap(data[left], data[left + 1]);
+        if (pos != length())
+            ++pos;
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::abortLine(char32_t key)
+{
+    bail_result = InputResult::Aborted;
+    dropTemporaryHistoryEntry();
+    /// The last redraw is with the cursor at the end of the text, so that what is printed next does not overwrite the text.
+    pos = length();
+    last_refresh_time_us = 0;
+    refreshLine(refresh_skipped ? HintAction::Regenerate : HintAction::Trim);
+    if (key == Key::control('C'))
+        terminal.write(std::string_view("^C\r\n"));
+    return ActionResult::Bail;
+}
+
+/// On an empty line, it is the end of the input. Otherwise it deletes the character under the cursor.
+ActionResult Editor::sendEOF(char32_t key)
+{
+    if (data.empty())
+    {
+        bail_result = InputResult::EndOfInput;
+        dropTemporaryHistoryEntry();
+        return ActionResult::Bail;
+    }
+    return deleteCharacter(key);
+}
+
+ActionResult Editor::deleteCharacter(char32_t)
+{
+    if (pos < length())
+    {
+        data.erase(pos, 1);
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::backspaceCharacter(char32_t)
+{
+    if (pos > 0)
+    {
+        --pos;
+        data.erase(pos, 1);
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::commitLine(char32_t)
+{
+    /// The last redraw is with the cursor at the end of the text, and without the hints.
+    pos = length();
+    last_refresh_time_us = 0;
+    refreshLine(refresh_skipped ? HintAction::Regenerate : HintAction::Trim);
+    history.commitIndex();
+    dropTemporaryHistoryEntry();
+    return ActionResult::Return;
+}
+
+/// The position of the line feed at the position or before it, or -1.
+int Editor::previousNewlinePosition(int position) const
+{
+    if (position == length())
+        --position;
+    while (position >= 0 && data[position] != U'\n')
+        --position;
+    return position;
+}
+
+/// The position of the line feed at the position or after it, or -1.
+int Editor::nextNewlinePosition(int position) const
+{
+    while (position < length() && data[position] != U'\n')
+        ++position;
+    return position < length() ? position : -1;
+}
+
+int Editor::positionInLine() const
+{
+    if (!has_newlines)
+        return pos;
+    return pos - (previousNewlinePosition(pos) + 1);
+}
+
+ActionResult Editor::linePrevious(char32_t)
+{
+    if (has_newlines)
+    {
+        int previous_newline = previousNewlinePosition(pos);
+        if (previous_newline == pos)
+            previous_newline = previousNewlinePosition(pos - 1);
+        if (previous_newline >= 0)
+        {
+            int position_in_line = pos - previous_newline - 1;
+            const int previous_line_start = previous_newline > 0 ? previousNewlinePosition(previous_newline - 1) + 1 : 0;
+            const int previous_line_length = std::max(previous_newline - previous_line_start, 0);
+            /// The first line begins after the prompt, the others at the first column: the column on the screen is kept.
+            const int shift = previous_line_start == 0 ? prompt.indentation : 0;
+            position_in_line = std::max(std::min(position_in_line, previous_line_length + shift) - shift, 0);
+            pos = previous_line_start + position_in_line;
+            return ActionResult::Continue;
+        }
+    }
+    /// There is no line above: it is the previous entry of the history.
+    return historyMove(true);
+}
+
+ActionResult Editor::lineNext(char32_t)
+{
+    if (has_newlines)
+    {
+        const int next_newline = nextNewlinePosition(pos);
+        if (next_newline >= 0)
+        {
+            const int next_line_start = next_newline + 1;
+            int next_line_end = nextNewlinePosition(next_line_start);
+            if (next_line_end < 0)
+                next_line_end = length();
+            const int next_line_length = next_line_end - next_line_start;
+
+            int previous_newline = previousNewlinePosition(pos);
+            if (previous_newline == pos)
+                previous_newline = pos > 0 ? previousNewlinePosition(pos - 1) : -1;
+            const int line_start = previous_newline + 1;
+            int position_in_line = pos - line_start;
+            const int shift = line_start == 0 ? prompt.indentation : 0;
+            position_in_line = std::max(std::min(position_in_line + shift, next_line_length), 0);
+            pos = next_line_start + position_in_line;
+            return ActionResult::Continue;
+        }
+    }
+    return historyMove(false);
+}
+
+ActionResult Editor::historyNext(char32_t)
+{
+    return historyMove(false);
+}
+
+ActionResult Editor::historyPrevious(char32_t)
+{
+    return historyMove(true);
+}
+
+ActionResult Editor::historyMove(bool previous)
+{
+    /// If no line is recalled yet, the last entry of the history gets the text, so that it is there to return to.
+    if (history.isLast())
+        history.updateLast(data);
+    if (history.empty())
+        return ActionResult::Continue;
+
+    history.setCurrentScratch(data);
+    if (!history.move(previous))
+        return ActionResult::Continue;
+
+    data = history.current();
+    pos = length();
+    history_recalled = true;
+    hint_context_length = -1;
+    refreshLine(HintAction::Regenerate, true);
+    return ActionResult::Continue;
+}
+
+/// In a multi-line text, goes to its beginning, and from there to the first entry of the history.
+ActionResult Editor::historyFirst(char32_t)
+{
+    if (has_newlines && pos != 0)
+    {
+        pos = 0;
+        return ActionResult::Continue;
+    }
+    return historyJump(true);
+}
+
+ActionResult Editor::historyLast(char32_t)
+{
+    if (has_newlines && pos != length())
+    {
+        pos = length();
+        return ActionResult::Continue;
+    }
+    return historyJump(false);
+}
+
+ActionResult Editor::historyRestoreCurrent(char32_t)
+{
+    /// If no line is recalled, there is nothing to restore.
+    if (!history.isLast())
+    {
+        history.resetCurrentScratch();
+        data = history.current();
+        pos = length();
+        history_recalled = true;
+        hint_context_length = -1;
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::historyRestore(char32_t)
+{
+    history.resetScratches();
+    if (!history.isLast())
+    {
+        data = history.current();
+        pos = length();
+        history_recalled = true;
+        hint_context_length = -1;
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::historyJump(bool to_first)
+{
+    if (history.isLast())
+        history.updateLast(data);
+    if (!history.empty())
+    {
+        history.setCurrentScratch(data);
+        history.jump(to_first);
+        data = history.current();
+        pos = length();
+        history_recalled = true;
+        hint_context_length = -1;
+        refreshLine(HintAction::Regenerate, true);
+    }
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::hintNext(char32_t)
+{
+    return hintMove(false);
+}
+
+ActionResult Editor::hintPrevious(char32_t)
+{
+    return hintMove(true);
+}
+
+ActionResult Editor::hintMove(bool previous)
+{
+    kill_ring.last_action = KillRing::Action::Other;
+    if (previous)
+        --hint_selection;
+    else
+        ++hint_selection;
+    refreshLine(HintAction::Repaint);
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::toggleOverwriteMode(char32_t)
+{
+    overwrite = !overwrite;
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::verbatimInsert(char32_t)
+{
+    const std::u32string text = terminal.readVerbatim();
+    data.insert(pos, text);
+    pos += static_cast<int>(text.size());
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::suspend(char32_t)
+{
+    if (0 != raise(SIGSTOP))
+        return ActionResult::Continue;
+    /// The process is continued. The shell could have changed the mode of the terminal in the meantime.
+    terminal.reapplyRawMode();
+    prompt.write(terminal);
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::completeLine(char32_t key)
+{
+    if (completion_callback && (complete_on_empty || pos > 0))
+        doCompleteLine(key != 0);
+    else
+        insertCharacter(key);
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::completeNext(char32_t)
+{
+    return complete(false);
+}
+
+ActionResult Editor::completePrevious(char32_t)
+{
+    return complete(true);
+}
+
+/// Goes over the completions, putting each one into the text in turn.
+ActionResult Editor::complete(bool previous)
+{
+    if (completions.empty())
+        completeLine(0);
+
+    const int count = static_cast<int>(completions.size());
+    int new_selection = completion_selection + (previous ? -1 : 1);
+    if (new_selection >= count)
+        new_selection = -1;
+    else if (new_selection == -2)
+        new_selection = count - 1;
+
+    if (completion_selection != -1)
+    {
+        const int old_size = std::max(static_cast<int>(completions[completion_selection].text.size()) - completion_context_length, 0);
+        pos -= old_size;
+        data.erase(pos, old_size);
+    }
+    if (new_selection != -1)
+    {
+        const int new_size = std::max(static_cast<int>(completions[new_selection].text.size()) - completion_context_length, 0);
+        if (new_size > 0)
+            data.insert(pos, completions[new_selection].text, completion_context_length, new_size);
+        pos += new_size;
+    }
+    completion_selection = new_selection;
+    refreshLine();
+    return ActionResult::Continue;
+}
+
+/// Asks for the completions of the word before the cursor. Puts into the text what all of them have in common,
+/// and if there is nothing to add, shows the list of them.
+void Editor::doCompleteLine(bool show_completions)
+{
+    completion_selection = -1;
+    completion_context_length = contextLength();
+    const Completions candidates = completion_callback(encodeUTF8(std::u32string_view(data).substr(0, pos)), completion_context_length);
+    completion_context_length = std::clamp(completion_context_length, 0, pos);
+
+    completions.clear();
+    completions.reserve(candidates.size());
+    for (const auto & candidate : candidates)
+        completions.push_back(InternalCompletion{decodeUTF8(candidate.text), candidate.color});
+
+    if (completions.empty())
+    {
+        terminal.beep();
+        return;
+    }
+
+    int completions_count = static_cast<int>(completions.size());
+    int selected_completion = 0;
+    /// A hint that is selected in the list of hints is the completion to take.
+    if (completions_count > 1 && hint_selection >= 0 && hint_selection < completions_count)
+    {
+        selected_completion = hint_selection;
+        completions_count = 1;
+    }
+
+    int longest_common_prefix = 0;
+    if (completions_count == 1)
+    {
+        longest_common_prefix = static_cast<int>(completions[selected_completion].text.size());
+    }
+    else
+    {
+        const std::u32string_view context = std::u32string_view(data).substr(pos - completion_context_length, completion_context_length);
+        const bool case_insensitive = ignore_case && !hasUpperCase(context);
+
+        const std::u32string & sample = completions.front().text;
+        bool common = true;
+        while (common && longest_common_prefix < static_cast<int>(sample.size()))
+        {
+            const char32_t sample_character = sample[longest_common_prefix];
+            for (int i = 1; i < completions_count; ++i)
+            {
+                const std::u32string & candidate = completions[i].text;
+                if (longest_common_prefix >= static_cast<int>(candidate.size())
+                    || (case_insensitive
+                        ? !equalIgnoringCase(candidate[longest_common_prefix], sample_character)
+                        : candidate[longest_common_prefix] != sample_character))
+                {
+                    common = false;
+                    break;
+                }
+            }
+            if (common)
+                ++longest_common_prefix;
+        }
+    }
+
+    /// If the word can be extended, it is.
+    if (longest_common_prefix > completion_context_length || completions_count == 1)
+    {
+        const std::u32string * candidate = nullptr;
+        if (ignore_case && hint_selection == -1)
+        {
+            /// The completions can differ in the case of their common part. It is put into the text if it is
+            /// the same in all of them, or if one of them has it in the lower case (an extension in the upper case
+            /// would turn off the case insensitive completion of what follows). Otherwise, as with `format` and
+            /// `FORMAT`, it is for the user to tell which one is meant.
+            MapWithMemoryTracking<std::u32string, int> candidate_prefixes;
+            for (int i = 0; i < completions_count; ++i)
+            {
+                candidate_prefixes.emplace(completions[i].text.substr(0, longest_common_prefix), i);
+                const auto & greatest = *candidate_prefixes.rbegin();
+                if (candidate_prefixes.size() == 1 || !hasUpperCase(greatest.first))
+                    candidate = &completions[greatest.second].text;
+            }
+        }
+        else
+        {
+            candidate = &completions[selected_completion].text;
+        }
+
+        if (candidate)
+        {
+            pos -= completion_context_length;
+            data.erase(pos, completion_context_length);
+            data.insert(pos, *candidate, 0, longest_common_prefix);
+            completion_context_length = longest_common_prefix;
+            pos += completion_context_length;
+            refreshLine();
+            return;
+        }
+    }
+
+    if (show_completions)
+        showCompletions(longest_common_prefix);
+}
+
+/// Shows the list of the completions the way `readline` does it: in columns, a screen at a time.
+void Editor::showCompletions(int longest_common_prefix)
+{
+    char32_t c = 0;
+    bool show = true;
+    bool on_new_line = false;
+
+    if (completions.size() > COMPLETION_COUNT_CUTOFF)
+    {
+        /// The cursor goes to the end of the text, so that the question does not overwrite it.
+        const int saved_position = pos;
+        pos = length();
+        refreshLine();
+        pos = saved_position;
+
+        terminal.write(std::string_view(fmt::format("\nDisplay all {} possibilities? (y or n)", completions.size())));
+        on_new_line = true;
+        while (c != U'y' && c != U'Y' && c != U'n' && c != U'N' && c != Key::control('C'))
+        {
+            const auto key = readKey();
+            c = key ? *key : U'n';
+        }
+        if (c == U'n' || c == U'N')
+        {
+            show = false;
+        }
+        else if (c == Key::control('C'))
+        {
+            show = false;
+            terminal.write(std::string_view("^C"));
+            c = 0;
+        }
+    }
+
+    bool stop_list = false;
+    if (show)
+    {
+        size_t longest_completion = 0;
+        for (const auto & completion : completions)
+            longest_completion = std::max(longest_completion, completion.text.size());
+        longest_completion += 2;
+        const size_t column_count = std::max<size_t>(prompt.screen_columns / longest_completion, 1);
+
+        if (!on_new_line)
+        {
+            const int saved_position = pos;
+            pos = length();
+            refreshLine(HintAction::Trim);
+            pos = saved_position;
+        }
+        else
+        {
+            terminal.clearToEndOfScreen();
+        }
+
+        static constexpr std::string_view erase_pause = "\r        \r";
+        const std::string highlight = colorSequence(Color::BrightMagenta);
+        const std::string reset = colorSequence(Color::Default);
+
+        size_t pause_row = terminal.getScreenRows() - 1;
+        const size_t row_count = (completions.size() + column_count - 1) / column_count;
+        for (size_t row = 0; row < row_count; ++row)
+        {
+            if (row == pause_row)
+            {
+                terminal.write(std::string_view("\n--More--"));
+                c = 0;
+                bool do_beep = false;
+                while (c != U' ' && c != Key::ENTER && c != U'y' && c != U'Y' && c != U'n' && c != U'N' && c != U'q' && c != U'Q'
+                    && c != Key::control('C'))
+                {
+                    if (do_beep)
+                        terminal.beep();
+                    do_beep = true;
+                    const auto key = readKey();
+                    c = key ? *key : U'q';
+                }
+
+                if (c == U' ' || c == U'y' || c == U'Y')
+                {
+                    terminal.write(erase_pause);
+                    pause_row += terminal.getScreenRows() - 1;
+                }
+                else if (c == Key::ENTER)
+                {
+                    terminal.write(erase_pause);
+                    ++pause_row;
+                }
+                else if (c == Key::control('C'))
+                {
+                    terminal.write(std::string_view("^C"));
+                    stop_list = true;
+                }
+                else
+                {
+                    terminal.write(erase_pause);
+                    stop_list = true;
+                }
+            }
+            else
+            {
+                terminal.write(std::string_view("\n"));
+            }
+            if (stop_list)
+                break;
+
+            std::string line;
+            for (size_t column = 0; column < column_count; ++column)
+            {
+                const size_t index = column * row_count + row;
+                if (index >= completions.size())
+                    continue;
+
+                const InternalCompletion & completion = completions[index];
+                const std::u32string_view text(completion.text);
+                std::u32string printable;
+
+                /// What is typed already is shown in another color.
+                if (longest_common_prefix > 0)
+                {
+                    line += highlight;
+                    appendPrintable(printable, text.substr(0, longest_common_prefix));
+                    appendUTF8(line, printable);
+                    line += reset;
+                }
+
+                if (completion.color != Color::Default)
+                    appendColorSequence(line, completion.color);
+                printable.clear();
+                appendPrintable(printable, text.substr(longest_common_prefix));
+                appendUTF8(line, printable);
+                if (completion.color != Color::Default)
+                    line += reset;
+
+                if ((column + 1) * row_count + row < completions.size())
+                    line.append(longest_completion - text.size(), ' ');
+            }
+            terminal.write(std::string_view(line));
+        }
+    }
+
+    /// The prompt and the text are drawn again below the list.
+    Terminal::Frame frame(terminal);
+    if (!stop_list || c == Key::control('C'))
+        terminal.write(std::string_view("\n"));
+    prompt.write(terminal);
+    prompt.cursor_row_offset = prompt.extra_lines;
+    refreshLine();
+}
+
+ActionResult Editor::commonPrefixSearch(char32_t key)
+{
+    const bool backward = key == Key::meta('p') || key == Key::meta('P');
+    const size_t prefix_size = static_cast<size_t>(std::clamp(prefix, 0, length()));
+    if (history.commonPrefixSearch(data, prefix_size, backward, ignore_case))
+    {
+        data = history.current();
+        pos = length();
+        history_recalled = true;
+        hint_context_length = -1;
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+/// The incremental search of the history: takes over the prompt and the keyboard while the user types
+/// what to search for, and shows the line that is found. A key that is not a part of the search ends it
+/// and is processed as usual, with the found line as the text.
+ActionResult Editor::incrementalHistorySearch(char32_t start_key)
+{
+    if (history.empty())
+        return ActionResult::Continue;
+
+    /// The text that is edited is a part of the history, so that the search covers it too.
+    if (history.isLast())
+        history.updateLast(data);
+    else
+        history.setCurrentScratch(data);
+    history.savePosition();
+    int history_line_position = pos;
+    clearSelfToEndOfScreen(prompt);
+
+    bool seeded = start_key == Key::meta('r');
+    SearchPrompt search_prompt;
+    search_prompt.direction = (start_key == Key::control('R') || seeded) ? -1 : 1;
+    if (seeded)
+        search_prompt.search_text = data;
+    search_prompt.update(terminal);
+
+    dynamicRefresh(prompt, search_prompt, data, history_line_position);
+
+    /// The key that has ended the search, if it is to be processed after it.
+    std::optional<char32_t> last_key;
+    bool keep_looping = true;
+    bool use_searched_line = true;
+    bool selected_history_entry = false;
+    bool search_again = false;
+    std::u32string active_history_line;
+
+    while (keep_looping)
+    {
+        char32_t c = 0;
+        if (!seeded)
+        {
+            const auto key = readKey();
+            if (!key)
+            {
+                /// The end of the input: the loop that reads the keys finds it out as well.
+                use_searched_line = false;
+                break;
+            }
+            c = *key;
+        }
+
+        switch (c)
+        {
+            case 0:
+                break;
+
+            /// These keys keep the found line, and do with it what they usually do.
+            case Key::control('A'):
+            case Key::HOME:
+            case Key::control('B'):
+            case Key::LEFT:
+            case Key::meta('b'):
+            case Key::meta('B'):
+            case Key::control(Key::LEFT):
+            case Key::meta(Key::LEFT):
+            case Key::control('D'):
+            case Key::meta('d'):
+            case Key::meta('D'):
+            case Key::control('E'):
+            case Key::END:
+            case Key::control('F'):
+            case Key::RIGHT:
+            case Key::meta('f'):
+            case Key::meta('F'):
+            case Key::control(Key::RIGHT):
+            case Key::meta(Key::RIGHT):
+            case Key::meta(Key::BACKSPACE):
+            case Key::control('J'):
+            case Key::control('K'):
+            case Key::ENTER:
+            case Key::control('N'):
+            case Key::control('P'):
+            case Key::DOWN:
+            case Key::UP:
+            case Key::control('T'):
+            case Key::control('U'):
+            case Key::control('W'):
+            case Key::meta('y'):
+            case Key::meta('Y'):
+            case Key::DELETE:
+            case Key::meta('<'):
+            case Key::PAGE_UP:
+            case Key::meta('>'):
+            case Key::PAGE_DOWN:
+            /// The key of the job control goes through its binding, which may have it turned off.
+            case Key::control('Z'):
+                keep_looping = false;
+                last_key = c;
+                break;
+
+            /// These keys return the text that was there before the search.
+            case Key::control('C'):
+            case Key::control('G'):
+                keep_looping = false;
+                use_searched_line = false;
+                break;
+            case Key::control('L'):
+                keep_looping = false;
+                use_searched_line = false;
+                last_key = c;
+                break;
+
+            /// These keys search for the next match, or change the direction of the search.
+            case Key::control('S'):
+            case Key::control('R'):
+            case Key::meta('r'):
+                /// Without a text to search for, it is the text of the previous search.
+                if (search_prompt.search_text.empty() && !previous_search_text.empty())
+                    search_prompt.search_text = previous_search_text;
+                if ((search_prompt.direction == 1 && (c == Key::control('R') || c == Key::meta('r')))
+                    || (search_prompt.direction == -1 && c == Key::control('S')))
+                {
+                    search_prompt.direction = -search_prompt.direction;
+                    search_prompt.update(terminal);
+                }
+                else
+                {
+                    search_again = true;
+                }
+                break;
+
+            case Key::BACKSPACE:
+                if (!search_prompt.search_text.empty())
+                {
+                    search_prompt.search_text.pop_back();
+                    search_prompt.update(terminal);
+                    history.restorePosition();
+                    history_line_position = pos;
+                }
+                else
+                {
+                    terminal.beep();
+                }
+                break;
+
+            case Key::control('Y'):
+                break;
+
+            default:
+                if (!isControlCode(c) && c < Key::BASE)
+                {
+                    search_prompt.search_text.push_back(c);
+                    search_prompt.update(terminal);
+                }
+                else
+                {
+                    terminal.beep();
+                }
+        }
+
+        if (!keep_looping)
+            break;
+
+        active_history_line = history.current();
+        const std::u32string & search_text = search_prompt.search_text;
+        if (!search_text.empty())
+        {
+            const int search_size = static_cast<int>(search_text.size());
+            const bool case_insensitive = ignore_case && !hasUpperCase(search_text);
+            bool found = false;
+            int line_search_position = history_line_position;
+            if (search_again)
+                line_search_position += search_prompt.direction;
+            search_again = false;
+
+            while (true)
+            {
+                const int line_size = static_cast<int>(active_history_line.size());
+                while (search_prompt.direction < 0 ? line_search_position >= 0 : line_search_position + search_size <= line_size)
+                {
+                    if (line_search_position >= 0 && line_search_position + search_size <= line_size)
+                    {
+                        const auto candidate = active_history_line.begin() + line_search_position;
+                        const bool matches = case_insensitive
+                            ? std::equal(search_text.begin(), search_text.end(), candidate, equalIgnoringCase)
+                            : std::equal(search_text.begin(), search_text.end(), candidate);
+                        if (matches)
+                        {
+                            /// A search that starts with the text of the line skips this very line.
+                            if (!seeded)
+                            {
+                                found = true;
+                                break;
+                            }
+                            seeded = false;
+                        }
+                    }
+                    line_search_position += search_prompt.direction;
+                }
+
+                if (found)
+                {
+                    history_line_position = line_search_position;
+                    break;
+                }
+                if (history.move(search_prompt.direction < 0))
+                {
+                    active_history_line = history.current();
+                    line_search_position = search_prompt.direction > 0 ? 0 : static_cast<int>(active_history_line.size()) - search_size;
+                }
+                else
+                {
+                    history_line_position = pos;
+                    terminal.beep();
+                    break;
+                }
+            }
+
+            if (!found)
+                history.restorePosition();
+            selected_history_entry = found;
+        }
+        else
+        {
+            history.restorePosition();
+            history_line_position = pos;
+            selected_history_entry = false;
+        }
+
+        active_history_line = history.current();
+        dynamicRefresh(search_prompt, search_prompt, active_history_line, history_line_position);
+        seeded = false;
+    }
+
+    /// The search is over: the prompt comes back, and the found line may become the text.
+    if (use_searched_line && !active_history_line.empty())
+    {
+        history.commitIndex();
+        data = active_history_line;
+        pos = std::clamp(history_line_position, 0, length());
+        if (selected_history_entry)
+        {
+            history_recalled = true;
+            hint_context_length = -1;
+        }
+    }
+    else if (!use_searched_line)
+    {
+        history.restorePosition();
+    }
+
+    prompt.screen_columns = terminal.getScreenColumns();
+    dynamicRefresh(search_prompt, prompt, data, pos);
+    previous_search_text = search_prompt.search_text;
+    pending_key = last_key;
+    /// What is on the screen now has neither colors nor hints.
+    modified_state = true;
+    return ActionResult::Continue;
+}
+
+ActionResult Editor::clearScreen(char32_t key)
+{
+    terminal.clearScreen();
+    if (key)
+    {
+        prompt.write(terminal);
+        prompt.cursor_row_offset = prompt.extra_lines;
+        refreshLine();
+    }
+    return ActionResult::Continue;
+}
+
+/// Reads what the terminal sends between the markers of a paste. The text is inserted as it is:
+/// the keys in it do nothing, and a line feed does not enter the line.
+ActionResult Editor::bracketedPaste(char32_t)
+{
+    static constexpr std::u32string_view paste_finish = U"\033[201~";
+
+    std::u32string pasted;
+    while (const auto next = terminal.readCharacter())
+    {
+        char32_t c = *next;
+        if (c == U'\r')
+            c = U'\n';
+        pasted.push_back(c);
+        if (c == U'~' && pasted.ends_with(paste_finish))
+        {
+            pasted.resize(pasted.size() - paste_finish.size());
+            break;
+        }
+    }
+    data.insert(pos, pasted);
+    pos += static_cast<int>(pasted.size());
+    return ActionResult::Continue;
+}
+
+template <bool subword>
+bool Editor::isWordBreakCharacter(char32_t c) const
+{
+    if (c >= 128)
+        return false;
+    const std::string & characters = subword ? subword_break_characters : word_break_characters;
+    return characters.contains(static_cast<char>(c));
+}
+
+}

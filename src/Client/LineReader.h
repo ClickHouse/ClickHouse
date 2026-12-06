@@ -8,8 +8,8 @@
 #include <optional>
 #include <string_view>
 #include <unordered_set>
-#include <replxx.hxx>
 
+#include <Client/LineEditor/Editor.h>
 #include <base/types.h>
 #include <base/defines.h>
 
@@ -27,7 +27,7 @@ public:
         /// Get vector for the matched range of words if any. `priority_words` (identifiers
         /// present in the current input line) are ranked first, after words used earlier in
         /// this session, so the most relevant completions come first.
-        replxx::Replxx::completions_t getCompletions(
+        LineEditor::Completions getCompletions(
             const String & prefix, size_t prefix_length, const char * word_break_characters,
             const Words & priority_words = {});
 
@@ -89,7 +89,7 @@ public:
 
     /// Whether the reader is currently in AI-chat mode (entered by a leading `?`): the next
     /// line read should be sent to the AI agent rather than executed as SQL. Only the
-    /// interactive replxx reader supports this; other readers are never in AI mode.
+    /// interactive reader supports this; other readers are never in AI mode.
     [[nodiscard]] virtual bool inAIMode() const { return false; }
 
     /// Whether the input is an inline AI-chat line (the interactive `?` / `??` command). Such a

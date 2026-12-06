@@ -142,7 +142,7 @@ TRAP(setfsent)
 TRAP(setgrent)
 TRAP(sethostid)
 TRAP(setkey)
-//TRAP(setlocale) // Used by replxx at startup
+//TRAP(setlocale) // Referenced by third-party libraries (libpq, flatbuffers)
 TRAP(setnetent)
 TRAP(setnetgrent)
 TRAP(setpwent)

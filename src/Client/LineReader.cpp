@@ -206,12 +206,12 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
     return result;
 }
 
-replxx::Replxx::completions_t LineReader::Suggest::getCompletions(
+LineEditor::Completions LineReader::Suggest::getCompletions(
     const String & prefix, size_t prefix_length, const char * word_break_characters, const Words & priority_words)
 {
     bool last_word_empty = false;
     Words matched = getMatchingWords(prefix, prefix_length, word_break_characters, priority_words, last_word_empty);
-    return replxx::Replxx::completions_t(matched.begin(), matched.end());
+    return LineEditor::Completions(matched.begin(), matched.end());
 }
 
 void LineReader::Suggest::addUsedWords(const Words & used)

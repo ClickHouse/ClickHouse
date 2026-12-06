@@ -1,0 +1,138 @@
+#!/usr/bin/expect -f
+
+# The keys of the line editor: the movements of the cursor, the deletions, the kill ring, the changes of the case,
+# the verbatim insert, the overwrite mode, the searches of the history, and the escape sequences that it does not know.
+# What a query returns tells what the edited line was: the result is in angle brackets, and the typed text is not.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set LEFT "\033\[D"
+set RIGHT "\033\[C"
+set HOME "\033\[H"
+set END "\033\[F"
+set INSERT "\033\[2~"
+set DELETE "\033\[3~"
+set BACKSPACE "\177"
+
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --progress no --highlight 0 --history_file=$history_file"
+# Non-ASCII text is written as UTF-8 bytes, independent of the encoding of Tcl.
+fconfigure $spawn_id -encoding binary
+expect ":) "
+
+# The arrows move the cursor, a character is inserted where the cursor is.
+send -- "SELECT format('<{}>', 'ad')$LEFT$LEFT$LEFT"
+send -- "bc\r"
+expect "<abcd>"
+expect ":) "
+
+# Ctrl-A and Ctrl-E, Home and End.
+send -- "format('<{}>', 'xyz')\001SELECT \005 AS c$HOME $END \r"
+expect "<xyz>"
+expect ":) "
+
+# Ctrl-W deletes up to the whitespace on the left, Ctrl-Y inserts what was deleted, also twice.
+send -- "SELECT format('<{}{}>', 'ab'\027\031, \031)\r"
+expect "<abab>"
+expect ":) "
+
+# Ctrl-K deletes up to the end of the line.
+send -- "SELECT format('<{}>', 'keep')junk$LEFT$LEFT$LEFT$LEFT\013\r"
+expect "<keep>"
+expect ":) "
+
+# Ctrl-U deletes up to the beginning of the line.
+send -- "garbage \025SELECT format('<{}>', 'u')\r"
+expect "<u>"
+expect ":) "
+
+# Alt-Y after Ctrl-Y replaces the inserted text with the one that was deleted before it.
+send -- "bbb\025"
+send -- "ccc\025"
+send -- "SELECT format('<{}>', '\031\033y')\r"
+expect "<bbb>"
+expect ":) "
+
+# The deletions that follow each other make one text, in the order of the line.
+send -- "SELECT format('<{}>', 'x') one two\033b\033b\033d\033d$LEFT$LEFT$LEFT\031\r"
+expect "<xone two>"
+expect ":) "
+
+# Alt-B and Alt-F move by a word, Alt-U, Alt-L and Alt-C change the case of a word.
+send -- "SELECT format('<{}>', 'hello world AGAIN')\033b\033l\033b\033b\033u\033b\033b\033c\r"
+expect "<Hello WORLD again>"
+expect ":) "
+
+# Alt-D deletes a word, Alt-Backspace deletes the word on the left.
+send -- "SELECT format('<{}>', 'one two three four')\033b\033b\033\177\033d\r"
+expect "<one  four>"
+expect ":) "
+
+# Delete and Ctrl-D delete the character under the cursor, Backspace the one on the left.
+send -- "SELECT format('<{}>', 'abXcYd')$LEFT$LEFT$LEFT$LEFT$DELETE$LEFT$BACKSPACE\004\r"
+expect "<abd>"
+expect ":) "
+
+# Ctrl-V inserts the next key as it is.
+send -- "SELECT format('<{}>', hex('\026\t\026\001'))\r"
+expect "<0901>"
+expect ":) "
+
+# The sequences of the keys and of the answers of a terminal that the editor does not know are skipped as a whole.
+send -- "SELECT format('<{}>', 1\033\[99~\033\[?1;2c\033\[1;2;3x23)\r"
+expect "<123>"
+expect ":) "
+
+# Insert turns the overwrite mode on and off.
+send -- "SELECT format('<{}>', 'abcd')$LEFT$LEFT$LEFT$LEFT${INSERT}XY${INSERT}Z\r"
+expect "<abXYZ>"
+expect ":) "
+
+# Alt-P finds the previous line of the history that begins with what is before the cursor.
+send -- "SELECT format('<{}>', 'abX\033p\r"
+expect "<abXYZ>"
+expect ":) "
+
+# Ctrl-T searches the history as the text is typed. Enter leaves the search and runs the line that is found.
+send -- "\024WORLD"
+expect -exact "(reverse-i-search)`WORLD': SELECT format('<{}>', 'Hello WORLD again')"
+send -- "\r"
+expect "<Hello WORLD again>"
+expect ":) "
+
+# A character of several bytes is one position for the cursor.
+send -- "SELECT format('<{}>', '\321\217\320\261\320\273\320\276\320\272\320\276')$LEFT$LEFT$LEFT$LEFT$LEFT$BACKSPACE\r"
+expect "<\321\217\320\261\320\276\320\272\320\276>"
+expect ":) "
+
+# Up and Down go through the history, and the changes of a recalled line are kept while another one is looked at.
+send -- "SELECT format('<{}>', 'first')\r"
+expect "<first>"
+expect ":) "
+send -- "SELECT format('<{}>', 'second')\r"
+expect "<second>"
+expect ":) "
+send -- "\033\[A\033\[A$LEFT$LEFT!\033\[B\033\[A\r"
+expect "<first!>"
+expect ":) "
+
+send -- "\004"
+expect eof
