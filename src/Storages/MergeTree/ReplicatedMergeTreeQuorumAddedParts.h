@@ -34,19 +34,6 @@ struct ReplicatedMergeTreeQuorumAddedParts
             out << part.first << '\t' << part.second << '\n';
     }
 
-    PartitionIdToMaxBlock getMaxInsertedBlocks()
-    {
-        PartitionIdToMaxBlock max_added_blocks;
-
-        for (const auto & part : added_parts)
-        {
-            auto part_info = MergeTreePartInfo::fromPartName(part.second, format_version);
-            max_added_blocks[part.first] = part_info.max_block;
-        }
-
-        return max_added_blocks;
-    }
-
     void read(ReadBuffer & in)
     {
         if (checkString("version: ", in))

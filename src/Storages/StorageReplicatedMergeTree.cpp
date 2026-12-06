@@ -6545,18 +6545,17 @@ PartitionIdToMaxBlock StorageReplicatedMergeTree::getMaxAddedBlocks() const
             ReplicatedMergeTreeQuorumAddedParts part_with_quorum(format_version);
             part_with_quorum.fromString(added_parts_str);
 
-            auto added_parts = part_with_quorum.added_parts;
-
-            for (const auto & added_part : added_parts)
+            for (const auto & [partition_id, part_name] : part_with_quorum.added_parts)
             {
-                if (!getActiveContainingPart(added_part.second))
+                auto containing_part = getActiveContainingPart(part_name);
+                if (!containing_part)
                     throw Exception(ErrorCodes::REPLICA_IS_NOT_IN_QUORUM,
                         "Replica doesn't have part '{}' which was successfully written to quorum of other replicas. "
-                        "Send query to another replica or disable 'select_sequential_consistency' setting", added_part.second);
-            }
+                        "Send query to another replica or disable 'select_sequential_consistency' setting", part_name);
 
-            for (const auto & max_block : part_with_quorum.getMaxInsertedBlocks())
-                max_added_blocks[max_block.first] = max_block.second;
+                /// The containing part can be a merge with newer parts, which has to stay readable.
+                max_added_blocks[partition_id] = containing_part->info.max_block;
+            }
         }
     }
     return max_added_blocks;
@@ -6610,7 +6609,7 @@ void StorageReplicatedMergeTree::readLocalSequentialConsistencyImpl(
         }
     }
 
-    /// A boundary that binds comes from ZooKeeper and is identical on every replica, so the clamped read can be coordinated.
+    /// Each replica announces only the parts within its own boundary, and the coordinator reads the part set of one replica.
     const bool enable_parallel_reading = local_context->canUseParallelReplicasOnFollower();
     auto plan = MergeTreeDataSelectExecutor(*this).read(
         column_names,
