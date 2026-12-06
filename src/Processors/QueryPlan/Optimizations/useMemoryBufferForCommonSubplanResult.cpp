@@ -24,20 +24,27 @@ extern const int LOGICAL_ERROR;
 namespace QueryPlanOptimizations
 {
 
-bool commonSubplansArePlannedForBuffer(const QueryPlan::Node & root)
+CommonSubplanResult chooseCommonSubplanResult(const QueryPlan::Node & root, const QueryPlanOptimizationSettings & settings)
 {
+    if (settings.correlated_subqueries_result == CommonSubplanResult::Copies)
+        return CommonSubplanResult::Copies;
+    const auto result = settings.make_distributed_plan ? CommonSubplanResult::Files : CommonSubplanResult::MemoryBuffer;
+
     VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
         stack.pop_back();
-        if (const auto * common_subplan = typeid_cast<const CommonSubplanStep *>(node->step.get());
-            common_subplan && !common_subplan->isPlannedForBuffer())
-            return false;
+        if (const auto * common_subplan = typeid_cast<const CommonSubplanStep *>(node->step.get()))
+        {
+            const auto planned = common_subplan->getPlannedResult();
+            if (planned == CommonSubplanResult::Copies || (result == CommonSubplanResult::MemoryBuffer && planned != result))
+                return CommonSubplanResult::Copies;
+        }
         for (const auto * child : node->children)
             stack.push_back(child);
     }
-    return true;
+    return result;
 }
 
 void useMemoryBufferForCommonSubplanResult(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings)

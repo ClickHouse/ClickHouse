@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -32,6 +33,7 @@ using BuiltSetsByHashPtr = std::shared_ptr<BuiltSetsByHash>;
 
 class QueryPlan;
 class ReadFromMergeTree;
+enum class CommonSubplanResult : uint8_t;
 
 struct DistributedPlanLocalObject;
 
@@ -80,10 +82,10 @@ struct QueryPlanOptimizationSettings
 
     explicit QueryPlanOptimizationSettings(ContextPtr from);
 
-    /// Whether the result of a common subplan of decorrelated subqueries is buffered, so each reference reads
-    /// it, instead of a copy of the subplan for each reference. A distributed plan buffers the result in
-    /// object storage, which needs Cascades and the storage for temporary files (or the local execution).
-    static bool correlatedSubqueriesUseBuffer(const Settings & settings, const Poco::Util::AbstractConfiguration & config);
+    /// Where the result of a common subplan of decorrelated subqueries is kept, so that each reference reads it.
+    /// A distributed plan keeps it in object storage, which needs Cascades and the storage for temporary files
+    /// (or the local execution).
+    static CommonSubplanResult correlatedSubqueriesResult(const Settings & settings, const Poco::Util::AbstractConfiguration & config);
 
     void keepOnlyExplicitlyEnabled(const Settings & from);
 
@@ -200,10 +202,8 @@ struct QueryPlanOptimizationSettings
     /// 0 - off, 1 - on, 2 - on even when the parts have no virtual rows (`force`).
     UInt64 read_in_order_through_join;
     bool optimize_aggregation_in_order_limit;
-    /// The planner gave the decorrelated subqueries the layout for a buffer of the common subplan result
-    /// (see `correlatedSubqueriesUseBuffer`). The buffer is in memory for a local plan, and files in object
-    /// storage for a distributed plan with Cascades. Without a buffer, each reference gets a copy of the subplan.
-    bool correlated_subqueries_use_buffer;
+    /// Where the result of a common subplan of decorrelated subqueries is kept (see `correlatedSubqueriesResult`).
+    CommonSubplanResult correlated_subqueries_result;
     bool push_limit_by_into_sort;
     bool push_down_limit_below_limit_by;
 

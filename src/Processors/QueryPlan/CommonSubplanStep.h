@@ -7,13 +7,24 @@
 namespace DB
 {
 
+/// Where the result of a common subplan is kept, so that each reference can read it.
+enum class CommonSubplanResult : uint8_t
+{
+    /// Nowhere: each reference gets its own copy of the subplan.
+    Copies,
+    /// In a `ChunkBuffer` in memory. A reference reads the buffer only if it runs after the subplan finished, so the
+    /// planner puts the references only in such places: on the build side of a hash join that it does not reorder.
+    MemoryBuffer,
+    /// In temporary files in object storage. A distributed plan starts the readers after the writer has finished,
+    /// so the references can be at any place.
+    Files,
+};
+
 class CommonSubplanStep : public ITransformingStep
 {
 public:
-    /// `planned_for_buffer`: the planner put every reference to this subplan in a place that runs after the subplan
-    /// has finished, so the result can be kept in a buffer and read by each reference. Otherwise each reference must
-    /// get its own copy of the subplan.
-    CommonSubplanStep(const SharedHeader & header_, bool planned_for_buffer_);
+    /// `planned_result`: the form of the result that the planner made the plan for.
+    CommonSubplanStep(const SharedHeader & header_, CommonSubplanResult planned_result_);
 
     CommonSubplanStep(const CommonSubplanStep &) = default;
 
@@ -31,10 +42,10 @@ public:
         return std::make_unique<CommonSubplanStep>(*this);
     }
 
-    [[nodiscard]] bool isPlannedForBuffer() const { return planned_for_buffer; }
+    [[nodiscard]] CommonSubplanResult getPlannedResult() const { return planned_result; }
 
 private:
-    bool planned_for_buffer;
+    CommonSubplanResult planned_result;
 };
 
 }

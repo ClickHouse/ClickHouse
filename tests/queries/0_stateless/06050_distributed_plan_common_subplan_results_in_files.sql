@@ -5,12 +5,15 @@
 DROP TABLE IF EXISTS t_outer;
 DROP TABLE IF EXISTS t_inner;
 DROP TABLE IF EXISTS t_empty;
+DROP TABLE IF EXISTS t_three;
 CREATE TABLE t_outer (k Nullable(Int32), g Int32, v Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_inner (k Nullable(Int32), g Int32, v Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_empty (k Nullable(Int32), g Int32, v Int32) ENGINE = MergeTree ORDER BY tuple();
 -- `NULL` keys and duplicate rows in the outer input.
 INSERT INTO t_outer SELECT if(number % 7 = 0, NULL, number % 50), number % 5, number FROM numbers(1000);
 INSERT INTO t_outer SELECT number % 50, number % 5, number FROM numbers(200);
+CREATE TABLE t_three (k UInt32) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_three VALUES (1), (2), (3);
 INSERT INTO t_inner SELECT if(number % 11 = 0, NULL, number % 40), number % 3, number FROM numbers(500);
 
 SET enable_analyzer = 1;
@@ -77,6 +80,26 @@ SELECT o.number, l.v FROM numbers(3) o LEFT JOIN LATERAL (SELECT max(i.number) A
 ORDER BY o.number
 SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 0, extremes = 1, join_algorithm = 'full_sorting_merge';
 
+SELECT 'A sort-merge join with a shared input';
+-- Only an input in memory needs a hash join. With a hash join, `max_rows_in_join` would stop these queries. The
+-- second query falls back to local execution because of `extremes`, and then each use gets a copy of the input.
+SELECT o.k, l.v FROM t_three AS o LEFT JOIN LATERAL (SELECT max(i.k) AS v FROM t_three AS i WHERE i.k < o.k) AS l ON true
+ORDER BY o.k
+SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
+    distributed_plan_workers_num = 1, join_algorithm = 'full_sorting_merge', max_rows_in_join = 2;
+SELECT o.k, l.v FROM t_three AS o LEFT JOIN LATERAL (SELECT max(i.k) AS v FROM t_three AS i WHERE i.k < o.k) AS l ON true
+ORDER BY o.k
+SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
+    distributed_plan_workers_num = 1, join_algorithm = 'full_sorting_merge', max_rows_in_join = 2, extremes = 1;
+
+SELECT 'Fallback to local execution with a hash join';
+-- `values` makes the distributed plan fall back to local execution. With a hash join the planner made the plan for a
+-- buffer in memory, so each use reads the buffer. A copy of the input is not possible: its read step cannot be cloned.
+SELECT r.v, EXISTS (SELECT 1 FROM values('a Nullable(Int32)', (NULL), (1)) t WHERE isNotDistinctFrom(t.a, r.v))
+FROM values('v Nullable(Int32)', (NULL), (1), (2)) r
+ORDER BY r.v NULLS LAST
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, join_algorithm = 'hash';
+
 SELECT 'Fragments';
 -- Pinned (randomized in CI): these settings change the plan shape. The hash table sizes of the earlier queries of this
 -- test and the column statistics of the randomized table settings would change the join order.
@@ -107,3 +130,4 @@ WHERE tasks.type = 'QueryFinish' AND tasks.event_date >= yesterday()
 DROP TABLE t_outer;
 DROP TABLE t_inner;
 DROP TABLE t_empty;
+DROP TABLE t_three;
