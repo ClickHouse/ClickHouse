@@ -172,6 +172,19 @@ void IAST::updateTreeHashImpl(SipHash & hash_state, bool /*ignore_aliases*/) con
 }
 
 
+bool sameAST(const IAST & lhs, const IAST & rhs)
+{
+    return lhs.getTreeHash(/*ignore_aliases=*/ false) == rhs.getTreeHash(/*ignore_aliases=*/ false);
+}
+
+bool sameAST(const ASTPtr & lhs, const ASTPtr & rhs)
+{
+    if (!lhs || !rhs)
+        return !lhs && !rhs;
+    return sameAST(*lhs, *rhs);
+}
+
+
 size_t IAST::checkDepthImpl(size_t max_depth) const
 {
     std::vector<std::pair<ASTPtr, size_t>> stack;
@@ -500,7 +513,8 @@ static bool decideParensEmission(const IAST & node, const IAST::FormatSettings &
     if (!frame.need_parens)
     {
         if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&node);
-            with_alias && !with_alias->alias.empty() && !dynamic_cast<const ASTSubquery *>(&node))
+            with_alias && (!with_alias->alias.empty() || with_alias->parametrised_alias)
+                && !dynamic_cast<const ASTSubquery *>(&node))
         {
             /// Skip the deferral for `ASTSubquery`: its `formatImplWithoutAlias` already emits
             /// `(SELECT ...)` itself, so deferring would produce `((SELECT ...)) AS alias`,
