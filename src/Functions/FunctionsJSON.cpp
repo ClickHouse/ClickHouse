@@ -40,6 +40,7 @@
 #include <Common/JSONParsers/SimdJSONParser.h>
 #include <Common/JSONParsers/RapidJSONParser.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FusedJSONFunctions.h>
 #include <Common/FunctionDocumentation.h>
 
 #include <Interpreters/Context.h>
@@ -95,6 +96,39 @@ concept Preparable = requires (T t)
         std::declval<const DataTypePtr&>()
     );
 };
+
+/// One of the calls that `__JSONFused` evaluates on a document it has parsed, see `FunctionJSONHelpers::FusedExecutor`.
+template <typename JSONParser>
+class FusedJSONCall
+{
+public:
+    using Element = typename JSONParser::Element;
+
+    virtual ~FusedJSONCall() = default;
+
+    /// Appends the result of the call on `document` to `to`. Like the function itself, it appends the default value
+    /// of the result type if the document is invalid (`document` is null) or the call finds nothing in it.
+    virtual void run(IColumn & to, const Element * document) = 0;
+};
+
+/// The arguments of one call evaluated by `__JSONFused`.
+struct FusedJSONCallDescription
+{
+    String function_name;
+    /// As the arguments of the function itself: the document first, then the constant arguments.
+    ColumnsWithTypeAndName arguments;
+};
+
+/// Splits the arguments of `__JSONFused` into the calls it evaluates, see `FusedJSONFunctions.h`.
+static VectorWithMemoryTracking<FusedJSONCallDescription> parseFusedJSONCalls(const ColumnsWithTypeAndName & arguments);
+
+/// Defined after the implementations of all the functions that can be fused.
+template <typename JSONParser>
+static std::unique_ptr<FusedJSONCall<JSONParser>> createFusedJSONCall(
+    const String & function_name,
+    ColumnsWithTypeAndName arguments,
+    const DataTypePtr & result_type,
+    const FormatSettings & format_settings);
 
 /// Functions to parse JSONs and extract values from it.
 /// The first argument of all these functions gets a JSON,
@@ -560,6 +594,154 @@ private:
         return max_size;
     }
 
+public:
+    /// One call evaluated by `FusedExecutor`: what `Executor::run` does for a row after it has parsed the document.
+    /// `arguments` are the arguments of the call, which are all constant, with the column of the document in front.
+    template <typename Name, template <typename> typename Impl, typename JSONParser>
+    class FusedCallImpl final : public FusedJSONCall<JSONParser>
+    {
+    public:
+        using Element = typename JSONParser::Element;
+
+        FusedCallImpl(ColumnsWithTypeAndName arguments_, DataTypePtr result_type_, const FormatSettings & format_settings_)
+            : arguments(std::move(arguments_))
+            , result_type(std::move(result_type_))
+            , format_settings(format_settings_)
+            , trivial_default(result_type->isDefaultInsertTrivial())
+        {
+            moves = prepareMoves(Name::name, arguments, 1, Impl<JSONParser>::getNumberOfIndexArguments(arguments));
+
+            if constexpr (Preparable<Impl<JSONParser>>)
+                impl.prepare(Name::name, arguments, result_type);
+        }
+
+        void run(IColumn & to, const Element * document) override
+        {
+            bool added_to_column = false;
+            if (document)
+            {
+                Element element;
+                std::string_view last_key;
+                /// All the moves are constant, so they do not depend on the row.
+                if (performMoves<JSONParser>(arguments, 0, *document, moves, element, last_key))
+                    added_to_column = impl.insertResultToColumn(to, element, last_key, format_settings, error);
+            }
+
+            /// We add the default of the result type if something goes wrong, we don't throw exceptions in these JSON functions.
+            if (!added_to_column)
+            {
+                if (trivial_default)
+                    to.insertDefault();
+                else
+                    result_type->insertDefaultInto(to);
+            }
+        }
+
+    private:
+        ColumnsWithTypeAndName arguments;
+        DataTypePtr result_type;
+        FormatSettings format_settings;
+        bool trivial_default;
+        VectorWithMemoryTracking<Move> moves;
+        Impl<JSONParser> impl;
+        String error;
+    };
+
+    /// Evaluates the calls described by the arguments of `__JSONFused`: parses every document once, and
+    /// evaluates all of the calls on it. Everything about a call but the parsing is the same as in `Executor::run`.
+    template <typename JSONParser>
+    class FusedExecutor
+    {
+    public:
+        static ColumnPtr run(
+            const ColumnsWithTypeAndName & arguments,
+            const DataTypePtr & result_type,
+            size_t input_rows_count,
+            const FormatSettings & format_settings)
+        {
+            using Element = typename JSONParser::Element;
+
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(result_type.get());
+            auto descriptions = parseFusedJSONCalls(arguments);
+            if (!tuple_type || descriptions.size() != tuple_type->getElements().size())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Function {} got {} calls for the result of type {}",
+                                FUSED_JSON_FUNCTION_NAME, descriptions.size(), result_type->getName());
+
+            const auto & element_types = tuple_type->getElements();
+
+            VectorWithMemoryTracking<std::unique_ptr<FusedJSONCall<JSONParser>>> calls;
+            MutableColumns columns;
+            calls.reserve(descriptions.size());
+            columns.reserve(descriptions.size());
+            for (size_t i = 0; i < descriptions.size(); ++i)
+            {
+                calls.push_back(createFusedJSONCall<JSONParser>(
+                    descriptions[i].function_name, std::move(descriptions[i].arguments), element_types[i], format_settings));
+                columns.push_back(element_types[i]->createColumn());
+                columns.back()->reserve(input_rows_count);
+            }
+
+            const auto & first_column = arguments[0];
+            if (!isString(first_column.type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                                "The first argument of function {} should be a string containing JSON, illegal type: {}",
+                                FUSED_JSON_FUNCTION_NAME, first_column.type->getName());
+
+            const ColumnPtr & arg_json = first_column.column;
+            const auto * col_json_const = typeid_cast<const ColumnConst *>(arg_json.get());
+            const auto * col_json_string
+                = typeid_cast<const ColumnString *>(col_json_const ? col_json_const->getDataColumnPtr().get() : arg_json.get());
+
+            if (!col_json_string)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", arg_json->getName());
+
+            const ColumnString::Chars & chars = col_json_string->getChars();
+            const ColumnString::Offsets & offsets = col_json_string->getOffsets();
+
+            /// Preallocate memory in parser if necessary.
+            JSONParser parser;
+            if constexpr (Reservable<JSONParser>)
+            {
+                size_t max_size = calculateMaxSize(offsets);
+                if (max_size)
+                    parser.reserve(max_size);
+            }
+
+            Element document;
+            bool document_ok = false;
+            if (col_json_const)
+            {
+                std::string_view json{reinterpret_cast<const char *>(chars.data()), offsets[0]};
+                document_ok = parser.parse(json, document);
+            }
+
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                if (!col_json_const)
+                {
+                    std::string_view json{
+                        reinterpret_cast<const char *>(&chars[offsets[static_cast<ssize_t>(i) - 1]]),
+                        offsets[i] - offsets[static_cast<ssize_t>(i) - 1]};
+                    /// The bytes of the next rows serve as padding, so only the last rows are copied.
+                    if constexpr (ParsableInPlace<JSONParser>)
+                        document_ok = parser.parse(json, chars.size() - offsets[i], document);
+                    else
+                        document_ok = parser.parse(json, document);
+                }
+
+                const Element * parsed_document = document_ok ? &document : nullptr;
+                for (size_t call = 0; call < calls.size(); ++call)
+                    calls[call]->run(*columns[call], parsed_document);
+            }
+
+            Columns result_columns;
+            result_columns.reserve(columns.size());
+            for (auto & column : columns)
+                result_columns.push_back(std::move(column));
+            return ColumnTuple::create(std::move(result_columns));
+        }
+    };
 };
 
 template <typename T>
@@ -821,22 +1003,10 @@ private:
     UInt64 settings_hash;
 };
 
-/// We use IFunctionOverloadResolver instead of IFunction to handle non-default NULL processing.
-/// Both NULL and JSON NULL should generate NULL value. If any argument is NULL, return NULL.
-template <typename Name, template<typename> typename Impl, bool case_insensitive = false>
-class JSONOverloadResolver final : public IFunctionOverloadResolver
+/// The settings that the JSON functions capture when they are resolved.
+struct JSONFunctionSettings
 {
-public:
-    static constexpr auto name = Name::name;
-
-    String getName() const override { return name; }
-
-    static FunctionOverloadResolverPtr create(ContextPtr context_)
-    {
-        return std::make_unique<JSONOverloadResolver>(context_);
-    }
-
-    explicit JSONOverloadResolver(ContextPtr context)
+    explicit JSONFunctionSettings(const ContextPtr & context)
         : allow_simdjson(context->getSettingsRef()[Setting::allow_simdjson])
         , format_settings(getFormatSettings(context))
     {
@@ -858,6 +1028,31 @@ public:
         hash.update(format_settings.json.extract_named_tuples_as_objects);
         hash.update(getFormatSettingsHash(context->getSettingsRef()));
         settings_hash = hash.get64();
+    }
+
+    bool allow_simdjson;
+    FormatSettings format_settings;
+    UInt64 settings_hash = 0;
+};
+
+/// We use IFunctionOverloadResolver instead of IFunction to handle non-default NULL processing.
+/// Both NULL and JSON NULL should generate NULL value. If any argument is NULL, return NULL.
+template <typename Name, template<typename> typename Impl, bool case_insensitive = false>
+class JSONOverloadResolver final : public IFunctionOverloadResolver
+{
+public:
+    static constexpr auto name = Name::name;
+
+    String getName() const override { return name; }
+
+    static FunctionOverloadResolverPtr create(ContextPtr context_)
+    {
+        return std::make_unique<JSONOverloadResolver>(context_);
+    }
+
+    explicit JSONOverloadResolver(ContextPtr context)
+        : JSONOverloadResolver(JSONFunctionSettings(context))
+    {
     }
 
     bool isVariadic() const override { return true; }
@@ -948,6 +1143,13 @@ private:
     {
         DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
         return wrapReturnType(arguments, json_return_type, getNullPresense(arguments));
+    }
+
+    explicit JSONOverloadResolver(const JSONFunctionSettings & settings)
+        : allow_simdjson(settings.allow_simdjson)
+        , format_settings(settings.format_settings)
+        , settings_hash(settings.settings_hash)
+    {
     }
 
     const bool allow_simdjson;
@@ -1794,6 +1996,302 @@ using JSONExtractLeafValuesImpl = JSONExtractLeafImpl<JSONParser, false>;
 
 template <typename JSONParser>
 using JSONExtractLeafPathsAndValuesImpl = JSONExtractLeafImpl<JSONParser, true>;
+
+/// A function that `__JSONFused` evaluates: the ones that follow a path of constant keys and indexes, and are
+/// resolved to a type that does not depend on the argument with the document.
+template <typename FunctionName, template <typename> typename FunctionImpl>
+struct FusableJSONFunction
+{
+    static constexpr std::string_view name = FunctionName::name;
+
+    /// Takes the arguments away.
+    template <typename JSONParser>
+    static std::unique_ptr<FusedJSONCall<JSONParser>>
+    createCall(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const FormatSettings & format_settings)
+    {
+        return std::make_unique<FunctionJSONHelpers::FusedCallImpl<FunctionName, FunctionImpl, JSONParser>>(
+            std::move(arguments), result_type, format_settings);
+    }
+
+    static DataTypePtr getReturnType(const ColumnsWithTypeAndName & arguments)
+    {
+        return FunctionImpl<DummyJSONParser>::getReturnType(FunctionName::name, arguments);
+    }
+};
+
+/// The functions that `__JSONFused` evaluates, found by their names.
+template <typename... Functions>
+struct FusableJSONFunctionList
+{
+    /// `FUSABLE_JSON_FUNCTION_NAMES` is the list that the pass sees, it has to be the same.
+    static_assert(sizeof...(Functions) == FUSABLE_JSON_FUNCTION_NAMES.size());
+    static_assert((isFusableJSONFunction(Functions::name) && ...));
+
+    /// Null if there is no function with this name, the arguments are taken away only if there is.
+    template <typename JSONParser>
+    static std::unique_ptr<FusedJSONCall<JSONParser>> createCall(
+        std::string_view function_name,
+        ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const FormatSettings & format_settings)
+    {
+        std::unique_ptr<FusedJSONCall<JSONParser>> call;
+        (void)((function_name == Functions::name
+                && (call = Functions::template createCall<JSONParser>(arguments, result_type, format_settings)))
+               || ...);
+        return call;
+    }
+
+    /// Null if there is no function with this name.
+    static DataTypePtr getReturnType(std::string_view function_name, const ColumnsWithTypeAndName & arguments)
+    {
+        DataTypePtr type;
+        (void)((function_name == Functions::name && (type = Functions::getReturnType(arguments))) || ...);
+        return type;
+    }
+};
+
+using FusableJSONFunctions = FusableJSONFunctionList<
+    FusableJSONFunction<NameJSONHas, JSONHasImpl>,
+    FusableJSONFunction<NameJSONLength, JSONLengthImpl>,
+    FusableJSONFunction<NameJSONType, JSONTypeImpl>,
+    FusableJSONFunction<NameJSONExtractInt, JSONExtractInt64Impl>,
+    FusableJSONFunction<NameJSONExtractUInt, JSONExtractUInt64Impl>,
+    FusableJSONFunction<NameJSONExtractFloat, JSONExtractFloat64Impl>,
+    FusableJSONFunction<NameJSONExtractBool, JSONExtractBoolImpl>,
+    FusableJSONFunction<NameJSONExtractString, JSONExtractStringImpl>,
+    FusableJSONFunction<NameJSONExtractRaw, JSONExtractRawImpl>,
+    FusableJSONFunction<NameJSONExtract, JSONExtractImpl>>;
+
+template <typename JSONParser>
+static std::unique_ptr<FusedJSONCall<JSONParser>> createFusedJSONCall(
+    const String & function_name,
+    ColumnsWithTypeAndName arguments,
+    const DataTypePtr & result_type,
+    const FormatSettings & format_settings)
+{
+    auto call = FusableJSONFunctions::createCall<JSONParser>(function_name, arguments, result_type, format_settings);
+    if (!call)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Function {} cannot evaluate the function {}", FUSED_JSON_FUNCTION_NAME, function_name);
+    return call;
+}
+
+static DataTypePtr getFusedJSONCallReturnType(const FusedJSONCallDescription & description)
+{
+    auto type = FusableJSONFunctions::getReturnType(description.function_name, description.arguments);
+    if (!type)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Function {} cannot evaluate the function {}", FUSED_JSON_FUNCTION_NAME, description.function_name);
+    return type;
+}
+
+static VectorWithMemoryTracking<FusedJSONCallDescription> parseFusedJSONCalls(const ColumnsWithTypeAndName & arguments)
+{
+    if (arguments.empty())
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires at least one argument", FUSED_JSON_FUNCTION_NAME);
+
+    auto is_constant = [](const ColumnWithTypeAndName & argument) { return argument.column && isColumnConst(*argument.column); };
+
+    VectorWithMemoryTracking<FusedJSONCallDescription> descriptions;
+    size_t position = 1;
+    while (position < arguments.size())
+    {
+        const auto & name_argument = arguments[position];
+        if (!isString(name_argument.type) || !is_constant(name_argument))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                            "Argument {} of function {} should be a constant string with the name of a function",
+                            position + 1, FUSED_JSON_FUNCTION_NAME);
+
+        FusedJSONCallDescription description;
+        description.function_name = assert_cast<const ColumnConst &>(*name_argument.column).getValue<String>();
+        if (!isFusableJSONFunction(description.function_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Function {} cannot evaluate the function {}", FUSED_JSON_FUNCTION_NAME, description.function_name);
+
+        if (position + 1 >= arguments.size() || !isNativeUInt(arguments[position + 1].type) || !is_constant(arguments[position + 1]))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                            "Argument {} of function {} should be a constant unsigned integer with the number of the arguments of {}",
+                            position + 2, FUSED_JSON_FUNCTION_NAME, description.function_name);
+
+        const UInt64 count = assert_cast<const ColumnConst &>(*arguments[position + 1].column).getValue<UInt64>();
+        if (count > arguments.size() - position - 2)
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                            "Function {} got {} arguments for {} but only {} are left",
+                            FUSED_JSON_FUNCTION_NAME, count, description.function_name, arguments.size() - position - 2);
+
+        description.arguments.reserve(count + 1);
+        description.arguments.push_back(arguments[0]);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto & argument = arguments[position + 2 + i];
+            if (!is_constant(argument))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                                "Argument {} of function {} should be constant, as the arguments of {} are",
+                                position + 3 + i, FUSED_JSON_FUNCTION_NAME, description.function_name);
+            if (!isString(argument.type) && !isNativeInteger(argument.type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                                "Argument {} of function {} should be a string or an integer, as the arguments of {} are, illegal type: {}",
+                                position + 3 + i, FUSED_JSON_FUNCTION_NAME, description.function_name, argument.type->getName());
+            description.arguments.push_back(argument);
+        }
+
+        descriptions.push_back(std::move(description));
+        position += 2 + count;
+    }
+
+    if (descriptions.empty())
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            "Function {} requires at least one function to evaluate",
+            FUSED_JSON_FUNCTION_NAME);
+
+    return descriptions;
+}
+
+class ExecutableFunctionFusedJSON final : public IExecutableFunction
+{
+public:
+    ExecutableFunctionFusedJSON(bool allow_simdjson_, const FormatSettings & format_settings_)
+        : allow_simdjson(allow_simdjson_), format_settings(format_settings_)
+    {
+        /// The same as in `ExecutableFunctionJSON`.
+        format_settings.json.escape_forward_slashes = false;
+        format_settings.null_as_default = false;
+    }
+
+    [[nodiscard]] String getName() const override { return String(FUSED_JSON_FUNCTION_NAME); }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    [[nodiscard]] ColumnPtr
+    executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+#if USE_SIMDJSON
+        if (allow_simdjson)
+            return FunctionJSONHelpers::FusedExecutor<SimdJSONParser>::run(arguments, result_type, input_rows_count, format_settings);
+#endif
+
+#if USE_RAPIDJSON
+        return FunctionJSONHelpers::FusedExecutor<RapidJSONParser>::run(arguments, result_type, input_rows_count, format_settings);
+#else
+        return FunctionJSONHelpers::FusedExecutor<DummyJSONParser>::run(arguments, result_type, input_rows_count, format_settings);
+#endif
+    }
+
+private:
+    /// Unused if simdjson is not built.
+    [[maybe_unused]] bool allow_simdjson;
+    FormatSettings format_settings;
+};
+
+class FunctionBaseFusedJSON final : public IFunctionBase
+{
+public:
+    FunctionBaseFusedJSON(
+        bool allow_simdjson_,
+        DataTypes argument_types_,
+        DataTypePtr return_type_,
+        const FormatSettings & format_settings_,
+        UInt64 settings_hash_)
+        : allow_simdjson(allow_simdjson_)
+        , argument_types(std::move(argument_types_))
+        , return_type(std::move(return_type_))
+        , format_settings(format_settings_)
+        , settings_hash(settings_hash_)
+    {
+    }
+
+    String getName() const override { return String(FUSED_JSON_FUNCTION_NAME); }
+
+    /// The captured settings decide how a JSON value is parsed into the result, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override { hash.update(settings_hash); }
+
+    const DataTypes & getArgumentTypes() const override { return argument_types; }
+    const DataTypePtr & getResultType() const override { return return_type; }
+
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override
+    {
+        return std::make_unique<ExecutableFunctionFusedJSON>(allow_simdjson, format_settings);
+    }
+
+private:
+    bool allow_simdjson;
+    DataTypes argument_types;
+    DataTypePtr return_type;
+    FormatSettings format_settings;
+    UInt64 settings_hash;
+};
+
+/// An internal function, see `FusedJSONFunctions.h`.
+class FusedJSONOverloadResolver final : public IFunctionOverloadResolver
+{
+public:
+    static constexpr auto name = FUSED_JSON_FUNCTION_NAME.data();
+
+    String getName() const override { return name; }
+
+    static FunctionOverloadResolverPtr create(ContextPtr context)
+    {
+        return std::make_unique<FusedJSONOverloadResolver>(context);
+    }
+
+    explicit FusedJSONOverloadResolver(ContextPtr context) : settings(context) {}
+
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return calculateReturnType(arguments);
+    }
+
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
+    {
+        DataTypes argument_types;
+        argument_types.reserve(arguments.size());
+        for (const auto & argument : arguments)
+            argument_types.emplace_back(argument.type);
+
+        return std::make_unique<FunctionBaseFusedJSON>(
+            settings.allow_simdjson,
+            std::move(argument_types),
+            calculateReturnType(arguments),
+            settings.format_settings,
+            settings.settings_hash);
+    }
+
+private:
+    /// A tuple with the result of every call.
+    static DataTypePtr calculateReturnType(const ColumnsWithTypeAndName & arguments)
+    {
+        auto descriptions = parseFusedJSONCalls(arguments);
+
+        if (!isString(arguments[0].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                            "The first argument of function {} should be a string containing JSON, illegal type: {}",
+                            FUSED_JSON_FUNCTION_NAME, arguments[0].type->getName());
+
+        DataTypes element_types;
+        element_types.reserve(descriptions.size());
+        for (const auto & description : descriptions)
+            element_types.push_back(getFusedJSONCallReturnType(description));
+
+        return std::make_shared<DataTypeTuple>(std::move(element_types));
+    }
+
+    JSONFunctionSettings settings;
+};
+
+REGISTER_FUNCTION(JSONFused)
+{
+    factory.registerFunction<FusedJSONOverloadResolver>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
+}
 
 REGISTER_FUNCTION(JSON)
 {

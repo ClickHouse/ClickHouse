@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest, no-parallel-replicas, no-random-settings
+
+# Several JSON functions of the same column of a query are evaluated with a single parsing, see `FuseJSONFunctionsPass`.
+# The results must not change, so every query is run with and without the optimization, and the results are compared.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -n <<'EOF'
+DROP TABLE IF EXISTS t_fuse_json;
+DROP TABLE IF EXISTS t_fuse_json_nullable;
+DROP TABLE IF EXISTS t_fuse_json_projection;
+
+CREATE TABLE t_fuse_json (id UInt32, data String, other String) ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_fuse_json VALUES
+    (1, '{"a": 1, "b": "text", "c": [1, 2, 3], "d": {"e": true, "f": null}, "g": 1.5, "h": "x\\"y"}', '{"k": 1}'),
+    (2, '{"a": "7", "b": 3, "c": [], "d": {"e": false}, "g": "2.5"}', '{"k": "v"}'),
+    (3, '{"a": -5, "b": null, "c": "str", "d": [], "g": 1e3}', '{"k": null}'),
+    (4, '[1, 2, 3]', '[]'),
+    (5, 'not json', ''),
+    (6, '', '{}'),
+    (7, '{"a": 18446744073709551615, "b": "\\u00e9\\n", "dup": 1, "dup": 2}', '{"k": [1, 2]}'),
+    (8, '{"d": {"e": 1}, "c": [{"x": 1}, {"x": 2}], "a": true}', '{"k": {"x": 1}}'),
+    (9, '{"a": 1.9, "b": {"nested": "v"}, "c": [[1, 2], [3]]}', '{"k": 2.5}'),
+    (10, '  {"a": 5}  ', '{"k": "5"}'),
+    (11, '{"a": 1} trailing', '{"k": true}'),
+    (12, '{"A": 1, "a": 2}', '{"K": 1}');
+
+CREATE TABLE t_fuse_json_nullable (id UInt32, data Nullable(String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_fuse_json_nullable SELECT id, if(id % 3 = 0, NULL, data) FROM t_fuse_json;
+
+CREATE TABLE t_fuse_json_projection
+(
+    id UInt32,
+    data String,
+    PROJECTION p (SELECT JSONExtractString(data, 'b') AS b, count() GROUP BY b)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_fuse_json_projection SELECT id, data FROM t_fuse_json;
+EOF
+
+# The results of the query are the same with and without the optimization.
+check()
+{
+    local label="$1"
+    local query="$2"
+    local plain fused
+    plain=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 0 --format TSVWithNamesAndTypes -q "$query" 2>&1)
+    fused=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 --format TSVWithNamesAndTypes -q "$query" 2>&1)
+
+    if [[ "$plain" == *Exception* ]]; then
+        echo "$label: FAILED: $plain"
+    elif [ "$plain" == "$fused" ]; then
+        echo "$label: same"
+    else
+        echo "$label: DIFFERENT"
+        echo "$plain"
+        echo "$fused"
+    fi
+}
+
+# Whether the optimization rewrites the query.
+is_fused()
+{
+    local label="$1"
+    local query="$2"
+    local plan
+    plan=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 -q "EXPLAIN SYNTAX run_query_tree_passes = 1 $query" 2>&1)
+
+    if [[ "$plan" == *__JSONFused* ]]; then
+        echo "$label: fused"
+    else
+        echo "$label: not fused"
+    fi
+}
+
+echo "-- values"
+$CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 -q "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json WHERE id < 4 ORDER BY id"
+
+echo "-- results"
+check "numbers" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractUInt(data, 'a'), JSONExtractFloat(data, 'g'), JSONExtractBool(data, 'd', 'e') FROM t_fuse_json ORDER BY id"
+check "strings" "SELECT id, JSONExtractString(data, 'b'), JSONExtractString(data, 'h'), JSONExtractString(data, 'd', 'e'), JSONExtractString(data, 'c', 1) FROM t_fuse_json ORDER BY id"
+check "paths" "SELECT id, JSONExtractInt(data, 'c', 2), JSONExtractInt(data, 'c', -1), JSONExtractInt(data, 'c', 1, 'x'), JSONExtractInt(data, 1), JSONExtractInt(data, toUInt8(1)), JSONExtractInt(data, -1) FROM t_fuse_json ORDER BY id"
+check "raw, has, length, type" "SELECT id, JSONExtractRaw(data, 'd'), JSONHas(data, 'a'), JSONHas(data, 'd', 'f'), JSONLength(data), JSONLength(data, 'c'), JSONType(data), JSONType(data, 'a') FROM t_fuse_json ORDER BY id"
+check "generic" "SELECT id, JSONExtract(data, 'a', 'Int32'), JSONExtract(data, 'c', 'Array(UInt8)'), JSONExtract(data, 'b', 'Nullable(String)'), JSONExtract(data, 'd', 'Tuple(e Bool, f Nullable(Int8))'), JSONExtract(data, 'g', 'Float32'), JSONExtract(data, 'a', 'String'), JSONExtract(data, 'a', 'LowCardinality(String)') FROM t_fuse_json ORDER BY id"
+check "two columns" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractInt(other, 'k'), JSONExtractString(data, 'b'), JSONExtractString(other, 'k') FROM t_fuse_json ORDER BY id"
+check "the same call twice" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractInt(data, 'a') + 1, JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY id"
+check "aliases" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, a + 1 AS c FROM t_fuse_json ORDER BY a, b, id"
+check "group by" "SELECT JSONExtractString(data, 'b') AS b, sum(JSONExtractInt(data, 'a')) AS s, count() FROM t_fuse_json GROUP BY b ORDER BY b"
+check "group by the calls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY a, b ORDER BY a, b"
+check "having" "SELECT JSONExtractString(data, 'b') AS k, sum(JSONExtractInt(data, 'a')) FROM t_fuse_json GROUP BY k HAVING sum(JSONExtractInt(data, 'a')) > 0 ORDER BY k"
+check "order by" "SELECT id, JSONExtractInt(data, 'a') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a') DESC, JSONExtractString(data, 'b'), id"
+check "where" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json WHERE a > 0 AND JSONExtractString(data, 'b') != '' ORDER BY id"
+check "prewhere" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json PREWHERE JSONExtractInt(data, 'a') > 0 ORDER BY id"
+check "window" "SELECT id, sum(JSONExtractInt(data, 'a')) OVER (PARTITION BY JSONExtractString(data, 'b')) FROM t_fuse_json ORDER BY id"
+check "subquery" "SELECT a, b FROM (SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json) ORDER BY id"
+check "union" "SELECT * FROM (SELECT id, JSONExtractInt(data, 'a') AS x, JSONExtractString(data, 'b') AS y FROM t_fuse_json UNION ALL SELECT id, JSONExtractInt(other, 'k'), JSONExtractString(other, 'k') FROM t_fuse_json) ORDER BY id, x, y"
+check "join" "SELECT l.id, JSONExtractInt(l.data, 'a'), JSONExtractString(l.data, 'b'), JSONExtractInt(r.data, 'a'), JSONExtractString(r.data, 'b') FROM t_fuse_json AS l INNER JOIN t_fuse_json AS r ON l.id = r.id ORDER BY l.id"
+check "lambda" "SELECT id, arrayMap(x -> JSONExtractInt(x, 'a') + JSONExtractInt(x, 'a'), [data]), arrayMap(x -> JSONExtractString(x, 'b'), [data]) FROM t_fuse_json ORDER BY id"
+check "lambda uses keys" "SELECT arrayMap(x -> x + JSONExtractInt(data, 'a'), [1]) AS r, JSONExtractString(data, 'b') AS b, JSONExtractFloat(data, 'g') AS g FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') ORDER BY b, r, g"
+check "constant" "SELECT JSONExtractInt('{\"a\": 1, \"b\": 2}', 'a'), JSONExtractInt('{\"a\": 1, \"b\": 2}', 'b')"
+check "nested" "SELECT id, JSONExtractString(JSONExtractRaw(data, 'd'), 'e'), JSONExtractInt(JSONExtractRaw(data, 'd'), 'e'), JSONExtractInt(data, 'a') FROM t_fuse_json ORDER BY id"
+check "nullable" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_nullable ORDER BY id"
+check "projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection GROUP BY b, a ORDER BY b, a"
+check "remote" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM remote('127.0.0.{1,2}', currentDatabase(), t_fuse_json) ORDER BY id"
+check "rapidjson" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractRaw(data, 'c'), JSONHas(data, 'd') FROM t_fuse_json ORDER BY id SETTINGS allow_simdjson = 0"
+check "limit" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY id LIMIT 3, 5"
+
+echo "-- rewritten"
+is_fused "numbers" "SELECT JSONExtractInt(data, 'a'), JSONExtractFloat(data, 'g') FROM t_fuse_json"
+is_fused "generic" "SELECT JSONExtract(data, 'a', 'Int32'), JSONExtract(data, 'c', 'Array(UInt8)'), JSONHas(data, 'a') FROM t_fuse_json"
+is_fused "group by" "SELECT JSONExtractString(data, 'b') AS b, sum(JSONExtractInt(data, 'a')) FROM t_fuse_json GROUP BY b"
+is_fused "order by" "SELECT id FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')"
+is_fused "subquery" "SELECT a, b FROM (SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json)"
+is_fused "two columns" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractInt(other, 'k'), JSONExtractString(other, 'k') FROM t_fuse_json"
+is_fused "lambda uses keys" "SELECT arrayMap(x -> x + JSONExtractInt(data, 'a'), [1]), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g')"
+
+echo "-- not rewritten"
+is_fused "one call" "SELECT JSONExtractInt(data, 'a') FROM t_fuse_json"
+is_fused "the same call twice" "SELECT JSONExtractInt(data, 'a'), JSONExtractInt(data, 'a') + 1 FROM t_fuse_json"
+is_fused "one call of each column" "SELECT JSONExtractInt(data, 'a'), JSONExtractInt(other, 'a') FROM t_fuse_json"
+is_fused "where" "SELECT id FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') = 'text'"
+is_fused "prewhere" "SELECT id FROM t_fuse_json PREWHERE JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') = 'text'"
+is_fused "constant document" "SELECT JSONExtractInt('{\"a\": 1, \"b\": 2}', 'a'), JSONExtractInt('{\"a\": 1, \"b\": 2}', 'b')"
+is_fused "nested document" "SELECT JSONExtractInt(JSONExtractRaw(data, 'd'), 'e'), JSONExtractString(JSONExtractRaw(data, 'd'), 'f') FROM t_fuse_json"
+is_fused "non-constant path" "SELECT JSONExtractInt(data, other), JSONExtractInt(data, 'a') FROM t_fuse_json"
+is_fused "low cardinality result" "SELECT JSONExtract(data, 'a', 'LowCardinality(String)'), JSONExtract(data, 'b', 'LowCardinality(String)') FROM t_fuse_json"
+is_fused "nullable column" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_nullable"
+is_fused "lambda" "SELECT arrayMap(x -> JSONExtractInt(x, 'a') + JSONExtractString(x, 'b'), [data]) FROM t_fuse_json"
+is_fused "projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection GROUP BY b, a"
+is_fused "remote" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM remote('127.0.0.{1,2}', currentDatabase(), t_fuse_json)"
+is_fused "call in a lambda" "SELECT arrayMap(x -> x + JSONExtractInt(data, 'a'), [1]), JSONExtractString(data, 'b') FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')"
+
+echo "-- disabled"
+plan=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 0 -q "EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json")
+if [[ "$plan" == *__JSONFused* ]]; then echo "fused"; else echo "not fused"; fi
+
+$CLICKHOUSE_CLIENT -n <<'EOF'
+DROP TABLE t_fuse_json;
+DROP TABLE t_fuse_json_nullable;
+DROP TABLE t_fuse_json_projection;
+EOF

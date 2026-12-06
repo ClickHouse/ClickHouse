@@ -7135,6 +7135,19 @@ FROM default.fuse_tbl AS __table1
 ```
 )", 0, \
         {"26.3", false, true, "The optimization is production-ready"}) \
+    DECLARE(Bool, optimize_fuse_json_functions, true, R"(
+Evaluates several [JSON functions](/reference/functions/regular-functions/json-functions) on the same column of a query with a single parsing of the JSON.
+
+A query that calls `JSONExtractString(json, 'a')`, `JSONExtractInt(json, 'b')` and so on parses the string in every call and for every row. With this setting, the calls of `JSONHas`, `JSONLength`, `JSONType`, `JSONExtractInt`, `JSONExtractUInt`, `JSONExtractFloat`, `JSONExtractBool`, `JSONExtractString`, `JSONExtractRaw` and `JSONExtract` on the same `String` column, with constant keys and indexes, are evaluated together: the string is parsed once and every call is evaluated on the parsed document by the code of the function itself, so the results do not change. The more values a query extracts from a column, the larger the gain.
+
+The calls in `WHERE` and `PREWHERE` are not rewritten, so that the other calls are not evaluated on the rows that the conditions filter out. The rewrite is not applied to queries that can be sent to other servers (reading from `Distributed` tables or with parallel replicas), because they can run a version without the internal function it uses, and to the tables that have projections.
+
+Possible values:
+
+- 0 — The calls are evaluated separately.
+- 1 — The calls on the same column are evaluated with a single parsing.
+)", 0, \
+        {"26.12", false, true, "New setting to evaluate several JSON functions on the same column with a single parsing of the JSON."}) \
     DECLARE(Bool, flatten_nested, true, R"(
 Sets the data format of a [nested](/reference/data-types/nested-data-structures/index) columns.
 
