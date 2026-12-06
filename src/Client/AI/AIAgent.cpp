@@ -217,14 +217,23 @@ void AIAgent::pushUserMessage(const String & text)
     messages.push_back(ai::Message::user(escapeInvalidUTF8(text)));
 }
 
-void AIAgent::chat(const String & user_text)
+void AIAgent::chat(const String & user_text, UInt64 about_query_seqno)
 {
     refreshToolSet();
 
     String full_text;
     if (query_context)
     {
-        String recent = query_context->format(last_seen_seqno, /*skip_ai_initiated=*/ true);
+        /// The recent queries are shown once, with the first question after them. The query that
+        /// this question is about is shown with it nevertheless: by now it can be far behind in
+        /// the conversation, or not in it at all (after `? clear`, or when the history was cut
+        /// down to its budget), and the question says where to find it. It is the last query of
+        /// the user, so nothing else is shown again with it.
+        UInt64 since_seqno = last_seen_seqno;
+        if (about_query_seqno && about_query_seqno <= since_seqno)
+            since_seqno = about_query_seqno - 1;
+
+        String recent = query_context->format(since_seqno, /*skip_ai_initiated=*/ true);
         last_seen_seqno = query_context->latestSeqno();
         if (!recent.empty())
             full_text = fmt::format(

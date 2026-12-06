@@ -26,8 +26,11 @@ public:
         std::ostream & output_stream,
         bool use_colors);
 
-    /// Run one turn of the conversation.
-    void chat(const String & user_text);
+    /// Run one turn of the conversation. `about_query_seqno` is the sequence number of the entry
+    /// of the recent queries (see `QueryContextBuffer`) that the question is about, when it is
+    /// about one (`? fix`), and 0 otherwise. That entry is shown to the model together with the
+    /// question even when an earlier question of the conversation has shown it already.
+    void chat(const String & user_text, UInt64 about_query_seqno = 0);
 
     /// Go on with the turn that a failed model call has ended, without asking the question again:
     /// for when what made the call fail was changed (see `setModel`).
