@@ -15,6 +15,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ServerOwnedMemory.h>
 
 #include <algorithm>
@@ -26,12 +27,18 @@
 #include <rocksdb/env.h>
 #include <rocksdb/file_system.h>
 #include <rocksdb/filter_policy.h>
+#include <rocksdb/iterator.h>
 #include <rocksdb/options.h>
 #include <rocksdb/slice.h>
 #include <rocksdb/sst_file_reader.h>
 #include <rocksdb/status.h>
 #include <rocksdb/table.h>
 
+
+namespace ProfileEvents
+{
+extern const Event UniqueKeyProbeKeysOutOfRange;
+}
 
 namespace DB
 {
@@ -340,6 +347,24 @@ SSTFileReader::SSTFileReader(
         throw Exception(status.IsCorruption() ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::CANNOT_OPEN_FILE,
             "Failed to open UNIQUE KEY SST `{}`: {}", sst_file_name, status.ToString());
     index_reader = std::move(reader);
+
+    if (shared_across_queries)
+        readKeyRange();
+}
+
+void SSTFileReader::readKeyRange()
+{
+    /// Not filling the block cache keeps the two blocks read here out of a cached reader's measured weight.
+    rocksdb::ReadOptions read_options;
+    read_options.fill_cache = false;
+    std::unique_ptr<rocksdb::Iterator> it(index_reader->NewIterator(read_options));
+    it->SeekToFirst();
+    if (!it->Valid())
+        return;
+    String min_key = it->key().ToString();
+    it->SeekToLast();
+    if (it->Valid())
+        key_range = SSTKeyRange{.min_key = std::move(min_key), .max_key = it->key().ToString()};
 }
 
 std::vector<rocksdb::Status> SSTFileReader::multiGet(
@@ -380,6 +405,11 @@ std::vector<rocksdb::Status> SSTFileReader::multiGet(
                 "Failed to MultiGet from UNIQUE KEY SST: {}", status.ToString());
 
     return statuses;
+}
+
+void SSTFileReader::mayMatch(const std::vector<rocksdb::Slice> & keys, bool * results) const
+{
+    index_reader->MayMatch(rocksdb::ReadOptions(), keys.data(), keys.size(), results);
 }
 
 std::shared_ptr<const rocksdb::TableProperties> SSTFileReader::getProperties() const
@@ -438,10 +468,10 @@ SSTProbeTargetPart::SSTProbeTargetPart(
 }
 
 void SSTProbeTargetPart::findRowIndexBatch(
-    const std::vector<std::string_view> & encoded_keys,
+    const EncodedKeyBatch & encoded_keys,
     std::vector<std::optional<UInt64>> & out) const
 {
-    out.assign(encoded_keys.size(), std::nullopt);
+    out.assign(encoded_keys.keys.size(), std::nullopt);
 
     /// Fail closed: `NOT_FOUND` must mean "no active part holds the key", never
     /// "could not read this part" - a silent miss could let a duplicate through.
@@ -449,18 +479,40 @@ void SSTProbeTargetPart::findRowIndexBatch(
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE,
             "UNIQUE KEY SST probe target has no readable index (invalid reader)");
 
+    /// A range that misses the batch's bounds means no key of the batch can be in the part.
+    const auto & range = reader->getKeyRange();
+    if (range && (encoded_keys.max_key < range->min_key || range->max_key < encoded_keys.min_key))
+    {
+        ProfileEvents::increment(ProfileEvents::UniqueKeyProbeKeysOutOfRange, encoded_keys.keys.size());
+        return;
+    }
+
+    std::vector<rocksdb::Slice> keys;
+    keys.reserve(encoded_keys.keys.size());
+    for (const auto & key : encoded_keys.keys)
+        keys.emplace_back(key.data(), key.size());
+    /// Each `MultiGet` call pays a per-key setup before its filter check, so the bloom filter is checked
+    /// once for the whole batch and only keys that may match go to `multiGet`.
+    const auto may_match = std::make_unique<bool[]>(keys.size());
+    reader->mayMatch(keys, may_match.get());
+    std::vector<size_t> may_match_indexes;
+    may_match_indexes.reserve(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (may_match[i])
+            may_match_indexes.push_back(i);
+
     /// Chunk buffers are reused across chunks; all state is call-local.
     std::vector<rocksdb::Slice> chunk_keys;
     chunk_keys.reserve(PROBE_BATCH_SIZE);
     std::vector<String> chunk_values;
 
-    const size_t n = encoded_keys.size();
+    const size_t n = may_match_indexes.size();
     for (size_t begin = 0; begin < n; begin += PROBE_BATCH_SIZE)
     {
         const size_t end = std::min(begin + PROBE_BATCH_SIZE, n);
         chunk_keys.clear();
         for (size_t i = begin; i < end; ++i)
-            chunk_keys.emplace_back(encoded_keys[i].data(), encoded_keys[i].size());
+            chunk_keys.push_back(keys[may_match_indexes[i]]);
 
         chunk_values.clear();
         const auto statuses = reader->multiGet(chunk_keys, chunk_values);
@@ -478,7 +530,7 @@ void SSTProbeTargetPart::findRowIndexBatch(
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "UNIQUE KEY SST points at row {} but part '{}' has only {} rows",
                     row_number, part->name, part->rows_count);
-            out[begin + c] = row_number;
+            out[may_match_indexes[begin + c]] = row_number;
         }
     }
 }

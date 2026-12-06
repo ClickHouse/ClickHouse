@@ -34,12 +34,10 @@ SET log_comment = 'uk_sst_reader_cache_throttled';
 -- No userspace page cache: a block served from it would reach neither counter checked below.
 INSERT INTO uk_sst_reader_cache SETTINGS max_local_read_bandwidth = 1000000000, use_page_cache_for_local_disks = 0 VALUES (20000, 'z');
 
--- A probe above `unique_key_sst_reader_cache_max_probe_rows` leaves the cache alone; a probe at the limit uses it.
+-- The test server runs with the UNIQUE KEY index block cache (checked by `hit_reads_the_block_cache`), so a probe above
+-- `unique_key_sst_reader_cache_max_probe_rows` uses the cache too. The limit applies only without the block cache.
 SET log_comment = 'uk_sst_reader_cache_above_max_probe_rows';
 INSERT INTO uk_sst_reader_cache SETTINGS unique_key_sst_reader_cache_max_probe_rows = 1 VALUES (1, 'p'), (2, 'q');
-
-SET log_comment = 'uk_sst_reader_cache_at_max_probe_rows';
-INSERT INTO uk_sst_reader_cache SETTINGS unique_key_sst_reader_cache_max_probe_rows = 2 VALUES (1, 'r'), (2, 's');
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -71,24 +69,11 @@ FROM system.query_log
 WHERE log_comment = 'uk_sst_reader_cache_throttled' AND type = 'QueryFinish' AND query_kind = 'Insert'
     AND current_database = currentDatabase();
 
-SELECT 'above_max_probe_rows_bypasses_the_cache';
-SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'] = 0 AND ProfileEvents['UniqueKeySSTReaderCacheMisses'] = 0
-FROM system.query_log
-WHERE log_comment = 'uk_sst_reader_cache_above_max_probe_rows' AND type = 'QueryFinish' AND query_kind = 'Insert'
-    AND current_database = currentDatabase();
-
--- The probe's own reader reads the block of keys 1 and 2 from the server's UNIQUE KEY index cache too.
-SELECT 'above_max_probe_rows_reads_the_block_cache';
-SELECT ProfileEvents['UniqueKeyIndexCacheHits'] > 0
-FROM system.query_log
-WHERE log_comment = 'uk_sst_reader_cache_above_max_probe_rows' AND type = 'QueryFinish' AND query_kind = 'Insert'
-    AND current_database = currentDatabase();
-
 -- A hit or a miss: another test can evict the reader from the server-wide cache in between.
-SELECT 'at_max_probe_rows_uses_the_cache';
+SELECT 'above_max_probe_rows_uses_the_cache_with_the_block_cache';
 SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'] + ProfileEvents['UniqueKeySSTReaderCacheMisses'] > 0
 FROM system.query_log
-WHERE log_comment = 'uk_sst_reader_cache_at_max_probe_rows' AND type = 'QueryFinish' AND query_kind = 'Insert'
+WHERE log_comment = 'uk_sst_reader_cache_above_max_probe_rows' AND type = 'QueryFinish' AND query_kind = 'Insert'
     AND current_database = currentDatabase();
 
 SELECT 'rows';

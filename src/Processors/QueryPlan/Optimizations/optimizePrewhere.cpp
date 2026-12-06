@@ -302,6 +302,14 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     });
 }
 
+bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
+{
+    const auto & row_level_filter = read.getRowLevelFilter();
+    const auto & prewhere_info = read.getPrewhereInfo();
+    return (row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
+        || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
+}
+
 void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
 {
     /// Assume that there are at least 2 nodes:
