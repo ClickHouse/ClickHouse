@@ -1035,6 +1035,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | `input_format_vortex_max_block_size`     | The maximum number of rows in a block that the reader returns. | `65409` |
 | `output_format_vortex_string_as_string`  | Write [String](/reference/data-types/string) columns as `Utf8` instead of `Binary`. A value that is not valid UTF-8 throws an exception; disable the setting to write such data as `Binary`. | `1` |
 | `output_format_vortex_compression`       | The preset of the compressor: `default` uses lightweight encodings only; `compact` also tries Zstd for strings and binary data and Pco for numbers, which makes the files smaller, but slower to write and to decode. | `default` |
+| `output_format_vortex_parallel_encoding` | Compress in up to [max_threads](/reference/settings/session-settings/max-threads#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled. | `1` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
 
@@ -1052,6 +1053,10 @@ ready, so the row order is not guaranteed unless `input_format_vortex_preserve_o
 reads of segments that are close in the file are merged into one request (up to 4 MiB for local
 files and 16 MiB for remote storage). Filter pushdown reduces the amount of data read and decoded
 by selective queries.
+
+A file is written on the thread of the query pipeline, and with
+`output_format_vortex_parallel_encoding` (the default) up to `max_threads - 1` threads of the same pool
+compress its chunks alongside it. The file is the same whichever threads compress it.
 )DOCS_MD"});
 }
 

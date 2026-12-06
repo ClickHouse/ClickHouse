@@ -1816,6 +1816,10 @@ The preset of the compressor that writes `Vortex` files. Possible values:
 - `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode.
 )", 0, \
         {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Bool, output_format_vortex_parallel_encoding, true, R"(
+Compress the data of a `Vortex` file in up to [max_threads](#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
+)", 0, \
+        {"26.12", false, true, "New setting to compress `Vortex` files in multiple threads. Before, the thread that writes the file compressed everything."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns

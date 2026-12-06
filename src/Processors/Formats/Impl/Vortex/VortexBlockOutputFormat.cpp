@@ -3,13 +3,17 @@
 #if USE_VORTEX
 
 #include <Formats/FormatFactory.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/WriteBuffer.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <base/scope_guard.h>
 #include <Processors/Port.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/isValidUTF8.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 
 
 #include <vortex_ffi.h>
@@ -23,8 +27,8 @@ extern const int CANNOT_WRITE_TO_OSTREAM;
 extern const int INCORRECT_DATA;
 }
 
-/// What the write callback needs. Writing runs entirely on the thread that called us, so there is
-/// nothing here to synchronize.
+/// What the write callback needs. The callback only runs on the thread inside
+/// `vortex_ffi_writer_write` or `vortex_ffi_writer_finish`, so there is nothing here to synchronize.
 struct VortexWriteContext
 {
     WriteBuffer * out = nullptr;
@@ -45,6 +49,12 @@ extern "C" int32_t vortexFFIWriteCallback(void * context, const uint8_t * data, 
         ctx->exception = std::current_exception();
         return 1;
     }
+}
+
+extern "C" void vortexFFIWriterNotifyCallback(void * context, FFI_VortexTaskQueue queue);
+extern "C" void vortexFFIWriterNotifyCallback(void * context, FFI_VortexTaskQueue queue)
+{
+    static_cast<VortexBlockOutputFormat *>(context)->onNotify(queue);
 }
 
 [[noreturn]] static void throwVortexError(char * error, const std::exception_ptr & callback_exception)
@@ -119,6 +129,53 @@ VortexBlockOutputFormat::~VortexBlockOutputFormat()
 {
     if (writer)
         vortex_ffi_writer_free(writer);
+    /// Waits for the threads inside `runTask`. The tasks still in the queue of `runner` never run.
+    if (runner)
+        runner->shutdown();
+    if (runtime)
+        vortex_ffi_runtime_free(runtime);
+}
+
+void VortexBlockOutputFormat::onNotify(FFI_VortexTaskQueue queue) noexcept
+{
+    try
+    {
+        (*runner)([this, queue] { runTask(queue); });
+    }
+    catch (...)
+    {
+        setBackgroundException(std::current_exception());
+    }
+}
+
+void VortexBlockOutputFormat::runTask(FFI_VortexTaskQueue queue) noexcept
+{
+    try
+    {
+        /// One task per notification. The thread inside the library may have run it already, and
+        /// then there is nothing to do.
+        char * error = nullptr;
+        if (vortex_ffi_runtime_run(runtime, queue, /* max_tasks */ 1, &error) < 0)
+            throwVortexError(error, {});
+    }
+    catch (...)
+    {
+        setBackgroundException(std::current_exception());
+    }
+}
+
+void VortexBlockOutputFormat::setBackgroundException(std::exception_ptr exception) noexcept
+{
+    std::lock_guard lock(background_exception_mutex);
+    if (!background_exception)
+        background_exception = std::move(exception);
+}
+
+void VortexBlockOutputFormat::rethrowBackgroundException()
+{
+    std::lock_guard lock(background_exception_mutex);
+    if (background_exception)
+        std::rethrow_exception(background_exception);
 }
 
 void VortexBlockOutputFormat::initWriter()
@@ -137,12 +194,23 @@ void VortexBlockOutputFormat::initWriter()
     write_context = std::make_unique<VortexWriteContext>();
     write_context->out = &out;
 
+    /// Kept for the next writer, which `resetFormatterImpl` makes for every file.
+    if (!runtime && format_settings.vortex.parallel_encoding && format_settings.max_threads > 1)
+    {
+        getFormatParsingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
+        runner = std::make_unique<ThreadPoolCallbackRunnerFast>();
+        /// The thread that writes runs the tasks as well while it waits in the library.
+        runner->initThreadPool(
+            getFormatParsingThreadPool().get(), format_settings.max_threads - 1, ThreadName::VORTEX_ENCODER, CurrentThread::getGroup());
+        runtime = vortex_ffi_runtime_new(this, vortexFFIWriterNotifyCallback);
+    }
+
     FFI_VortexWriterOptions options{};
     options.compact = format_settings.vortex.output_compression == FormatSettings::VortexCompression::COMPACT;
 
     char * error = nullptr;
     handed_over = true;
-    writer = vortex_ffi_writer_create(write_context.get(), vortexFFIWriteCallback, &c_schema, &options, &error);
+    writer = vortex_ffi_writer_create(runtime, write_context.get(), vortexFFIWriteCallback, &c_schema, &options, &error);
     if (!writer)
         throwVortexError(error, write_context->exception);
 }
@@ -155,6 +223,7 @@ void VortexBlockOutputFormat::consume(Chunk chunk)
 
     if (!writer)
         initWriter();
+    rethrowBackgroundException();
 
     const auto & header = getPort(PortKind::Main).getHeader();
     const Names names = header.getNames();
@@ -215,6 +284,7 @@ void VortexBlockOutputFormat::finalizeImpl()
     char * error = nullptr;
     if (vortex_ffi_writer_finish(writer, &error) != 0)
         throwVortexError(error, write_context->exception);
+    rethrowBackgroundException();
 }
 
 void VortexBlockOutputFormat::resetFormatterImpl()
