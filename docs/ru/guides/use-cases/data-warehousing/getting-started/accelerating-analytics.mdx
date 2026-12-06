@@ -97,7 +97,7 @@ FROM unity.`icebench.single_day_log`
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -116,7 +116,7 @@ LIMIT 5
 └──────────────────────────┴──────┘
 
 5 rows in set. Elapsed: 8.921 sec. Processed 282.63 million rows, 5.42 GB (31.68 million rows/s., 607.26 MB/s.)
-Пиковое потребление памяти: 4.35 GiB.
+Peak memory usage: 4.35 GiB.
 ```
 
 Запрос выполняется почти **9 секунд**, потому что ClickHouse приходится полностью сканировать таблицу по всем файлам Parquet в объектном хранилище. Производительность можно было бы повысить с помощью партиционирования, но у столбцов вроде `logger_name` может быть слишком высокая мощность, чтобы партиционирование было эффективным. У нас также нет индексов, таких как [Текстовые индексы](/ru/reference/engines/table-engines/mergetree-family/mergetree#text), чтобы ещё сильнее отсекать данные. Именно здесь MergeTree показывает себя лучше всего.
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 Используйте `INSERT INTO SELECT`, чтобы загрузить ~300 млн строк из таблицы озера данных в нашу таблицу ClickHouse:
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

@@ -97,7 +97,7 @@ FROM unity.`icebench.single_day_log`
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -119,7 +119,7 @@ LIMIT 5
 Peak memory usage: 4.35 GiB.
 ```
 
-このクエリに **9秒近く** かかるのは、ClickHouse がオブジェクトストレージ内のすべての Parquet ファイルに対してフルテーブルスキャンを実行する必要があるためです。パーティション化によってパフォーマンスを改善できる可能性はありますが、`logger_name` のようなカラムはカーディナリティが高すぎて、効果的にパーティション化できない場合があります。また、データをさらに絞り込むための [Text indices](/ja/reference/engines/table-engines/mergetree-family/mergetree#text) のようなインデックスもありません。こうした場面で MergeTree が真価を発揮します。
+このクエリに **9秒近く** かかるのは、ClickHouse がオブジェクトストレージ内のすべての Parquet ファイルに対してフルテーブルスキャンを実行する必要があるためです。パーティション化によってパフォーマンスを改善できる可能性はありますが、`logger_name` のようなカラムはカーディナリティが高すぎて、効果的にパーティション化できない場合があります。また、データをさらに絞り込むための [テキスト索引](/ja/reference/engines/table-engines/mergetree-family/mergetree#text) のようなインデックスもありません。こうした場面で MergeTree が真価を発揮します。
 
 ## MergeTree にデータをロードする {#load-data}
 
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 `INSERT INTO SELECT` を使用して、データレイクのテーブルにある約3億件のデータを ClickHouse テーブルに読み込みます。
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

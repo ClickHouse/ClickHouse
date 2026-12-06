@@ -324,15 +324,19 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 </storage_configuration>
 ```
 
-### S3ストレージの利用 {#s3-storage}
+### S3ストレージの使用 {#s3-storage}
+
+<Note>
+  S3 ディスク用のバケットを設定する前に、[S3ディスクのベストプラクティス](/ja/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#s3-disk-best-practices)を確認してください。
+</Note>
 
 #### エンドポイントと認証 {#required-parameters-s3}
 
-| パラメーター              | 説明                                                                                                                                                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `endpoint`          | `path` または `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html) 形式の S3 エンドポイント URL。データ保存用のバケットとルートパスを含める必要があります。 |
-| `access_key_id`     | S3 のアクセスキー ID。認証情報プロバイダーを使用する場合は任意です。                                                                                                                      |
-| `secret_access_key` | S3 のシークレットアクセスキー。明示的な認証情報を使用する場合に、`access_key_id` と併せて指定します。                                                                                               |
+| パラメーター              | 説明                                                                                                                                                                                                                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `endpoint`          | `path` または `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html) 形式の S3 エンドポイント URL。データ保存用のバケットとルートパスを含める必要があります。`{replica}` などの[マクロ](/ja/reference/settings/server-settings/settings/other#macros)を含めることで、サーバーごとに固有のパスを割り当てることができます。 |
+| `access_key_id`     | S3 のアクセスキー ID。認証情報プロバイダーを使用する場合は任意です。                                                                                                                                                                                                                                       |
+| `secret_access_key` | S3 のシークレットアクセスキー。明示的な認証情報を使用する場合に、`access_key_id` と併せて指定します。                                                                                                                                                                                                                |
 
 S3 のデフォルト値はリリースによって変更されています。`use_environment_credentials` は `23.4` で `false` から `true` に、`connect_timeout_ms` は `23.5` で `10000` から `1000` に、`request_timeout_ms` は `22.10` で `5000` から `30000` に変更されました。明示的に設定した値は、これらのデフォルト値の変更による影響を受けません。
 

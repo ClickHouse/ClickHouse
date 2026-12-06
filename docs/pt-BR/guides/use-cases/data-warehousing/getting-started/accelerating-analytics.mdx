@@ -97,7 +97,7 @@ Vamos executar uma consulta que filtra os logs pelo nome da thread e pelo tipo d
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 Use `INSERT INTO SELECT` para carregar os ~300m da tabela no lago de dados para nossa tabela no ClickHouse:
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

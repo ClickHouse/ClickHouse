@@ -91,13 +91,13 @@ FROM unity.`icebench.single_day_log`
 
 ## الاستعلام في جدول بحيرة البيانات {#query-lakehouse}
 
-لنُجرِ استعلامًا يُصفّي السجلات حسب اسم الخيط ونوع المثيل، ويبحث في نص الرسالة عن الأخطاء، ويجمع النتائج حسب المُسجِّل:
+لنُجرِ استعلامًا يُصفّي السجلات حسب اسم الخيط ونوع المثيل، ويبحث في نص الرسالة عن الأخطاء، ويجمع النتائج حسب المُسجِّل:
 
 ```sql
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 استخدم `INSERT INTO SELECT` لتحميل نحو 300 مليون صف من جدول بحيرة البيانات إلى جدول ClickHouse لدينا:
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

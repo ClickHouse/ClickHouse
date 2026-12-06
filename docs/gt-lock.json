@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-06T03:32:13.527Z",
+          "updatedAt": "2026-12-06T12:14:19.773Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "es": {
-          "updatedAt": "2026-12-06T03:32:12.533Z",
+          "updatedAt": "2026-12-06T12:14:19.265Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "zh": {
-          "updatedAt": "2026-12-06T03:32:13.269Z",
+          "updatedAt": "2026-12-06T12:14:19.636Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-06T03:32:13.005Z",
+          "updatedAt": "2026-12-06T12:14:19.495Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ja": {
-          "updatedAt": "2026-12-06T03:32:12.725Z",
+          "updatedAt": "2026-12-06T12:14:19.346Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ru": {
-          "updatedAt": "2026-12-06T03:32:13.140Z",
+          "updatedAt": "2026-12-06T12:14:19.566Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ar": {
-          "updatedAt": "2026-12-06T03:32:13.397Z",
+          "updatedAt": "2026-12-06T12:14:19.705Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ko": {
-          "updatedAt": "2026-12-06T03:32:12.869Z",
+          "updatedAt": "2026-12-06T12:14:19.424Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         }
@@ -71257,47 +71257,47 @@
     },
     {
       "fileId": "2dec9f0273a6f96dab0638673281086f112fa201b99aebebda20d4f755a6206f",
-      "versionId": "3e21385885ab1332fd0cabf17304428e90c699e1d73549119c1abdc6fd01428d",
+      "versionId": "1ee8f4e4c7e3b0e89edf558c5a1c9b4acac01b201212288061966943a63cd7b2",
       "translations": {
+        "ru": {
+          "updatedAt": "2026-12-06T12:12:05.044Z",
+          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "f79828e6748744839bb4ee03656cdf8ba7e9b514b73e3e2814ee613775ae8389"
+        },
         "pt-BR": {
-          "updatedAt": "2026-12-04T14:04:11.588Z",
+          "updatedAt": "2026-12-06T12:12:05.045Z",
           "fileName": "pt-BR/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "d8fbc596f69016f013074c158b7863bc56692871bb6e8ba2262c48a2e4079415"
-        },
-        "zh": {
-          "updatedAt": "2026-12-04T14:04:11.589Z",
-          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "ab9ba2aeb318304dabf096847688b246a2922c30c39c78e2ad8f9fd241c7b7e5"
-        },
-        "ko": {
-          "updatedAt": "2026-12-04T14:04:11.590Z",
-          "fileName": "ko/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "95b88b394cf35cc92ed453f191e27e083158280c2d3fde5b8f50468aa04e901b"
-        },
-        "ja": {
-          "updatedAt": "2026-12-04T14:04:11.590Z",
-          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "8279ecf7da2ababa13737d9260b258d0e0f5ec968d731b32778157d494f2481c"
-        },
-        "fr": {
-          "updatedAt": "2026-12-04T14:04:11.591Z",
-          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "827657399165f7bf5fbeeee59b2565a8bd331c779733c5c05b893a65c49e0cda"
+          "postProcessHash": "5046244745d46886cafe6f2f3798eea991fe8d84a9a76d806ea6a2fa3a14b197"
         },
         "es": {
-          "updatedAt": "2026-12-04T14:04:11.591Z",
+          "updatedAt": "2026-12-06T12:12:05.047Z",
           "fileName": "es/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "dd6d68f150cfec7c5fde5503eda0eb70163a959cf3fb53ac099f48ee274772a7"
+          "postProcessHash": "f565d0abacb8fb62a297ebe9c27fdad89f2192504b483903a7de8636756b7ca0"
         },
-        "ru": {
-          "updatedAt": "2026-12-04T14:04:11.592Z",
-          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "5357677b8d3746d5dd90fd0da3c3eb87c52b051562f9a71024ca1dd1774a235c"
+        "ja": {
+          "updatedAt": "2026-12-06T12:12:05.047Z",
+          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "8294204baa0c403cff88f3f1b0bdbac547c9c78ea6cbfcfd2ef5ea11db0b2fbf"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T12:12:05.048Z",
+          "fileName": "ko/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "01ad111e03a20349f14c6bd3d82292865eba000627499a41aaa4a08072cfdb6e"
         },
         "ar": {
-          "updatedAt": "2026-12-04T14:04:11.592Z",
+          "updatedAt": "2026-12-06T12:12:05.048Z",
           "fileName": "ar/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "807740201dcfc276827fddfaf30f68caba4604648165a1d678e6b9cd24e37461"
+          "postProcessHash": "f69ab70c6a333ed50a60f774cacef3d89aed5af06503ff2e3f9ee06ecbc1c994"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:12:05.050Z",
+          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "007f4bc93b0917bc51c0211dd4c7eb47db7e46725b10bd5962bb2585cb398201"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T12:12:05.050Z",
+          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "d5a1f095679893da2c247b057cbe04de2991a608bddecd251263c8757ecce836"
         }
       },
       "fileName": "concepts/features/configuration/server-config/storing-data.mdx"
@@ -76197,47 +76197,47 @@
     },
     {
       "fileId": "4f40efa70d733f3b3183137df51910dd7b0f5220dffa97950d3986fe20881430",
-      "versionId": "1ba824f209557da325a4189c5e2f13b8c37c78f051648b2370e045d463934476",
+      "versionId": "b99ed92c36bc829ad91883f2a55533b716230ac7b132ad4949bc376649bf2067",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-12-05T19:35:42.618Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "b176f716cccfa7b665ae87f192cdb75022c51e95c58d7164851c28bc6b283292"
-        },
-        "ko": {
-          "updatedAt": "2026-12-05T19:35:42.622Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "2280400ddc58117709e9e723e088bdb6640cb5d69123c0b35ddd09fab2c88899"
-        },
         "es": {
-          "updatedAt": "2026-12-05T19:35:42.623Z",
+          "updatedAt": "2026-12-06T12:12:05.037Z",
           "fileName": "es/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "49753a440284c0e2140f4baf2d47da6c1504f3473cb1a9ab37eeeb031a3bc2b2"
-        },
-        "fr": {
-          "updatedAt": "2026-12-05T19:35:42.623Z",
-          "fileName": "fr/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "f5969ab8276cd7c9c40964245a44a80e5fb40f45d8175419c72b35b9ff905a3f"
-        },
-        "ar": {
-          "updatedAt": "2026-12-05T19:35:42.624Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "a878854f16bcd68a3e27f97d2bb945d7a388ea9d95de88078f46901618b84d59"
+          "postProcessHash": "b68afc63b6b09c34564a0bec0e279eea3bb9d08c316b2125b88006552c5d2a9e"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-05T19:35:42.625Z",
+          "updatedAt": "2026-12-06T12:12:05.038Z",
           "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "37f2ed4bf001470c02644e7f8fc60b683ec85b789f8a874c64f19471e0999b5d"
+          "postProcessHash": "3bbfabd80a0e4c524de4c548adc284ce15c0a9611ede4651d123a0351d35880e"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T12:12:05.039Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "073a0059806a04b3a01563dc8694ffda53d8cd7da73a8eb50d88827cdf47fcec"
         },
         "ru": {
-          "updatedAt": "2026-12-05T19:35:42.625Z",
+          "updatedAt": "2026-12-06T12:12:05.040Z",
           "fileName": "ru/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "4dfd0f6e2554267848b02125ed2d697d0c94124a6299cf0e36ee21083d575a4c"
+          "postProcessHash": "9d905c3f8816e0bbf0379061b808f5f0860bee53c3ff31f7facc3e6107353a72"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T12:12:05.040Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "1f1d7a03bba24db29356028451d6da47451081e416878d9262e3398a11242fef"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:12:05.041Z",
+          "fileName": "fr/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "1866875548f0dcd210bbfa08b9b83182ed66f9d5eec314f0b4cc6b4a1bede008"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T12:12:05.046Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "33298af5b2056d3c3871ee18a15bb2a1b722d3fe0e06def09e142c045a8e2cd6"
         },
         "ja": {
-          "updatedAt": "2026-12-05T19:35:42.628Z",
+          "updatedAt": "2026-12-06T12:12:05.046Z",
           "fileName": "ja/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "4e479a8170866e7a23825ce93100c7ddfa7acfc57ee0ac6b4cd1ad98ca3ce93c"
+          "postProcessHash": "5a8724554c60a2e0b97ba69f61710d32d9136d9727ace4d218ad8b8fb89e395e"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx"
@@ -78653,47 +78653,47 @@
     },
     {
       "fileId": "f31da50925540b230677150ed78f00af738b6ac92ee669eefbece165c24d42c2",
-      "versionId": "fc38c58e8024f5d9da4b2807cbaf4efcb18f4da441d84439bb0463c1eda067e3",
+      "versionId": "c0299b23ce922a703258b4ec69c3454567a6ee791680b5493e191f2005a4461e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.428Z",
-          "fileName": "es/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "e64ea4d689af49cb3160270b95cfa12e873291d3ce7a9cd99f10744e4ae53376"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.428Z",
-          "fileName": "ja/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "ce42e2366865a87eaa0a3af60ba8aba218604eca0a5def696f4ce0c0c26faca4"
-        },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:09.429Z",
+          "updatedAt": "2026-12-06T12:12:05.042Z",
           "fileName": "ko/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "bcacdfbee5af07cd7b73401525349976bb532d8d31f45c5fd2a13eb422d30d3f"
+          "postProcessHash": "596ca7df9ce878ca250a49f313d7e5907d391127e64364b6a017bdec16414d48"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T12:12:05.043Z",
+          "fileName": "es/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
+          "postProcessHash": "3dcaa956d5a17be81bc58c461c6e3340953e471da5c67ec4576a2d441978f4c9"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.429Z",
+          "updatedAt": "2026-12-06T12:12:05.044Z",
           "fileName": "pt-BR/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "9a9f88c98f2e9ade59295110cf7f7d49a6285b16b4a334c57e25f5ee96ee5f5d"
+          "postProcessHash": "d8bf842dbf05e8d6fd538c41ab4c78eae48e8c0ebb9b9de0485ed75b7c862498"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.429Z",
+          "updatedAt": "2026-12-06T12:12:05.049Z",
           "fileName": "ru/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "8a34feaaf31e5637739495027d33ff657743fc30d29009a525a6c1e18e760ca5"
+          "postProcessHash": "31c16ce6e2467c078689c30bcdf18e75c60538476107cf9afb65cf8e2f4dd64e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T12:12:05.051Z",
+          "fileName": "ja/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
+          "postProcessHash": "f0643ac6ad9c3d0f0bf3750bbe74b6cfdc8503d0e43f007b94ef4b2af66ae5ab"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.430Z",
+          "updatedAt": "2026-12-06T12:12:05.051Z",
           "fileName": "zh/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "3d53e89f5cc2bfdcbbfe4aa5b38a787813ab6c1dc0bec6ad16961850b3723318"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.430Z",
-          "fileName": "ar/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "ea9acdac31d0e4ca932f39f1f71a41a7cd1093777dfe52c26bf20970b79bc04d"
+          "postProcessHash": "c54ba0f9d125478755293b5c075c354e8e2d4f14e875d6c7951fc6578b43edb9"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.431Z",
+          "updatedAt": "2026-12-06T12:12:05.052Z",
           "fileName": "fr/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
-          "postProcessHash": "c6e736f31ce3936853466bd67048417a9b02482ad1fa9dc7d1634f1cf423fcc5"
+          "postProcessHash": "8493487497499bfd1c1b282a6ace70f450873c3a2b190019864cf9246d254d9c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T12:12:05.052Z",
+          "fileName": "ar/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx",
+          "postProcessHash": "82c5e45f42b2fc0e66fc91e829ada24024fe29e2161923d175d4d6ea8c1abfec"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse.mdx"
@@ -132561,47 +132561,47 @@
     },
     {
       "fileId": "132298a7e8b490722d82012f43ae7b31d581bc56f73264ea5349c661447ac1d5",
-      "versionId": "6ac25eb4e10e72cf1c9a0f8e8acb81e63cc1dc1e4a5f73a5316ba7c721d97b49",
+      "versionId": "ff7407cf0b09cb32c91ab3c177a989add016ba46befaa75d6b7f8c4663d201b6",
       "translations": {
         "es": {
-          "updatedAt": "2026-08-26T08:10:27.266Z",
+          "updatedAt": "2026-12-06T12:12:05.045Z",
           "fileName": "es/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "668aa3bd24d2e21d700b94d0ba765ec4e37443dc646612d10d0a0dd6205bc1d6"
+          "postProcessHash": "b8bf36dea53bc186e9ddcd9b034fe7dfd0b4a57e06c6962f5a02e35d2c6dfcfd"
         },
         "ja": {
-          "updatedAt": "2026-08-26T08:10:27.266Z",
+          "updatedAt": "2026-12-06T12:12:05.046Z",
           "fileName": "ja/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "f2656fd2e7fc5f27c2bf690af4e63683fa9032efc1e3b55d8551f53201fb56f7"
-        },
-        "ko": {
-          "updatedAt": "2026-08-26T08:10:27.267Z",
-          "fileName": "ko/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "b10c221fa3f294b7328a8bf1647e958b0d4ac7c87b8e8743457278f6efbb4ba2"
+          "postProcessHash": "b447ad462c72052b6d1f676057f1a7dc67948807f581c14bff9d8f7d86d26f96"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-26T08:10:27.267Z",
+          "updatedAt": "2026-12-06T12:12:05.047Z",
           "fileName": "pt-BR/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "3ca1beda77548efb1e7083436885231623075fa4084881377f652b10140f699a"
-        },
-        "ru": {
-          "updatedAt": "2026-08-26T08:10:27.268Z",
-          "fileName": "ru/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "0ffb6f0e187baedc9524a0fd627f687d27e814a63f7d03e9c399049143ce65e6"
-        },
-        "zh": {
-          "updatedAt": "2026-08-26T08:10:27.269Z",
-          "fileName": "zh/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "f15afed4190c397a7c636dce509f67ef8d40a2812f1860d8c23e161db08405f0"
+          "postProcessHash": "960bf6e3a21a587fa1c23a49c8c644244f547ca1eb9430178dbbee5291018b21"
         },
         "ar": {
-          "updatedAt": "2026-08-26T08:10:27.270Z",
+          "updatedAt": "2026-12-06T12:12:05.049Z",
           "fileName": "ar/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "7ff2aeab121c082648b250c34a31119dd143c7bc6e771f475acdffd0b8898cc1"
+          "postProcessHash": "64a1105cb4c208176b6bf202843f75721e11b36020c0ae2656b893a557480e3e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T12:12:05.050Z",
+          "fileName": "ko/integrations/clickpipes/networking/static-ips.mdx",
+          "postProcessHash": "5f0a80984f1693e14e82aff290cbb17931ba51c5f7a6aa816193818511187147"
         },
         "fr": {
-          "updatedAt": "2026-08-26T08:10:27.271Z",
+          "updatedAt": "2026-12-06T12:12:05.051Z",
           "fileName": "fr/integrations/clickpipes/networking/static-ips.mdx",
-          "postProcessHash": "547642115115d70947960367b2323b9a77deaa894073bce3ad857139cd2a2ed0"
+          "postProcessHash": "619afc8d96f63785dae1da7bcb63f4513c04ebed5bfcf869d7e19551d81b5741"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T12:12:05.053Z",
+          "fileName": "zh/integrations/clickpipes/networking/static-ips.mdx",
+          "postProcessHash": "f5cab396412674168e8d4e96380f27d11356427628d4ec36a12f36795625f64c"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T12:12:05.053Z",
+          "fileName": "ru/integrations/clickpipes/networking/static-ips.mdx",
+          "postProcessHash": "47b09b33178c668cdde07abf8d969939332e06d16ee0d68a58d71ce2e644799a"
         }
       },
       "fileName": "integrations/clickpipes/networking/static-ips.mdx"

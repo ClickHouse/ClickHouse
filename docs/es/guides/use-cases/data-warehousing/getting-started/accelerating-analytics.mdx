@@ -97,7 +97,7 @@ Ejecutemos una consulta que filtre los logs por nombre de hilo y tipo de instanc
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 Usa `INSERT INTO SELECT` para cargar los ~300 millones desde la tabla del lago de datos a nuestra tabla de ClickHouse:
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

@@ -97,7 +97,7 @@ Exécutons une requête qui filtre les logs par nom de thread et type d’instan
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -119,7 +119,7 @@ LIMIT 5
 Peak memory usage: 4.35 GiB.
 ```
 
-La requête prend près de **9 secondes** car ClickHouse doit effectuer un parcours complet de la table sur l’ensemble des fichiers Parquet du stockage objet. Les performances pourraient être améliorées grâce au partitionnement, mais des colonnes comme `logger_name` peuvent présenter une cardinalité trop élevée pour permettre un partitionnement efficace. Nous ne disposons pas non plus d’indices tels que les [index de texte](/fr/reference/engines/table-engines/mergetree-family/mergetree#text) pour réduire davantage le volume de données à analyser. C’est là que MergeTree excelle.
+La requête prend près de **9 secondes** car ClickHouse doit effectuer un parcours complet de la table sur l’ensemble des fichiers Parquet du stockage objet. Les performances pourraient être améliorées grâce au partitionnement, mais des colonnes comme `logger_name` peuvent présenter une cardinalité trop élevée pour permettre un partitionnement efficace. Nous ne disposons pas non plus d’index tels que les [index de texte](/fr/reference/engines/table-engines/mergetree-family/mergetree#text) pour réduire davantage le volume de données à analyser. C’est là que MergeTree excelle.
 
 ## Charger des données dans une table MergeTree {#load-data}
 
@@ -169,7 +169,7 @@ ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 Utilisez `INSERT INTO SELECT` pour charger les ~300 M de lignes de la table du lac de données dans notre table ClickHouse :
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

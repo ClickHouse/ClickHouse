@@ -324,15 +324,19 @@ où `web` provient du fichier de configuration du serveur :
 </storage_configuration>
 ```
 
-### Utiliser le stockage S3 {#s3-storage}
+### Utilisation du stockage S3 {#s3-storage}
+
+<Note>
+  Avant de configurer un bucket pour un disque S3, consultez [Bonnes pratiques pour les disques S3](/fr/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#s3-disk-best-practices).
+</Note>
 
 #### Endpoint et authentification {#required-parameters-s3}
 
-| Paramètre           | Description                                                                                                                                                                                                         |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `endpoint`          | URL de l&#39;endpoint S3 de type `path` ou `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Elle doit inclure le bucket et le chemin racine de stockage des données. |
-| `access_key_id`     | ID de la clé d&#39;accès S3. Facultatif si vous utilisez un fournisseur d&#39;identifiants.                                                                                                  |
-| `secret_access_key` | Clé d&#39;accès secrète S3, à fournir avec `access_key_id` si vous utilisez des identifiants explicites.                                                                                     |
+| Paramètre           | Description                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `endpoint`          | URL de l&#39;endpoint S3 de type `path` ou `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Elle doit inclure le bucket et le chemin racine de stockage des données. Elle peut contenir des [macros](/fr/reference/settings/server-settings/settings/other#macros), comme `{replica}`, afin d&#39;attribuer à chaque serveur son propre chemin. |
+| `access_key_id`     | ID de la clé d&#39;accès S3. Facultatif si vous utilisez un fournisseur d&#39;identifiants.                                                                                                                                                                                                                                                                                                 |
+| `secret_access_key` | Clé d&#39;accès secrète S3, à fournir avec `access_key_id` si vous utilisez des identifiants explicites.                                                                                                                                                                                                                                                                                    |
 
 Les valeurs par défaut S3 ont évolué au fil des versions : `use_environment_credentials` est passé de `false` à `true` dans la version `23.4`, `connect_timeout_ms` de `10000` à `1000` dans la version `23.5`, et `request_timeout_ms` de `5000` à `30000` dans la version `22.10`. Les valeurs configurées explicitement ne sont pas concernées par ces changements de valeurs par défaut.
 
