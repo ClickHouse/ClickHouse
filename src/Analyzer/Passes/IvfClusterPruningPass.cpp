@@ -19,6 +19,7 @@
 
 #include <Core/Settings.h>
 
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeQuery.h>
@@ -297,6 +298,12 @@ public:
         const auto data_columns = data_metadata->getColumns().getAllPhysical();
         auto data_cid = findColumn(data_columns, cid_column_name);
         if (!data_cid)
+            return;
+
+        /// The filter by cluster reads the cid column, which the query itself does not ask for: a user who may not read it is
+        /// not refused, the query is just not rewritten.
+        const StorageID data_table_id = table_node->getStorageID();
+        if (!context->getAccess()->isGranted(AccessType::SELECT, data_table_id.database_name, data_table_id.table_name, cid_column_name))
             return;
 
         /// The centroids are in the hidden table owned by the table.

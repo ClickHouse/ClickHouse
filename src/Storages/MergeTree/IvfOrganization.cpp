@@ -1226,6 +1226,8 @@ void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
     for (const char * setting : {"select", "filter", "order", "sort"})
         context->setSetting(setting, Field(String()));
     context->setSetting("page", Field(Float64(0)));
+    /// The filters of the HTTP interface (the `filter` parameter, URL paths) are kept apart from the `filter` setting.
+    context->setHTTPCombinedFilter({});
 }
 
 }

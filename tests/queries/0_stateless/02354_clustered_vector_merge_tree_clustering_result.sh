@@ -20,6 +20,15 @@ function create_table()
     ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = '$2', clustering = groupArray(4)) ORDER BY id FORMAT Null"
 }
 
+# The output is collected before it is searched: a pipe into grep -m1 or head ends at the first match, which may be the error
+# logged by the server (send_logs_level) before the CREATE has dropped its hidden objects, and the client dies of SIGPIPE.
+function create_table_error()
+{
+    local output
+    output=$(create_table "$1" "$2" 2>&1)
+    grep -o -m1 "$3" <<< "$output" | head -1
+}
+
 # The elements of the tuple are matched by name; the leaves keep their order.
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples_tree (vec $TREE) ENGINE = MergeTree ORDER BY tuple();
@@ -40,11 +49,11 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) VALUES (1, [1, 1]), (2, [9, 1])
 $CLICKHOUSE_CLIENT -q "SELECT id, dense_rank() OVER (ORDER BY cid) FROM tab ORDER BY id"
 
 echo "Malformed trees fail CREATE TABLE"
-create_table tab_duplicate_cid samples_duplicate_cid 2>&1 | grep -o -m1 "The clustering function must return [^:]*" | head -1
-create_table tab_top_parent samples_top_parent 2>&1 | grep -o -m1 "The clustering function must return [^:]*" | head -1
+create_table_error tab_duplicate_cid samples_duplicate_cid "The clustering function must return [^:]*"
+create_table_error tab_top_parent samples_top_parent "The clustering function must return [^:]*"
 # Only the hidden centroids table and dictionary of tab remain.
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND (name IN ('tab_duplicate_cid', 'tab_top_parent') OR startsWith(name, '_ivf_'))"
 
 echo "Other result types are rejected"
-create_table tab_unnamed samples_unnamed 2>&1 | grep -o "BAD_ARGUMENTS" | head -1
-create_table tab_no_parent samples_no_parent 2>&1 | grep -o "BAD_ARGUMENTS" | head -1
+create_table_error tab_unnamed samples_unnamed "BAD_ARGUMENTS"
+create_table_error tab_no_parent samples_no_parent "BAD_ARGUMENTS"

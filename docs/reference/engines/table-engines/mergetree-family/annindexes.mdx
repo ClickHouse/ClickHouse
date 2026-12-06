@@ -1015,6 +1015,8 @@ They are accessed with the grants of the user: inserting into an IVF table also 
 also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
 them already; other users must be granted them explicitly, for example
 ``GRANT dictGet ON db.`_ivf_centroids_dict_<uuid>`, SELECT ON db.`_ivf_quantizer_<uuid>` TO user``.
+The search reads only the nearest clusters if the user may also read the cluster id column `cid`; a user who is granted only some
+columns of the table, without `cid`, gets the same results, but every cluster is read.
 The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including retired clusters
 and the coarse level.
 
