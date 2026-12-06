@@ -464,6 +464,17 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 HTTPClientSession::BodyInfo HTTPClientSession::onResponseHeadersReceived(const HTTPResponse& response)
 {
 	/// Keep in sync with the second half of receiveResponse() above.
+
+	/// Behind an interim `1xx` response, the final response to the request is still on the wire,
+	/// and the next request on the connection would read it. The parsers skip interim responses,
+	/// so this is only a guard: the connection is closed and `_responseBodyComplete` stays false.
+	if (response.getStatus() < 200)
+	{
+		close();
+		throw IllegalStateException("The HTTP response " + std::to_string(response.getStatus())
+			+ (response.getStatus() < 100 ? " has an invalid status" : " is not final"));
+	}
+
 	_responseReceived = true;
 
 	_mustReconnect = getKeepAlive() && !response.getKeepAlive();
@@ -480,7 +491,7 @@ HTTPClientSession::BodyInfo HTTPClientSession::onResponseHeadersReceived(const H
 	}
 
 	BodyInfo body;
-	if (!_expectResponseBody || response.getStatus() < 200 || response.getStatus() == HTTPResponse::HTTP_NO_CONTENT
+	if (!_expectResponseBody || response.getStatus() == HTTPResponse::HTTP_NO_CONTENT
 		|| response.getStatus() == HTTPResponse::HTTP_NOT_MODIFIED)
 	{
 		body.encoding = BodyEncoding::NoBody;
@@ -550,25 +561,19 @@ std::istream& HTTPClientSession::receiveResponse(HTTPResponse& response)
 	flushRequest();
 	if (!_responseReceived)
 	{
-		do
+		try
 		{
-			response.clear();
-			HTTPHeaderInputStream his(*this);
-			try
-			{
-				response.read(his);
-			}
-			catch (Exception&)
-			{
-				close();
-				if (networkException())
-					networkException()->rethrow();
-				else
-					throw;
-				throw;
-			}
+			readFinalResponseHeader(response);
 		}
-		while (response.getStatus() == HTTPResponse::HTTP_CONTINUE);
+		catch (Exception&)
+		{
+			close();
+			if (networkException())
+				networkException()->rethrow();
+			else
+				throw;
+			throw;
+		}
 	}
 
 	_mustReconnect = getKeepAlive() && !response.getKeepAlive();
@@ -627,11 +632,29 @@ bool HTTPClientSession::peekResponse(HTTPResponse& response)
 }
 
 
+void HTTPClientSession::readFinalResponseHeader(HTTPResponse& response)
+{
+	for (int interim = 0;; ++interim)
+	{
+		response.clear();
+		HTTPHeaderInputStream his(*this);
+		response.read(his);
+		if (!response.isInterim())
+			return;
+		if (interim == HTTPResponse::MAX_INTERIM_RESPONSES)
+			throw MalformedMessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+	}
+}
+
+
 void HTTPClientSession::reset()
 {
 	/// No request is in flight anymore, so nothing is left half-sent or half-received.
 	_requestBodyComplete = true;
 	_responseBodyComplete = true;
+	/// The unread bytes came from the socket that is closed here, and the next request goes over
+	/// another one: a pooled session gets it with `assign`, which refuses a session with buffered data.
+	consumeBuffered(buffered());
 	close();
 }
 
