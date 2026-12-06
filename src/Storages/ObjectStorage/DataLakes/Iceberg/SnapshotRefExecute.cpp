@@ -181,7 +181,7 @@ Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, boo
 
 bool getUuidMetadataFilename(const String & filename, String & uuid)
 {
-    const auto version_start = filename.starts_with('v') ? 1 : 0;
+    const std::string::size_type version_start = filename.starts_with('v') ? 1 : 0;
     const auto dash_position = filename.find('-');
     if (dash_position == std::string::npos || dash_position == version_start
         || !std::all_of(filename.begin() + version_start, filename.begin() + dash_position, [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }))
