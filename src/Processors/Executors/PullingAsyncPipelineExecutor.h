@@ -21,7 +21,8 @@ struct ProfileInfo;
 class PullingAsyncPipelineExecutor
 {
 public:
-    explicit PullingAsyncPipelineExecutor(QueryPipeline & pipeline_);
+    /// With `buffer_small_chunks`, more than two small chunks of the result can wait for `pull`, see `LazyOutputFormat`.
+    explicit PullingAsyncPipelineExecutor(QueryPipeline & pipeline_, bool buffer_small_chunks = false);
     ~PullingAsyncPipelineExecutor();
 
     /// Get structure of returned block or chunk.
