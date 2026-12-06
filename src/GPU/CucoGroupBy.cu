@@ -88,11 +88,14 @@ using Set = cuco::static_set<
 using SetRef = decltype(std::declval<Set &>().ref(cuco::find, cuco::insert_and_find));
 
 constexpr unsigned block_size = 256;
-constexpr size_t max_blocks = 65535;
-
+/// The blocks of `block_size` threads for `threads` of work, a thread each. With only as many blocks as the device runs at
+/// once, by its occupancy, and the grid-stride loops over the rest, the times of TPC-H were the same.
 unsigned blocksFor(size_t threads)
 {
-    return static_cast<unsigned>(std::clamp<size_t>((threads + block_size - 1) / block_size, 1, max_blocks));
+    const size_t blocks = std::max<size_t>(1, (threads + block_size - 1) / block_size);
+    if (blocks > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throwGPUError(("a kernel of a `GROUP BY` of " + std::to_string(threads) + " threads").c_str());
+    return static_cast<unsigned>(blocks);
 }
 
 void checkLaunch(const char * what)
