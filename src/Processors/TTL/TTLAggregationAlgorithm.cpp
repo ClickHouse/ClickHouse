@@ -563,4 +563,30 @@ void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) con
     data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
 }
 
+void TTLAggregationAlgorithm::updateTTLInfoFromBlock(const Block & block)
+{
+    /// A later rule's `SET`, or its implicit `any()` over the group, rewrites the column this rule
+    /// measures. Read the expression back from the block as it will be written, so the persisted
+    /// bounds cover the final rows and not only this rule's intermediate output.
+    auto ttl_column = executeExpressionAndGetColumn(ttl_expressions.expression, block, description.result_column);
+    if (!ttl_column)
+        return;
+
+    auto where_column = executeExpressionAndGetColumn(ttl_expressions.where_expression, block, description.where_result_column);
+    PaddedPODArray<Int64> timestamps;
+    extractTimestamps(ttl_column.get(), timestamps);
+    for (size_t i = 0; i < block.rows(); ++i)
+    {
+        bool where_filter_passed = !where_column || where_column->getBool(i);
+        if (!where_filter_passed)
+            continue;
+
+        new_ttl_info.update(timestamps[i]);
+        /// A final row that is not expired keeps the rule schedulable even when this rule's own output
+        /// had already moved its TTL past the expiry.
+        if (!isTTLExpired(timestamps[i]))
+            new_ttl_info.ttl_finished = false;
+    }
+}
+
 }

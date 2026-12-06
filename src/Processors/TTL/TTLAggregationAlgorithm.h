@@ -25,6 +25,7 @@ public:
 
     void execute(Block & block) override;
     void finalize(const MutableDataPartPtr & data_part) const override;
+    void updateTTLInfoFromBlock(const Block & block) override;
 
 private:
     // Calculate aggregates of aggregate_columns into aggregation_result

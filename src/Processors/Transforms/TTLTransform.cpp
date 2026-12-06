@@ -412,6 +412,12 @@ void TTLTransform::executeAlgorithms(Block & block)
 
     for (; next_stage < recompute_stages.size(); ++next_stage)
         recomputeDependentColumns(block, recompute_stages[next_stage].columns);
+
+    /// A GROUP BY rule's bounds must cover the rows as they are written: a later algorithm's `SET`,
+    /// or its implicit `any()` over the group, rewrites the column the rule measures.
+    if (!block.empty())
+        for (const auto & algorithm : algorithms)
+            algorithm->updateTTLInfoFromBlock(block);
 }
 
 void TTLTransform::consume(Chunk chunk)

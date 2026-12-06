@@ -32,6 +32,10 @@ public:
     /// Updates TTL metadata of the data_part.
     virtual void finalize(const MutableDataPartPtr & data_part) const = 0;
 
+    /// Re-reads the algorithm's TTL bounds from `block` once every algorithm has run on it: a later
+    /// algorithm can rewrite the column this one measures, and the bounds must cover the block as written.
+    virtual void updateTTLInfoFromBlock(const Block &) {}
+
     [[nodiscard]] bool isMinTTLExpired() const { return force || isTTLExpired(old_ttl_info.min); }
     [[nodiscard]] bool isMaxTTLExpired() const { return isTTLExpired(old_ttl_info.max); }
 
