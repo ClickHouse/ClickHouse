@@ -248,6 +248,7 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     QueryPlanRawPtrs getChildPlans(bool /*for_explain*/) override;
     QueryPlanRawPtrs getBuiltChildPlans() override;
@@ -307,6 +308,7 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
+        bool cast_drifted_columns,
         const String * row_count_only_column) const;
 
     /// An object of this helper class is created
