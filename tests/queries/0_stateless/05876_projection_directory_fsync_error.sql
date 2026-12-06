@@ -41,3 +41,34 @@ SELECT key, sum(v) FROM t_proj_dir_fsync GROUP BY key ORDER BY key
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_dir_fsync;
+
+-- The same for an `INSERT`. There the part's own directory guard syncs first and only logs a failure,
+-- so the `ONCE` failpoint cannot reach the projection's directory sync, and every directory sync is
+-- failed instead. `async_insert = 0` keeps the `INSERT` synchronous, and `send_logs_level = 'fatal'`
+-- hides the error that the part's guard logs.
+
+DROP TABLE IF EXISTS t_proj_dir_fsync_insert;
+
+CREATE TABLE t_proj_dir_fsync_insert (id UInt64, key String, v UInt64,
+                                      PROJECTION pr (SELECT key, sum(v) GROUP BY key))
+ENGINE = MergeTree ORDER BY id
+SETTINGS fsync_part_directory = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+
+SET async_insert = 0;
+SET send_logs_level = 'fatal';
+
+SYSTEM ENABLE FAILPOINT local_directory_sync_fail_always;
+INSERT INTO t_proj_dir_fsync_insert SELECT number, toString(number % 10), number FROM numbers(1000); -- { serverError CANNOT_FSYNC }
+SYSTEM DISABLE FAILPOINT local_directory_sync_fail_always;
+
+SELECT 'rows after failed insert', count() FROM t_proj_dir_fsync_insert;
+
+-- The failed `INSERT` committed nothing, and it succeeds when retried.
+INSERT INTO t_proj_dir_fsync_insert SELECT number, toString(number % 10), number FROM numbers(1000);
+
+SELECT 'rows after retried insert', count() FROM t_proj_dir_fsync_insert;
+
+SELECT key, sum(v) FROM t_proj_dir_fsync_insert GROUP BY key ORDER BY key
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_dir_fsync_insert;

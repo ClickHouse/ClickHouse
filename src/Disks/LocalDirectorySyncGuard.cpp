@@ -34,6 +34,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char local_directory_sync_fail[];
+    extern const char local_directory_sync_fail_always[];
 }
 
 LocalDirectorySyncGuard::LocalDirectorySyncGuard(const String & full_path)
@@ -76,6 +77,10 @@ void LocalDirectorySyncGuard::sync()
     fiu_do_on(FailPoints::local_directory_sync_fail,
     {
         ErrnoException::throwWithErrno(ErrorCodes::CANNOT_FSYNC, EIO, "Injected transient failure while syncing directory");
+    });
+    fiu_do_on(FailPoints::local_directory_sync_fail_always,
+    {
+        ErrnoException::throwWithErrno(ErrorCodes::CANNOT_FSYNC, EIO, "Injected failure while syncing directory");
     });
 
 #if defined(OS_DARWIN)
