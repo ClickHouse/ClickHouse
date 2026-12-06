@@ -138,8 +138,11 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # A queue created with the opt-in keeps it for background processing, but a restricted direct reader is refused.
+# `extra_credentials` asks for the workload identity: a url alone is read unsigned where the environment has none.
 $CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries=1 -q "
-    CREATE TABLE ${IDENTITY_QUEUE} (x UInt8) ENGINE = AzureQueue('${URL}', 'cont', 'queue/*', 'CSV') SETTINGS mode = 'unordered'"
+    CREATE TABLE ${IDENTITY_QUEUE} (x UInt8) ENGINE = AzureQueue('${URL}', 'cont', 'queue/*', 'CSV',
+        extra_credentials(client_id = 'c0ffee00-0000-0000-0000-000000000000',
+                          tenant_id = 'deadbeef-0000-0000-0000-000000000000')) SETTINGS mode = 'unordered'"
 $CLICKHOUSE_CLIENT -q "
     SELECT * FROM ${IDENTITY_QUEUE} SETTINGS stream_like_engine_allow_direct_select = 1; -- { serverError ACCESS_DENIED }
 "

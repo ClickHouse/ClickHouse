@@ -63,7 +63,9 @@ classify "cluster with NOSIGN" "SELECT * FROM azureBlobStorageCluster('${CLUSTER
 classify "cluster with NOSIGN without format" "SELECT * FROM azureBlobStorageCluster('${CLUSTER}', '${URL}', 'cont', 'f.csv', NOSIGN)"
 
 echo "--- table engine"
+# The server warns that it could not check the container on the unreachable endpoint.
 $CLICKHOUSE_CLIENT -m -q "
+    SET send_logs_level = 'error';
     CREATE TABLE azure_nosign (x UInt8) ENGINE = AzureBlobStorage('${URL}', 'cont', 'f.csv', NOSIGN, 'CSV');
     SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = 'azure_nosign';
 "
