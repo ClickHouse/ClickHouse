@@ -2,6 +2,8 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -28,26 +30,6 @@ namespace
 
 constexpr Int64 MICROSECONDS_IN_SECOND = 1'000'000;
 constexpr Int64 SECONDS_IN_DAY = 86400;
-/// The timestamps of these years fit into 64 bits of microseconds.
-constexpr Int64 MAX_YEAR = 290'000;
-
-/// The number of days since 1970-01-01 of a date of the proleptic Gregorian calendar.
-Int64 daysFromCivil(Int64 year, Int64 month, Int64 day)
-{
-    year -= month <= 2;
-    const Int64 era = (year >= 0 ? year : year - 399) / 400;
-    const Int64 year_of_era = year - era * 400;
-    const Int64 day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
-    const Int64 day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    return era * 146097 + day_of_era - 719468;
-}
-
-Int64 daysInMonth(Int64 year, Int64 month)
-{
-    static constexpr Int64 days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    const bool is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    return month == 2 && is_leap ? 29 : days[month - 1];
-}
 
 struct Cursor
 {
@@ -81,9 +63,10 @@ struct Cursor
 
 bool parseDate(Cursor & cursor, Int64 & days)
 {
-    const bool is_negative = cursor.consume('-');
-    if (!is_negative)
-        cursor.consume('+');
+    /// The years before 0 cannot be represented by `Date32` and `DateTime64`.
+    if (cursor.consume('-'))
+        return false;
+    cursor.consume('+');
 
     Int64 year = 0;
     Int64 month = 0;
@@ -92,12 +75,16 @@ bool parseDate(Cursor & cursor, Int64 & days)
         || !cursor.readNumber(1, 2, day))
         return false;
 
-    if (is_negative)
-        year = -year;
-    if (year > MAX_YEAR || year < -MAX_YEAR || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month))
+    if (year > DATE_LUT_MAX_REPRESENTABLE_YEAR || month < 1 || month > 12 || day < 1)
         return false;
 
-    days = daysFromCivil(year, month, day);
+    const auto & date_lut = DateLUT::instance("UTC");
+    const auto year16 = static_cast<Int16>(year);
+    const auto month8 = static_cast<UInt8>(month);
+    if (day > date_lut.daysInMonth(year16, month8))
+        return false;
+
+    days = date_lut.makeDayNum(year16, month8, static_cast<UInt8>(day));
     return true;
 }
 

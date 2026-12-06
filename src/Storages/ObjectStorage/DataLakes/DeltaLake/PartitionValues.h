@@ -17,8 +17,9 @@ class ActionsDAG;
 namespace DeltaLake
 {
 
-/// The number of days since 1970-01-01 of a date in the form `YYYY-MM-DD`, for any year of the proleptic
-/// Gregorian calendar: the transaction log can have dates outside of the range of the date types of ClickHouse.
+/// The number of days since 1970-01-01 of a date in the form `YYYY-MM-DD` of the proleptic Gregorian calendar.
+/// The transaction log can have dates outside of the range of the date types of ClickHouse (the years 0 to 9999):
+/// they are not parsed.
 std::optional<Int64> tryParseDate(std::string_view str);
 
 /// The number of microseconds since 1970-01-01 00:00:00 UTC of a timestamp in the forms
