@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 
 #include <stack>
+#include <utility>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -1134,6 +1135,19 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
         if (casts > 1)
             continue;
 
+        /// an element of an array column: `arrayJoin(column)`, or `arrayJoin(emptyArrayToSingle(column))` for `LEFT ARRAY JOIN`
+        const ActionsDAG::Node * array_join = nullptr;
+        const ActionsDAG::Node * empty_array_to_single = nullptr;
+        if (key_arg->type == ActionsDAG::ActionType::ARRAY_JOIN)
+        {
+            array_join = std::exchange(key_arg, key_arg->children.front());
+            if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
+                && key_arg->function_base->getName() == "emptyArrayToSingle")
+                empty_array_to_single = std::exchange(key_arg, key_arg->children.front());
+            while (key_arg->type == ActionsDAG::ActionType::ALIAS)
+                key_arg = key_arg->children.front();
+        }
+
         /// the key as an expression over the columns of the read
         ActionsDAG key_dag;
         const ActionsDAG::Node * key = nullptr;
@@ -1153,6 +1167,11 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
             key = &key_dag.addInput(key_arg->result_name, key_arg->result_type);
         else
             continue;
+
+        if (empty_array_to_single)
+            key = &key_dag.addFunction(empty_array_to_single->function_base, {key}, {});
+        if (array_join)
+            key = &key_dag.addArrayJoin(*key, {});
 
         if (cast)
         {
