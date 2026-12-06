@@ -554,6 +554,11 @@ public:
         return result;
     }
 
+    static bool needTransformFunction(const String & function_name)
+    {
+        return needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+    }
+
 private:
     /// A text index selected to process a text-search function.
     struct SelectedCondition
@@ -671,7 +676,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+        bool need_transform_function = needTransformFunction(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
@@ -1366,6 +1371,13 @@ void processAndOptimizeTextIndexFunctions(
 void applyTextIndexTransforms(
     ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context)
 {
+    if (!std::ranges::any_of(dag.getNodes(), [](const auto & node)
+        {
+            return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+                && TextIndexDAGReplacer::needTransformFunction(node.function_base->getName());
+        }))
+        return;
+
     TextIndexReadInfos text_index_infos;
     collectTextIndexInjectInfos(metadata_snapshot, merge_tree_settings, context, text_index_infos);
     if (text_index_infos.empty())

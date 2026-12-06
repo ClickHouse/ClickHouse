@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS tab_pre;
 DROP TABLE IF EXISTS tab_tok;
 DROP TABLE IF EXISTS tab_fly;
 DROP TABLE IF EXISTS tab_mat;
+DROP TABLE IF EXISTS tab_bad;
 
 CREATE TABLE tab_post (id UInt64, s String, v UInt8 DEFAULT 0, w UInt8 DEFAULT 0, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tab_post (id, s) VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
@@ -24,6 +25,10 @@ INSERT INTO tab_pre VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
 SELECT 'pre_select', groupArray(id) FROM (SELECT id FROM tab_pre WHERE hasToken(s, 'HELLO') ORDER BY id);
 ALTER TABLE tab_pre DELETE WHERE hasToken(s, 'HELLO') SETTINGS mutations_sync = 2;
 SELECT 'pre_delete', groupArray(id) FROM (SELECT id FROM tab_pre ORDER BY id);
+INSERT INTO tab_pre VALUES (4, 'Hello'), (5, 'Hello World');
+SELECT 'pre_all_select', groupArray(id) FROM (SELECT id FROM tab_pre WHERE hasAllTokens(s, 'HELLO WORLD') ORDER BY id);
+ALTER TABLE tab_pre DELETE WHERE hasAllTokens(s, 'HELLO WORLD') SETTINGS mutations_sync = 2;
+SELECT 'pre_all_delete', groupArray(id) FROM (SELECT id FROM tab_pre ORDER BY id);
 
 CREATE TABLE tab_tok (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = splitByString)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tab_tok VALUES (1, 'xyz'), (2, 'foo,bar'), (3, 'foo bar');
@@ -43,8 +48,16 @@ INSERT INTO tab_mat (id, s) VALUES (1, 'xyz'), (2, 'Hello world');
 ALTER TABLE tab_mat UPDATE s = concat(s, '') WHERE 1 SETTINGS mutations_sync = 2, alter_update_mode = 'heavy';
 SELECT 'materialized', groupArray((id, m)) FROM (SELECT id, m FROM tab_mat ORDER BY id);
 
+-- A condition the rewrite rejects fails at ALTER, as the SELECT does, and queues no mutation.
+CREATE TABLE tab_bad (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = concat(s, '-x'))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab_bad VALUES (1, 'xyz'), (2, 'hello world');
+SELECT id FROM tab_bad WHERE hasToken(s, 'hello'); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE tab_bad DELETE WHERE hasToken(s, 'hello') SETTINGS mutations_sync = 2; -- { serverError BAD_ARGUMENTS }
+SELECT 'validation', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tab_bad';
+
 DROP TABLE tab_post;
 DROP TABLE tab_pre;
 DROP TABLE tab_tok;
 DROP TABLE tab_fly;
 DROP TABLE tab_mat;
+DROP TABLE tab_bad;
