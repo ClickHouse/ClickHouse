@@ -249,6 +249,47 @@ TEST(HashesSharedByWorkers, RowSplit)
 {
     /// Type -> the output of each value when rows are split between 8 workers.
     const std::map<String, std::vector<UInt64>> expected = {
+        {"UInt8", {6, 1, 1, 2}},
+        {"UInt16", {6, 1, 1, 2}},
+        {"UInt32", {6, 1, 3, 3}},
+        {"UInt64", {6, 1, 2, 5}},
+        {"UInt128", {0, 5, 2}},
+        {"UInt256", {6, 0, 2}},
+        {"Int8", {3, 2, 6, 1}},
+        {"Int16", {7, 2, 6, 1}},
+        {"Int32", {6, 3, 6, 1}},
+        {"Int64", {3, 5, 6, 1}},
+        {"Int128", {2, 0, 5}},
+        {"Int256", {2, 6, 0}},
+        {"Float32", {6, 6, 0, 4, 0, 2}},
+        {"Float64", {6, 6, 5, 1, 3, 1}},
+        {"BFloat16", {6, 6, 4}},
+        {"Decimal32(2)", {6, 0, 1}},
+        {"Decimal64(4)", {6, 2, 7}},
+        {"Decimal128(10)", {0, 1, 2}},
+        {"Decimal256(20)", {6, 3, 5}},
+        {"Bool", {6, 1}},
+        {"Date", {6, 5}},
+        {"Date32", {6, 5}},
+        {"DateTime('UTC')", {6, 5}},
+        {"DateTime64(3, 'UTC')", {6, 4}},
+        {"UUID", {0, 6}},
+        {"IPv4", {6, 1, 4}},
+        {"IPv6", {0, 7, 6}},
+        {"Enum8('a' = 1, 'b' = 2)", {1, 1}},
+        {"String", {6, 5, 6, 3}},
+        {"FixedString(4)", {6, 0}},
+        {"Nullable(UInt64)", {0, 6, 1}},
+        {"Nullable(String)", {0, 6, 5}},
+        {"LowCardinality(String)", {6, 5, 5}},
+        {"LowCardinality(Nullable(String))", {0, 5}},
+        {"Array(UInt64)", {3, 1, 6}},
+        {"Array(String)", {3, 5}},
+        {"Tuple(UInt64, String)", {6, 2}},
+        {"Map(String, UInt64)", {3, 1}},
+        {"Variant(UInt64, String)", {0, 1, 5}},
+        {"Dynamic", {0, 1, 5}},
+        {"JSON", {0, 7, 0}},
     };
 
     String actual_lines;
@@ -269,13 +310,45 @@ TEST(HashesSharedByWorkers, RowSplitOfSeveralKeys)
     const auto string = DataTypeFactory::instance().get("String");
     const auto actual = rowSplit(
         {makeColumn(uint64, {"0", "1", "2", "3"}), makeColumn(string, {"''", "'a'", "'b'", "'clickhouse'"})}, {uint64, string}, 8);
-    EXPECT_EQ(actual, (std::vector<UInt64>{})) << render(actual);
+    EXPECT_EQ(actual, (std::vector<UInt64>{3, 5, 3, 5})) << render(actual);
 }
 
 TEST(HashesSharedByWorkers, RuntimeFilterBloomFilter)
 {
     /// Type -> the bits that its values set. Types that a Bloom runtime filter does not support are not listed.
     const std::map<String, std::vector<UInt64>> expected = {
+        {"UInt8", {95, 216, 260, 261, 266, 273, 301, 375, 394, 415, 453, 493}},
+        {"UInt16", {13, 14, 99, 283, 314, 353, 368, 385, 405, 419, 429, 464}},
+        {"UInt32", {22, 117, 118, 214, 251, 277, 278, 302, 305, 314, 328, 436}},
+        {"UInt64", {18, 53, 58, 65, 74, 117, 150, 183, 375, 400, 419, 465}},
+        {"UInt128", {18, 21, 100, 169, 173, 314, 350, 394, 466}},
+        {"UInt256", {37, 102, 105, 113, 169, 253, 320, 364, 389}},
+        {"Int8", {95, 126, 216, 260, 290, 301, 375, 394, 415, 453, 476, 493}},
+        {"Int16", {13, 14, 49, 208, 314, 353, 368, 385, 404, 405, 419, 464}},
+        {"Int32", {22, 47, 117, 118, 157, 214, 278, 302, 314, 328, 357, 436}},
+        {"Int64", {18, 19, 53, 94, 117, 150, 171, 183, 375, 400, 419, 465}},
+        {"Int128", {18, 21, 100, 169, 173, 314, 350, 394, 466}},
+        {"Int256", {37, 102, 105, 113, 169, 253, 320, 364, 389}},
+        {"Float32", {11, 48, 268, 278, 290, 302, 324, 328, 339, 352, 360, 367, 413, 451, 486}},
+        {"Float64", {34, 40, 53, 71, 109, 117, 122, 183, 191, 206, 215, 295, 345, 367, 498}},
+        {"BFloat16", {14, 67, 196, 314, 419, 452}},
+        {"Decimal32(2)", {69, 278, 302, 317, 328, 379, 395, 443, 487}},
+        {"Decimal64(4)", {44, 50, 53, 100, 117, 183, 431, 502}},
+        {"Decimal128(10)", {10, 90, 173, 249, 305, 349, 394, 451, 466}},
+        {"Decimal256(20)", {30, 37, 102, 169, 199, 200, 372, 424, 488}},
+        {"Bool", {95, 301, 375, 394, 415, 453}},
+        {"Date", {14, 115, 267, 314, 419, 446}},
+        {"Date32", {41, 79, 83, 160, 281, 336}},
+        {"DateTime('UTC')", {18, 48, 278, 288, 302, 328}},
+        {"DateTime64(3, 'UTC')", {53, 117, 183, 333, 417, 503}},
+        {"UUID", {15, 173, 265, 279, 394, 466}},
+        {"IPv4", {103, 126, 278, 295, 302, 308, 328, 412, 466}},
+        {"IPv6", {155, 173, 267, 321, 329, 393, 394, 466, 493}},
+        {"Enum8('a' = 1, 'b' = 2)", {261, 266, 273, 375, 394, 415}},
+        {"String", {0, 41, 47, 113, 164, 191, 212, 235, 264, 299, 350, 476}},
+        {"FixedString(4)", {2, 136, 236, 324, 472, 485}},
+        {"LowCardinality(String)", {39, 41, 47, 127, 191, 212, 217, 235, 299}},
+        {"Array(UInt64)", {41, 47, 56, 185, 299, 441, 457, 467, 479}},
     };
 
     String actual_lines;
@@ -298,6 +371,39 @@ TEST(HashesSharedByWorkers, TwoLevelAggregationBucket)
 {
     /// Type -> the two-level bucket of each value. Types whose aggregation method has no two-level form are not listed.
     const std::map<String, std::vector<Int64>> expected = {
+        {"UInt32", {115, 58, 228, 0}},
+        {"UInt64", {115, 58, 230, 183}},
+        {"UInt128", {189, 79, 16}},
+        {"UInt256", {117, 72, 157}},
+        {"Int32", {29, 0, 115, 58}},
+        {"Int64", {241, 183, 115, 58}},
+        {"Int128", {16, 189, 79}},
+        {"Int256", {157, 117, 72}},
+        {"Float32", {115, 115, 152, 234, 175, 161}},
+        {"Float64", {115, 115, 196, 151, 133, 24}},
+        {"Decimal32(2)", {115, 202, 220}},
+        {"Decimal64(4)", {115, 89, 75}},
+        {"Decimal128(10)", {189, 63, 110}},
+        {"Decimal256(20)", {117, 249, 203}},
+        {"Date32", {164, 142}},
+        {"DateTime('UTC')", {115, 182}},
+        {"DateTime64(3, 'UTC')", {115, 199}},
+        {"UUID", {189, 241}},
+        {"IPv4", {115, 244, 92}},
+        {"IPv6", {189, 79, 48}},
+        {"String", {0, 45, 1, 212}},
+        {"FixedString(4)", {201, 219}},
+        {"Nullable(UInt64)", {0, 115, 58}},
+        {"Nullable(String)", {0, 0, 45}},
+        {"LowCardinality(String)", {0, 208, 118}},
+        {"LowCardinality(Nullable(String))", {0, 208}},
+        {"Array(UInt64)", {189, 106, 148}},
+        {"Array(String)", {189, 246}},
+        {"Tuple(UInt64, String)", {179, 76}},
+        {"Map(String, UInt64)", {189, 162}},
+        {"Variant(UInt64, String)", {132, 97, 225}},
+        {"Dynamic", {105, 78, 222}},
+        {"JSON", {189, 218, 108}},
     };
 
     String actual_lines;
@@ -325,7 +431,7 @@ TEST(HashesSharedByWorkers, TwoLevelAggregationBucketOfSeveralKeys)
     const auto fixed = twoLevelBuckets({makeColumn(uint64, {"0", "1", "2"}), makeColumn(uint32, {"7", "8", "9"})}, {uint64, uint32});
     const auto fixed_and_string = twoLevelBuckets({makeColumn(uint64, {"0", "1", "2"}), makeColumn(string, {"''", "'a'", "'b'"})}, {uint64, string});
     const auto serialized = twoLevelBuckets({makeColumn(string, {"''", "'a'", "'b'"}), makeColumn(string, {"'x'", "'y'", "'z'"})}, {string, string});
-    EXPECT_EQ(fixed, (std::vector<Int64>{})) << render(fixed);
-    EXPECT_EQ(fixed_and_string, (std::vector<Int64>{})) << render(fixed_and_string);
-    EXPECT_EQ(serialized, (std::vector<Int64>{})) << render(serialized);
+    EXPECT_EQ(fixed, (std::vector<Int64>{71, 13, 87})) << render(fixed);
+    EXPECT_EQ(fixed_and_string, (std::vector<Int64>{115, 114, 186})) << render(fixed_and_string);
+    EXPECT_EQ(serialized, (std::vector<Int64>{44, 21, 50})) << render(serialized);
 }
