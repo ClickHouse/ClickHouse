@@ -8,11 +8,13 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <IO/ParallelReadBuffer.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteHelpers.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
+#include <Processors/Formats/Impl/JSONRowInputFormat.h>
 #include <Processors/Formats/Impl/MySQLOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
@@ -25,6 +27,7 @@
 #include <Common/SipHash.h>
 #include <Common/KnownObjectNames.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
 #include <Core/Defines.h>
 #include <Core/FormatFactorySettings.h>
@@ -71,6 +74,9 @@ namespace ErrorCodes
     extern const int FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT;
     extern const int BAD_ARGUMENTS;
 }
+
+static const String JSON_FORMAT = "JSON";
+static const String JSON_EACH_ROW_FORMAT = "JSONEachRow";
 
 bool FormatFactory::exists(const String & name) const
 {
@@ -630,7 +636,6 @@ InputFormatPtr FormatFactory::getInputImpl(
     // Add ParallelReadBuffer and decompression if needed.
 
     auto owned_buf = wrapReadBufferIfNeeded(_buf, compression, creators, format_settings, settings, is_remote_fs, parser_shared_resources);
-    auto & buf = owned_buf ? *owned_buf : _buf;
 
     /// With `aggregate_function_input_format` = 'value' or 'array', the format parses the values the aggregate functions take
     /// instead of their states, and a wrapper on top of it builds the states. See AggregateFunctionStatesFromValuesInputFormat.
@@ -640,9 +645,11 @@ InputFormatPtr FormatFactory::getInputImpl(
 
     // Decide whether to use ParallelParsingInputFormat.
 
-    size_t max_parsing_threads = parser_shared_resources->getParsingThreadsPerReader();
+    const bool is_json = equalsCaseInsensitive(name, JSON_FORMAT);
+    const auto & parallel_creators = is_json ? getCreators(JSON_EACH_ROW_FORMAT) : creators;
+    const size_t max_parsing_threads = parser_shared_resources->getParsingThreadsPerReader();
     bool parallel_parsing = max_parsing_threads > 1 && settings[Setting::input_format_parallel_parsing]
-        && creators.file_segmentation_engine_creator && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
+        && parallel_creators.file_segmentation_engine_creator && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
         && !need_only_count;
 
     /// Whether `min_chunk_bytes_for_parallel_parsing * max_parsing_threads * 2` exceeds the memory limit, without overflowing.
@@ -662,11 +669,23 @@ InputFormatPtr FormatFactory::getInputImpl(
 
     if (parallel_parsing)
     {
-        const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
-        /// Disable parallel parsing for input formats with non-trivial readPrefix() and readSuffix().
-        if (non_trivial_prefix_and_suffix_checker && non_trivial_prefix_and_suffix_checker(buf))
-            parallel_parsing = false;
+        if (is_json)
+        {
+            /// A file named `.json` can contain either a `JSON` document or `JSONEachRow` data.
+            /// Check each input buffer so files in the same glob can use different parsers.
+            auto peekable_buf = owned_buf
+                ? std::make_unique<PeekableReadBuffer>(std::move(owned_buf))
+                : std::make_unique<PeekableReadBuffer>(_buf);
+            parallel_parsing = JSONRowInputFormat::canParseAsJSONEachRowInParallel(*peekable_buf, format_settings);
+            owned_buf = std::move(peekable_buf);
+        }
+        else if (const auto & checker = creators.non_trivial_prefix_and_suffix_checker; checker)
+        {
+            parallel_parsing = !checker(owned_buf ? *owned_buf : _buf);
+        }
     }
+
+    auto & buf = owned_buf ? *owned_buf : _buf;
 
     // Create the InputFormat in one of a few ways.
 
@@ -674,7 +693,7 @@ InputFormatPtr FormatFactory::getInputImpl(
     // 1. Try parallel processing first
     if (parallel_parsing)
     {
-        const auto & input_getter = creators.input_creator;
+        const auto & input_getter = parallel_creators.input_creator;
 
         /// Const reference is copied to lambda.
         auto parser_creator = [input_getter, format_sample, row_input_format_params, format_settings]
@@ -687,8 +706,8 @@ InputFormatPtr FormatFactory::getInputImpl(
             buf,
             format_sample,
             parser_creator,
-            creators.file_segmentation_engine_creator,
-            name,
+            parallel_creators.file_segmentation_engine_creator,
+            is_json ? JSON_EACH_ROW_FORMAT : name,
             format_settings,
             max_parsing_threads,
             settings[Setting::min_chunk_bytes_for_parallel_parsing],

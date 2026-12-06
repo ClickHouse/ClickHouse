@@ -21,6 +21,8 @@ public:
 
     String getName() const override { return "JSONRowInputFormat"; }
 
+    static bool canParseAsJSONEachRowInParallel(PeekableReadBuffer & buf, const FormatSettings & settings);
+
     void setReadBuffer(ReadBuffer & in_) override;
     void resetReadBuffer() override;
 

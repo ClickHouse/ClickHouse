@@ -3,6 +3,7 @@
 #include <Common/StackWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
+#include <memory>
 #include <stack>
 
 namespace DB
@@ -24,6 +25,7 @@ class PeekableReadBuffer : public BufferWithOwnMemory<ReadBuffer>
     friend class PeekableReadBufferCheckpoint;
 public:
     explicit PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_ = 0);
+    explicit PeekableReadBuffer(std::unique_ptr<ReadBuffer> sub_buf_);
 
     ~PeekableReadBuffer() override;
 
@@ -113,6 +115,7 @@ private:
     [[nodiscard]] size_t offsetFromCheckpointInOwnMemory() const;
 
 
+    std::unique_ptr<ReadBuffer> owned_sub_buf;
     ReadBuffer * sub_buf;
     size_t peeked_size = 0;
     std::optional<Position> checkpoint = std::nullopt;

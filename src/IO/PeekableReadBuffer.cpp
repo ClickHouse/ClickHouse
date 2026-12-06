@@ -18,6 +18,12 @@ PeekableReadBuffer::PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_
     checkStateCorrect();
 }
 
+PeekableReadBuffer::PeekableReadBuffer(std::unique_ptr<ReadBuffer> sub_buf_)
+    : PeekableReadBuffer(*sub_buf_)
+{
+    owned_sub_buf = std::move(sub_buf_);
+}
+
 bool PeekableReadBuffer::peekNext()
 {
     checkStateCorrect();
