@@ -36,7 +36,8 @@ public:
         size_t current_variant,
         size_t limit_hint_,
         size_t limit_prefix_columns_,
-        RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_);
+        RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_,
+        bool record_output_statistics_);
 
     AggregatingInOrderTransform(
         SharedHeader header,
@@ -115,6 +116,8 @@ private:
     RowsBeforeStepCounterPtr rows_before_aggregation;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
+    /// The input of the aggregation is recorded in any case.
+    const bool record_output_statistics;
 
     LoggerPtr log = getLogger("AggregatingInOrderTransform");
 };

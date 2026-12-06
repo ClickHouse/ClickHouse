@@ -1783,7 +1783,16 @@ void AggregatingTransform::consume(Chunk chunk)
     if (rows_before_aggregation)
         rows_before_aggregation->add(num_rows);
     if (updater)
+    {
         updater->recordAggregationInputRows(num_rows);
+        if (!params->params.only_merge && updater->sampleAggregationInput())
+        {
+            ColumnRawPtrs keys;
+            for (const auto position : params->aggregator.getKeysPositions())
+                keys.push_back(chunk.getColumns()[position].get());
+            updater->recordAggregationInputSample(keys, num_rows);
+        }
+    }
     src_rows += num_rows;
     src_bytes += chunk.bytes();
 

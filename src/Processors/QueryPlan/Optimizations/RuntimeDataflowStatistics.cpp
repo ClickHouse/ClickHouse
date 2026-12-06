@@ -14,6 +14,8 @@
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 
 #include <Poco/Logger.h>
+#include <Common/PODArray.h>
+#include <Common/RadixSort.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -109,6 +111,8 @@ RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
     {
         res.aggregation_input_rows = aggregation_input_rows.load(std::memory_order_relaxed);
         res.aggregation_output_rows = aggregation_output_rows.load(std::memory_order_relaxed);
+        res.aggregation_sampled_rows = aggregation_sampled_rows.load(std::memory_order_relaxed);
+        res.aggregation_sampled_groups = aggregation_sampled_groups.load(std::memory_order_relaxed);
     }
     for (size_t i = 0; i < OutputStatisticsType::MaxOutputType; ++i)
     {
@@ -117,7 +121,10 @@ RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
         {
             log_stats(stats, toString(static_cast<OutputStatisticsType>(i)));
             const auto compression_ratio = static_cast<double>(stats.sample_bytes) / static_cast<double>(stats.compressed_bytes);
-            res.output_bytes += static_cast<size_t>(static_cast<double>(stats.bytes) / compression_ratio);
+            const auto bytes = static_cast<size_t>(static_cast<double>(stats.bytes) / compression_ratio);
+            res.output_bytes += bytes;
+            if (i == OutputStatisticsType::AggregationState)
+                res.aggregation_state_bytes = bytes;
         }
     }
 
@@ -305,6 +312,30 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(Aggregat
     const auto elapsed_nanoseconds = watch.elapsedNanoseconds();
     statistics.elapsed_microseconds += elapsed_nanoseconds / 1000;
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsOutputNanoseconds, elapsed_nanoseconds);
+}
+
+void RuntimeDataflowStatisticsCacheUpdater::recordAggregationInputSample(const ColumnRawPtrs & key_columns, size_t rows)
+{
+    if (key_columns.empty() || rows == 0)
+        return;
+
+    PaddedPODArray<UInt32> hashes(rows);
+    for (size_t i = 0; i < key_columns.size(); ++i)
+        key_columns[i]->computeHashInto(0, rows, hashes.data(), /*initial=*/i == 0);
+
+    /// A chunk can be bigger than what a replica reads at once, so the groups are counted in blocks of a granule.
+    static constexpr size_t block_rows = 8192;
+    size_t groups = 0;
+    for (size_t begin = 0; begin < rows; begin += block_rows)
+    {
+        auto * block_begin = hashes.data() + begin;
+        const size_t block_size = std::min(block_rows, rows - begin);
+        RadixSort<RadixSortUIntTraits<UInt32>>::executeLSD(block_begin, block_size);
+        groups += std::unique(block_begin, block_begin + block_size) - block_begin;
+    }
+
+    block->aggregation_sampled_rows.fetch_add(rows, std::memory_order_relaxed);
+    block->aggregation_sampled_groups.fetch_add(groups, std::memory_order_relaxed);
 }
 
 void RuntimeDataflowStatisticsCacheUpdater::recordAggregationKeySizes(

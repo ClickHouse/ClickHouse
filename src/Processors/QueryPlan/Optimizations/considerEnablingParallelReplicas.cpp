@@ -9,6 +9,7 @@
 #include <Core/Joins.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TableJoin.h>
@@ -38,6 +39,7 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <limits>
 #include <cmath>
 #include <map>
@@ -1487,18 +1489,40 @@ static bool decideAtBoundary(
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
             double output_replicas_divisor = output_is_replicated ? 1.0 : static_cast<double>(num_replicas);
             /// The replicas of an `Aggregating` divide the output only if no group has rows on two of them: a replica
-            /// sends every group it has a row of. With the rows of a group spread over the replicas at random, a
-            /// replica has no row of a group of `n` rows with probability `(1 - 1 / num_replicas)^n`. Taking every
-            /// group for the average one gives the most groups for the same rows, and rows of a group that are read
-            /// together only take groups away, so this does not underestimate what a replica sends.
+            /// sends every group it has a row of. Rows next to each other are read by one replica, so what counts is the
+            /// number of blocks of 8192 rows a group has rows in. With these blocks spread over the replicas at random,
+            /// a replica has none of the `n` blocks of a group with probability `(1 - 1 / num_replicas)^n`. Taking every
+            /// group for the average one gives the most groups for the same blocks, and blocks that are read by one
+            /// replica only take groups away, so this does not underestimate what a replica sends.
             const bool estimate_groups_per_replica = optimization_settings.automatic_parallel_replicas_estimate_groups_per_replica
-                && boundary_aggregating_step && !output_is_replicated && stats->aggregation_output_rows
+                && boundary_aggregating_step && !output_is_replicated && stats->aggregation_output_rows && stats->output_bytes
                 && stats->aggregation_input_rows >= stats->aggregation_output_rows;
+            double blocks_with_group = 0;
             if (estimate_groups_per_replica)
             {
                 const double rows_in_group
                     = static_cast<double>(stats->aggregation_input_rows) / static_cast<double>(stats->aggregation_output_rows);
-                output_replicas_divisor = 1.0 / (1.0 - std::pow(1.0 - 1.0 / static_cast<double>(num_replicas), rows_in_group));
+                blocks_with_group = rows_in_group;
+                if (stats->aggregation_sampled_rows)
+                    blocks_with_group *= static_cast<double>(stats->aggregation_sampled_groups)
+                        / static_cast<double>(stats->aggregation_sampled_rows);
+                /// A read in order merges the parts before the aggregation, and a replica reads a group from a part
+                /// whatever replica reads it from another.
+                if (boundary_aggregating_step->inOrder())
+                    blocks_with_group *= static_cast<double>(analysis->parts_with_ranges.size());
+                blocks_with_group = std::clamp(blocks_with_group, 1.0, rows_in_group);
+                const double groups_share = 1.0 - std::pow(1.0 - 1.0 / static_cast<double>(num_replicas), blocks_with_group);
+
+                /// A state that holds the values of its group, like the one of `groupArray`, is as big as the rows a
+                /// replica has of the group, so the replicas divide such states between them whatever groups they send.
+                const bool states_grow_with_rows = std::ranges::any_of(
+                    boundary_aggregating_step->getParams().aggregates,
+                    [](const auto & aggregate)
+                    { return !aggregate.function->hasTrivialDestructor() || aggregate.function->allocatesMemoryInArena(); });
+                const double state_bytes = static_cast<double>(std::min(stats->aggregation_state_bytes, stats->output_bytes));
+                const double replica_output_bytes = (static_cast<double>(stats->output_bytes) - state_bytes) * groups_share
+                    + state_bytes * (states_grow_with_rows ? 1.0 / static_cast<double>(num_replicas) : groups_share);
+                output_replicas_divisor = static_cast<double>(stats->output_bytes) / replica_output_bytes;
             }
             const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation = stats->input_bytes / (max_threads * num_replicas)
@@ -1559,9 +1583,11 @@ static bool decideAtBoundary(
             if (estimate_groups_per_replica)
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
-                    "The aggregation makes {} groups of {} rows: a replica is taken to send 1 / {} of them",
+                    "The aggregation makes {} groups of {} rows, a group has rows in {} blocks: a replica is taken to send 1 / {} "
+                    "of the output",
                     stats->aggregation_output_rows,
                     stats->aggregation_input_rows,
+                    blocks_with_group,
                     output_replicas_divisor);
             if (rejected_by_duplicated_reads)
             {
