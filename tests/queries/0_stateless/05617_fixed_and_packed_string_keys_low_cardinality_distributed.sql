@@ -11,6 +11,7 @@
 DROP TABLE IF EXISTS dist_mixed_05617;
 DROP TABLE IF EXISTS dist_mixed_low_cardinality_05617;
 DROP TABLE IF EXISTS dist_string_as_low_cardinality_05617;
+DROP TABLE IF EXISTS dist_mixed_nullable_05617;
 DROP DATABASE IF EXISTS shard_0;
 DROP DATABASE IF EXISTS shard_1;
 
