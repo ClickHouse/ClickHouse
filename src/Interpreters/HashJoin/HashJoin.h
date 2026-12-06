@@ -41,6 +41,8 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class FirstEqualRows;
+class EqualRowGroups;
 
 namespace JoinStuff
 {
@@ -652,6 +654,26 @@ public:
         /// Resolves RowRef::block_no to the stored block.
         StoredColumnsIndexPtr stored_columns_index = std::make_shared<StoredColumnsIndex>();
 
+        /// The groups of equal right rows when `HashJoin::join_equal_rows_once`, otherwise nullptr.
+        std::unique_ptr<EqualRowGroups> equal_row_groups;
+
+        /// A copy of the right columns that the additional filter reads, with the rows of each key next to each other, so that
+        /// the filter reads the rows of a key in order. Column `i` of a block is the column of `additional_filter_required_rhs_pos[i]`.
+        struct FilterColumnsByKey
+        {
+            StoredBlocksList blocks;
+            StoredColumnsIndexPtr index = std::make_shared<StoredColumnsIndex>();
+            /// By block number: the ref word of the stored row that each row copies.
+            VectorWithMemoryTracking<PODArray<UInt64>> source_rows;
+            /// By block number, then by the first row of each key: how many rows of the key no left row has used yet. Empty
+            /// unless `HashJoin::skip_used_right_rows`.
+            VectorWithMemoryTracking<std::unique_ptr<std::atomic<UInt32>[]>> unused_rows;
+        };
+        /// When set, the hash table refers to the rows of these blocks, not to the stored rows, see
+        /// `HashJoin::copyFilterColumnsByKey`.
+        std::unique_ptr<FilterColumnsByKey> filter_columns_by_key;
+
+        /// The bytes of the stored blocks: the sum of their `allocatedBytes`, which `doDebugAsserts` checks.
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
         /// Number of rows of right table to join
@@ -660,9 +682,12 @@ public:
         /// `bucket_bytes` accumulates deltas, so a post-build step that swaps maps must recompute it.
         std::atomic<size_t> bucket_bytes = 0;
 
-        /// `allocated_size + nullmaps_allocated_size + bucket_bytes` in one atomic: summing the three while build threads
-        /// update them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
+        /// The sum of the byte counts above and of `addSharedBytes` in one atomic: summing them while build threads update
+        /// them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
         std::atomic<size_t> total_bytes = 0;
+
+        /// The bytes of the structures that all stored blocks share: `equal_row_groups` and `filter_columns_by_key`.
+        void addSharedBytes(size_t n) { total_bytes.fetch_add(n, std::memory_order_relaxed); }
 
         /// Add `total_bytes` first so a concurrent size-limit check cannot under-count.
         void addBytes(std::atomic<size_t> & part, size_t n)
@@ -745,6 +770,7 @@ public:
 
     bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
+    bool skipsUsedRightRows() const { return skip_used_right_rows; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
 
@@ -804,6 +830,14 @@ private:
     std::vector<String> required_right_keys_sources;
 
     std::vector<std::pair<size_t, size_t>> additional_filter_required_rhs_pos;
+    /// Rows with the same key and the same filter columns get the same join result. So only one right row of each group of
+    /// equal rows goes into the hash table (`RightTableData::equal_row_groups`), and a left row equal to an earlier left row of
+    /// its block is skipped (`JoinProbe::LeftBlockState::first_equal_rows`).
+    bool join_equal_rows_once = false;
+    /// Whether the probe leaves out the pairs of the right rows that a left row already used. A right row of `RIGHT ANY`,
+    /// `SEMI` and `ANTI` joins gets its result from its first passing pair. The filter must give each pair a result from the
+    /// values of the pair alone, see `JoinCommon::evaluatesEachRowAlone`.
+    bool skip_used_right_rows = false;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;
@@ -913,10 +947,32 @@ private:
     void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
 
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
+
+    /// The finder of equal left rows of `left_block`, over the left columns of the additional filter.
+    [[nodiscard]] std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
+
+    /// Adds the rows of `stored_block` to `RightTableData::equal_row_groups` and removes the rows that join an earlier group
+    /// from `join_mask`. `stored_block_bytes` becomes the new `StoredBlock::allocatedBytes`, with the group links.
+    void groupEqualBuildRows(
+        const Block & block,
+        const ColumnRawPtrs & key_columns,
+        ConstNullMapPtr null_map,
+        StoredBlock & stored_block,
+        JoinCommon::JoinMask & join_mask,
+        size_t & stored_block_bytes);
     bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
 
     bool isRightTableRerangeEnabled() const;
     bool rightTableCanBeReranged() const;
+
+    /// Whether the join can read its additional filter from `RightTableData::filter_columns_by_key`.
+    [[nodiscard]] bool canCopyFilterColumnsByKey() const;
+    /// Whether the keys have enough rows for the copy to pay off, and the copy fits in `max_bytes_in_join`.
+    [[nodiscard]] bool isCopyOfFilterColumnsWorthIt() const;
+    /// The bytes that `copyFilterColumnsByKey` allocates for `rows` copied rows, the values of a replicated column included.
+    [[nodiscard]] size_t filterColumnsCopyBytes(size_t rows) const;
+    /// Fills `RightTableData::filter_columns_by_key` and points the hash table at it.
+    void copyFilterColumnsByKey();
     void tryRerangeRightTableData();
 
     template <JoinKind KIND, typename Maps, JoinStrictness STRICTNESS>

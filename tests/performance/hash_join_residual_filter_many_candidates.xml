@@ -1,0 +1,24 @@
+<test>
+    <!-- Few keys with many rows each: every probe row has about 100 candidate rows that share its key, and the
+         condition beside the key rejects most of them, so the time goes to testing the candidate pairs. -->
+    <settings>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+    </settings>
+
+    <create_query>CREATE TABLE probe (k UInt32, v UInt32, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE build (k UInt32, v UInt32, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO probe SELECT number % 1000, number % 997, toString(number % 101) FROM numbers_mt(1000000)</fill_query>
+    <fill_query>INSERT INTO build SELECT number % 1000, number % 1009, toString(number % 103) FROM numbers_mt(100000)</fill_query>
+
+    <query>SELECT count() FROM probe AS p RIGHT SEMI JOIN build AS b ON p.k = b.k AND p.v > b.v + 990 FORMAT Null</query>
+    <query>SELECT count() FROM probe AS p RIGHT ANTI JOIN build AS b ON p.k = b.k AND p.v > b.v + 990 FORMAT Null</query>
+    <query>SELECT count() FROM probe AS p LEFT SEMI JOIN build AS b ON p.k = b.k AND p.v > b.v + 990 FORMAT Null</query>
+    <query>SELECT count() FROM probe AS p LEFT ANTI JOIN build AS b ON p.k = b.k AND p.v > b.v + 990 FORMAT Null</query>
+    <query>SELECT count() FROM probe AS p LEFT JOIN build AS b ON p.k = b.k AND p.v > b.v + 990 FORMAT Null</query>
+    <query>SELECT count() FROM probe AS p RIGHT SEMI JOIN build AS b ON p.k = b.k AND p.s &lt; b.s AND p.v > b.v + 900 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS build</drop_query>
+</test>

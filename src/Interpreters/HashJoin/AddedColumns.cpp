@@ -1,4 +1,7 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/replaceNegativeZeros.h>
 
@@ -123,6 +126,77 @@ size_t LazyOutput::buildOutput(
 
     /// Without rows_limit, all possible rows are added and result value is not used.
     return 0;
+}
+
+namespace
+{
+
+/// The additional filter reads every candidate pair, which can be many more rows than the join output. Only types
+/// whose batched copy needs no extra memory per pair are copied in a batch: short fixed-size values and strings.
+bool hasBatchedCopyWithoutScratch(const DataTypePtr & type)
+{
+    static constexpr size_t max_fixed_value_size = 256;
+    const DataTypePtr nested = removeNullable(type);
+    if (nested->lowCardinality())
+        return false;
+    if (isString(nested))
+        return true;
+    return nested->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion()
+        && nested->getSizeOfValueInMemory() <= max_fixed_value_size;
+}
+
+}
+
+void AddedColumns::planAdditionalFilterGather()
+{
+    if (!joined_data || !additional_filter_gather.empty())
+        return;
+
+    const auto & required_columns = additional_filter_expression->getRequiredColumnsWithTypes();
+    const NamesAndTypes all_required(required_columns.begin(), required_columns.end());
+
+    VectorWithMemoryTracking<size_t> rhs_indexes;
+    VectorWithMemoryTracking<size_t> positions;
+    NamesAndTypes type_name;
+    for (size_t rhs_idx = 0; rhs_idx < additional_filter_required_rhs_pos.size(); ++rhs_idx)
+    {
+        const auto & [input_pos, saved_pos] = additional_filter_required_rhs_pos[rhs_idx];
+        if (!hasBatchedCopyWithoutScratch(all_required[input_pos].type))
+            continue;
+        rhs_indexes.push_back(rhs_idx);
+        positions.push_back(saved_pos);
+        type_name.push_back(all_required[input_pos]);
+    }
+
+    additional_filter_gather.assign(additional_filter_required_rhs_pos.size(), {});
+    if (positions.empty())
+        return;
+
+    std::vector<GatherColumn> gather;
+    if (const auto * copies = filter_columns_by_key)
+    {
+        /// Column `i` of a copy is the right column `i` of the filter.
+        std::vector<EmitColumnRequest> requests;
+        for (size_t i = 0; i < rhs_indexes.size(); ++i)
+            requests.push_back({rhs_indexes[i], ColumnAccessIndex{ColumnAccessIndex::Type::Columns, rhs_indexes[i]}, type_name[i].type});
+        std::vector<GatherColumn> gather_by_position;
+        copies->index->resolveEmitColumns(additional_filter_required_rhs_pos.size(), requests, gather_by_position);
+        for (const size_t rhs_idx : rhs_indexes)
+            gather.push_back(gather_by_position[rhs_idx]);
+    }
+    else
+    {
+        EmitPlan plan = planJoinEmit(*joined_data, positions, type_name, /*with_gather=*/true);
+        gather = std::move(plan.gather);
+        /// A join with an additional filter keeps no right column in the row store (`computeRowStoreCandidateColumns`).
+        chassert(!plan.row_store_row_length);
+    }
+    for (size_t i = 0; i < rhs_indexes.size(); ++i)
+    {
+        /// The gather of a replicated column keeps an extra ref per pair.
+        if (!gather[i].remap_by_block)
+            additional_filter_gather[rhs_indexes[i]] = gather[i];
+    }
 }
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)

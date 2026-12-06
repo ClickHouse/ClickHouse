@@ -8811,6 +8811,12 @@ When the subquery input is shared through an in-memory buffer (see `correlated_s
 Use in-memory buffer for correlated subquery input to avoid its repeated evaluation.
 )", 0, \
         {"26.1", false, true, "Use in-memory buffer for input of correlated subqueries by default."}) \
+    DECLARE(Bool, correlated_subqueries_exists_as_join, true, R"(
+Evaluate a correlated `EXISTS` whose subquery only filters its input with one join: the conditions of the subquery `WHERE` become the `ON` condition of a join between the outer query and the input of the subquery.
+
+It applies to a subquery with at least one equality between an outer column and a column of its input, and with a condition on an outer column that equal columns cannot replace, for example `t2.a <> t1.a`.
+)", 0, \
+        {"26.12", false, true, "New setting. Evaluate a correlated `EXISTS` that only filters its input with one join."}) \
     DECLARE(Bool, optimize_qbit_distance_function_reads, true, R"(
 Replace distance functions on `QBit` data type with equivalent ones that only read the columns necessary for the calculation from the storage.
 )", 0, \

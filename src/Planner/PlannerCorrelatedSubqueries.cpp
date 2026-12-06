@@ -1,6 +1,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -63,6 +64,7 @@
 #include <Storages/IStorage.h>
 
 #include <algorithm>
+#include <ranges>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -86,6 +88,7 @@ extern const int LOGICAL_ERROR;
 namespace Setting
 {
 
+extern const SettingsBool correlated_subqueries_exists_as_join;
 extern const SettingsBool correlated_subqueries_substitute_equivalent_expressions;
 extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
@@ -1396,6 +1399,194 @@ void buildExistsResultExpression(
     query_plan.addStep(std::move(expression_step));
 }
 
+/// Whether a join on keys of this type matches the same rows as `equals`. The hash join compares keys by their bytes,
+/// so a float key would match two equal `NaN` values that `equals` does not match, or miss two `NaN` values with other
+/// bits that `isNotDistinctFrom` matches. A compound type can have a float element.
+bool joinKeyMatchesLikeEquals(const DataTypePtr & type)
+{
+    WhichDataType which(removeNullable(removeLowCardinality(type)));
+    return which.isNativeInteger() || which.isDecimal() || which.isDateOrDate32OrDateTimeOrDateTime64() || which.isStringOrFixedString()
+        || which.isUUID() || which.isEnum() || which.isIPv4() || which.isIPv6();
+}
+
+struct ColumnSources
+{
+    bool reads_input = false;
+    bool reads_outer = false;
+};
+
+/// Which side the inputs of an expression come from: the input of the subquery, or the outer query.
+ColumnSources collectColumnSources(const ActionsDAG::Node & node, const Block & input_header)
+{
+    ColumnSources sources;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{&node};
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+        if (current->type == ActionsDAG::ActionType::INPUT)
+        {
+            if (input_header.has(current->result_name))
+                sources.reads_input = true;
+            else
+                sources.reads_outer = true;
+        }
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return sources;
+}
+
+bool isColumn(const ActionsDAG::Node & node)
+{
+    const auto * current = &node;
+    while (current->type == ActionsDAG::ActionType::ALIAS)
+        current = current->children.front();
+    return current->type == ActionsDAG::ActionType::INPUT;
+}
+
+/// The correlated part of an `EXISTS` subquery when it is only a chain of filters right above the uncorrelated input of
+/// the subquery: that input, and the conjuncts of the filters. Each DAG of `conditions` has the conjuncts of one filter
+/// as its outputs and reads the columns of the input and the correlated columns of the outer query.
+struct ExistsJoinConditions
+{
+    QueryPlan::Node * input = nullptr;
+    VectorWithMemoryTracking<ActionsDAG> conditions;
+};
+
+/// The conjuncts of `predicate` in the order that `and` evaluates them, each once: an earlier one can guard a later one from
+/// an exception.
+ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node * predicate)
+{
+    while (predicate->type == ActionsDAG::ActionType::ALIAS)
+        predicate = predicate->children.front();
+    ActionsDAG::NodeRawConstPtrs conjuncts;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> seen;
+    for (const auto * conjunct : ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate))
+        if (seen.insert(conjunct).second)
+            conjuncts.push_back(conjunct);
+    return conjuncts;
+}
+
+/// A `Filter` step can run one filter for each conjunct, and then a row with a NULL conjunct does not get to the later
+/// conjuncts. The join evaluates its condition with one `and`, which evaluates the next argument after a NULL. So a NULL
+/// conjunct becomes false: a filter and a join keep a row only when the condition is true, so the result is the same.
+const ActionsDAG::Node * nullAsFalse(ActionsDAG & dag, const ActionsDAG::Node * conjunct, const ContextPtr & context)
+{
+    if (!removeLowCardinality(conjunct->result_type)->isNullable())
+        return conjunct;
+    auto false_type = std::make_shared<DataTypeUInt8>();
+    const auto & false_node = dag.addColumn(false_type->createColumnConst(1, Field(UInt64(0))), false_type, "0_UInt8");
+    return &dag.addFunction(FunctionFactory::instance().get("ifNull", context), {conjunct, &false_node}, {});
+}
+
+/// Returns the conditions when the `EXISTS` can be evaluated with one join between the outer query and the input of the
+/// subquery, with the conditions as its `ON` condition. The conditions must contain an equality that can be a join key,
+/// and a condition on an outer column other than an equality of two columns. A subquery with only such equalities is
+/// left to the substitution of equivalent expressions, which builds the same join.
+std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
+    QueryPlan & correlated_query_plan,
+    CorrelatedPlanStepMap & correlated_plan_steps,
+    const Block & outer_header,
+    const ContextPtr & context)
+{
+    /// From the top filter to the bottom one.
+    VectorWithMemoryTracking<const FilterStep *> filters;
+    auto * node = correlated_query_plan.getRootNode();
+    while (correlated_plan_steps[node])
+    {
+        const auto * filter = typeid_cast<const FilterStep *>(node->step.get());
+        if (!filter || node->children.size() != 1)
+            return {};
+        filters.push_back(filter);
+        node = node->children.front();
+    }
+    if (filters.empty())
+        return {};
+
+    ExistsJoinConditions result{.input = node, .conditions = {}};
+    const auto & input_header = *node->step->getOutputHeader();
+    bool has_join_key = false;
+    bool has_other_correlated_condition = false;
+
+    /// The bottom filter runs first, so its conditions come first.
+    for (const auto * filter : std::views::reverse(filters))
+    {
+        auto dag = filter->getExpression().clone();
+        dag.decorrelate();
+        if (dag.hasArrayJoin())
+            return {};
+
+        /// The set of an `IN` is built for the plan of the subquery, not for a join condition.
+        if (std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & dag_node) { return WhichDataType(dag_node.result_type).isSet(); }))
+            return {};
+        /// The join evaluates the conditions for other rows than the filter does: each outer row, not each distinct outer value.
+        if (!JoinCommon::evaluatesEqualRowsAlike(dag))
+            return {};
+
+        for (const auto * input : dag.getInputs())
+        {
+            const auto * input_column = input_header.findByName(input->result_name);
+            const auto * outer_column = outer_header.findByName(input->result_name);
+            /// Neither side has the column when the filter reads a column that a filter below it computes.
+            if ((input_column == nullptr) == (outer_column == nullptr))
+                return {};
+            const auto & column = input_column ? *input_column : *outer_column;
+            if (!column.type->equals(*input->result_type))
+                return {};
+        }
+
+        auto * predicate = const_cast<ActionsDAG::Node *>(dag.tryFindInOutputs(filter->getFilterColumnName()));
+        if (!predicate)
+            return {};
+
+        ActionsDAG::NodeRawConstPtrs conditions;
+        for (const auto * conjunct : getConjunctsInWrittenOrder(predicate))
+        {
+            if (!WhichDataType(removeNullable(removeLowCardinality(conjunct->result_type))).isUInt8())
+                return {};
+
+            const bool reads_outer = collectColumnSources(*conjunct, input_header).reads_outer;
+            bool is_equality = reads_outer && conjunct->type == ActionsDAG::ActionType::FUNCTION && conjunct->children.size() == 2
+                && (conjunct->function_base->getName() == "equals" || conjunct->function_base->getName() == "isNotDistinctFrom");
+            if (is_equality)
+            {
+                const auto lhs_sources = collectColumnSources(*conjunct->children[0], input_header);
+                const auto rhs_sources = collectColumnSources(*conjunct->children[1], input_header);
+                bool is_join_key = lhs_sources.reads_input != lhs_sources.reads_outer && rhs_sources.reads_input != rhs_sources.reads_outer
+                    && lhs_sources.reads_input != rhs_sources.reads_input;
+                if (is_join_key)
+                {
+                    /// The join makes such an equality a key. It computes the keys of all rows before it tests the other
+                    /// conditions, so a key over an expression could throw for a row that the other conditions exclude.
+                    if (!isColumn(*conjunct->children[0]) || !isColumn(*conjunct->children[1]))
+                        return {};
+                    /// The key must also compare like the equality.
+                    const auto & lhs_type = conjunct->children[0]->result_type;
+                    const auto & rhs_type = conjunct->children[1]->result_type;
+                    if (removeNullable(removeLowCardinality(lhs_type))->getName() != removeNullable(removeLowCardinality(rhs_type))->getName()
+                        || !joinKeyMatchesLikeEquals(lhs_type))
+                        return {};
+
+                    has_join_key = true;
+                    conditions.push_back(conjunct);
+                    continue;
+                }
+            }
+            has_other_correlated_condition |= reads_outer;
+            conditions.push_back(nullAsFalse(dag, conjunct, context));
+        }
+
+        result.conditions.push_back(ActionsDAG::cloneSubDAG(conditions, /*remove_aliases=*/ false));
+    }
+
+    if (!has_join_key || !has_other_correlated_condition)
+        return {};
+    return result;
+}
+
 /// For LATERAL JOIN: project the decorrelated plan to only the subquery's projection columns
 /// (renamed to outer planner identifiers) and the correlated columns (renamed with prefix).
 /// This bridges the gap between the subquery planner's internal identifiers and the outer
@@ -1612,11 +1803,18 @@ QueryPlan buildLogicalJoin(
     QueryPlan decorrelated_plan,
     const CorrelatedSubquery & correlated_subquery,
     bool uses_in_memory_buffer,
-    bool uses_correlated_domain
+    bool uses_correlated_domain,
+    /// The `ON` condition of the join, over the columns of both plans. Without it the join matches the correlated
+    /// columns of the outer plan with their copies that the decorrelated plan carries.
+    const VectorWithMemoryTracking<ActionsDAG> * join_conditions = nullptr
 )
 {
     auto lhs_plan_header = decorrelated_plan.getCurrentHeader();
     auto rhs_plan_header = input_stream_plan.getCurrentHeader();
+    /// The correlated columns that the join matches with their copies: none when it has `join_conditions`.
+    const std::span<const ColumnIdentifier> key_columns = join_conditions
+        ? std::span<const ColumnIdentifier>()
+        : std::span<const ColumnIdentifier>(correlated_subquery.correlated_column_identifiers);
 
     /// The same situation as in `decorrelateQueryPlan`, which rejects it on the path where it buffers
     /// the outer stream: for some shapes of nested correlated subqueries the correlated column is not
@@ -1624,7 +1822,7 @@ QueryPlan buildLogicalJoin(
     /// inputs of an intermediate scope are injected later. Without a buffer the plan lands here
     /// instead, so reject it the same way rather than failing deep inside the join's actions DAG with
     /// `NOT_FOUND_COLUMN_IN_BLOCK`.
-    for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
+    for (const auto & column_name : key_columns)
     {
         if (!rhs_plan_header->has(column_name)
             || !lhs_plan_header->has(fmt::format("{}.{}", correlated_subquery.action_node_name, column_name)))
@@ -1670,7 +1868,7 @@ QueryPlan buildLogicalJoin(
         rhs_plan_header->getColumnsWithTypeAndName());
 
     VectorWithMemoryTracking<JoinActionRef> predicates;
-    for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
+    for (const auto & column_name : key_columns)
     {
         VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
@@ -1698,6 +1896,11 @@ QueryPlan buildLogicalJoin(
         SortingStep::Settings(settings));
     result_join->setStepDescription("JOIN to generate result stream");
     makeInternalDecorrelationJoinUnbounded(*result_join);
+    if (join_conditions)
+    {
+        for (const auto & conditions : *join_conditions)
+            result_join->addConditions(conditions.clone());
+    }
 
     /// Reordering protection for the buffered case whose layout was forced to JoinKind::Right above.
     if (uses_in_memory_buffer)
@@ -1724,7 +1927,14 @@ QueryPlan buildLogicalJoin(
         /// `join_algorithm = 'partial_merge'` used to fail with `NOT_IMPLEMENTED`. Add the algorithms
         /// that can execute the join the decorrelation just built.
         auto & join_settings = result_join->getJoinSettings();
-        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::Any))
+        /// Only the hash algorithms can test a condition other than the keys.
+        if (join_conditions)
+            std::erase_if(join_settings.join_algorithms, [](auto join_algorithm)
+            {
+                return join_algorithm != JoinAlgorithm::HASH && join_algorithm != JoinAlgorithm::GRACE_HASH;
+            });
+        if (join_settings.join_algorithms.empty()
+            || !JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::Any))
             join_settings.join_algorithms = {JoinAlgorithm::HASH};
     }
 
@@ -1896,11 +2106,31 @@ void buildQueryPlanForCorrelatedSubquery(
             /// It's needed to identify the moment when dependent join can be replaced by CROSS JOIN.
             auto correlated_step_map = buildCorrelatedPlanStepMap(correlated_query_plan);
 
+            std::optional<ExistsJoinConditions> join_conditions;
+            if (planner_context->getQueryContext()->getSettingsRef()[Setting::correlated_subqueries_exists_as_join])
+                join_conditions = tryCollectExistsJoinConditions(
+                    correlated_query_plan, correlated_step_map, *query_plan.getCurrentHeader(), planner_context->getQueryContext());
+
             auto correlated_plan = std::move(subquery_planner).extractQueryPlan();
             /// Propagate interpreter contexts (e.g. for table functions like `url()`) to the parent plan,
             /// so they stay alive after decorrelation destroys the correlated plan, and the decision
             /// contexts, so they follow the parent's distributed-plan decision.
             query_plan.takeContextsFrom(correlated_plan);
+
+            if (join_conditions)
+            {
+                auto input_plan = correlated_plan.extractSubplan(join_conditions->input);
+                buildExistsResultExpression(input_plan, correlated_subquery, /*project_only_correlated_columns=*/false);
+                query_plan = buildLogicalJoin(
+                    planner_context,
+                    std::move(query_plan),
+                    std::move(input_plan),
+                    correlated_subquery,
+                    /*uses_in_memory_buffer=*/false,
+                    /*uses_correlated_domain=*/false,
+                    &join_conditions->conditions);
+                break;
+            }
 
             DecorrelationContext context{
                 .correlated_subquery = correlated_subquery,
