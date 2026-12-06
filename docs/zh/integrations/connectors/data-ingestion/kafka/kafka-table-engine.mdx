@@ -320,7 +320,7 @@ LIMIT 10;
 Kafka 常常被当作数据“堆放场”使用。这会导致 topic 中混杂着不同的消息格式和不一致的字段名。应尽量避免这种情况，并利用 Kafka 的功能 (例如 Kafka Streams 或 ksqlDB) ，确保消息在写入 Kafka 之前就是格式良好且一致的。如果无法采用这些方案，ClickHouse 也提供了一些可用于缓解问题的功能。
 
 * 将消息字段按字符串处理。如有需要，可以在 materialized view 语句中使用函数进行清洗和类型转换。虽然这不应视为生产环境方案，但对于一次性摄取可能会有帮助。
-* 如果你从某个 topic 中消费 JSON，并使用 JSONEachRow format，请使用设置 [`input_format_skip_unknown_fields`](/zh/reference/settings/formats/input-format#input_format_skip_unknown_fields)。写入数据时，默认情况下，如果输入数据包含目标表中不存在的列，ClickHouse 会抛出异常。但如果启用此选项，这些多出的列会被忽略。同样，这也不是生产级方案，而且可能会让其他人感到困惑。
+* 如果你从某个 topic 中消费 JSON，并使用 JSONEachRow 格式，设置 [`input_format_skip_unknown_fields`](/zh/reference/settings/formats/input-format#input_format_skip_unknown_fields) 决定了如何处理目标表中不存在的字段。该设置默认已启用；除非你在 Kafka 表的 `SETTINGS` 中显式指定，否则 Kafka 表引擎也会启用它，因此这些多出的字段会被忽略。如果禁用该设置，ClickHouse 则会抛出异常。同样，依赖这一行为并不是生产级方案，而且可能会让其他人感到困惑。
 * 可以考虑使用设置 `kafka_skip_broken_messages`。该设置要求用户为每个块中格式错误的消息指定容忍度，并结合 `kafka_max_block_size` 来判断。如果超过这个容忍度 (按消息绝对数量计算) ，则会恢复默认的异常行为，并跳过其他消息。
 
 <div id="delivery-semantics-and-challenges-with-duplicates">

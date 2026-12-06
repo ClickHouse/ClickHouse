@@ -1065,6 +1065,23 @@ Protobuf 포맷의 스키마 추론 시 지원되지 않는 타입의 필드를 
 
 텍스트 형식(CSV, TSV)을 읽는 동안 발생하는 오류를 기록하는 데 사용하는 파일 경로입니다.
 
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "입력 데이터의 한 행에서 필드가 반복해서 나타날 때 예외를 발생시키는 대신 반복 출현을 건너뛰는 새로운 설정입니다."}]}]} />
+
+입력 데이터의 한 행 안에서 반복해서 나타나는 필드의 출현을 건너뛰는 기능을 활성화하거나 비활성화합니다.
+
+활성화하면 한 행에 두 번 이상 나타나는 필드는 `Duplicate field found` 예외를 발생시키지 않고 첫 번째 값을 유지하며, 나머지 출현은 건너뜁니다. 이 경우 스키마 추론은 해당 필드의 유형을 첫 번째 값을 기준으로 추론합니다.
+
+지원 형식:
+
+* `JSONEachRow` 및 JSON 객체를 같은 방식으로 읽는 포맷(`JSONStringsEachRow`, `JSONObjectEachRow`, `JSON`의 행). `input_format_import_nested_json`으로 읽는 중첩된 필드도 포함됩니다.
+* `BSONEachRow`
+* `TSKV`
+* `Form`
+
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1225,6 +1242,14 @@ Values 형식에서 필드를 streaming parser로 파싱할 수 없으면 SQL pa
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "최상위 정수(integer), floating-point, 문자열/바이너리, `Bool`, `Date`, `Date32`, `DateTime64` 컬럼에 대한 WHERE 조건 중 변환 가능한 부분을 Vortex 포맷 스캔(Scan) 단계로 푸시다운하는 새로운 설정입니다. 이를 통해 디코딩되는 행(rows) 수를 줄일 수 있습니다. 일부만 변환 가능한 조건은 일치하는 행을 모두 포함하도록 범위가 확장되며, ClickHouse는 스캔 후 전체 필터(filter)를 다시 적용합니다."}]}]} />
 
 Vortex 파일을 읽을 때 최상위 정수(integer), floating-point, 문자열/바이너리, `Bool`, `Date`, `Date32`, `DateTime64` 컬럼에 대한 WHERE 조건 중 변환 가능한 부분을 스캔 단계로 푸시다운하여, 선택도가 높은 쿼리에서 읽고 디코딩하는 데이터 양을 줄입니다. 스캔 내부에서는 조건 중 변환된 부분만 적용됩니다. 일부만 변환 가능한 조건은 일치하는 행을 모두 포함하도록 범위가 확장되므로, 일치하지 않는 행도 읽히고 디코딩될 수 있습니다. ClickHouse는 스캔 후 전체 필터를 다시 적용합니다.
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Vortex 리더가 반환하는 블록당 최대 행 수를 지정하는 새로운 설정입니다."}]}]} />
+
+Vortex 리더가 반환하는 블록당 최대 행(rows) 수입니다. 리더는 파일의 각 분할(split)을 이 값 이하의 행으로 구성된 블록(blocks)으로 변환합니다. 쿼리가 읽는 컬럼의 타입이 `IPv6`, `Int128`, `UInt128`, `Int256` 또는 `UInt256`이면(다른 타입 내부에 포함된 경우 포함) 각 분할은 하나의 블록이 됩니다. 리더가 블록의 모든 값을 기준으로 문자열(strings)이 해당 타입의 원시 바이트인지 텍스트인지 판단하기 때문입니다.
 
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 

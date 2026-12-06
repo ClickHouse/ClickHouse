@@ -234,7 +234,7 @@ ClickHouse では、オープンテーブルフォーマットを読み取る方
     集計結果を書き込む:
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ ClickHouse では、オープンテーブルフォーマットを読み取る方
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      バージョン 25.7 から 26.1 では、この設定の名前は `allow_experimental_insert_into_iceberg` です。
+    </Note>
 
     生成されたIcebergテーブルは、Iceberg互換の任意のエンジンで読み取ることができます。
 

@@ -317,10 +317,10 @@ Kafka エンジンテーブルはいったん削除し、新しい設定で再�
   ##### 不正な形式のメッセージの処理 {#handling-malformed-messages}
 </div>
 
-Kafka は、しばしばデータの「投げ込み先」として使われます。その結果、トピック内で複数のメッセージ形式が混在したり、フィールド名に一貫性がなくなったりします。こうした状況は避け、Kafka に書き込む前にメッセージが整形式かつ一貫したものになるよう、Kafka Streams や ksqlDB などの Kafka の機能を活用してください。これらの方法が使えない場合でも、ClickHouse には対処に役立つ機能がいくつかあります。
+Kafka は、しばしばデータの「投げ込み先」として使われます。その結果、トピック内で複数のメッセージフォーマットが混在したり、フィールド名に一貫性がなくなったりします。こうした状況は避け、Kafka に挿入する前にメッセージが整形式かつ一貫したものになるよう、Kafka Streams や ksqlDB などの Kafka の機能を活用してください。これらの方法が使えない場合でも、ClickHouse には対処に役立つ機能がいくつかあります。
 
 * メッセージのフィールドは文字列として扱います。必要に応じて、materialized view ステートメント内で関数を使ってクレンジングや CAST を行えます。これは本番向けの解決策ではありませんが、一度限りのインジェストには役立つ場合があります。
-* トピックから JSON を読み込み、JSONEachRow フォーマットを使用している場合は、設定 [`input_format_skip_unknown_fields`](/ja/reference/settings/formats/input-format#input_format_skip_unknown_fields) を使用してください。データの書き込み時、デフォルトでは、入力データにターゲットテーブルに存在しないカラムが含まれていると、ClickHouse は例外をスローします。ただし、このオプションを有効にすると、こうした余分なカラムは無視されます。これも本番レベルの解決策ではなく、他の利用者を混乱させる可能性があります。
+* トピックから JSON を読み込み、JSONEachRow フォーマットを使用している場合、ターゲットテーブルに存在しないフィールドの扱いは設定 [`input_format_skip_unknown_fields`](/ja/reference/settings/formats/input-format#input_format_skip_unknown_fields) によって制御されます。この設定はデフォルトで有効になっており、Kafka テーブルの `SETTINGS` で明示的に指定しない限り Kafka テーブルエンジンによって有効化されるため、こうした余分なフィールドは無視されます。この設定が無効の場合は、代わりに ClickHouse が例外をスローします。これも、この動作に頼るのは本番レベルの解決策とは言えず、他の利用者を混乱させる可能性があります。
 * 設定 `kafka_skip_broken_messages` の利用も検討してください。これを使うには、不正な形式のメッセージに対するブロックごとの許容度を、`kafka_max_block_size` を踏まえてユーザーが指定する必要があります。この許容度を超えた場合 (絶対メッセージ数で判定) 、通常どおり例外が発生し、それ以外のメッセージはスキップされます。
 
 <div id="delivery-semantics-and-challenges-with-duplicates">

@@ -1067,6 +1067,23 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 مسار الملف المستخدَم لتسجيل الأخطاء أثناء قراءة تنسيقات النص (CSV، TSV).
 
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتخطي مرات الظهور المتكررة لحقل ضمن صف من بيانات الإدخال بدلاً من إطلاق استثناء."}]}]} />
+
+يُفعّل أو يُعطّل تخطي مرات الظهور المتكررة لحقل ضمن صف واحد من بيانات الإدخال.
+
+عند تفعيله، يحتفظ الحقل الذي يتكرر في الصف بقيمته الأولى، وتُتخطّى مرات ظهوره الأخرى بدلاً من إطلاق الاستثناء `Duplicate field found`. وعندئذٍ يُحدَّد نوع هذا الحقل عند استنتاج المخطط بناءً على قيمته الأولى.
+
+الصيغ المدعومة:
+
+* `JSONEachRow` والصيغ التي تقرأ كائنات JSON بالطريقة نفسها (`JSONStringsEachRow`، و`JSONObjectEachRow`، وصفوف `JSON`)، بما في ذلك الحقول المتداخلة التي تُقرأ باستخدام `input_format_import_nested_json`
+* `BSONEachRow`
+* `TSKV`
+* `Form`
+
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1227,6 +1244,14 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لدفع الأجزاء القابلة للترجمة من شروط WHERE المطبقة على أعمدة top-level من أنواع الأعداد الصحيحة، والفاصلة العائمة، وstring\/binary، و`Bool`، و`Date`، و`Date32`، و`DateTime64` إلى داخل عملية الفحص في صيغة Vortex، مما قد يقلل عدد الصفوف التي يُفك ترميزها؛ أما الشرط الذي لا يمكن ترجمته إلا جزئيًا فيُوسَّع إلى شرط يحتفظ بكل صف مطابق على الأقل، ثم يعيد ClickHouse تطبيق عامل التصفية الكامل بعد الفحص."}]}]} />
 
 عند قراءة ملفات Vortex، تُدفع الأجزاء القابلة للترجمة من شروط WHERE المطبقة على أعمدة top-level من أنواع الأعداد الصحيحة، والفاصلة العائمة، وstring/binary، و`Bool`، و`Date`، و`Date32`، و`DateTime64` إلى داخل عملية الفحص، بحيث يقرأ الاستعلام الانتقائي بيانات أقل ويفك ترميز كمية أقل منها. ولا يُطبَّق داخل الفحص إلا الجزء المترجَم من الشرط؛ إذ يُوسَّع الشرط الذي لا يمكن ترجمته إلا جزئيًا إلى شرط يحتفظ بكل صف مطابق على الأقل، ومن ثَمّ قد تُقرأ صفوف غير مطابقة ويُفك ترميزها. ويعيد ClickHouse تطبيق عامل التصفية الكامل بعد الفحص.
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "إعداد جديد للحد الأقصى لعدد الصفوف في الكتلة التي يُعيدها قارئ Vortex."}]}]} />
+
+الحد الأقصى لعدد الصفوف في الكتلة التي يُعيدها قارئ Vortex. يحوّل القارئ كل جزء مُقسَّم من الملف إلى كتل لا يتجاوز عدد صفوف كل منها هذه القيمة. إذا كان أحد الأعمدة التي يقرؤها الاستعلام من النوع `IPv6` أو `Int128` أو `UInt128` أو `Int256` أو `UInt256`، ولو كان متداخلًا داخل نوع آخر، فإن كل جزء يُشكّل كتلة واحدة، لأن القارئ يعتمد على جميع قيم الكتلة ليحدد ما إذا كانت السلاسل النصية تمثل البايتات الخام لهذه الأنواع أم نصًا.
 
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 

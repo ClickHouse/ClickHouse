@@ -319,9 +319,9 @@ Kafka 엔진 테이블을 삭제한 후 새 설정으로 다시 생성하는 것
 
 Kafka는 흔히 데이터의 &quot;잡동사니 저장소&quot;처럼 사용됩니다. 그 결과 하나의 토픽에 서로 다른 메시지 포맷과 일관되지 않은 필드 이름이 뒤섞여 들어가는 경우가 있습니다. 이런 방식은 피하고, Kafka에 삽입하기 전에 메시지가 올바른 형식과 일관성을 갖추도록 Kafka Streams나 ksqlDB 같은 Kafka 기능을 활용하십시오. 이러한 방법을 사용할 수 없다면, ClickHouse에서 도움이 될 수 있는 몇 가지 기능이 있습니다.
 
-* 메시지 필드를 문자열로 취급하십시오. 필요한 경우 materialized view 구문에서 함수를 사용해 정제와 CAST를 수행할 수 있습니다. 이는 운영 환경용 해결책으로 보기는 어렵지만, 일회성 수집에는 도움이 될 수 있습니다.
-* 토픽에서 JSON을 읽고 JSONEachRow 포맷을 사용하는 경우 [`input_format_skip_unknown_fields`](/ko/reference/settings/formats/input-format#input_format_skip_unknown_fields) 설정을 사용하십시오. 데이터를 쓸 때 ClickHouse는 기본적으로 입력 데이터에 대상 테이블(target table)에 없는 컬럼이 포함되어 있으면 예외를 발생시킵니다. 하지만 이 옵션을 활성화하면 이러한 초과 컬럼은 무시됩니다. 다시 말해, 이 역시 운영 환경 수준의 해결책은 아니며 다른 사용자를 혼란스럽게 할 수 있습니다.
-* `kafka_skip_broken_messages` 설정도 고려하십시오. 이 설정을 사용하려면 잘못된 형식의 메시지에 대해 block당 허용 수준을 지정해야 하며, 이는 `kafka_max_block_size`를 기준으로 판단됩니다. 이 허용치를 초과하면(절대 메시지 수 기준) 일반적인 예외 동작으로 돌아가며, 다른 메시지는 건너뛰게 됩니다.
+* 메시지 필드를 문자열로 취급하십시오. 필요한 경우 materialized view SQL 문에서 함수를 사용해 정제와 CAST를 수행할 수 있습니다. 이는 운영 환경용 해결책으로 보기는 어렵지만, 일회성 수집에는 도움이 될 수 있습니다.
+* 토픽에서 JSON을 읽고 JSONEachRow 포맷을 사용하는 경우, [`input_format_skip_unknown_fields`](/ko/reference/settings/formats/input-format#input_format_skip_unknown_fields) 설정은 대상 테이블(target table)에 없는 필드를 어떻게 처리할지 제어합니다. 이 설정은 기본적으로 활성화되어 있으며, Kafka 테이블(Kafka Table)의 `SETTINGS`에서 명시적으로 지정하지 않는 한 Kafka 테이블 엔진이 이 설정을 활성화하므로 이러한 초과 필드는 무시됩니다. 이 설정이 비활성화되어 있으면 ClickHouse가 대신 예외를 발생시킵니다. 앞서 말했듯이, 이 동작에 의존하는 방식은 운영 환경 수준의 해결책이 아니며 다른 사용자를 혼란스럽게 할 수 있습니다.
+* `kafka_skip_broken_messages` 설정도 고려하십시오. 이 설정을 사용하려면 잘못된 형식의 메시지에 대해 블록(Block)당 허용 수준을 지정해야 하며, 이는 `kafka_max_block_size`를 기준으로 판단됩니다. 이 허용치를 초과하면(절대 메시지 수 기준) 일반적인 예외 동작으로 돌아가며, 다른 메시지는 건너뛰게 됩니다.
 
 <div id="delivery-semantics-and-challenges-with-duplicates">
   ##### 전달 시맨틱과 중복 문제 {#delivery-semantics-and-challenges-with-duplicates}

@@ -115,7 +115,7 @@ Tempo em segundos gasto em operações de gravação solicitadas de todos os dis
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-O número máximo de núcleos de CPU segundo os CGroups.
+O número máximo de núcleos de CPU segundo os CGroups: o valor mínimo entre a Cota de CPU dividida pelo seu período e o número de CPUs no cpuset efetivo.
 
 ### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
 
@@ -451,7 +451,7 @@ Uma métrica interna do alocador de memória de baixo nível (jemalloc). Consult
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-Total de bytes ativos no pool de arenas dedicadas do jemalloc para o MergeTree (arenas `jemalloc.mergetree_arena.count`). Ela mantém o estado de longa duração das tabelas, para todos os motores e não apenas para o MergeTree: o objeto de armazenamento e seus metadados, conforme construídos por `StorageFactory::get`, e, no caso do MergeTree, também os metadados por parte (`SerializationInfoByName`, a árvore `MergeTreeDataPartChecksums`, os delegates `Poco::LRUCache<String, ColumnSize>` dentro de cada `IMergeTreeDataPart`, os maps `ColumnSize`/`IndexSize` por parte, `MinMaxIndex`, `VersionMetadataOnDisk` e o próprio objeto `MergeTreeDataPart{Compact,Wide}`), metadados compartilhados entre as partes de uma tabela (`NamesAndTypesList`, `column_name_to_position`, o map `serializations` e `ColumnsSubstreams`, consulte `SharedPartColumns.h`), além de metadados por tabela (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` configurados por `setProperties`, a agregação `serialization_hints` e o `shared_part_columns_cache`). Tanto as partes ativas quanto as partes desatualizadas pendentes de limpeza contribuem para esse total. Ela é distinta da arena de cache e da arena de JIT. As colunas por parte `system.parts.primary_key_bytes_in_memory[_allocated]` e `system.parts.index_granularity_bytes_in_memory[_allocated]` são subconjuntos dessa métrica (quando seus valores são diferentes de zero). O índice primário é alocado aqui mesmo quando pertence a `PrimaryIndexCache` (intencionalmente: realocá-lo no limite do cache poderia falhar depois que uma parte já estivesse confirmada), portanto `PrimaryIndexCacheBytes` se sobrepõe a essa métrica.
+Total de bytes ativos no pool de arenas dedicadas do jemalloc para o MergeTree (arenas `jemalloc.mergetree_arena.count`). Ela mantém o estado de longa duração das tabelas, para todos os motores e não apenas para o MergeTree: o objeto de armazenamento e seus metadados, conforme construídos por `StorageFactory::get`, e, no caso do MergeTree, também os metadados por parte (`SerializationInfoByName`, a árvore `MergeTreeDataPartChecksums`, o cache de tamanhos de subcolunas de cada `IMergeTreeDataPart`, os maps `ColumnSize`/`IndexSize` por parte, `MinMaxIndex`, `VersionMetadataOnDisk` e o próprio objeto `MergeTreeDataPart{Compact,Wide}`), metadados compartilhados entre as partes de uma tabela (`NamesAndTypesList`, `column_name_to_position`, o map `serializations` e `ColumnsSubstreams`, consulte `SharedPartColumns.h`), além de metadados por tabela (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` configurados por `setProperties`, a agregação `serialization_hints` e o `shared_part_columns_cache`). Tanto as partes ativas quanto as partes desatualizadas pendentes de limpeza contribuem para esse total. Ela é distinta da arena de cache e da arena JIT. As colunas por parte `system.parts.primary_key_bytes_in_memory[_allocated]` e `system.parts.index_granularity_bytes_in_memory[_allocated]` são subconjuntos dessa métrica (quando seus valores são diferentes de zero). O índice primário é alocado aqui mesmo quando pertence a `PrimaryIndexCache` (intencionalmente: realocá-lo no limite do cache poderia falhar depois que uma parte já estivesse confirmada), portanto `PrimaryIndexCacheBytes` se sobrepõe a essa métrica.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -575,7 +575,7 @@ Número de entradas armazenadas no cache em memória dos logs mais recentes
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Memória ocupada pelo cache em memória para os logs mais recentes: as próprias entradas de log mais a sobrecarga de alocação por entrada. Este é o valor limitado por `latest_logs_cache_size_threshold`
+Memória ocupada pelo cache em memória para os logs mais recentes: as próprias entradas de log mais a sobrecarga de alocação por entrada. Este é o valor limitado por `latest_logs_cache_size_threshold`, que é ignorado para logs comprimidos (`compress_logs`)
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

@@ -69,7 +69,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="BYOC はオートスケーリングをサポートしていますか？">
-  サービスレベルの (垂直) オートスケーリングはロードマップに含まれています。現在利用可能な機能は、コンソールでの手動の垂直・水平スケーリング、予測可能な負荷パターン向けのスケジュールスケーリング、断続的なワークロード向けの自動アイドル化と復帰、インフラストラクチャレベルでのノードグループの自動スケーリングです。ノードを自分で管理する必要はありません。ClickHouse Keeper は ClickHouse によって監視およびスケーリングされます。
+  サービスレベルの水平および垂直オートスケーリングは、機能フラグによって制限されています。自動水平スケーリングは、オートスケーリングが有効になっているデプロイメントでのみ利用でき、各レプリカのサイズを固定したまま、設定された制限の範囲内でレプリカ数を調整します。垂直オートスケーリングは、組織で有効化されている場合にのみ利用できます。ご利用のデプロイメントでの利用可否については、サポートにお問い合わせください。現在利用可能な機能は、コンソールでの手動の垂直・水平スケーリング、予測可能な負荷パターン向けのスケジュールスケーリング、断続的なワークロード向けの自動アイドル化と復帰、インフラストラクチャレベルでのノードグループの自動スケーリングです。ノードを自分で管理する必要はありません。ClickHouse Keeper は ClickHouse によって監視およびスケーリングされます。
 </Accordion>
 
 <Accordion title="BYOC はどのインスタンスタイプで実行されますか？インスタンスファミリーを変更できますか？">
@@ -109,7 +109,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="ClickHouse コントロールプレーンは、当社アカウント内の Kubernetes API にどのように接続しますか？Tailscale は必要ですか？">
-  デフォルトでは、Kubernetes API エンドポイントはパブリックであり、そのアクセスを制限する仕組みはクラウドごとに異なります。AWS では ClickHouse の NAT IP アドレスのみを含む IP 許可リストで制限されます (このデフォルト設定を使用している間は、コントロールプレーンによるクラスター管理に必要なため、ClickHouse の許可リストエントリを削除しないでください)。GCP と Azure では IP 許可リストではなくクラウド IAM で制限されます ([Kubernetes API server exposure](/ja/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) を参照)。代わりに、ClickHouse チームと調整のうえ、エンドポイントをプライベートアクセス専用に切り替えることもできます。AWS では VPC Lattice を使用し (プライベート EKS アクセス用の Tailscale は非推奨)、Azure では プライベートリンク を使用します。GCP では、パブリック IP エンドポイントを無効にすると、管理アクセスは IAM で認可された DNS ベースのエンドポイント (お客様の VPC ネットワーク外に配置) に移行し、デプロイツール、モニタリング、トラブルシューティングには Tailscale が使用されます。詳細は [configuration](/ja/products/bring-your-own-cloud/configuration/configurations) を参照してください。これは Kubernetes API にのみ適用される点に注意してください。クラウドプロバイダー API 呼び出し (たとえば AWS の EKS や EC2) は、クロスアカウントでのロール引き受けを通じて ClickHouse Cloud のネットワークから発信されるため、Tailscale 経由でルーティングすることはできません。詳細は [cloud provider APIs vs the Kubernetes API](/ja/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api) を参照してください。
+  デフォルトでは、Kubernetes API エンドポイントはパブリックであり、そのアクセスを制限する仕組みはクラウドごとに異なります。AWS では ClickHouse の NAT IP アドレスのみを含む IP 許可リストで制限されます (このデフォルト設定を使用している間は、コントロールプレーンによるクラスター管理に必要なため、ClickHouse の許可リストエントリを削除しないでください)。GCP と Azure では IP 許可リストではなくクラウド IAM で制限されます ([Kubernetes API server exposure](/ja/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) を参照)。代わりに、ClickHouse チームと調整のうえ、エンドポイントをプライベートアクセス専用に切り替えることもできます。AWS では VPC Lattice を使用し (プライベート EKS アクセス用の Tailscale は非推奨)、Azure では プライベートリンク を使用します。GCP では、管理サービスとデプロイツールはデフォルトで DNS ベースのエンドポイントを使用し、IP 許可リストではなく IAM (`container.clusters.connect`) によって認可されます。パブリック IP エンドポイントは有効なままですが、ClickHouse の管理用エグレス範囲に制限されます。プライベートモードに切り替えるとパブリック IP エンドポイントが無効になり、Tailscale に移行するのは監視とエンジニアによるトラブルシューティングのみです。詳細は [設定](/ja/products/bring-your-own-cloud/configuration/configurations) を参照してください。これは Kubernetes API にのみ適用される点に注意してください。クラウドプロバイダー API 呼び出し (たとえば AWS の EKS や EC2) は、クロスアカウントでのロール引き受けを通じて ClickHouse Cloud のネットワークから発信されるため、Tailscale 経由でルーティングすることはできません。詳細は [cloud provider APIs vs the Kubernetes API](/ja/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api) を参照してください。
 </Accordion>
 
 <Accordion title="BYOC ネットワークとオブジェクトストレージ間のネットワーク通信はどのように行われますか？">
@@ -127,7 +127,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="サービスエンドポイントはパブリックインターネットに公開されますか？プライベート専用にできますか？">
-  ClickHouse 管理 VPC では、各サービスに IP アクセスリストで保護されたパブリックロードバランサーがデフォルトで割り当てられます。お客様のネットワークおよびピアリングされたネットワークから到達可能なプライベートロードバランサーは、ClickHouse Cloud コンソールで追加で有効にできます ([Load Balancers](/ja/products/bring-your-own-cloud/configuration/configurations#load-balancers) を参照) 。顧客管理 VPC ではデフォルトが逆になり、プライベートロードバランサーのみが有効になります。IP フィルタリングはイングレスプロキシ層で適用されるため、スキャンではロードバランサーのポートが開いているように見える場合がありますが、リストにない送信元からの接続は拒否されます。依存先がなくなれば、パブリックエンドポイントを完全に無効にできます。コンソールの [「Connection via」セレクター](/ja/products/bring-your-own-cloud/configuration/connect#connection-via) には、サービスで有効な各接続経路のエンドポイントが表示されます。[connectivity](/ja/products/bring-your-own-cloud/configuration/connect) を参照してください。
+  ClickHouse 管理 VPC では、各サービスに IP アクセスリストで保護されたパブリックロードバランサーがデフォルトで割り当てられます。お客様のネットワークおよびピアリングされたネットワークから到達可能なプライベートロードバランサーは、ClickHouse Cloud コンソールで追加で有効にできます ([Load Balancers](/ja/products/bring-your-own-cloud/configuration/configurations#load-balancers) を参照) 。顧客管理のVPC ではデフォルトが逆になり、プライベートロードバランサーのみが有効になります。IP フィルタリングはイングレスプロキシ層で適用されるため、スキャンではロードバランサーのポートが開いているように見える場合がありますが、リストにない送信元からの接続は拒否されます。依存先がなくなれば、パブリックエンドポイントを完全に無効にできます。コンソールの [「Connection via」セレクター](/ja/products/bring-your-own-cloud/configuration/connect#connection-via) には、サービスで有効な各接続経路のエンドポイントが表示されます。[connectivity](/ja/products/bring-your-own-cloud/configuration/connect) を参照してください。
 </Accordion>
 
 <Accordion title="独自の DNS ドメインを使用したり、独自の TLS 証明書を持ち込んだりできますか？">
@@ -139,7 +139,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="別の AWS リージョンから PrivateLink 経由で接続できますか？">
-  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse console では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
+  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse コンソール では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
 </Accordion>
 
 <Accordion title="ファイアウォールまたは egress ルールで許可する必要があるエンドポイントのリストはありますか？">
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="顧客管理の暗号化キー（CMEK）はサポートされていますか？">
-  現在、BYOC ではサポートされていません。保存データはクラウドプロバイダー管理のキーで暗号化されます。現在予定されている機能の一覧については、[概要](/ja/products/cloud/guides/infrastructure/deployment-options/byoc/overview)を参照してください。
+  はい。BYOC は AWS、GCP、Azure で透過的データ暗号化 (TDE) をサポートしており、TDE のデフォルトキーをお客様が管理するキー (CMEK) に置き換えることができます。すべてのキーはお客様のクラウドアカウント内に保持されます。TDE はサービスの作成時に有効化されます。TDE を使用しない場合、保存データはクラウドプロバイダー管理のキーで暗号化されます。詳細は、[データ暗号化](/ja/products/bring-your-own-cloud/reference/encryption)を参照してください。
 </Accordion>
 
 ### アップグレードとメンテナンス {#upgrades-and-maintenance}
