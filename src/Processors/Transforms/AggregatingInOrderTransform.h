@@ -111,6 +111,8 @@ private:
 
     Block res_header;
     Chunk current_chunk;
+    /// `current_chunk` is what `finalizeCurrentChunk` left of a chunk.
+    bool current_chunk_is_rest = false;
     Chunk to_push_chunk;
 
     RowsBeforeStepCounterPtr rows_before_aggregation;

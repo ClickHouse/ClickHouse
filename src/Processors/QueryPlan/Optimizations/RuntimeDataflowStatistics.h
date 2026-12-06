@@ -193,6 +193,8 @@ struct RuntimeDataflowStatisticsBlock
 
     std::atomic_size_t aggregation_input_rows{0};
     std::atomic_size_t aggregation_output_rows{0};
+    /// Set before the query runs. Without it `sampleAggregationInput` selects nothing.
+    bool sample_aggregation_input = true;
     std::atomic_size_t aggregation_input_chunks{0};
     std::atomic_size_t aggregation_sampled_rows{0};
     std::atomic_size_t aggregation_sampled_groups{0};
@@ -228,7 +230,10 @@ public:
 
     /// Whether to pass the next chunk of the input of the aggregation to `recordAggregationInputSample`: counting the
     /// groups of every chunk would cost too much.
-    bool sampleAggregationInput() { return block->aggregation_input_chunks.fetch_add(1, std::memory_order_relaxed) % 16 == 0; }
+    bool sampleAggregationInput()
+    {
+        return block->sample_aggregation_input && block->aggregation_input_chunks.fetch_add(1, std::memory_order_relaxed) % 16 == 0;
+    }
 
     /// Counts the groups in a chunk of the input of the aggregation, in blocks of 8192 rows. Rows of one block are read
     /// together, so the number of blocks a group has rows in bounds the number of replicas that would send it.

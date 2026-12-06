@@ -1733,6 +1733,7 @@ static bool decideAtBoundary(
 
         auto statistics_block
             = std::make_shared<RuntimeDataflowStatisticsBlock>(single_replica_plan_boundary_hash, rows_to_read, undecided_query_key);
+        statistics_block->sample_aggregation_input = optimization_settings.automatic_parallel_replicas_estimate_groups_per_replica;
         auto updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block);
 
         /// A replica whose partial aggregation uses memory-bound merging sorts its output by the group

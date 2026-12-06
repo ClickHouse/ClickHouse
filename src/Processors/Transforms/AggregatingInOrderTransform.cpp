@@ -138,7 +138,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             key_columns_raw[i] = materialized_columns.back().get();
     }
 
-    if (dataflow_cache_updater && dataflow_cache_updater->sampleAggregationInput())
+    /// The rest of a chunk comes here again every time a block of the output fills. It was sampled with the chunk.
+    if (dataflow_cache_updater && !current_chunk_is_rest && dataflow_cache_updater->sampleAggregationInput())
     {
         ColumnRawPtrs keys;
         for (const auto & column : key_columns)
@@ -327,6 +328,7 @@ void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_e
         source_column = source_column->cut(key_end, rows - key_end);
 
     current_chunk = Chunk(source_columns, rows - key_end);
+    current_chunk_is_rest = true;
     src_rows -= current_chunk.getNumRows();
 
     block_end_reached = true;
@@ -409,6 +411,7 @@ IProcessor::Status AggregatingInOrderTransform::prepare()
 
     chassert(!is_consume_finished);
     current_chunk = input.pull(true /* set_not_needed */);
+    current_chunk_is_rest = false;
     removeSpecialColumnRepresentations(current_chunk);
     return Status::Ready;
 }
