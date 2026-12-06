@@ -3380,8 +3380,27 @@ Such a view exposes the declared schema without parameters: it appears in the `s
 `SHOW COLUMNS` lists its columns, and a bare `DESCRIBE view` returns them.
 It also enforces the declared schema, throwing `TYPE_MISMATCH` when the schema after parameter substitution differs from the declared one.
 
-The setting is read when the view is created, and the outcome is stored with the view definition,
-so it is the same on every replica and across restarts, and turning the setting on or off does not change views that already exist.
+The setting is read when the view is created, and the outcome is stored with the view definition as the `ENFORCED` marker after the column list:
+
+```sql
+SHOW CREATE VIEW view;
+```
+
+```text
+CREATE VIEW default.view
+(
+    `n` UInt64
+) ENFORCED
+AS SELECT number AS n
+FROM numbers({upper_bound:UInt64})
+```
+
+Only a definition with the `ENFORCED` marker exposes and enforces its column list.
+It is therefore the same on every replica and across restarts, and turning the setting on or off does not change views that already exist.
+A view created before the setting was introduced, whose stored definition has a column list but no marker, keeps ignoring that list, as it always did.
+When the setting is disabled, the column list is ignored and dropped from the stored definition, and writing `ENFORCED` by hand is rejected.
+`ENFORCED` is allowed only after the column list of a parameterized view.
+A server that predates the `ENFORCED` marker cannot read a definition that carries it.
 
 ## Materialized View {#materialized-view}
 

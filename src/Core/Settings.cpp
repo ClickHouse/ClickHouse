@@ -12361,9 +12361,29 @@ returns
 ```
 
 The setting is read when the view is created, and the outcome is stored with the view definition:
-a view created while it was enabled keeps exposing its declared schema afterwards, on every replica
-and across restarts, and a view created while it was disabled is never exposed later. Turning the
-setting on or off does not change views that already exist.
+a view created while it was enabled is stored with the `ENFORCED` marker after its column list
+and keeps exposing its declared schema afterwards, on every replica and across restarts:
+
+```sql
+SHOW CREATE VIEW v_nums;
+```
+
+```text
+CREATE VIEW default.v_nums
+(
+    `n` UInt64
+) ENFORCED
+AS SELECT number AS n
+FROM numbers({upper_bound:UInt64})
+```
+
+A view created while it was disabled is stored without the column list and is never exposed later.
+Turning the setting on or off does not change views that already exist.
+
+Only a definition with the `ENFORCED` marker exposes and enforces its column list. A view created before
+the setting was introduced, whose stored definition has a column list but no marker, keeps ignoring that list.
+Writing `ENFORCED` by hand requires this setting to be enabled, and it is allowed only for a parameterized view
+with a column list. A server that predates the marker cannot read a definition that carries it.
 
 > [!WARNING]
 > A view that exposes a declared schema also enforces it: querying it throws `TYPE_MISMATCH` if the
