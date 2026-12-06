@@ -4,6 +4,7 @@
 
 #include <ctime>
 #include <memory>
+#include <vector>
 
 
 namespace DB
@@ -44,6 +45,10 @@ struct AWSSignatureV4Request
     /// The value describing the request body: a lowercase hex SHA-256 of the body, `UNSIGNED-PAYLOAD`
     /// or `STREAMING-UNSIGNED-PAYLOAD-TRAILER`.
     String payload_hash;
+
+    /// The lowercase names of the signed headers, sorted. Only these headers may be visible to the query
+    /// (through `getClientHTTPHeader`): the other headers can be added or changed by anyone who has got the request.
+    std::vector<String> signed_headers;
 };
 
 /// Validates the request and builds the string to sign from it.

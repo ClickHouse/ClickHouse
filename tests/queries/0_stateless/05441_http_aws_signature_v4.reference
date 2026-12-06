@@ -51,6 +51,8 @@ header with sequential spaces: 403 Code: 516
 signed custom header: 200 1	Hello
 2	World
 signed custom header split in two: 403 Code: 516
+signed and unsigned custom headers in a query: 200 [alice|]	1
+unsigned custom header in a presigned query: 200 [|]	1
 signed custom header with sequential spaces: 403 Code: 516
 range from the beginning: 200 1	Hello
 2	World

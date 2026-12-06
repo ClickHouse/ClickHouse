@@ -714,6 +714,7 @@ AWSSignatureV4Request parseAWSSignatureV4Request(const HTTPServerRequest & reque
 
     res.string_to_sign = fmt::format("{}\n{}\n{}/{}/{}/aws4_request\n{}",
         algorithm, components.amz_date, res.date, res.region, res.service, sha256Hex(canonical_request));
+    res.signed_headers = std::move(signed_headers);
 
     return res;
 }

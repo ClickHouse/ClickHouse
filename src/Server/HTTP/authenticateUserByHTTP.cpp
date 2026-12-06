@@ -12,10 +12,13 @@
 #include <Server/HTTP/HTTPServerResponse.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ClientInfo.h>
 #include <Interpreters/Session.h>
 
 #include <Poco/Net/HTTPBasicCredentials.h>
+#include <Poco/String.h>
 
+#include <algorithm>
 #include <optional>
 
 #if USE_SSL
@@ -203,6 +206,16 @@ bool authenticateUserByHTTP(
             throwMultipleAuthenticationMethods("AWS Signature Version 4", "authentication via parameters");
 
         aws_signature_v4 = parseAWSSignatureV4Request(request, time(nullptr));
+        /// The query can read the request headers with `getClientHTTPHeader`. The unsigned headers can be added or changed
+        /// without invalidating the signature (e.g. by anyone who has got a presigned URL), so they must not be visible to it.
+        {
+            ClientInfo signed_client_info = session.getClientInfo();
+            std::erase_if(signed_client_info.http_headers, [&](const auto & header)
+            {
+                return !std::ranges::binary_search(aws_signature_v4->signed_headers, Poco::toLower(header.first));
+            });
+            session.setClientInfo(signed_client_info);
+        }
         /// The access key ID is the user name.
         user = aws_signature_v4->access_key_id;
         checkUserNameNotEmptyAndServerHasEnoughMemory(user, "AWS Signature Version 4", global_context, session, client_address);

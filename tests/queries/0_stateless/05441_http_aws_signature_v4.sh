@@ -288,6 +288,14 @@ show("header with sequential spaces", signed_request("GET", table_path, headers=
 show("signed custom header", signed_request("GET", table_path, headers={"X-Tenant": "alice,bob"}))
 show("signed custom header split in two", signed_request("GET", table_path, headers={"X-Tenant": "alice,bob"},
      tamper_headers={"x-tenant": "alice", "X-Tenant": "bob"}))
+# Only the signed headers are visible to SQL: the unsigned ones can be added to a signed request by anyone.
+header_query = ("SELECT '[' || getClientHTTPHeader('X-Tenant') || '|' || getClientHTTPHeader('X-Unsigned') || ']',"
+                " getClientHTTPHeader('Host') != ''"
+                " SETTINGS allow_get_client_http_header = 1")
+show("signed and unsigned custom headers in a query", signed_request("GET", "/", params=[("query", header_query)],
+     headers={"X-Tenant": "alice", "X-Unsigned": "bob"}, sign_headers={"x-tenant"}))
+show("unsigned custom header in a presigned query", send("GET", "/", presigned_params("GET", "/", [("query", header_query)]),
+     headers={"X-Tenant": "bob", "X-Unsigned": "bob"}))
 show("signed custom header with sequential spaces", signed_request("GET", table_path, headers={"X-Tenant": "a b"},
      tamper_headers={"x-tenant": "a  b"}))
 
