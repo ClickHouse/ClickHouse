@@ -73,6 +73,13 @@ TOOL_QUESTION = "which databases are there"
 # What the mock says before the call.
 PREAMBLE = "MOCK-PREAMBLE."
 
+# The question that the mock reasons about before it calls the tool: the question above, with a
+# mark. The block of reasoning of its response is what a model that reasons by default gives when
+# it is not asked to show the reasoning: no text, and a signature.
+REASONING_MARK = "think first: "
+REASONED_TOOL_QUESTION = REASONING_MARK + TOOL_QUESTION
+REASONING_BLOCK = {"reasoningContent": {"reasoningText": {"text": "", "signature": "bW9jay1zaWduYXR1cmU="}}}
+
 # A Region that AWS does not have.
 REGION = "mock-region-1"
 
@@ -233,6 +240,9 @@ def describe_block(block):
         return f"toolResult(id={result.get('toolUseId')}, status={result.get('status')})"
     if "text" in block:
         return "text"
+    if "reasoningContent" in block:
+        # The whole block: it has to come back as the mock gave it.
+        return f"reasoningContent({json.dumps(block['reasoningContent'], sort_keys=True)})"
     return "/".join(sorted(block))
 
 
@@ -422,6 +432,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if call_tool:
             content = [{"text": PREAMBLE}, {"toolUse": {"toolUseId": "tooluse_mock_1", "name": "list_databases", "input": {}}}]
+            if REASONING_MARK in json.dumps(last):
+                content.insert(0, REASONING_BLOCK)
         else:
             content = [{"text": ANSWER + model}]
 
@@ -961,6 +973,30 @@ def tool_call(base, url):
         session.close()
 
 
+def reasoning_goes_back_with_the_tool_result(base, url):
+    """The model reasons before it calls a tool: its response has a block of reasoning before the
+    text and the call. The block goes back as it came, and where it was, with the result of the
+    call. Converse asks for it, and the current Claude models reason by default, so they give
+    such a block to every question that takes a tool."""
+    session = Session(
+        "reasoning_goes_back_with_the_tool_result",
+        base,
+        environment={**CREDENTIALS, "AWS_ENDPOINT_URL": url},
+        configuration={"provider": "bedrock", "aws_region": REGION, "model": "us.mock.text-profiled-v1:0"},
+    )
+    try:
+        text = session.ask(REASONED_TOOL_QUESTION)
+        show(f"  tool called: {'yes' if 'list_databases' in text else 'no'}")
+        show_answer(text)
+        session.show_requests()
+
+        # The next question carries the turn with its reasoning again.
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
 def login(base, url):
     """The Region of the environment is offered, and the menu of the models opens at the default
     model of the client, which the mock has this time."""
@@ -1113,6 +1149,7 @@ def main():
         without_credentials_of_aws(base, url)
         model_by_its_arn(base, url)
         tool_call(base, url)
+        reasoning_goes_back_with_the_tool_result(base, url)
         login(base, url)
         login_without_the_list_of_models(base, url)
         saved_provider(base, url)

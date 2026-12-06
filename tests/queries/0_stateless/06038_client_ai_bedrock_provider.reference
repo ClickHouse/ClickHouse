@@ -83,6 +83,21 @@ tool_call:
     user: toolResult(id=tooluse_mock_1, status=success)
     assistant: text
     user: text
+reasoning_goes_back_with_the_tool_result:
+  tool called: yes
+  answered by: us.mock.text-profiled-v1:0
+  request: POST /model/us.mock.text-profiled-v1:0/converse, signed with test-access-key for bedrock in mock-region-1
+  request: POST /model/us.mock.text-profiled-v1:0/converse, signed with test-access-key for bedrock in mock-region-1
+    user: text
+    assistant: reasoningContent({"reasoningText": {"signature": "bW9jay1zaWduYXR1cmU=", "text": ""}}), text, toolUse(list_databases, id=tooluse_mock_1)
+    user: toolResult(id=tooluse_mock_1, status=success)
+  answered by: us.mock.text-profiled-v1:0
+  request: POST /model/us.mock.text-profiled-v1:0/converse, signed with test-access-key for bedrock in mock-region-1
+    user: text
+    assistant: reasoningContent({"reasoningText": {"signature": "bW9jay1zaWduYXR1cmU=", "text": ""}}), text, toolUse(list_databases, id=tooluse_mock_1)
+    user: toolResult(id=tooluse_mock_1, status=success)
+    assistant: text
+    user: text
 login:
   offered: Anthropic: an API key  <- selected
   offered: OpenAI: an API key
