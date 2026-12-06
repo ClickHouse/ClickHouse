@@ -435,6 +435,15 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     if (!check_settings_of_query)
         mut_context->setQueryContext(nullptr);
 
+    /// The same for the key expressions of the projection, which are analysed with the settings of `query_context` otherwise.
+    ContextPtr key_context = query_context;
+    if (!check_settings_of_query && query_context->hasQueryContext())
+    {
+        auto stored_key_context = Context::createCopy(query_context);
+        stored_key_context->setQueryContext(nullptr);
+        key_context = stored_key_context;
+    }
+
     bool is_aggregate = false;
     {
         /// Use all column names and types but as Ordinary columns for the Analyzer. This avoids
@@ -478,7 +487,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         auto & select_list = result.query_ast->as<ASTSelectQuery &>().select()->children;
         select_list.pop_back();
         for (const auto & column :
-             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context).expression->getRequiredColumns())
+             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context).expression->getRequiredColumns())
         {
             /// A column of the source table, which an alias of the same name does not replace.
             auto identifier = make_intrusive<ASTIdentifier>(column);
@@ -544,8 +553,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
                 order_expression = function_node;
             }
             auto columns_with_state = ColumnsDescription(result.sample_block.getNamesAndTypesList());
-            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
-            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
+            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
+            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
             metadata.primary_key.definition_ast = nullptr;
         }
         else
@@ -562,8 +571,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
         const auto virtuals = metadata_snapshot->virtuals;
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 

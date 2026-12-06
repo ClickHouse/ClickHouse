@@ -1216,9 +1216,9 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     return ttl_context;
 }
 
-/// The context to analyze the aggregates of a stored `TTL ... GROUP BY ... SET`. It has no query context, as when the
-/// table is loaded, so that the aggregates are not checked against the settings of a query that does not define them
-/// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
+/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It has no query context,
+/// as when the table is loaded, so that the aggregates in it are not checked against the settings of a query that does not
+/// define them (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
 ContextPtr getTTLAggregationContext(const ContextPtr & context)
 {
     auto expression_context = getTTLExpressionContext(context);
@@ -1230,7 +1230,7 @@ ContextPtr getTTLAggregationContext(const ContextPtr & context)
     return aggregation_context;
 }
 
-/// The context to analyze the aggregates of a `TTL ... GROUP BY ... SET` that the query defines. It is the context of a stored
+/// The context to analyze a TTL that the query defines. It is the context of a stored
 /// TTL, with the server settings, except the settings that enable codecs, which come from the query, so that the aggregates and
 /// the functions that create aggregates (`arrayReduce`) anywhere in the assignment are checked against them
 /// (`IAggregateFunction::checkAllowedBySettings`), as the codec of `RECOMPRESS` is.
@@ -1478,7 +1478,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
     auto ast = expression_ast->clone();
-    return buildExpressionAndSets(ast, expression_source_columns, getTTLExpressionContext(context));
+    return buildExpressionAndSets(ast, expression_source_columns, getTTLAggregationContext(context));
 }
 
 ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & context) const
@@ -1490,7 +1490,7 @@ ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & contex
         auto ast = where_expression_ast->clone();
         /// Only the TTL timestamp expression needs widening. The `DELETE WHERE`
         /// predicate must keep the table's original static column types.
-        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLExpressionContext(context), nullptr, false);
+        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLAggregationContext(context), nullptr, false);
     }
 
     return {};
@@ -1504,7 +1504,13 @@ TTLDescription TTLDescription::getTTLFromAST(
     TTLValidationMode validation_mode,
     bool trust_recompression_codec)
 {
-    const auto expression_context = getTTLExpressionContext(context);
+    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
+
+    /// A TTL that the query defines is checked against the codec enable settings of the query, anywhere in it (the timestamp,
+    /// `DELETE WHERE`, `GROUP BY ... SET`), as the codec of `RECOMPRESS` is. A stored TTL is analysed as when the table is loaded
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
+    const auto expression_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
 
     TTLDescription result;
     const auto * ttl_element = definition_ast->as<ASTTTLElement>();
@@ -1516,8 +1522,6 @@ TTLDescription TTLDescription::getTTLFromAST(
         result.expression_ast = definition_ast->clone();
 
     checkExpressionDoesntContainSubqueries(*result.expression_ast);
-
-    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
 
     /// Pin the `Variant`/`Dynamic` build strictness per the validation mode (see `TTLValidationMode` for
     /// the reasoning): strict for a validated user DDL, lenient when loading existing metadata. With
@@ -1632,13 +1636,11 @@ TTLDescription TTLDescription::getTTLFromAST(
 
             result.group_by_keys = Names(pk_columns.begin(), pk_columns.begin() + group_by_key.size());
 
-            const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
-            const auto aggregation_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
             for (auto [name, value] : aggregations)
             {
                 auto assignment_ast = value->clone();
-                auto syntax_result = TreeRewriter(aggregation_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
-                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, aggregation_context);
+                auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
+                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
 
                 TTLAggregateDescription set_part;
                 set_part.column_name = name;

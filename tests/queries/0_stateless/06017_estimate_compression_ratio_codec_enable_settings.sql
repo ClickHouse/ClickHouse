@@ -150,3 +150,30 @@ DROP TABLE estimate_wallaby_alias;
 -- A fresh TTL ... GROUP BY is checked, also when the estimator is inside another expression.
 CREATE TABLE estimate_wallaby_ttl (d Date, k UInt8, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE estimate_wallaby_ttl (d Date, k UInt8, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = arrayReduce('estimateCompressionRatio(\'Wallaby\')', [sum(x)]); -- { serverError BAD_ARGUMENTS }
+
+-- A fresh TTL timestamp or `DELETE WHERE` is checked against the settings of the query, and the stored one is not.
+CREATE TABLE estimate_wallaby_ttl (d Date, x Float64) ENGINE = MergeTree ORDER BY tuple() TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]))); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE estimate_wallaby_ttl (d Date, x Float64) ENGINE = MergeTree ORDER BY tuple() TTL d + INTERVAL 1 DAY DELETE WHERE arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]) >= 0; -- { serverError BAD_ARGUMENTS }
+DROP TABLE IF EXISTS estimate_wallaby_ttl;
+DROP TABLE IF EXISTS estimate_wallaby_ttl_where;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_ttl (d Date, x Float64) ENGINE = MergeTree ORDER BY tuple() TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])));
+CREATE TABLE estimate_wallaby_ttl_where (d Date, x Float64) ENGINE = MergeTree ORDER BY tuple() TTL d + INTERVAL 1 DAY DELETE WHERE arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]) >= 0;
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_ttl;
+ATTACH TABLE estimate_wallaby_ttl;
+ALTER TABLE estimate_wallaby_ttl ADD COLUMN y UInt8;
+DETACH TABLE estimate_wallaby_ttl_where;
+ATTACH TABLE estimate_wallaby_ttl_where;
+DROP TABLE estimate_wallaby_ttl;
+DROP TABLE estimate_wallaby_ttl_where;
+
+-- The sorting key of a normal projection is not rechecked on `ATTACH` or an unrelated `ALTER`.
+DROP TABLE IF EXISTS estimate_wallaby_projection_key;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_projection_key (x Float64, PROJECTION p (SELECT x ORDER BY arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]))) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_projection_key;
+ATTACH TABLE estimate_wallaby_projection_key;
+ALTER TABLE estimate_wallaby_projection_key ADD COLUMN y UInt8;
+DROP TABLE estimate_wallaby_projection_key;
