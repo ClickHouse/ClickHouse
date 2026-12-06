@@ -54,6 +54,9 @@ public:
     /// reading other ranges.
     PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used);
 
+    /// Already read bytes of the file at `offset`: finalizeRanges serves the registered ranges inside them from memory.
+    void keepTail(size_t offset, PaddedPODArray<char> && data);
+
     /// Called at most once, after all registerRange calls and before all enqueue/getRangeData calls.
     void finalizeRanges();
 
@@ -227,6 +230,9 @@ private:
 
     size_t file_size{};
     bool is_local_file = false;
+    /// See keepTail.
+    size_t tail_offset = 0;
+    PaddedPODArray<char> tail;
     size_t min_bytes_for_seek{};
     size_t bytes_per_read_task{};
 

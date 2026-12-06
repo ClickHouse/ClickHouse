@@ -180,6 +180,15 @@ PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool like
     return handle;
 }
 
+void Prefetcher::keepTail(size_t offset, PaddedPODArray<char> && data)
+{
+    chassert(!ranges_finalized.load(std::memory_order_relaxed));
+    if (read_mode == ReadMode::EntireFileIsInMemory || offset > file_size || data.size() > file_size - offset)
+        return;
+    tail_offset = offset;
+    tail = std::move(data);
+}
+
 void Prefetcher::finalizeRanges()
 {
     bool already_finalized = ranges_finalized.exchange(true);  /// NOLINT(clang-analyzer-deadcode.DeadStores)
@@ -197,6 +206,48 @@ void Prefetcher::finalizeRanges()
             req->range_idx = i;
         else
             chassert(s == RequestState::State::Cancelled);
+    }
+
+    /// The ranges inside the tail get one done task that owns it, so a read that reaches them stops there.
+    if (!tail.empty())
+    {
+        const size_t tail_end = tail_offset + tail.size();
+        auto served_from_tail = [&](const RangeState & range)
+        {
+            return range.end <= tail_end && range.request->state.load(std::memory_order_relaxed) == RequestState::State::HasRange;
+        };
+        auto first = std::partition_point(
+            ranges.begin(), ranges.end(), [&](const RangeState & range) { return range.start < tail_offset; });
+        size_t covered = 0;
+        size_t served = 0;
+        for (auto it = first; it != ranges.end(); ++it)
+        {
+            if (served_from_tail(*it))
+            {
+                covered += it->length();
+                ++served;
+            }
+        }
+        if (served > 0)
+        {
+            Task & task = tasks.emplace_back();
+            task.offset = tail_offset;
+            task.length = tail.size();
+            task.buf = std::move(tail);
+            task.memory_amplification = covered == 0 ? 1. : static_cast<double>(task.length) / static_cast<double>(covered);
+            task.refcount.store(served);
+            task.state.store(Task::State::Done);
+            for (auto it = first; it != ranges.end(); ++it)
+            {
+                if (!served_from_tail(*it))
+                    continue;
+                RequestState * req = it->request;
+                req->task = &task;
+                req->task_offset = it->start - task.offset;
+                req->state.store(RequestState::State::HasTask, std::memory_order_relaxed);
+            }
+        }
+        tail = {};
     }
 }
 
