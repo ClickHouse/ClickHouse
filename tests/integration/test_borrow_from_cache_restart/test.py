@@ -288,6 +288,18 @@ def test_borrow_from_cache_restart_with_absent_cache(started_cluster):
     )
     node.query("INSERT INTO borrowed_cfg_survivor VALUES (1), (2)")
     assert node.query("SELECT count() FROM borrowed_cfg_survivor").strip() == "2"
+    # `Set` and `Join` share `StorageSetOrJoinBase`, whose attach path recreates the table
+    # directory; on the read-only disk it must attach empty instead of failing.
+    node.query(
+        "CREATE TABLE borrowed_cfg_set (key UInt64) ENGINE = Set SETTINGS disk = 'borrowed_cfg'"
+    )
+    node.query("INSERT INTO borrowed_cfg_set VALUES (1), (2)")
+    node.query(
+        "CREATE TABLE borrowed_cfg_join (key UInt64, value String) ENGINE = Join(ANY, LEFT, key) "
+        "SETTINGS disk = 'borrowed_cfg'"
+    )
+    node.query("INSERT INTO borrowed_cfg_join VALUES (1, 'a'), (2, 'b')")
+    assert node.query("SELECT count() FROM borrowed_cfg_join").strip() == "2"
 
     # Remove the cache-defining disk so the cache is not registered after the restart.
     node.exec_in_container(
@@ -313,6 +325,18 @@ def test_borrow_from_cache_restart_with_absent_cache(started_cluster):
         "INSERT INTO borrowed_cfg_survivor VALUES (3)"
     )
     node.query("DROP TABLE borrowed_cfg_survivor SYNC")
+
+    # The same for `Set` and `Join`: attached empty, readable, writes rejected.
+    assert node.query("SELECT 1 IN borrowed_cfg_set").strip() == "0"
+    assert node.query("SELECT count() FROM borrowed_cfg_join").strip() == "0"
+    assert (
+        node.query("SELECT joinGet('borrowed_cfg_join', 'value', toUInt64(1))").strip()
+        == ""
+    )
+    node.query_and_get_error("INSERT INTO borrowed_cfg_set VALUES (3)")
+    node.query_and_get_error("INSERT INTO borrowed_cfg_join VALUES (3, 'c')")
+    node.query("DROP TABLE borrowed_cfg_set SYNC")
+    node.query("DROP TABLE borrowed_cfg_join SYNC")
 
     # While the cache is absent the disk is read-only, so writes are rejected with a clear error
     # rather than crashing or silently succeeding.
@@ -394,6 +418,19 @@ def test_borrow_from_cache_restore_into_table_attached_while_cache_was_absent(
     )
     node.query("INSERT INTO borrowed_restore_log VALUES (1), (2), (3)")
     node.query("INSERT INTO borrowed_restore_stripelog VALUES (1), (2), (3)")
+    # `Set` and `Join` have no backup support, but they recreate their directory before the first
+    # write in the same way, so check that they become writable again too.
+    for table in ["borrowed_restore_set", "borrowed_restore_join"]:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        "CREATE TABLE borrowed_restore_set (key UInt64) ENGINE = Set SETTINGS disk = 'borrowed_cfg'"
+    )
+    node.query(
+        "CREATE TABLE borrowed_restore_join (key UInt64, value String) ENGINE = Join(ANY, LEFT, key) "
+        "SETTINGS disk = 'borrowed_cfg'"
+    )
+    node.query("INSERT INTO borrowed_restore_set VALUES (1)")
+    node.query("INSERT INTO borrowed_restore_join VALUES (1, 'a')")
     node.query(
         "BACKUP TABLE borrowed_restore_log, TABLE borrowed_restore_stripelog "
         "TO File('/backups/restore_after_read_only_attach/')"
@@ -429,7 +466,23 @@ def test_borrow_from_cache_restore_into_table_attached_while_cache_was_absent(
     assert node.query("SELECT count() FROM borrowed_restore_log").strip() == "3"
     assert node.query("SELECT count() FROM borrowed_restore_stripelog").strip() == "3"
 
-    for table in ["borrowed_restore_log", "borrowed_restore_stripelog"]:
+    node.query("INSERT INTO borrowed_restore_set VALUES (2)")
+    node.query("INSERT INTO borrowed_restore_join VALUES (2, 'b')")
+    assert node.query("SELECT 2 IN borrowed_restore_set").strip() == "1"
+    assert node.query("SELECT count() FROM borrowed_restore_join").strip() == "1"
+    # `ALTER TABLE ... DELETE` on `Join` writes its backup into the table directory as well.
+    node.query(
+        "ALTER TABLE borrowed_restore_join DELETE WHERE key = 2",
+        settings={"mutations_sync": 1},
+    )
+    assert node.query("SELECT count() FROM borrowed_restore_join").strip() == "0"
+
+    for table in [
+        "borrowed_restore_log",
+        "borrowed_restore_stripelog",
+        "borrowed_restore_set",
+        "borrowed_restore_join",
+    ]:
         node.query(f"DROP TABLE {table} SYNC")
 
 

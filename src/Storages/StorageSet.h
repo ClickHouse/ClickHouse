@@ -82,6 +82,20 @@ protected:
     /// Restore from backup.
     void restore();
 
+    /// The table was attached while its disk was read-only and kept no metadata across the restart
+    /// (a `borrow_from_cache` disk whose cache is not registered yet), so the table directory could
+    /// not be recreated then. The table is attached empty, and the directory is recreated by
+    /// `createTableDirectoryIfNeeded` before the first write. Guarded by `table_directory_mutex`.
+    bool table_directory_is_missing = false;
+    mutable std::mutex table_directory_mutex;
+
+    /// Recreate the table directory if it is missing (see `table_directory_is_missing`). Throws if
+    /// the disk is still read-only, so writes are rejected until it becomes writable.
+    void createTableDirectoryIfNeeded();
+
+    /// Called after the table directory was (re)created by the caller, for example by `TRUNCATE`.
+    void markTableDirectoryCreated();
+
     /// Read every committed backup in insertion order, optionally skipping one file by name. The
     /// caller owns the destination state, so it can keep an update private until it has been
     /// built successfully.

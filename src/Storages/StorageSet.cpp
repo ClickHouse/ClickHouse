@@ -300,6 +300,10 @@ void SetOrJoinSink::onPipelineFinished()
 
 SinkToStoragePtr StorageSetOrJoinBase::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
 {
+    /// Only a persistent table writes files into its directory.
+    if (persistent)
+        createTableDirectoryIfNeeded();
+
     UInt64 id = ++increment;
     return std::make_shared<SetOrJoinSink>(
         context, *this, metadata_snapshot, path, fs::path(path) / "tmp/", toString(id) + ".bin", persistent);
@@ -546,6 +550,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
     disk->createDirectories(path);
     disk->createDirectories(fs::path(path) / "tmp/");
+    markTableDirectoryCreated();
 
     Block header = metadata_snapshot->getSampleBlock();
 
@@ -573,6 +578,18 @@ void StorageSetOrJoinBase::restore()
     auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
     if (!disk->existsDirectory(fs::path(path) / "tmp"))
     {
+        /// Not every disk keeps its metadata across restarts: with a non-persistent metadata type
+        /// (such as `memory`, used by the `borrow_from_cache` object storage) the table directory is
+        /// gone when the table is reattached. Such a disk is read-only while the cache it borrows
+        /// from is not registered yet; attach the table empty then, and recreate the directory
+        /// before the first write, the same way the `Log` family does. On a durable disk keep the
+        /// previous behavior.
+        if (!disk->keepsMetadataAcrossRestarts() && disk->isReadOnly())
+        {
+            std::lock_guard lock(table_directory_mutex);
+            table_directory_is_missing = true;
+            return;
+        }
         disk->createDirectories(fs::path(path) / "tmp");
         return;
     }
@@ -608,6 +625,24 @@ void StorageSetOrJoinBase::restore()
         restoreFromFile(backup_files.top().second);
         backup_files.pop();
     }
+}
+
+
+void StorageSetOrJoinBase::createTableDirectoryIfNeeded()
+{
+    std::lock_guard lock(table_directory_mutex);
+    if (!table_directory_is_missing)
+        return;
+
+    disk->createDirectories(fs::path(path) / "tmp");
+    table_directory_is_missing = false;
+}
+
+
+void StorageSetOrJoinBase::markTableDirectoryCreated()
+{
+    std::lock_guard lock(table_directory_mutex);
+    table_directory_is_missing = false;
 }
 
 
@@ -731,10 +766,19 @@ void StorageSetOrJoinBase::rename(const String & new_path_to_table_data, const S
 {
     /// Rename directory with data. Use a directory move rather than `replaceFile`: on
     /// `DiskObjectStorage` `replaceFile` has file-only semantics and cannot rename a directory.
-    disk->createDirectories(parentPath(new_path_to_table_data));
-    disk->moveDirectory(path, new_path_to_table_data);
+    {
+        std::lock_guard lock(table_directory_mutex);
+        /// If the table was attached while the disk was read-only, its directory does not exist,
+        /// so there is nothing to move; just adopt the new path, and the directory will be created
+        /// there before the first write.
+        if (!table_directory_is_missing)
+        {
+            disk->createDirectories(parentPath(new_path_to_table_data));
+            disk->moveDirectory(path, new_path_to_table_data);
+        }
 
-    path = new_path_to_table_data;
+        path = new_path_to_table_data;
+    }
     renameInMemory(new_table_id);
 }
 

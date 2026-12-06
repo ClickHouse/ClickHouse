@@ -323,6 +323,7 @@ void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPt
 
     disk->createDirectories(path);
     disk->createDirectories(fs::path(path) / "tmp/");
+    markTableDirectoryCreated();
 
     increment = 0;
     discarded_backups.clear();
@@ -357,6 +358,10 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
 
     constexpr auto tmp_backup_file_name = "tmp/mut.bin";
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
+
+    /// The mutation writes its backup into the table directory, which is missing if the table was
+    /// attached while its disk was read-only.
+    createTableDirectoryIfNeeded();
 
     auto backup_buf = disk->writeFile(path + tmp_backup_file_name);
     auto compressed_backup_buf = CompressedWriteBuffer(*backup_buf);
