@@ -11,6 +11,7 @@
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/sliceEqualElements.h>
 #include <Functions/GatherUtils/sliceHasImplAnyAll.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace DB::ErrorCodes
@@ -447,7 +448,7 @@ void NO_INLINE sliceFromRightDynamicLength(Source && src, Sink && sink, const IC
 
 
 template <typename SourceA, typename SourceB, typename Sink>
-void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, const PaddedPODArray<UInt8> & condition)
+void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, PaddedSpan<const UInt8> condition)
 {
     sink.reserve(std::max(src_a.getSizeForReserve(), src_b.getSizeForReserve()));
 
@@ -674,9 +675,18 @@ void NO_INLINE arrayAllAny(FirstSource && first, SecondSource && second, UInt8 *
     }
 }
 
+[[noreturn]] inline NO_INLINE void throwTooLargeArraySize(size_t size)
+{
+    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}", size, MAX_ARRAY_SIZE);
+}
+
+/// `resizeDynamicSize` and `resizeConstantSize` are not inlined into their callers, which are specific to the type
+/// of the sink: the code of these functions is the same for the element types of the same size, and the linker
+/// keeps one copy of identical functions. For the same reason they throw the exception in a separate function:
+/// the linker does not merge the functions that have exception tables.
 template <typename ArraySource, typename ValueSource, typename Sink>
 NO_SANITIZE_UNSIGNED_OVERFLOW
-void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
+void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
     const NullMap * size_null_map = size_nullable ? &size_nullable->getNullMapData() : nullptr;
@@ -696,8 +706,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             {
                 size_t length = static_cast<size_t>(size);
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -712,8 +721,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
             {
                 size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
                 if (length > MAX_ARRAY_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                        length, MAX_ARRAY_SIZE);
+                    throwTooLargeArraySize(length);
 
                 if (array_size <= length)
                 {
@@ -735,7 +743,7 @@ void resizeDynamicSize(ArraySource && array_source, ValueSource && value_source,
 }
 
 template <typename ArraySource, typename ValueSource, typename Sink>
-void resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
+void NO_INLINE resizeConstantSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const ssize_t size)
 {
     while (!sink.isEnd())
     {
@@ -745,8 +753,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         {
             size_t length = static_cast<size_t>(size);
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {
@@ -761,8 +768,7 @@ void resizeConstantSize(ArraySource && array_source, ValueSource && value_source
         {
             size_t length = common::negateIgnoreOverflow(static_cast<size_t>(size));
             if (length > MAX_ARRAY_SIZE)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: {}, maximum: {}",
-                    length, MAX_ARRAY_SIZE);
+                throwTooLargeArraySize(length);
 
             if (array_size <= length)
             {
