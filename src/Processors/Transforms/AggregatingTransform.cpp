@@ -1384,8 +1384,9 @@ private:
         if (updater) \
             updater->recordAggregationStateSizes(*first, /*bucket=*/-1); \
     }
+            /// The variants of `mergeBlocks` never get here: their tables are not merged with each other.
             if (false) {} // NOLINT
-            APPLY_FOR_VARIANTS_SINGLE_LEVEL(M)
+            APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
             else
                 throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
@@ -1640,7 +1641,8 @@ AggregatingTransform::AggregatingTransform(
     /// staged, so the merge-time drains find empty backlogs and do nothing.
     if (many_data->adaptive_session && params->aggregator.getParams().enable_adaptive_aggregator)
     {
-        adaptive_context = std::make_unique<AdaptiveAggregationProducer>(many_data->adaptive_session);
+        adaptive_context = std::make_unique<AdaptiveAggregationProducer>(
+            many_data->adaptive_session, params->aggregator.getParams().max_rows_to_group_by);
         if (!many_data->adaptive_spillable)
             many_data->adaptive_spillable = std::make_shared<AdaptiveSessionSpillable>(params, many_data->adaptive_session);
         adaptive_spillable = many_data->adaptive_spillable;
@@ -1808,7 +1810,8 @@ void AggregatingTransform::consume(Chunk chunk)
                 key_columns,
                 aggregate_columns,
                 no_more_keys,
-                adaptive_context.get()))
+                adaptive_context.get(),
+                &is_cancelled))
             is_consume_finished = true;
     }
 

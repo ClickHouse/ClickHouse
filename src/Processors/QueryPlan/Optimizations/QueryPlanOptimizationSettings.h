@@ -138,6 +138,7 @@ struct QueryPlanOptimizationSettings
     bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
+    bool remove_unused_subcolumns;
     bool enable_group_by_top_k_optimization;
     bool enable_group_by_top_k_dynamic_filtering;
     bool aggregation_having_prefilter;
@@ -199,6 +200,7 @@ struct QueryPlanOptimizationSettings
     bool query_plan_join_shard_by_pk_ranges;
     bool query_plan_join_multiway_merge;
     bool join_seal_gated_reading;
+    bool query_plan_join_shard_by_partitions;
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;
