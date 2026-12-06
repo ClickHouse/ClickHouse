@@ -304,7 +304,7 @@ struct AdaptiveAggregationSession
         /// returns false. The stream stays, so a merge unit that passes over its records twice reads it again; the
         /// merge removes it once the unit no longer needs it. Called by the one task that merges the partition's
         /// bucket, after the finish barrier, so no producer appends any more.
-        void readBack(const std::function<bool(const PaddedPODArray<char> &)> & callback);
+        void readBack(const std::function<bool(PaddedSpan<const char>)> & callback);
 
         /// The records appended to the stream, which the merge counts before it reads them back.
         [[nodiscard]] size_t recordCount() const { return record_count; }

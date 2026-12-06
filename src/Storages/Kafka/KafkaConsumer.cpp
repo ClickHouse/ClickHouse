@@ -17,6 +17,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -678,6 +679,9 @@ void KafkaConsumer::trackCurrentBlockStart(const Kafka::ConsumedRecord & message
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// `DB::Exception` masks credentials in its message, but the text can be of another exception
+    /// (the one of a materialized view comes here as the text of `getCurrentExceptionMessage`).
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

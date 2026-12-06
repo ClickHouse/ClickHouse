@@ -30,6 +30,7 @@ void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageElasticsearch(StorageFactory & factory);
+void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -148,6 +149,7 @@ void registerStorages()
     registerStorageFuzzQuery(factory);
     registerStorageTimeSeries(factory);
     registerStorageElasticsearch(factory);
+    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT

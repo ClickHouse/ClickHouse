@@ -233,7 +233,7 @@ bool wait(int timeout_ms)
 using ThreadIdToName = std::unordered_map<UInt64, String, DefaultHash<UInt64>>;
 
 #ifdef OS_LINUX
-ThreadIdToName getFilteredThreadNames(const ActionsDAG::Node * predicate, ContextPtr context, const PaddedPODArray<UInt64> & thread_ids, LoggerPtr log)
+ThreadIdToName getFilteredThreadNames(const ActionsDAG::Node * predicate, ContextPtr context, PaddedSpan<const UInt64> thread_ids, LoggerPtr log)
 {
     ThreadIdToName tid_to_name;
     MutableColumnPtr all_thread_names = ColumnString::create();
@@ -333,7 +333,7 @@ bool isSignalBlocked(UInt64 tid, int signal)
 ThreadIdToName getFilteredThreadNames(
     const ActionsDAG::Node * predicate,
     ContextPtr context,
-    const PaddedPODArray<UInt64> & thread_ids,
+    PaddedSpan<const UInt64> thread_ids,
     const std::unordered_map<UInt64, mach_port_t, DefaultHash<UInt64>> & tid_to_mach_thread,
     LoggerPtr log)
 {
