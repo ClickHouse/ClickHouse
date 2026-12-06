@@ -469,9 +469,10 @@ public:
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
     /// The fewest marks a stream takes at a time when `replicas` replicas read the given parts with `threads` streams
-    /// each. A replica asks the coordinator for a task per stream at once. Out of order, its pool makes the tasks
-    /// bigger than this only while every stream of every replica still gets two of them (see
-    /// `calculateMinMarksPerTask`); in order it has no such limit, and the size is the biggest that pool can choose.
+    /// each. A replica asks the coordinator for a task per stream at once. Its pool makes the tasks bigger than this
+    /// only while every stream of every replica still gets two of them (see `calculateMinMarksPerTask`). Without
+    /// `parallel_replicas_bound_read_task_size` a read in order has no such limit, and the size is the biggest its
+    /// pool can choose.
     size_t getMinMarksPerTaskForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const;
     /// The marks of the given parts that are sure to be split into such tasks. Out of order it is all of them. In order
     /// a request takes a task from every part at once (see `InOrderCoordinator::handleRequest`), so parts read together

@@ -1,5 +1,7 @@
 log_comment	stats_collected	pr_used
 06045_read_in_order_0	1	0
-06045_read_in_order_1	0	0
+06045_read_in_order_1	0	1
+06045_read_in_order_not_bounded_0	1	0
+06045_read_in_order_not_bounded_1	0	0
 06045_read_out_of_order_0	1	0
 06045_read_out_of_order_1	0	1

@@ -1617,21 +1617,20 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
     if (replicas <= 1)
         return info.min_marks_for_concurrent_read;
 
-    if (query_info.input_order_info)
+    if (!settings[Setting::parallel_replicas_bound_read_task_size])
     {
-        /// A read in order is split between the streams, and each split is read through a pool of its own with one
-        /// thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a part on a
-        /// remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
+        /// Without the bound a read in order is split between the streams, and each split is read through a pool of
+        /// its own with one thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a
+        /// part on a remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
         /// `calculateMinMarksPerTask`), which can be more than a split holds. How far it goes depends on the columns the
         /// pool reads first (those of `PREWHERE`, of a row policy, of the mask of deleted rows), which are not known
         /// here: take it that it goes all the way.
-        if (std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+        if (query_info.input_order_info
+            && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
             return std::max(info.min_marks_for_concurrent_read, info.sum_marks / replicas / 2);
         return info.min_marks_for_concurrent_read;
     }
 
-    if (!settings[Setting::parallel_replicas_bound_read_task_size])
-        return info.min_marks_for_concurrent_read;
     return std::min(
         info.min_marks_for_concurrent_read,
         maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]));

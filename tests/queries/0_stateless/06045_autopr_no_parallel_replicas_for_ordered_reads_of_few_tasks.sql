@@ -1,6 +1,7 @@
--- A read in order is handed out by a pool of its own, in tasks of the size a single replica uses. Automatic parallel
--- replicas must count those tasks: the same read that has a task for every thread of every replica out of order has
--- less than one task in order, and distributing it would leave it all to one replica.
+-- A read in order is handed out by pools of its own. Their tasks have the same bound as those of a read out of order
+-- (`parallel_replicas_bound_read_task_size`), and automatic parallel replicas count them the same. Without the bound
+-- they are of the size a single replica uses, and the model must count those: the read that has a task for every
+-- thread of every replica has less than one then, and distributing it would leave it all to one replica.
 
 DROP TABLE IF EXISTS t_ordered_read;
 
@@ -15,9 +16,8 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
 SET max_threads = 4;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 1, automatic_parallel_replicas_ignore_thresholds = 0;
--- The table has 800 marks. A single replica reads in tasks of 2560 marks, on local and remote disks alike. Out of
--- order, parallel replicas read in tasks of 32 marks, which gives 25 of them, and 4 threads on each of 3 replicas
--- need 12.
+-- The table has 800 marks. A single replica reads in tasks of 2560 marks, on local and remote disks alike. Parallel
+-- replicas read in tasks of 32 marks, which gives 25 of them, and 4 threads on each of 3 replicas need 12.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 163840, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 163840, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;
@@ -28,6 +28,8 @@ SELECT key, sum(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null 
 SELECT key, sum(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 1, log_comment = '06045_read_in_order_1';
 SELECT key, max(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 0, log_comment = '06045_read_out_of_order_0';
 SELECT key, max(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 0, log_comment = '06045_read_out_of_order_1';
+SELECT intDiv(key, 2) AS g, min(cityHash64(value)) FROM t_ordered_read GROUP BY g FORMAT Null SETTINGS optimize_aggregation_in_order = 1, parallel_replicas_bound_read_task_size = 0, log_comment = '06045_read_in_order_not_bounded_0';
+SELECT intDiv(key, 2) AS g, min(cityHash64(value)) FROM t_ordered_read GROUP BY g FORMAT Null SETTINGS optimize_aggregation_in_order = 1, parallel_replicas_bound_read_task_size = 0, log_comment = '06045_read_in_order_not_bounded_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
