@@ -66,6 +66,46 @@ Pronto! Agora você tem um cliente PostgreSQL conectado ao ClickHouse, e todos o
   Atualmente, o protocolo PostgreSQL oferece suporte apenas a senhas em texto simples.
 </Note>
 
+## COPY {#copy}
+
+Introduzido em: v25.8.0
+
+Pelo protocolo PostgreSQL, o ClickHouse executa a instrução `COPY` do PostgreSQL, que transfere linhas entre uma tabela e o cliente. As demais interfaces não oferecem suporte a `COPY` e retornam `UNKNOWN_TYPE_OF_QUERY`.
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT` envia as linhas de uma tabela, ou o resultado de uma consulta, para o cliente. `COPY ... FROM STDIN` insere as linhas enviadas pelo cliente. As linhas só são inseridas depois que o cliente envia todas elas e todas são interpretadas; portanto, uma cópia abortada pelo cliente, ou cujos dados não possam ser interpretados, não insere nenhuma linha.
+* Os dados estão no formato de texto do PostgreSQL (tab-separated, o default) ou em CSV (`FORMAT csv`). `HEADER` adiciona uma primeira linha com os nomes de colunas ou a ignora durante a leitura. O formato binário não é suportado.
+* `DELIMITER` e `QUOTE` são aceitos apenas com seus valores default para o formato (`QUOTE` apenas com CSV), e `NULL` apenas como `'\N'` ou, com CSV, como a string vazia, que é o default do CSV. Outras opções, como `ENCODING` ou `FORCE_QUOTE`, não são suportadas. Também não é suportado copiar de ou para um arquivo ou programa no servidor.
+* `COPY` só é executado como consulta simples, da forma como o `psql` o envia. Um `COPY` enviado pelo protocolo de consulta estendido (mensagens `Parse`, `Bind` e `Execute`) é rejeitado com o erro `COPY is not supported in extended PostgreSQL protocol queries`.
+
+Por exemplo, com `psql`:
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+O comando `\copy` do `psql` usa `COPY ... FROM STDIN` para carregar um arquivo local:
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## Usando SSL {#using-ssl}
 
 Se você tiver SSL/TLS configurado na sua instância do ClickHouse, a `postgresql_port` usará as mesmas configurações (a porta é compartilhada entre clientes seguros e não seguros).

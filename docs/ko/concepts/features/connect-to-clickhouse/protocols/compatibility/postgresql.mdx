@@ -66,6 +66,46 @@ default=>
   PostgreSQL 프로토콜은 현재 평문 비밀번호만 지원합니다.
 </Note>
 
+## COPY {#copy}
+
+도입 버전: v25.8.0
+
+ClickHouse는 PostgreSQL 프로토콜을 통해 PostgreSQL `COPY` SQL 문을 실행합니다. 이 SQL 문은 테이블과 클라이언트 간에 행(rows)을 전송합니다. 다른 인터페이스에서는 `COPY`를 지원하지 않으며 `UNKNOWN_TYPE_OF_QUERY`를 반환합니다.
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT`는 테이블의 행 또는 쿼리 결과를 클라이언트로 전송합니다. `COPY ... FROM STDIN`은 클라이언트가 전송한 행을 삽입합니다. 행은 클라이언트가 모든 행을 전송하고 그 행이 모두 파싱된 후에야 삽입됩니다. 따라서 클라이언트가 중단했거나 데이터를 파싱할 수 없는 복사 작업에서는 행이 하나도 삽입되지 않습니다.
+* 데이터는 PostgreSQL 텍스트 형식(탭으로 구분된 형식, 기본값) 또는 CSV(`FORMAT csv`)를 사용합니다. `HEADER`를 지정하면 쓸 때는 컬럼 이름(Column Names)이 담긴 첫 줄이 추가되고, 읽을 때는 해당 줄을 건너뜁니다. 바이너리 형식은 지원되지 않습니다.
+* `DELIMITER`와 `QUOTE`는 해당 형식의 기본값으로만 지정할 수 있으며(`QUOTE`는 CSV에서만 사용 가능), `NULL`은 `'\N'`으로만 지정할 수 있습니다. 단, CSV에서는 CSV 기본값인 빈 문자열도 사용할 수 있습니다. `ENCODING`, `FORCE_QUOTE` 등 그 밖의 옵션은 지원되지 않습니다. 서버의 파일이나 프로그램과 주고받는 복사도 지원되지 않습니다.
+* `COPY`는 `psql`이 전송하는 방식처럼 단순 쿼리(simple query)로만 실행됩니다. 확장 쿼리 프로토콜(`Parse`, `Bind`, `Execute` 메시지)로 전송된 `COPY`는 `COPY is not supported in extended PostgreSQL protocol queries` 오류와 함께 거부됩니다.
+
+다음은 `psql`을 사용한 예시입니다.
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+`psql`의 `\copy` 명령은 `COPY ... FROM STDIN`을 사용하여 로컬 파일을 로드합니다.
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## SSL 사용 {#using-ssl}
 
 ClickHouse 인스턴스에 SSL/TLS가 구성되어 있으면 `postgresql_port`에도 동일한 설정이 적용됩니다(이 포트는 보안 클라이언트와 비보안 클라이언트가 공유합니다).

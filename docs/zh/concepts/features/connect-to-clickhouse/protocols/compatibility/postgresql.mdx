@@ -66,6 +66,46 @@ default=>
   PostgreSQL 协议目前仅支持明文密码。
 </Note>
 
+## COPY {#copy}
+
+引入版本：v25.8.0
+
+通过 PostgreSQL 协议连接时，ClickHouse 可以执行 PostgreSQL 的 `COPY` 语句，在表与客户端之间传输行数据。其他接口不支持 `COPY`，会返回 `UNKNOWN_TYPE_OF_QUERY`。
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT` 将表中的行或查询结果发送给客户端。`COPY ... FROM STDIN` 插入客户端发送的行。只有在客户端发送完所有行且这些行全部解析完成后，才会执行插入；因此，如果复制操作被客户端中止，或者数据无法解析，则不会插入任何行。
+* 数据采用 PostgreSQL 文本格式 (制表符分隔，为默认格式) 或 CSV 格式 (`FORMAT csv`) 。`HEADER` 会在输出时添加包含列名的首行，在读取时则跳过该行。不支持二进制格式。
+* `DELIMITER` 和 `QUOTE` 仅接受对应格式的默认值 (`QUOTE` 仅适用于 CSV) ；`NULL` 仅接受 `'\N'`，在使用 CSV 时也可为空字符串 (即 CSV 的默认值) 。不支持其他选项，例如 `ENCODING` 或 `FORCE_QUOTE`。不支持与服务器上的文件或程序之间的复制。
+* `COPY` 只能以简单查询的方式运行，即 `psql` 发送它的方式。通过扩展查询协议 (`Parse`、`Bind` 和 `Execute` 消息) 发送的 `COPY` 会被拒绝，并返回错误 `COPY is not supported in extended PostgreSQL protocol queries`。
+
+例如，使用 `psql` 时：
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+`psql` 的 `\copy` 命令通过 `COPY ... FROM STDIN` 加载本地文件：
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## 使用 SSL {#using-ssl}
 
 如果您的 ClickHouse 实例已配置 SSL/TLS，则 `postgresql_port` 也将沿用相同的设置 (安全客户端和非安全客户端共用该端口) 。

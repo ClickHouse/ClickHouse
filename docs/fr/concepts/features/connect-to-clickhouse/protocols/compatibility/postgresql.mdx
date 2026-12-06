@@ -66,6 +66,46 @@ Et voilà ! Vous disposez désormais d&#39;un client PostgreSQL connecté à Cli
   Pour l&#39;instant, le protocole PostgreSQL ne prend en charge que les mots de passe en texte clair.
 </Note>
 
+## COPY {#copy}
+
+Introduit dans : v25.8.0
+
+Via le protocole PostgreSQL, ClickHouse exécute le statement PostgreSQL `COPY`, qui transfère des lignes entre une table et le client. Les autres interfaces ne prennent pas en charge `COPY` et renvoient l&#39;erreur `UNKNOWN_TYPE_OF_QUERY`.
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT` envoie au client les lignes d&#39;une table ou l&#39;ensemble de résultats d&#39;une requête. `COPY ... FROM STDIN` insère les lignes envoyées par le client. Les lignes ne sont insérées qu&#39;une fois que le client les a toutes envoyées et qu&#39;elles ont toutes été analysées : une copie interrompue par le client, ou dont les données ne peuvent pas être analysées, n&#39;insère donc aucune ligne.
+* Les données sont au format texte de PostgreSQL (tab-separated, format par défaut) ou au format CSV (`FORMAT csv`). `HEADER` ajoute une première ligne contenant les noms de colonnes ou, en lecture, l&#39;ignore. Le format binaire n&#39;est pas pris en charge.
+* `DELIMITER` et `QUOTE` ne sont acceptés qu&#39;avec leurs valeurs par défaut pour le format (`QUOTE` uniquement avec CSV), et `NULL` uniquement sous la forme `'\N'` ou, avec CSV, sous la forme de la chaîne vide, qui est la valeur par défaut en CSV. Les autres options, telles que `ENCODING` ou `FORCE_QUOTE`, ne sont pas prises en charge. La copie vers ou depuis un fichier ou un programme situé sur le serveur n&#39;est pas prise en charge.
+* `COPY` ne s&#39;exécute que sous forme de requête simple, telle que l&#39;envoie `psql`. Une commande `COPY` envoyée via le protocole de requête étendu (messages `Parse`, `Bind` et `Execute`) est rejetée avec l&#39;erreur `COPY is not supported in extended PostgreSQL protocol queries`.
+
+Par exemple, avec `psql` :
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+La commande `\copy` de `psql` utilise `COPY ... FROM STDIN` pour charger un fichier local :
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## Utilisation de SSL {#using-ssl}
 
 Si SSL/TLS est configuré sur votre instance ClickHouse, `postgresql_port` utilisera les mêmes paramètres (le port est partagé entre les clients sécurisés et non sécurisés).

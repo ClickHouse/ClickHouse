@@ -66,6 +66,46 @@ default=>
   لا يدعم بروتوكول PostgreSQL حاليًا سوى كلمات المرور بنص صريح غير مشفّر.
 </Note>
 
+## COPY {#copy}
+
+أُضيف في: v25.8.0
+
+يُنفّذ ClickHouse عبر بروتوكول PostgreSQL عبارة `COPY` الخاصة بـ PostgreSQL، التي تنقل الصفوف بين جدول والعميل. أما الواجهات الأخرى فلا تدعم `COPY`، وتُعيد الخطأ `UNKNOWN_TYPE_OF_QUERY`.
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* يرسل `COPY ... TO STDOUT` صفوف جدول، أو نتيجة استعلام، إلى العميل. أما `COPY ... FROM STDIN` فيُدرج الصفوف التي يرسلها العميل. ولا تُدرَج الصفوف إلا بعد أن يرسلها العميل كلها ويكتمل تحليلها جميعًا، ولذلك فإن عملية النسخ التي يلغيها العميل، أو التي يتعذر تحليل بياناتها، لا تُدرج أي صف.
+* تكون البيانات بالتنسيق النصي الخاص بـ PostgreSQL (مفصولة بعلامات الجدولة، وهو التنسيق الافتراضي) أو بصيغة CSV (`FORMAT csv`). يضيف `HEADER` سطرًا أول يتضمن أسماء الأعمدة، أو يتخطى هذا السطر عند القراءة. أما التنسيق الثنائي فغير مدعوم.
+* لا يُقبل `DELIMITER` و`QUOTE` إلا بقيمهما الافتراضية الخاصة بالصيغة (و`QUOTE` مع CSV فقط)، ولا يُقبل `NULL` إلا بالقيمة `'\N'`، أو بالسلسلة الفارغة مع CSV، وهي القيمة الافتراضية فيها. أما الخيارات الأخرى، مثل `ENCODING` أو `FORCE_QUOTE`، فغير مدعومة. كما أن النسخ من ملف أو برنامج على الخادم أو إليه غير مدعوم.
+* لا يعمل `COPY` إلا كاستعلام بسيط، على النحو الذي يرسله به `psql`. أما `COPY` المُرسَل عبر بروتوكول الاستعلام الموسّع (رسائل `Parse` و`Bind` و`Execute`) فيُرفض مع الخطأ `COPY is not supported in extended PostgreSQL protocol queries`.
+
+على سبيل المثال، باستخدام `psql`:
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+يستخدم الأمر `\copy` في `psql` الصيغة `COPY ... FROM STDIN` لتحميل ملف محلي:
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## استخدام SSL {#using-ssl}
 
 إذا هيّأت SSL/TLS على مثيل ClickHouse لديك، فسيستخدم `postgresql_port` الإعدادات نفسها (إذ يُستخدم المنفذ نفسه لاتصالات العملاء الآمنة وغير الآمنة).

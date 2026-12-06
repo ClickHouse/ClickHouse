@@ -4,47 +4,47 @@
   "entries": [
     {
       "fileId": "b7b4169fa5b2e02aa17d40553a73c5d9520086753c501eeb926c63b162bb6d9e",
-      "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
+      "versionId": "5004a9c3088732ca9bb9ecadf901e6add340eb24799fbb13cde2b1c3d9005c1f",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-06T12:14:19.773Z",
-          "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
-        },
         "es": {
-          "updatedAt": "2026-12-06T12:14:19.265Z",
+          "updatedAt": "2026-12-06T12:28:36.096Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "zh": {
-          "updatedAt": "2026-12-06T12:14:19.636Z",
+          "updatedAt": "2026-12-06T12:28:36.225Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-06T12:14:19.495Z",
+          "updatedAt": "2026-12-06T12:28:36.364Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:28:36.498Z",
+          "fileName": "docs.json",
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "ja": {
-          "updatedAt": "2026-12-06T12:14:19.346Z",
+          "updatedAt": "2026-12-06T12:28:36.631Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "ru": {
-          "updatedAt": "2026-12-06T12:14:19.566Z",
+          "updatedAt": "2026-12-06T12:28:36.772Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "ar": {
-          "updatedAt": "2026-12-06T12:14:19.705Z",
+          "updatedAt": "2026-12-06T12:28:36.940Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         },
         "ko": {
-          "updatedAt": "2026-12-06T12:14:19.424Z",
+          "updatedAt": "2026-12-06T12:28:37.080Z",
           "fileName": "docs.json",
-          "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
+          "postProcessHash": "f39fa837a01e131048c4d05d10d29705ab7dfca0e3572093614b547a94ea5b36"
         }
       },
       "fileName": "docs.json"
@@ -152031,47 +152031,47 @@
     },
     {
       "fileId": "96bcc559e8d5f4c422d87effff3d415d5fa0aa981f82713378aff0c4c9d477fd",
-      "versionId": "24826e8a6ce6ca5bb93a4bdd2de40991d33da2c5fd318bc35411b7e577852fe7",
+      "versionId": "75c5dfc37875a476307659f0c8f649f9b556b3d389c7dca66b5d3df3f90e472e",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.159Z",
-          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "5b53d6d1a26a159665c47bb6fc7e3b7523e8bc4c067d5beeb1171a787f25a8a4"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.168Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "5c2988d02b0fb332088205c1a26d5346c37b0080eace725cd094436d0336ddda"
+        "ru": {
+          "updatedAt": "2026-12-06T12:28:35.968Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "0794e4a60971fb23498166171718f368db69238a6c8472ed44a0fe06e4383f6f"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.172Z",
+          "updatedAt": "2026-12-06T12:28:35.968Z",
           "fileName": "pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "565f4938bf0a78eaeb998200a8ef4f7b27e06ec6ba5b101825790318385f3601"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.179Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "31a84b28e4fe1333255844eb25d2ba3d21159054bd107d958a03b517be0a8471"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.187Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "fda71891f42800bfe5e6a7e0607cd7646b24600126069acc292aa64de5758ee9"
+          "postProcessHash": "06ef76910ad79d5d10d9f76a3b99387d5fca23a2fb8a6e0a06f42a511a514187"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.286Z",
+          "updatedAt": "2026-12-06T12:28:35.968Z",
           "fileName": "zh/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "d2ef51889b6dfeb35973d02cf46439e11502cb2ca81b4e1caca043915327bfab"
+          "postProcessHash": "8af1d8b76700b8b3c8dfe4646128cdc3ff4f9f1dd5741bc0d6b971f9b4b5dc76"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T12:28:35.968Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "c51847d13af5b01aae8c226081c047cde4e762063d35d7a6a6cb0ac78e8f2485"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "093b8ee279fe55afa8d6324e459ebe431e24111adfdc50e71586a37f3cdb925b"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
+          "postProcessHash": "a4c985c23110f60fda3c9966eefa34c4c0ad34f154c97f1c45931778ed7808db"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.626Z",
+          "updatedAt": "2026-12-06T12:28:35.969Z",
           "fileName": "ko/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "bc4e2cea03e841e87c74e63137995acb5b0acdcf96302be072b8565a5ec75f92"
+          "postProcessHash": "73f51a6d5b55f45ee420717d41d3274872343c5d8a742edde18f4d0547fa58f3"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.794Z",
+          "updatedAt": "2026-12-06T12:28:35.969Z",
           "fileName": "ar/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx",
-          "postProcessHash": "0dc0c3b53c2b91bd9c9137ebeab5025065d5454dd845e6d960c3e694fdc09ae2"
+          "postProcessHash": "d7bbdc71cc648e62818cd9a13ddbe3a4b2bb5edd1999a9ab0db9e536c14decd2"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql.mdx"
@@ -158420,6 +158420,100 @@
         }
       },
       "fileName": "reference/functions/aggregate-functions/merge.mdx"
+    },
+    {
+      "fileId": "a0bae8c219fb4231bac2cc4d287282d19e0f9d5f6d18ef58468756603593bdab",
+      "versionId": "da435d5829793374b5e08cd6b32cf427832246627acccf86016e5ed5f4f20d4c",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-06T12:28:35.963Z",
+          "fileName": "zh/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "fe74feb46e5ba313f6dc6f424700b353a6195a5269fbfd69a9810a3b7b169fe7"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:28:35.965Z",
+          "fileName": "fr/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "89bff0d08b4536f34c6e945b66dfbdaf0595419e5b94133187253f4e570b4521"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T12:28:35.965Z",
+          "fileName": "ar/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "3efea34eea6b1595df2b8e23b16c34da123db42837d96599c656df2a5ebef24c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T12:28:35.965Z",
+          "fileName": "ko/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "4cc934435601dcb5281c077aae9763a1e4ac650aab6c752b3e290da2af2b562e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T12:28:35.966Z",
+          "fileName": "ja/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "6e67447801d7912c9110ad9f5b2a13bff69432fd29791f72e5f79fc44acd6612"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T12:28:35.966Z",
+          "fileName": "ru/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "05c7811e505fcee750daa2423d6856c623c3c4c9860cdfcfcf2fe3538da31675"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T12:28:35.966Z",
+          "fileName": "es/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "2e0b9ea4b2a9c837b38c7a1435f7a1b94f1cc00cfc29dbc0fd809953c73b721a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T12:28:35.967Z",
+          "fileName": "pt-BR/reference/statements/describe-filesystem-cache.mdx",
+          "postProcessHash": "cb3248af3ee466909d8c3d19309828d3098afcb3fce5fd8a17cd76568f96716a"
+        }
+      },
+      "fileName": "reference/statements/describe-filesystem-cache.mdx"
+    },
+    {
+      "fileId": "1ea52197fd5e9aa7934aa0754dd94a14e09d5a2eaa875aacbcd1ceb63df60075",
+      "versionId": "11063628c96ced9837af16b7c52962cd9cb40e249da8d47f855ce00a139ac030",
+      "translations": {
+        "ko": {
+          "updatedAt": "2026-12-06T12:28:35.964Z",
+          "fileName": "ko/reference/statements/alter/execute.mdx",
+          "postProcessHash": "7574c7f4ef3ade687df2d22d3159709997363e0f05e92c1d9f41ab880a4b1232"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T12:28:35.965Z",
+          "fileName": "ru/reference/statements/alter/execute.mdx",
+          "postProcessHash": "56e943bf45388563204589d611d60b8515cfad793a4b4761fe2fe5f6b9fed3dc"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T12:28:35.965Z",
+          "fileName": "fr/reference/statements/alter/execute.mdx",
+          "postProcessHash": "e4811e9b82f78822a58af59ff8a5892d241295cae3cb9476ed4ef89e28e245eb"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T12:28:35.966Z",
+          "fileName": "es/reference/statements/alter/execute.mdx",
+          "postProcessHash": "7409f51f1ee9f993b5168c5be2c096f3dca46f5ac932cf68dd1b6b9d25739d5a"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T12:28:35.966Z",
+          "fileName": "zh/reference/statements/alter/execute.mdx",
+          "postProcessHash": "7e9fa64a3384feee5ffe99137ab539efba1718c16caa5aef00529e39338d25db"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T12:28:35.967Z",
+          "fileName": "ar/reference/statements/alter/execute.mdx",
+          "postProcessHash": "68908df843a62ceb29195926b39d130bd66bdd700b6e184c9c63e3a5138c76ef"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T12:28:35.968Z",
+          "fileName": "ja/reference/statements/alter/execute.mdx",
+          "postProcessHash": "b2c56de0979d493ffb75dc968f0824e55e3dbf0421722426ef91a95656a5c23b"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T12:28:35.969Z",
+          "fileName": "pt-BR/reference/statements/alter/execute.mdx",
+          "postProcessHash": "028f6b00c7a1d58d564c87e53a4b71cd5de06c90d79dfbc80ab3f07f1fb34741"
+        }
+      },
+      "fileName": "reference/statements/alter/execute.mdx"
     }
   ]
 }

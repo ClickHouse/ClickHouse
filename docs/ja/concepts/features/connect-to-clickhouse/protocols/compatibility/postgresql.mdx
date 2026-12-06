@@ -66,6 +66,46 @@ default=>
   現在、PostgreSQL プロトコルでは平文のパスワードのみがサポートされています。
 </Note>
 
+## COPY {#copy}
+
+導入バージョン: v25.8.0
+
+ClickHouse は、PostgreSQL プロトコル経由で PostgreSQL の `COPY` ステートメントを実行し、テーブルとクライアントの間で行を転送します。他のインターフェイスでは `COPY` はサポートされておらず、`UNKNOWN_TYPE_OF_QUERY` が返されます。
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT` は、テーブルの行またはクエリの結果をクライアントに送信します。`COPY ... FROM STDIN` は、クライアントから送信された行を挿入します。行が挿入されるのは、クライアントがすべての行を送信し終え、それらがすべてパースされた後です。そのため、クライアントが中断したコピーや、データをパースできないコピーでは、行は 1 行も挿入されません。
+* データ形式は PostgreSQL のテキストフォーマット (tab-separated、デフォルト) または CSV (`FORMAT csv`) です。`HEADER` を指定すると、書き込み時にはカラム名を含む先頭行が追加され、読み取り時にはその行がスキップされます。バイナリ形式はサポートされていません。
+* `DELIMITER` と `QUOTE` は、そのフォーマットのデフォルト値を指定した場合にのみ受け付けられます (`QUOTE` は CSV の場合のみ)。`NULL` は `'\N'`、または CSV の場合は CSV のデフォルトである空文字列を指定した場合にのみ受け付けられます。`ENCODING` や `FORCE_QUOTE` などのその他のオプションはサポートされていません。サーバー上のファイルやプログラムとの間でのコピーもサポートされていません。
+* `COPY` は、`psql` が送信するのと同じくシンプルクエリとしてのみ実行できます。拡張クエリプロトコル (`Parse`、`Bind`、`Execute` メッセージ) で送信された `COPY` は、エラー `COPY is not supported in extended PostgreSQL protocol queries` で拒否されます。
+
+例えば、`psql` を使用する場合は次のとおりです。
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+`psql` の `\copy` コマンドは、`COPY ... FROM STDIN` を使用してローカルファイルを読み込みます：
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
 ## SSL の使用 {#using-ssl}
 
 ClickHouseインスタンスで SSL/TLS が設定済みの場合、`postgresql_port` にも同じ設定が適用されます (このポートは、セキュアなクライアントと非セキュアなクライアントで共用されます) 。
