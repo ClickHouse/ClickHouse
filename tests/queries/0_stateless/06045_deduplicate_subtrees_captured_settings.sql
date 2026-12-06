@@ -1,6 +1,10 @@
 -- Two calls of one function built under different values of a setting it captures compute different values,
 -- so a filter merge must not fold one onto the other. Calls built under the same settings are still merged.
 
+-- A replica rebuilds the functions of a shipped plan fragment under the settings of one scope,
+-- so with plan-based parallel replicas both calls get the same setting value there.
+SET parallel_replicas_plan_based = 0;
+
 DROP TABLE IF EXISTS t_dedup_captured;
 DROP TABLE IF EXISTS t_dedup_captured_build;
 
