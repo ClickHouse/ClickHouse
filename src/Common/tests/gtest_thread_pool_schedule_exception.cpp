@@ -92,6 +92,9 @@ TEST(ThreadPool, ExceptionFromWait)
         EXPECT_TRUE(check2());
 }
 
+/// Sanitizers replace `operator new`, so its allocations are not tracked and cannot hit the memory limit.
+#if !defined(SANITIZER)
+
 namespace
 {
 
@@ -207,3 +210,5 @@ TEST(ThreadPool, TryScheduleAtMemoryLimitCannotQueueJob)
     blocking.release.set_value();
     pool.wait();
 }
+
+#endif
