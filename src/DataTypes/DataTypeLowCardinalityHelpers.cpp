@@ -1,5 +1,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
@@ -8,6 +9,7 @@
 #include <Columns/ColumnTuple.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -52,6 +54,15 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
         if (nested_no_lc.get() == nested.get())
             return type;
         return std::make_shared<DataTypeArray>(std::move(nested_no_lc));
+    }
+
+    if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(type.get()))
+    {
+        const auto & nested = fixed_array_type->getNestedType();
+        auto nested_no_lc = recursiveRemoveLowCardinality(nested);
+        if (nested_no_lc.get() == nested.get())
+            return type;
+        return std::make_shared<DataTypeFixedArray>(fixed_array_type->getArraySize(), std::move(nested_no_lc));
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
@@ -111,6 +122,13 @@ ColumnPtr recursiveRemoveLowCardinality(const ColumnPtr & column)
         auto data_no_lc = recursiveRemoveLowCardinality(data);
         if (data.get() != data_no_lc.get())
             res = ColumnArray::create(data_no_lc, column_array->getOffsetsPtr());
+    }
+    else if (const auto * column_fixed_array = typeid_cast<const ColumnFixedArray *>(column.get()))
+    {
+        const auto & data = column_fixed_array->getDataPtr();
+        auto data_no_lc = recursiveRemoveLowCardinality(data);
+        if (data.get() != data_no_lc.get())
+            res = ColumnFixedArray::create(data_no_lc, column_fixed_array->getArraySize());
     }
     else if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
     {
@@ -246,6 +264,22 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
 
             return ColumnArray::create(
                 recursiveLowCardinalityTypeConversion(column_array->getDataPtr(), nested_from, nested_to), column_array->getOffsetsPtr());
+        }
+    }
+
+    if (const auto * from_fixed_array_type = typeid_cast<const DataTypeFixedArray *>(from_type.get()))
+    {
+        if (const auto * to_fixed_array_type = typeid_cast<const DataTypeFixedArray *>(to_type.get());
+            to_fixed_array_type && to_fixed_array_type->getArraySize() == from_fixed_array_type->getArraySize())
+        {
+            const auto * column_fixed_array = typeid_cast<const ColumnFixedArray *>(column.get());
+            if (!column_fixed_array)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} for type {}", column->getName(), from_type->getName());
+
+            return ColumnFixedArray::create(
+                recursiveLowCardinalityTypeConversion(
+                    column_fixed_array->getDataPtr(), from_fixed_array_type->getNestedType(), to_fixed_array_type->getNestedType()),
+                column_fixed_array->getArraySize());
         }
     }
 
