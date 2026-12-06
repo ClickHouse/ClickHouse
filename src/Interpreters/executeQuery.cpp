@@ -20,6 +20,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/Config/ConfigVersion.h>
 
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -551,7 +552,14 @@ static UInt64 getQueryMetricLogInterval(ContextPtr context)
     const auto & settings = context->getSettingsRef();
     auto interval_milliseconds = settings[Setting::query_metric_log_interval];
     if (interval_milliseconds < 0)
-        interval_milliseconds = context->getConfigRef().getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+    {
+        /// This function is called twice for every query: read the configuration only after it has been reloaded.
+        static thread_local ConfigCachedValue<UInt64> config_interval_milliseconds;
+        return config_interval_milliseconds.get([&]
+        {
+            return context->getConfigRef().getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+        });
+    }
 
     return interval_milliseconds;
 }

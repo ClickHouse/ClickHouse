@@ -8,6 +8,7 @@
 #include <Interpreters/DNSCacheUpdater.h>
 #include <Coordination/Defines.h>
 #include <Common/Config/ConfigReloader.h>
+#include <Common/Config/ConfigVersion.h>
 #include <filesystem>
 #include <Core/ServerUUID.h>
 #include <Common/logger_useful.h>
@@ -659,7 +660,7 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
-            config().replace("default", loaded_config, PRIO_DEFAULT, true);
+            replaceLiveConfig(config(), "default", loaded_config, PRIO_DEFAULT, true);
 
             updateLevels(config(), logger());
 

@@ -2,6 +2,7 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Common/Config/ConfigVersion.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -538,11 +539,15 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
     {
-        const auto & config = from->getConfigRef();
-        const bool streaming_listener_configured =
-            config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
-            && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
-        distributed_plan_force_exchange_kind = streaming_listener_configured ? "Streaming" : "Persisted";
+        /// This runs for every query plan: read the configuration only after it has been reloaded.
+        static thread_local ConfigCachedValue<bool> streaming_listener_configured;
+        const bool configured = streaming_listener_configured.get([&]
+        {
+            const auto & config = from->getConfigRef();
+            return config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
+                && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
+        });
+        distributed_plan_force_exchange_kind = configured ? "Streaming" : "Persisted";
     }
 #endif
 

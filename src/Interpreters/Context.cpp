@@ -156,6 +156,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionDriverRegistry.h>
 #include <Poco/Glob.h>
 #include <Common/Config/ConfigReloader.h>
+#include <Common/Config/ConfigVersion.h>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
@@ -1151,6 +1152,8 @@ struct ContextSharedPart : boost::noncopyable
 
         std::lock_guard lock(mutex);
         config = config_value;
+        /// After the replacement, see `getConfigVersion`.
+        incrementConfigVersion();
         access_control->setExternalAuthenticatorsConfig(*config_value);
     }
 
