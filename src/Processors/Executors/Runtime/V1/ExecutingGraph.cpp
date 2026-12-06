@@ -366,6 +366,10 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
         processors->splice(processors->end(), update.to_add);
 
         const IProcessor & parent = *cur_node.processor();
+        std::shared_ptr<PendingRemovalGroup> parent_group;
+        if (auto it = removed_processors.find(*cur_node.processor_iter); it != removed_processors.end())
+            parent_group = it->second;
+
         for (auto it = first_new; it != processors->end(); ++it)
         {
             const auto & new_proc = *it;
@@ -382,7 +386,15 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
                 throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_add_node_fail);
             });
 
-            addNode(it);
+            addNode(it).expanded_from = &cur_node;
+
+            /// What a processor pending removal adds is removed with it.
+            if (parent_group)
+            {
+                parent_group->processors.push_back(new_proc);
+                parent_group->not_finished.fetch_add(1);
+                removed_processors.emplace(new_proc, parent_group);
+            }
         }
 
         /// Record removed processors in pending removal queue
@@ -400,6 +412,20 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
 
             for (const auto & removed_proc : group->processors)
                 removed_processors.emplace(removed_proc, group);
+
+            /// What the removed processors added is removed with them. A node always follows the node that added it.
+            for (const auto & node : nodes)
+            {
+                if (!node.expanded_from || removed_processors.contains(*node.processor_iter))
+                    continue;
+                auto it = removed_processors.find(*node.expanded_from->processor_iter);
+                if (it == removed_processors.end() || it->second != group)
+                    continue;
+                removed_processors.emplace(*node.processor_iter, group);
+                group->processors.push_back(*node.processor_iter);
+                if (node.last_processor_status != IProcessor::Status::Finished)
+                    group->not_finished.fetch_add(1);
+            }
         }
 
         /// Propagate cancellation to newly added processors.
