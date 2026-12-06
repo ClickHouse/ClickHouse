@@ -28,7 +28,8 @@ PocoHTTPClientFactory::CreateHttpClient(const Aws::Client::ClientConfiguration &
 
     /// This client is created inside the AWS SDK with default settings to obtain ECS credentials from localhost,
     /// or by a client of another service of AWS that is not made by ClickHouse, such as the ones of Amazon Bedrock
-    /// in the AI SDK. Of its configuration, the timeouts and the policy of redirects are used.
+    /// in the AI SDK. Of its configuration, the timeouts and the policy of redirects are used. The timeouts are
+    /// used as they are, for every attempt: the adaptive ones are only for the clients that ClickHouse makes.
     return std::make_shared<PocoHTTPClient>(client_configuration);
 }
 

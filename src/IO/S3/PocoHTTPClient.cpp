@@ -307,7 +307,13 @@ PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_c
     /// `Authorization` one included, and the new location can be a connection without TLS: an API key
     /// that is sent as a bearer token only over TLS would get there. So for such a client a redirect
     /// is an error, and nothing is sent to its location.
-    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS)
+    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS),
+    /// The timeouts are the ones that this configuration asks for. The adaptive timeouts are a setting of the
+    /// clients that ClickHouse makes for S3: they cut the first attempt of a request short, at durations that
+    /// are chosen for the requests of S3 (half a second for the response to a `GET`, 30 seconds for the one to
+    /// a `POST`), and leave the rest to the retries. A model of Amazon Bedrock can take longer than that to
+    /// answer: its request would be given up and sent again while the model still works on the first one.
+    s3_use_adaptive_timeouts(false)
 {
 }
 

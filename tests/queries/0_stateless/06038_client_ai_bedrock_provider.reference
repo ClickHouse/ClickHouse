@@ -48,6 +48,13 @@ configured_provider:
   request: POST /model/eu.mock.text-profiled-v1:0/converse, signed with test-access-key for bedrock in mock-region-1
   saved: no file
   left: with exit code 0
+slow_answer_is_waited_for:
+  offered: us.mock.text-profiled-v1:0
+  offered: eu.mock.text-profiled-v1:0
+  offered: mock.text-on-demand-v1:0 (in use)  <- selected
+  request: GET /foundation-models?byOutputModality=TEXT, signed with test-access-key-of-slow-list for bedrock in mock-region-1
+  request: GET /inference-profiles?type=SYSTEM_DEFINED, signed with test-access-key-of-slow-list for bedrock in mock-region-1
+  request: GET /inference-profiles?nextToken=mock-page-2&type=SYSTEM_DEFINED, signed with test-access-key-of-slow-list for bedrock in mock-region-1
 endpoint_of_configuration:
   answered by: mock.text-on-demand-v1:0
   request: POST /model/mock.text-on-demand-v1:0/converse, signed with test-access-key for bedrock in mock-region-1
