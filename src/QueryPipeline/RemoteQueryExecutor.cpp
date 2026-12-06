@@ -1047,10 +1047,6 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
                 connections->dumpAddresses());
             break;
         case Protocol::Server::Data:
-            /// Only a block of rows reports: with hedged requests a header can come from a replica that never sends rows.
-            if (packet.block.rows() > 0)
-                stream_boundedness->report(packet.block.info.from_unbounded_stream);
-
             /// Note: `packet.block.rows() > 0` means it's a header block.
             /// We can actually return it, and the first call to RemoteQueryExecutor::read
             /// will return earlier. We should consider doing it.

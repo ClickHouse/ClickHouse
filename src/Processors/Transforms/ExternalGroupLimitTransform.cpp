@@ -124,11 +124,9 @@ template <typename Traits>
 bool ExternalGroupLimitTransform<Traits>::remoteStreamsEnd() const
 {
     const auto & streams = params.remote_streams;
-    size_t pos = reported_streams.load(std::memory_order_relaxed);
-    while (pos < streams.size() && streams[pos]->isBounded())
-        ++pos;
-    reported_streams.store(pos, std::memory_order_relaxed);
-    return pos == streams.size();
+    while (reported_streams < streams.size() && streams[reported_streams]->isBounded())
+        ++reported_streams;
+    return reported_streams == streams.size();
 }
 
 template <typename Traits>

@@ -77,7 +77,7 @@ void QueryPipelineBuilder::init(Pipe pipe_)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't initialize pipeline with empty pipe");
 
     /// A new pipeline holds the processors of the sources that start its stream, which decide whether it may
-    /// never end. A caller that unites several streams sets `unbounded` and `remote_streams` from theirs instead.
+    /// never end. A caller that unites streams sets `unbounded` and `remote_streams` from theirs instead.
     unbounded = std::ranges::any_of(pipe_.getProcessors(), [](const ProcessorPtr & processor) { return processor->isUnboundedSource(); });
     remote_streams.clear();
     for (const auto & processor : pipe_.getProcessors())
@@ -410,7 +410,8 @@ QueryPipelineBuilderPtr QueryPipelineBuilder::selectPipeline(
     /// The output comes from one of the two pipelines, and the signal only chooses which.
     signal->unbounded = true_pipeline->unbounded || false_pipeline->unbounded;
     signal->remote_streams = true_pipeline->remote_streams;
-    signal->remote_streams.insert(signal->remote_streams.end(), false_pipeline->remote_streams.begin(), false_pipeline->remote_streams.end());
+    signal->remote_streams.insert(
+        signal->remote_streams.end(), false_pipeline->remote_streams.begin(), false_pipeline->remote_streams.end());
 
     signal->pipe.resize(num_streams);
     return signal;
@@ -1012,7 +1013,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
     /// The join reads the whole right side before it outputs rows, so the output ends when the left side
-    /// ends, and `unbounded` stays that of the left side.
+    /// ends, and `unbounded` and `remote_streams` stay those of the left side.
     return left;
 }
 
@@ -1152,7 +1153,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     left->resources = std::move(right->resources);
     left->pipe.header = left->pipe.output_ports.front()->getSharedHeader();
     left->pipe.max_parallel_streams = std::max(left->pipe.max_parallel_streams, right->pipe.max_parallel_streams);
-    /// As in `joinPipelinesRightLeft`, `unbounded` stays that of the left side.
+    /// As in `joinPipelinesRightLeft`, `unbounded` and `remote_streams` stay those of the left side.
     return left;
 }
 

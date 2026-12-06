@@ -218,7 +218,9 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// execution. Such a step stays in memory, since a spill could lose the order. A spilled `DISTINCT`
     /// returns its remaining rows only at the end of its input, so it stays in memory over an input that may
     /// never end (see `QueryPipelineBuilder::isUnbounded`), where an outer `LIMIT` or a streaming consumer
-    /// needs the rows as they come.
+    /// needs the rows as they come. Over a stream that another server sends, whose end is known only at run
+    /// time, the transform is external but starts no spill before that stream reports that it ends (see
+    /// `QueryPipelineBuilder::getRemoteStreams`).
     const bool external = !pre_distinct && !input_order_unknown && !pipeline.isUnbounded()
         && (external_threshold || build_settings.isSchedulerSpillingEnabled())
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();

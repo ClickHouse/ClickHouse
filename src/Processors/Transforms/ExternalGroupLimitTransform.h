@@ -15,7 +15,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
-#include <atomic>
 #include <optional>
 #include <variant>
 
@@ -43,7 +42,8 @@ struct GroupLimitParams
     /// stream. Each transform holds about `1 / num_streams` of the state, so it applies that share of the
     /// spill floor.
     size_t num_streams = 1;
-    /// Remote streams on the data path of the input; spilling starts only after each has reported that it ends.
+    /// The reports of the streams on the data path of the input that other servers send: spilling starts only
+    /// after each of them has reported that its stream ends.
     RemoteStreamsBoundedness remote_streams{};
 };
 
@@ -54,10 +54,11 @@ struct GroupLimitParams
 /// The transform streams the rows of each group's window until tracked query memory exceeds its spill
 /// threshold, projected growth and spill workspace exceed the remaining threshold budget, or the memory
 /// scheduler requests a spill (see `spill`). The threshold triggers no spill while the state of the operator
-/// stays below a run's worth of bytes (see `isBelowSpillFloor`). The spill runs compare the keys that its
-/// filter retains, or their 128-bit fingerprints where the filter has no key to sort: the `hashed` set of
-/// `DISTINCT` keeps only the fingerprint, and `LIMIT BY` keeps one for a key without a reliable order (see
-/// `LimitByGroupFilter`).
+/// stays below a run's worth of bytes (see `isBelowSpillFloor`), and nothing starts a spill before every
+/// stream that another server sends has reported that it ends (see `GroupLimitParams::remote_streams`). The
+/// spill runs compare the keys that its filter retains, or their 128-bit fingerprints where the filter has no
+/// key to sort: the `hashed` set of `DISTINCT` keeps only the fingerprint, and `LIMIT BY` keeps one for a key
+/// without a reliable order (see `LimitByGroupFilter`).
 ///
 /// At the first spill, the filter's groups become sorted seen runs carrying the number of input rows seen per
 /// group. Extraction prepares one run at a time with a soft byte target and waits for its file to finish.
@@ -328,11 +329,14 @@ private:
     /// Whether spilled rows carry arrival numbers, which restore the input order when they do not carry its
     /// columns.
     [[nodiscard]] bool attachesArrivalNumbers() const { return preserve_input_order && input_order_description.empty(); }
+    /// Whether every stream on the data path of the input that another server sends has reported that it
+    /// ends. No spill starts before then: a spilled transform returns its rows only at the end of its input,
+    /// which a stream that never ends does not reach.
     [[nodiscard]] bool remoteStreamsEnd() const;
 
     const GroupLimitParams params;
-    /// The streams before this position reported an end, which is final; the memory scheduler reads it from another thread.
-    mutable std::atomic<size_t> reported_streams{0};
+    /// The streams before this position have reported that they end, which is final.
+    mutable size_t reported_streams = 0;
     /// Outlives the state that owns the filter and its seen-group extractor.
     DistinctSetMemoryTracker filter_memory;
     DistinctSetMemoryTracker estimated_keys;

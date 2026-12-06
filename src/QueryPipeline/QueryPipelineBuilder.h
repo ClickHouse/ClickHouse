@@ -260,9 +260,13 @@ public:
     /// (see `IProcessor::isUnboundedSource`). A later `LIMIT` does not end the stream either, because a step
     /// below it can return fewer rows than the limit while it keeps reading. Pipelines that only feed a
     /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
+    /// Streams read from other servers do not count either: whether they end is known only at run time, from
+    /// the reports of `getRemoteStreams`.
     bool isUnbounded() const { return unbounded; }
 
-    /// Run-time reports of the remote streams on the data path, see `isUnbounded`.
+    /// The run-time reports of the streams on the data path that other servers send, one per stream, which
+    /// tell whether each stream ends (see `RemoteStreamBoundedness`). Dependencies do not count, as in
+    /// `isUnbounded`.
     const RemoteStreamsBoundedness & getRemoteStreams() const { return remote_streams; }
 
     void setProcessListElement(QueryStatusPtr elem);
