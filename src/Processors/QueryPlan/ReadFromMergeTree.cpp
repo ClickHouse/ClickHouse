@@ -41,6 +41,9 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Parsers/ASTAlterQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/PredicateStatisticsLog.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -75,6 +78,7 @@
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/IndexReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadPoolInOrder.h>
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicas.h>
@@ -532,7 +536,6 @@ static SortDescription getSortDescriptionForOutputHeader(
 
     if (input_order_info && !enable_vertical_final)
     {
-        // output_stream.sort_scope = DataStream::SortScope::Stream;
         const size_t used_prefix_of_sorting_key_size = input_order_info->used_prefix_of_sorting_key_size;
         if (sort_description.size() > used_prefix_of_sorting_key_size)
             sort_description.resize(used_prefix_of_sorting_key_size);
@@ -624,6 +627,9 @@ ReadFromMergeTree::ReadFromMergeTree(
     , is_parallel_reading_from_replicas(enable_parallel_reading_)
     , number_of_current_replica(number_of_current_replica_)
 {
+    reads_projection_parts = (prepared_parts && !prepared_parts->empty() && prepared_parts->front().data_part->isProjectionPart())
+        || (analyzed_result_ptr && analyzed_result_ptr->readFromProjection());
+
     if (is_parallel_reading_from_replicas)
     {
         /// Taken exactly as given: a read marked by `enableParallelReadingFromReplicasForSerialization`
@@ -749,6 +755,74 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
         return nullptr;
 
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
+}
+
+/// Looks through aliases. Functions must be the same object: one with the same name may have captured other settings.
+static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
+{
+    while (lhs->type == ActionsDAG::ActionType::ALIAS)
+        lhs = lhs->children.front();
+    while (rhs->type == ActionsDAG::ActionType::ALIAS)
+        rhs = rhs->children.front();
+
+    if (lhs->type != rhs->type || !lhs->result_type->equals(*rhs->result_type))
+        return false;
+
+    switch (lhs->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::COLUMN:
+            return lhs->getHash() == rhs->getHash();
+        case ActionsDAG::ActionType::FUNCTION:
+            if (!lhs->function_base || lhs->function_base != rhs->function_base || lhs->children.size() != rhs->children.size())
+                return false;
+            for (size_t i = 0; i < lhs->children.size(); ++i)
+                if (!isSameCondition(lhs->children[i], rhs->children[i]))
+                    return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
+static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
+    const ReadFromMergeTree & read_step, UInt64 settings_salt)
+{
+    const auto & query_info = read_step.getQueryInfo();
+    const auto & filter_actions_dag = query_info.filter_actions_dag;
+    if (!query_info.prewhere_info || !filter_actions_dag || query_info.isFinal() || filter_actions_dag->getOutputs().size() != 1
+        || !VirtualColumnUtils::isDeterministic(filter_actions_dag->getOutputs().front()))
+        return {};
+
+    const auto & prewhere_info = *query_info.prewhere_info;
+    const auto * prewhere_node = prewhere_info.prewhere_actions.tryFindInOutputs(prewhere_info.prewhere_column_name);
+    if (!prewhere_node || VirtualColumnUtils::isDeterministic(prewhere_node))
+        return {};
+
+    const auto where_conjuncts = ActionsDAG::extractConjunctionAtoms(filter_actions_dag->getOutputs().front());
+
+    bool has_runtime_filter = false;
+    bool has_query_conjunct = false;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(prewhere_node))
+    {
+        if (isDynamicRuntimePrewhereFilter(atom))
+        {
+            has_runtime_filter = true;
+            continue;
+        }
+        if (!VirtualColumnUtils::isDeterministic(atom)
+            || !std::ranges::any_of(where_conjuncts, [&](const auto * where_atom) { return isSameCondition(atom, where_atom); }))
+            return {};
+        has_query_conjunct = true;
+    }
+
+    if (!has_runtime_filter || !has_query_conjunct)
+        return {};
+
+    return std::make_pair(
+        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), settings_salt), filter_actions_dag->getNames()[0]);
 }
 
 /// A parallel replicas read pool reads what the coordinator assigns: let this replica's query condition cache narrow it.
@@ -3294,6 +3368,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
         all_column_names,
         log,
         indexes,
+        index_read_tasks,
         find_exact_ranges,
         is_parallel_reading_from_replicas,
         allow_query_condition_cache,
@@ -3330,6 +3405,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadForEst
         all_column_names,
         log,
         indexes,
+        index_read_tasks,
         /*find_exact_ranges=*/false,
         is_parallel_reading_from_replicas,
         allow_query_condition_cache && allow_query_condition_cache_,
@@ -3458,29 +3534,28 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
 
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
-    const auto & column_name = descriptor.key_column_name;
+    const auto & key_name = descriptor.getKeyNode().result_name;
     const auto & filter_id = descriptor.filter_id;
     const auto & metadata = *storage_snapshot->metadata;
-    if (descriptor.is_global_row_index)
+    if (descriptor.isGlobalRowIndex())
     {
         if (!isRuntimeFilterGlobalRowIndexUsable(metadata))
             return;
         join_runtime_filters_for_index_analysis.push_back(descriptor);
-        LOG_DEBUG(log, "Registered join runtime filter {} on {}", filter_id, column_name);
+        LOG_DEBUG(log, "Registered join runtime filter {} on {}", filter_id, key_name);
         return;
     }
 
     /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
-    const bool is_primary_key_column
-        = std::find(primary_key_columns.begin(), primary_key_columns.end(), column_name) != primary_key_columns.end();
+    const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
 
     bool has_applicable_skip_index = false;
     for (const auto & index : metadata.getSecondaryIndices())
     {
         if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
             continue;
-        if (std::find(index.column_names.begin(), index.column_names.end(), column_name) != index.column_names.end())
+        if (descriptor.readsAnyOf(index.column_names))
         {
             has_applicable_skip_index = true;
             break;
@@ -3492,7 +3567,7 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
 
     join_runtime_filters_for_index_analysis.push_back(descriptor);
     LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={})",
-        filter_id, column_name, is_primary_key_column, has_applicable_skip_index);
+        filter_id, key_name, is_primary_key_column, has_applicable_skip_index);
 }
 
 void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const ReadFromMergeTree & replaced_step)
@@ -4111,6 +4186,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     const Names & all_column_names,
     LoggerPtr log,
     std::optional<Indexes> & indexes,
+    const IndexReadTasks & index_read_tasks,
     bool find_exact_ranges,
     bool is_parallel_reading_from_replicas_,
     bool allow_query_condition_cache_,
@@ -4301,6 +4377,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         .query_info = query_info_,
         .context = context_,
         .indexes = *indexes,
+        .index_read_tasks = index_read_tasks,
         .top_k_filter_info = top_k_filter_info,
         .reader_settings = reader_settings,
         .log = log,
@@ -4777,17 +4854,8 @@ bool ReadFromMergeTree::canReadInReverseOrder() const
             && context->getSettingsRef()[Setting::optimize_read_in_reverse_order_final]);
 }
 
-bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit)
+bool ReadFromMergeTree::canReadInOrderWithPrefix(size_t prefix_size) const
 {
-    /// if direction is not set, use current one
-    if (!direction)
-        direction = getSortDirection();
-
-    if (direction != 1 && !canReadInReverseOrder())
-        return false;
-
-    /// The prefix indexes this snapshot's sorting key, and a clone of its expression list is resized
-    /// to `prefix_size`, which appends null `ASTPtr` children when the prefix is longer than the key.
     const auto & sorting_key = storage_snapshot->metadata->getSortingKey();
     if (prefix_size > sorting_key.column_names.size())
         return false;
@@ -4801,6 +4869,25 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
     for (size_t i = 0; i < prefix_size; ++i)
         if (session_dependent.contains(sorting_key.column_names[i]))
             return false;
+
+    return true;
+}
+
+bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit)
+{
+    /// if direction is not set, use current one
+    if (!direction)
+        direction = getSortDirection();
+
+    if (direction != 1 && !canReadInReverseOrder())
+        return false;
+
+    /// The prefix indexes this snapshot's sorting key: `getSortingKeyPrefixExpression` and the readers
+    /// take its first `prefix_size` column names, which is out of bounds when the prefix is longer than the key.
+    /// `ReadFromMerge::requestReadingInOrder` hands one prefix to the reads of all its children and asks
+    /// `canReadInOrderWithPrefix` of every one of them first, so that none is switched when one refuses.
+    if (!canReadInOrderWithPrefix(prefix_size))
+        return false;
 
     /// Only a later request that WIDENS an already-established prefix (distinct/aggregation-in-order
     /// re-entering after ORDER BY) can strand a too-narrow virtual row conversion. The first,
@@ -5562,6 +5649,83 @@ static bool isFilledFromDefaultInSomePart(
     });
 }
 
+/// The columns the assignments and the predicate of an `UPDATE` or a `DELETE` read.
+static Names getColumnsReadByMutationCommand(const MutationCommand & command)
+{
+    if (command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
+        return {};
+
+    const auto alter = command.ast();
+    RequiredSourceColumnsVisitor::Data required_columns;
+    if (command.type == MutationCommand::UPDATE && alter->update_assignments)
+    {
+        auto assignments = alter->update_assignments->clone();
+        RequiredSourceColumnsVisitor(required_columns).visit(assignments);
+    }
+    if (alter->predicate)
+    {
+        auto predicate = alter->predicate->clone();
+        RequiredSourceColumnsVisitor(required_columns).visit(predicate);
+    }
+
+    const auto names = required_columns.requiredColumns();
+    return Names(names.begin(), names.end());
+}
+
+bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
+{
+    if ((!mutations_snapshot || !mutations_snapshot->hasDataMutations()) && !data.hasEnabledMaskingPolicies(context))
+        return false;
+
+    const auto & metadata = storage_snapshot->metadata;
+    const auto & columns = metadata->getColumns();
+    const MaterializedColumnDependencies dependencies(columns, context);
+    for (const auto & part : getParts())
+    {
+        /// A projection part carries a fake data version, which makes every mutation look pending.
+        if (part.data_part->isProjectionPart())
+            continue;
+
+        const auto alter_conversions = MergeTreeData::getAlterConversionsForPart(part.data_part, mutations_snapshot, context
+#if CLICKHOUSE_CLOUD
+            , context->getAccess()->getEnabledMaskingPolicies()
+#endif
+        );
+        const auto & changed_columns = alter_conversions->getAllUpdatedColumns();
+        const auto & commands = alter_conversions->getMutationCommands();
+        if (changed_columns.empty() && commands.empty())
+            continue;
+
+        /// What the read computes: the recomputed `MATERIALIZED` columns, and the assignments and the predicates of the
+        /// commands, through the columns they read.
+        Names computed_from;
+        NameSet recomputed_set;
+        for (const auto & column : columns.getMaterialized())
+        {
+            if (!changed_columns.empty() && !dependencies.findColumnsToRecalculate(column.name, changed_columns).empty())
+            {
+                computed_from.push_back(column.name);
+                recomputed_set.insert(column.name);
+            }
+        }
+        for (const auto & command : commands)
+            std::ranges::move(getColumnsReadByMutationCommand(command), std::back_inserter(computed_from));
+        if (computed_from.empty())
+            continue;
+
+        /// A computed column reads the columns it is computed from as the read has them: a recomputed one, or one the read
+        /// fills from its default in this part, such as a column added after the part was written.
+        const RangesInDataParts this_part{part};
+        const auto non_deterministic = getNonDeterministicDefaults(computed_from, columns, [&](const String & column)
+        {
+            return recomputed_set.contains(column) || isFilledFromDefaultInSomePart(column, this_part, metadata, mutations_snapshot, context);
+        }, context);
+        if (!non_deterministic.empty())
+            return true;
+    }
+    return false;
+}
+
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const
 {
     NameSet columns_to_keep;
@@ -6237,6 +6401,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     if (top_k_filter_info)
         reader_settings.top_k_filter_rows_equal_to_threshold_dropped = top_k_filter_info->rows_equal_to_threshold_dropped;
 
+    if (reader_settings.use_query_condition_cache && !top_k_filter_info)
+        reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
+
     /// Push down substring search conditions from PREWHERE into the column scan: the readers check
     /// every value of the corresponding String columns and read non-matching values as empty strings.
     /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows (`need_filter`),
@@ -6245,7 +6413,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// already run, and the deferred-after-FINAL case above has been applied.
     if (context->getSettingsRef()[Setting::apply_string_filters_during_scan]
         && query_info.prewhere_info
-        && query_info.prewhere_info->need_filter)
+        && query_info.prewhere_info->need_filter
+        /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
+        && !(mutations_snapshot && mutations_snapshot->hasPatchParts()))
     {
         reader_settings.string_value_filters = extractStringValueFilters(
             query_info.prewhere_info->prewhere_actions,
@@ -6326,7 +6496,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
         std::erase_if(
             runtime_filters_for_data_read,
-            [&](const auto & descr) { return descr.is_global_row_index || !safe_columns.contains(descr.key_column_name); });
+            [&](const auto & descr)
+            {
+                return !std::ranges::all_of(
+                    descr.getKeyInputs(), [&](const String & column) { return safe_columns.contains(column); }, &ActionsDAG::Node::result_name);
+            });
     }
 
     /// A projection read built by `optimizeUseNormalProjections` arrives with its analysis result already
@@ -6396,12 +6570,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         UnorderedSetWithMemoryTracking<String> seen_index_names;
         for (const auto & descr : runtime_filters_for_data_read)
         {
-            if (descr.is_global_row_index)
+            if (descr.isGlobalRowIndex())
             {
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
                 continue;
             }
-            if (std::find(pk_columns.begin(), pk_columns.end(), descr.key_column_name) != pk_columns.end())
+            if (descr.readsAnyOf(pk_columns))
             {
                 runtime_prune_primary_key = true;
                 continue;
@@ -6414,7 +6588,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
                     continue;
-                if (std::find(index.column_names.begin(), index.column_names.end(), descr.key_column_name) == index.column_names.end())
+                if (!descr.readsAnyOf(index.column_names))
                     continue;
                 if (seen_index_names.insert(index.name).second)
                     runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
@@ -6472,8 +6646,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> global_row_index_descriptors;
-        for (const auto & descr : runtime_filters_for_data_read)
-            (descr.is_global_row_index ? global_row_index_descriptors : key_descriptors).push_back(descr);
+        std::ranges::partition_copy(
+            runtime_filters_for_data_read,
+            std::back_inserter(global_row_index_descriptors),
+            std::back_inserter(key_descriptors),
+            &RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex);
 
         if (!key_descriptors.empty())
             dynamic_predicate_builder =
@@ -6500,7 +6677,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     return true;
                 for (const auto & descr : descriptors)
                 {
-                    if (std::find(index.index.column_names.begin(), index.index.column_names.end(), descr.key_column_name) == index.index.column_names.end())
+                    if (!descr.readsAnyOf(index.index.column_names))
                         continue;
                     auto filter = lookup->find(descr.filter_id);
                     if (!filter)
@@ -6528,6 +6705,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         {
             skip_index_reader = std::make_shared<MergeTreeSkipIndexReader>(
                 applicable_skip_indexes,
+                index_read_tasks,
                 indexes->key_condition_rpn_template,
                 indexes->use_skip_indexes_for_disjunctions,
                 context->getIndexMarkCache(),
@@ -6549,6 +6727,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         skip_index_reader = std::make_shared<MergeTreeSkipIndexReader>(
             UsefulSkipIndexes{},
+            IndexReadTasks{},
             indexes->key_condition_rpn_template,
             /*use_for_disjunctions=*/false,
             context->getIndexMarkCache(),
@@ -6568,6 +6747,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         skip_index_reader = std::make_shared<MergeTreeSkipIndexReader>(
             UsefulSkipIndexes{},
+            IndexReadTasks{},
             indexes->key_condition_rpn_template,
             /*use_for_disjunctions=*/false,
             context->getIndexMarkCache(),
@@ -7706,40 +7886,132 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
-VectorWithMemoryTracking<size_t> ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
+IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/)
+{
+    if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
+        return {};
+
+    /// a filter of the read reads the whole column
+    const auto is_input_of = [](const ActionsDAG & filter, const String & column)
+    {
+        return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
+    };
+
+    const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
+    {
+        if (query_info.prewhere_info && is_input_of(query_info.prewhere_info->prewhere_actions, column))
+            return false;
+        if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
+            return false;
+
+        /// a pending mutation or a type change can make a direct subcolumn read differ
+        if (!canReadColumnsAhead({column}, getParts()))
+            return false;
+
+        const auto & type = output_header->getByName(column).type;
+        return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
+        {
+            /// the name must really be this column's subcolumn, a sibling column can answer to it too
+            /// and prewhere may already read it without returning it
+            const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            return tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, type->getSubcolumnType(subcolumn))
+                && (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name));
+        });
+    };
+
+    /// positions of the needed columns by name, and the names of the needed subcolumns
+    MapWithMemoryTracking<String, size_t> positions;
+    NameSet needed_subcolumns;
+    for (const auto & [position, subcolumns] : needed)
+    {
+        const auto & column = output_header->getByPosition(position).name;
+        positions.emplace(column, position);
+        for (const auto & subcolumn : subcolumns)
+            needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
+    }
+
+    /// read each name once, two columns can ask for the same subcolumn
+    NameSet read(std::from_range, all_column_names);
+    ReplacedColumns replaced;
+    Names column_names;
+    for (const auto & column : all_column_names)
+    {
+        /// a column reused as another one's subcolumn stays whole
+        const auto it = positions.find(column);
+        if (it == positions.end() || needed_subcolumns.contains(column) || !can_read(column, needed.at(it->second)))
+        {
+            column_names.push_back(column);
+            continue;
+        }
+
+        const size_t position = it->second;
+        for (const auto & subcolumn : needed.at(position))
+        {
+            auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            if (read.insert(subcolumn_name).second)
+                column_names.push_back(subcolumn_name);
+            replaced[position].emplace(subcolumn, std::move(subcolumn_name));
+        }
+    }
+
+    if (replaced.empty())
+        return {};
+
+    all_column_names = std::move(column_names);
+    output_header = std::make_shared<const Block>(MergeTreeSelectProcessor::transformHeader(
+        storage_snapshot->getSampleBlockForColumns(all_column_names),
+        query_info.row_level_filter,
+        query_info.prewhere_info));
+
+    if (analyzed_result_ptr)
+        analyzed_result_ptr->column_names_to_read = all_column_names;
+
+    required_source_columns = all_column_names;
+    return replaced;
+}
+
+ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
     const auto & virtuals = getStorageMetadata()->virtuals;
 
     VectorWithMemoryTracking<size_t> positions;
     Names column_names;
-    for (size_t position : pruning.dropped_output_positions)
+    for (size_t position = 0; position < pruning.storage_position_of_output.size(); ++position)
     {
-        const auto storage_position = pruning.storage_position_of_output.at(position);
-        if (storage_position && std::ranges::binary_search(pruning.dropped_storage_positions, *storage_position)
-            && !virtuals.has(all_column_names.at(*storage_position)))
+        const auto storage_position = pruning.storage_position_of_output[position];
+        if (storage_position && !virtuals.has(all_column_names.at(*storage_position)))
         {
             positions.push_back(position);
             column_names.push_back(all_column_names.at(*storage_position));
         }
     }
 
-    /// A lazy read would fill such a column with values of its own, other than the ones the columns of the main read
-    /// computed from it have.
+    /// A lazy read would fill such a column with values of its own, other than the ones the main read has for it and for
+    /// the columns it computed from it.
     const auto non_deterministic = getNonDeterministicDefaults(
         column_names, storage_snapshot->metadata->getColumns(), [&](const String & column)
         {
             return isFilledFromDefaultInSomePart(column, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
         }, context);
-    VectorWithMemoryTracking<size_t> readable_positions;
+
+    LazilyReadablePositions readable;
     for (size_t i = 0; i < positions.size(); ++i)
     {
-        if (!non_deterministic.contains(column_names[i]))
-            readable_positions.push_back(positions[i]);
+        if (non_deterministic.contains(column_names[i]))
+            continue;
+
+        const auto storage_position = *pruning.storage_position_of_output[positions[i]];
+        const bool read_by_main = !std::ranges::binary_search(pruning.dropped_storage_positions, storage_position);
+
+        readable.positions.push_back(positions[i]);
+        if (read_by_main)
+            readable.read_twice.push_back(positions[i]);
     }
-    return readable_positions;
+    return readable;
 }
 
-VectorWithMemoryTracking<size_t> ReadFromMergeTree::getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
     if (output_header == nullptr)
         return {};
@@ -7759,7 +8031,7 @@ ReadFromMergeTree::removeUnusedColumnsAndCreateLazyReadStep(
         return {applyColumnPruning(pruning), nullptr};
 
     /// The lazily readable positions and the lazy ones are both in order, so they are followed at once.
-    const auto readable = getLazilyReadablePositions(pruning);
+    const auto readable = getLazilyReadablePositions(pruning).positions;
     auto next_readable = readable.begin();
     VectorWithMemoryTracking<size_t> lazy_storage_positions;
     for (size_t position : lazy_output_positions)

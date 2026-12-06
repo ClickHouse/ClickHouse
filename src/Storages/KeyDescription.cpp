@@ -14,15 +14,13 @@
 #include <Core/SettingsEnums.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Common/quoteString.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
@@ -50,9 +48,9 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int DATA_TYPE_CANNOT_BE_USED_IN_KEY;
-    extern const int BAD_ARGUMENTS;
 }
 
 ContextPtr createKeyExpressionContext(const ContextPtr & context)
@@ -469,6 +467,7 @@ KeyDescription KeyDescription::getKeyFromAST(
     result.canonicalize_key_types = canonicalize_key_types;
     auto key_expression_list = extractKeyExpressionList(definition_ast);
     checkExpressionDoesntContainSubqueries(*key_expression_list);
+    checkExpressionDoesntContainMatchers(*key_expression_list);
 
     std::tie(result.expression_list_ast, result.column_names, result.reverse_flags) = buildKeyColumns(key_expression_list, additional_columns);
     if (!result.reverse_flags.empty() && result.reverse_flags.size() != result.expression_list_ast->children.size())
@@ -481,18 +480,31 @@ KeyDescription KeyDescription::getKeyFromAST(
         auto key_context = canonicalize_key_types ? createKeyExpressionContext(context) : context;
         auto expr = result.expression_list_ast->clone();
         auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals);
-        /// Subcolumns and virtual columns are legal in a key wherever the caller has put them into `columns`
-        /// and `virtuals`, so by default a typo may be resolved to any of them; a caller that accepts less
-        /// narrows the suggestions down.
-        TreeRewriter tree_rewriter(key_context);
-        if (hint_columns)
-            tree_rewriter.setHintColumns(*hint_columns);
-        auto syntax_result = tree_rewriter.analyze(expr, all_columns);
+        /// Build the analyzer DAG once: `analyzeExpressionToActionsDAG` runs
+        /// `buildSetInplace` for any `IN (subquery)` set, so calling it twice
+        /// would execute the subquery twice and could pick up inconsistent rows.
+        ///
+        /// Subcolumns and virtual columns are legal in a key wherever the caller has put them into
+        /// `columns` and `virtuals`, so by default a typo may be resolved to any of them; a caller
+        /// that accepts less narrows the suggestions down.
+        auto analyzed = analyzeExpressionToActionsAndSampleBlock(
+            expr, all_columns, key_context, CompileExpressions::no, hint_columns);
         /// In expression we also need to store source columns
-        result.expression = ExpressionAnalyzer(expr, syntax_result, key_context).getActions(false);
+        result.expression = std::move(analyzed.expression);
         /// In sample block we use just key columns
-        result.sample_block = ExpressionAnalyzer(expr, syntax_result, key_context).getActions(true)->getSampleBlock();
+        result.sample_block = std::move(analyzed.sample_block);
     }
+
+    /// Reject wildcards / column matchers in key expressions: the Analyzer expands
+    /// `*` or `COLUMNS(...)` into multiple columns, which would desync `column_names`
+    /// (one per AST child) from `sample_block` (one per resolved output) and crash
+    /// downstream code that indexes both arrays in lockstep.
+    if (result.sample_block.columns() != result.column_names.size())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Key expression cannot contain wildcards or column matchers; "
+            "got {} resolved column(s) for {} key element(s)",
+            result.sample_block.columns(), result.column_names.size());
 
     for (size_t i = 0; i < result.sample_block.columns(); ++i)
     {
@@ -576,16 +588,6 @@ void KeyDescription::checkNoAlias(const IAST * definition_ast, std::string_view 
 
     for (const auto & child : definition_ast->children)
         checkNoAlias(child.get(), clause);
-
-    /// `GROUP BY` keys, `SET` assignments and the `RECOMPRESS` codec of a `TTL` rule are not among its children.
-    if (const auto * ttl_element = definition_ast->as<ASTTTLElement>())
-    {
-        for (const auto & key : ttl_element->group_by_key)
-            checkNoAlias(key.get(), clause);
-        for (const auto & assignment : ttl_element->group_by_assignments)
-            checkNoAlias(assignment.get(), clause);
-        checkNoAlias(ttl_element->recompression_codec.get(), clause);
-    }
 }
 
 KeyDescription KeyDescription::parse(

@@ -27,7 +27,7 @@ namespace ErrorCodes
 }
 
 template <typename T>
-void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & mask, bool inverted, T default_value)
+void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bool inverted, T default_value)
 {
     if (mask.size() < data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -59,7 +59,7 @@ void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & ma
 
 /// Explicit instantiations - not to place the implementation of the function above in the header file.
 #define INSTANTIATE(TYPE) \
-template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, const PaddedPODArray<UInt8> &, bool, TYPE);
+template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, PaddedSpan<const UInt8>, bool, TYPE);
 
 INSTANTIATE(UInt8)
 INSTANTIATE(UInt16)
@@ -302,7 +302,7 @@ static bool hasInvalidColumnDefault(const IDataType & type)
 }
 
 template <typename EnumType>
-static void fillUnusedEnumRows(IColumn & column, const EnumType & type, const PaddedPODArray<UInt8> & mask)
+static void fillUnusedEnumRows(IColumn & column, const EnumType & type, PaddedSpan<const UInt8> mask)
 {
     auto & data = assert_cast<typename EnumType::ColumnType &>(column).getData();
     if (data.size() != mask.size())
@@ -318,7 +318,7 @@ static void fillUnusedEnumRows(IColumn & column, const EnumType & type, const Pa
 /// The unused rows are still converted together with the used rows, e.g. when `if` converts its branches
 /// to the common type, so they must be valid values of the type. In `Nullable`, the rows can stay `NULL`,
 /// but the nested column is fixed too, because the conversion of `Nullable` converts the nested column entirely.
-static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, const PaddedPODArray<UInt8> & mask)
+static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, PaddedSpan<const UInt8> mask)
 {
     if (!hasInvalidColumnDefault(type))
         return;
@@ -359,7 +359,7 @@ static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & ty
     }
 }
 
-void maskedExecute(ColumnWithTypeAndName & column, const PaddedPODArray<UInt8> & mask, const MaskInfo & mask_info)
+void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask, const MaskInfo & mask_info)
 {
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
     if (!column_function)
@@ -472,7 +472,7 @@ int checkShortCircuitArguments(const ColumnsWithTypeAndName & arguments)
     return last_short_circuit_argument_index;
 }
 
-void copyMask(const PaddedPODArray<UInt8> & from, PaddedPODArray<UInt8> & to)
+void copyMask(PaddedSpan<const UInt8> from, PaddedPODArray<UInt8> & to)
 {
     if (from.size() != to.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot copy mask, because source and destination have different size");
