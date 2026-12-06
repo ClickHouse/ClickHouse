@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
 
@@ -22,6 +23,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
 
+#include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 
@@ -36,6 +38,11 @@ namespace ErrorCodes
 extern const int INCORRECT_ELEMENT_OF_SET;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int UNKNOWN_ELEMENT_OF_ENUM;
+extern const int INCORRECT_DATA;
+extern const int CANNOT_PARSE_TEXT;
+extern const int CANNOT_PARSE_NUMBER;
+extern const int CANNOT_CONVERT_TYPE;
+extern const int TYPE_MISMATCH;
 }
 
 namespace
@@ -221,6 +228,43 @@ std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & m
     return nullable.getNestedColumn().filter(filter, kept);
 }
 
+/// Whether `type` is a `Variant` that has a `FixedString(N, 'representation')` alternative next to other alternatives.
+/// A text member of a set (`'6162'`) can then belong to several alternatives, as `=` and the subquery `IN` match it:
+/// the represented `FixedString` by its bytes, and a numeric alternative by its value.
+bool isVariantWithRepresentedAlternative(const IDataType & type)
+{
+    const auto * variant = typeid_cast<const DataTypeVariant *>(&type);
+    return variant && variant->getVariants().size() > 1
+        && std::ranges::any_of(variant->getVariants(), [](const DataTypePtr & alternative) { return hasFixedStringWithTextRepresentation(*alternative); });
+}
+
+/// The member as a size-1 column of the `Variant` type `variant_type`, for every alternative that holds it exactly.
+Columns convertMemberToEachVariantAlternative(
+    const IColumn & member, const DataTypePtr & member_type, const DataTypePtr & variant_type, bool forbid_unknown_enum_values)
+{
+    Columns result;
+    for (const auto & alternative : assert_cast<const DataTypeVariant &>(*variant_type).getVariants())
+    {
+        /// A text that is not a valid value of an alternative (`'x4'` for a `FixedString(2, 'Hex')`) is not a member of that alternative.
+        try
+        {
+            auto converted = convertColumnToTypeCheckEnum(member, member_type, alternative, forbid_unknown_enum_values);
+            if (!converted || (*converted)->isNullAt(0))
+                continue;
+            result.push_back(castColumn({*converted, alternative, ""}, variant_type));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::INCORRECT_DATA && e.code() != ErrorCodes::CANNOT_PARSE_TEXT
+                && e.code() != ErrorCodes::CANNOT_PARSE_NUMBER && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE
+                && e.code() != ErrorCodes::TYPE_MISMATCH
+                && e.code() != ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM)
+                throw;
+        }
+    }
+    return result;
+}
+
 /// Unwrap a non-NULL member column down to its `ColumnTuple` (the member holds a Tuple value at row 0).
 const ColumnTuple & getMemberTuple(const ColumnPtr & member_column, ColumnPtr & holder)
 {
@@ -343,6 +387,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
             return res;
         }
 
+        const bool variant_key_with_represented = isVariantWithRepresentedAlternative(*lhs_type);
         MutableColumnPtr column = lhs_type->createColumn();
         column->reserve(members.size());
         for (const auto & member : members)
@@ -352,6 +397,10 @@ ColumnsWithTypeAndName createBlockFromCollection(
             bool need_insert_null = params.transform_null_in && column->isNullable();
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
                 column->insertRangeFrom(**converted, 0, 1);
+            if (variant_key_with_represented && !member.column->isNullAt(0))
+                for (const auto & alternative_column : convertMemberToEachVariantAlternative(
+                         *member.column, member.type, lhs_type, params.forbid_unknown_enum_values))
+                    column->insertRangeFrom(*alternative_column, 0, 1);
         }
 
         ColumnsWithTypeAndName res(1);
@@ -368,6 +417,13 @@ ColumnsWithTypeAndName createBlockFromCollection(
     }
 
     Columns converted_row(num_elements);
+    PaddedPODArray<UInt8> variant_element(num_elements, 0);
+    bool any_variant_element = false;
+    for (size_t i = 0; i < num_elements; ++i)
+    {
+        variant_element[i] = isVariantWithRepresentedAlternative(*lhs_unpacked_types[i]);
+        any_variant_element = any_variant_element || variant_element[i];
+    }
 
     for (const auto & member : members)
     {
@@ -406,8 +462,42 @@ ColumnsWithTypeAndName createBlockFromCollection(
 
         if (i == num_elements)
         {
-            for (i = 0; i < num_elements; ++i)
-                columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
+            /// A `Variant` element with a represented `FixedString` alternative also matches the other alternatives of the text:
+            /// every combination of the alternatives of the elements is a row of the set.
+            if (any_variant_element)
+            {
+                std::vector<Columns> alternatives(num_elements); /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+                for (i = 0; i < num_elements; ++i)
+                {
+                    const ColumnPtr element = member_tuple.getColumnPtr(i);
+                    if (variant_element[i] && !element->isNullAt(0))
+                        alternatives[i] = convertMemberToEachVariantAlternative(
+                            *element, rhs_element_unpacked_types[i], lhs_unpacked_types[i], params.forbid_unknown_enum_values);
+                    if (alternatives[i].empty())
+                        alternatives[i].push_back(converted_row[i]);
+                }
+
+                PaddedPODArray<size_t> position(num_elements, 0);
+                bool done = false;
+                while (!done)
+                {
+                    for (i = 0; i < num_elements; ++i)
+                        columns[i]->insertRangeFrom(*alternatives[i][position[i]], 0, 1);
+                    for (i = 0; i < num_elements; ++i)
+                    {
+                        if (++position[i] < alternatives[i].size())
+                            break;
+                        position[i] = 0;
+                        if (i + 1 == num_elements)
+                            done = true;
+                    }
+                }
+            }
+            else
+            {
+                for (i = 0; i < num_elements; ++i)
+                    columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
+            }
         }
     }
 

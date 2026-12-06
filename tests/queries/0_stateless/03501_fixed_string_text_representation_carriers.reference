@@ -298,3 +298,12 @@ AKb	7A7A
 -- A Date next to a represented FixedString in values
 ('6162','2026-12-06')
 ('6162','2026-12-06')
+-- A literal IN on a Variant that mixes a represented FixedString and a numeric alternative
+6162	FixedString(2, \'Hex\')	1	1	1	1	1
+6162	UInt64	1	1	1	1	1
+1	UInt64	0	0	0	0	0
+6162	FixedString(2, \'Hex\')	1	1	1
+6162	Float64	1	1	1
+-- The same in a multi-column key
+FixedString(2, \'Hex\')	1	1	1
+UInt64	1	1	1

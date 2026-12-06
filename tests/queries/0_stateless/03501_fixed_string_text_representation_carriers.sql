@@ -404,3 +404,35 @@ SELECT indexOf([CAST(toUInt64(1) AS Dynamic), CAST('ABCD' AS Dynamic)], CAST('ab
 SELECT '-- A Date next to a represented FixedString in values';
 SELECT * FROM values('v Tuple(String, Date)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toDate('2026-12-06')));
 SELECT * FROM values('v Tuple(String, Date32)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toDate32('2026-12-06')));
+
+SELECT '-- A literal IN on a Variant that mixes a represented FixedString and a numeric alternative';
+SELECT toString(k), variantType(k), k = '6162', k IN ('6162'), k IN (SELECT '6162'), k IN ('6162', 'x4'), k IN ['6162']
+FROM
+(
+    SELECT CAST(arrayJoin([
+        CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)),
+        CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)),
+        CAST(toUInt64(1) AS Variant(FixedString(2, 'Hex'), UInt64))
+    ]) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k
+)
+ORDER BY variantType(k), toString(k) DESC;
+SELECT toString(k), variantType(k), k = '6162', k IN ('6162'), k IN (SELECT '6162')
+FROM
+(
+    SELECT CAST(arrayJoin([
+        CAST(toFloat64(6162) AS Variant(FixedString(2, 'Hex'), Float64)),
+        CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), Float64))
+    ]) AS Variant(FixedString(2, 'Hex'), Float64)) AS k
+)
+ORDER BY variantType(k), toString(k) DESC;
+
+SELECT '-- The same in a multi-column key';
+SELECT variantType(k), (k, 1) IN (('6162', 1)), (k, 1) = ('6162', 1), (k, 1) IN (SELECT '6162', 1)
+FROM
+(
+    SELECT CAST(arrayJoin([
+        CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)),
+        CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))
+    ]) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k
+)
+ORDER BY variantType(k);
