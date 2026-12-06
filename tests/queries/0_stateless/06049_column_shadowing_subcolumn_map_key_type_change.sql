@@ -12,8 +12,8 @@ INSERT INTO t_shadow_map_key_type VALUES (1, map('1', 11), map('foo', 55)), (2, 
 ALTER TABLE t_shadow_map_key_type MODIFY COLUMN a Map(Float64, UInt64) SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT count() FROM t_shadow_map_key_type WHERE `a.key_1.key_foo` = 44;
 SELECT countIf(`a.key_1.key_foo` = 44) FROM t_shadow_map_key_type;
-SELECT id, `a.key_1.key_foo` FROM t_shadow_map_key_type ORDER BY `a.key_1.key_foo` SETTINGS optimize_read_in_order = 1;
-SELECT id, `a.key_1.key_foo` FROM t_shadow_map_key_type ORDER BY `a.key_1.key_foo` SETTINGS optimize_read_in_order = 0;
+SELECT id, `a.key_1.key_foo` FROM t_shadow_map_key_type ORDER BY `a.key_1.key_foo`, id SETTINGS optimize_read_in_order = 1;
+SELECT id, `a.key_1.key_foo` FROM t_shadow_map_key_type ORDER BY `a.key_1.key_foo`, id SETTINGS optimize_read_in_order = 0;
 DROP TABLE t_shadow_map_key_type;
 
 -- The same with a projection.

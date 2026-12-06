@@ -6995,8 +6995,21 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         else
                             break;
                     }
-                    if (typeid_cast<const DataTypeMap *>(unwrapped))
-                        return rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
+                    if (const auto * map = typeid_cast<const DataTypeMap *>(unwrapped))
+                    {
+                        if (!rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                            return false;
+                        /// The text of a key of these types has no dots, so a key is the part of the name up to the first
+                        /// dot, and the name and the names under it can be resolved only if that part parses as a key
+                        /// (`key_label` is no key of a `Map(UInt64, ...)`, and neither is anything under it). The keys of
+                        /// other types may contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so any name is assumed.
+                        WhichDataType which(map->getKeyType());
+                        if (!which.isInteger() && !which.isUUID() && !which.isDate() && !which.isDate32())
+                            return true;
+                        std::string_view key = rest.substr(DataTypeMap::KEY_SUBCOLUMN_PREFIX.size());
+                        key = key.substr(0, key.find('.'));
+                        return map->tryGetSubcolumnType(String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + String(key)) != nullptr;
+                    }
                     if (typeid_cast<const DataTypeDynamic *>(unwrapped))
                     {
                         if (unwrapped->tryGetSubcolumnType(rest))
@@ -7087,12 +7100,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             };
 
             /// The key types of the `Map` types in a type and its subcolumns, also as the nested type of an `Array` or
-            /// `Nullable`, with the names of the subcolumns.
-            auto get_map_key_types = [](const DataTypePtr & type)
+            /// `Nullable`, with the names of the subcolumns. Only the `Map` types whose keys may be named `subcolumn` or a
+            /// name under it are considered: a `Map` subcolumn `m` resolves only the names `m.key_...`, so changing the
+            /// key type of an element `n` of a `Tuple` column `a` does not affect a column `a.m.key_x`.
+            auto get_map_key_types = [](const DataTypePtr & type, const String & subcolumn)
             {
                 std::vector<String> result;
                 auto add = [&](const String & subcolumn_name, const DataTypePtr & subcolumn_type)
                 {
+                    if (!subcolumn_name.empty() && subcolumn_name != subcolumn && !subcolumn.starts_with(subcolumn_name + ".")
+                        && !subcolumn_name.starts_with(subcolumn + "."))
+                        return;
                     const IDataType * unwrapped = subcolumn_type.get();
                     while (true)
                     {
@@ -7148,7 +7166,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
                                 && (!may_resolve_dynamically(other_column->type, subcolumn)
-                                    || get_map_key_types(old_other_column->type) == get_map_key_types(other_column->type))
+                                    || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
                                 continue;
