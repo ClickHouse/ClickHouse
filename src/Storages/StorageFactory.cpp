@@ -1,5 +1,6 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/DefinerDependencies.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
@@ -23,6 +24,7 @@
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
+#include <base/scope_guard.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -389,6 +391,11 @@ StoragePtr StorageFactory::get(
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
     /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
     /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
+    /// A new storage that fails here is never dropped, so the dependency on its definer is removed here.
+    scope_guard cancel_definer_dependency;
+    if (!expectsExistingState(mode) && arguments.table_id.uuid != UUIDHelpers::Nil)
+        cancel_definer_dependency = scope_guard([uuid = arguments.table_id.uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
+
     StoragePtr res;
     {
         ScopedJemallocThreadArena table_metadata_arena_scope(JemallocMergeTreeArena::getArenaIndex());
@@ -414,6 +421,7 @@ StoragePtr StorageFactory::get(
     if (local_context->hasQueryContext() && local_context->getSettingsRef()[Setting::log_queries])
         local_context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, name);
 
+    cancel_definer_dependency.release();
     return res;
 }
 

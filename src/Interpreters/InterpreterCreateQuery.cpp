@@ -6,6 +6,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -2398,6 +2399,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     const bool is_replay = is_secondary_query || getContext()->isRecoveryFromStoredMetadata();
     auto mode = getLoadingStrictnessLevel(
         create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_replay, full_definition, is_restore_from_backup);
+    DefinerHolds definer_holds;
 
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
@@ -2408,7 +2410,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.sql_security)
     {
-        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), create.is_materialized_view, mode);
+        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), definer_holds, create.is_materialized_view, mode);
         sql_security_processed = true;
     }
 
@@ -2776,12 +2778,15 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
+        /// The hosts create the object after this statement ends.
+        definer_holds.keep();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
     }
 
     if (!create.cluster.empty())
     {
         chassert(!ddl_guard);
+        definer_holds.keep();
         return executeQueryOnCluster(create);
     }
 
@@ -4687,7 +4692,8 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     return required_access;
 }
 
-void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
+void InterpreterCreateQuery::processSQLSecurityOption(
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, DefinerHolds & definer_holds, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -4731,6 +4737,8 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
+        /// Before it is read, so that another statement cannot collect it in between.
+        definer_holds.hold(definer_name);
         if (definer_name != current_user_name)
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
@@ -4747,6 +4755,10 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
                 new_user->setName(definer_name);
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
+                definer_holds.hold(definer_name);
+                /// Before the store: an exception after it commits must not lose the mark.
+                if (!access_control.find<User>(definer_name))
+                    definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);
             }
         }

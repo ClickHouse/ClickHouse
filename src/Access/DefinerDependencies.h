@@ -3,6 +3,8 @@
 #include <Core/UUID.h>
 #include <Interpreters/StorageID.h>
 
+#include <boost/noncopyable.hpp>
+
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,6 +14,8 @@
 
 namespace DB
 {
+
+class DefinerHolds;
 
 /// This class manages dependencies between definers and the objects (views and other engines that
 /// support the DEFINER SQL SECURITY clause) they define. It maintains a global mapping from definer
@@ -29,6 +33,9 @@ public:
     /// Remove all dependencies for a specific object (when it is dropped)
     void removeDependencies(const StorageID & object_id);
 
+    /// Removes the dependency of an object whose construction failed. No object was made, so its definer is not released.
+    void cancelDependency(const UUID & object_uuid);
+
     /// Get the UUIDs of all objects defined by a specific definer
     std::vector<UUID> getObjectsForDefiner(const String & definer) const;
 
@@ -45,13 +52,16 @@ public:
     std::vector<String> getHandlersForDefiner(const String & definer) const;
 
 private:
+    friend class DefinerHolds;
+
     DefinerDependencies() = default;
 
     /// Releases `object_uuid` from its definer, collecting an auto-created `<user>:definer`
     /// account that no object references any more. Call with `mutex` held.
-    void unregisterObject(const UUID & object_uuid);
+    void unregisterObject(const UUID & object_uuid, bool release_definer = true);
 
     /// Removes an auto-created `<user>:definer` account that no table or handler references. Call with `mutex` held.
+    /// While a statement holds it, its last holder decides.
     void releaseDefinerIfUnusedLocked(const String & definer);
 
     std::unordered_map<String, std::unordered_set<UUID>> definer_to_objects;
@@ -60,11 +70,45 @@ private:
 
     std::unordered_map<String, std::unordered_set<String>> definer_to_handlers;
 
+    struct HeldClone
+    {
+        /// The running statements that hold the clone.
+        size_t holders = 0;
+        /// Collect it when the last holder releases it, unless something refers to it.
+        bool collect = false;
+        /// An object that is not registered here may refer to it.
+        bool keep = false;
+    };
+    std::unordered_map<String, HeldClone> held;
+
     mutable std::mutex mutex;
 
     /// Global instance
     static std::unique_ptr<DefinerDependencies> global_instance;
     static std::once_flag instance_flag;
+};
+
+/// The `<user>:definer` clones that a running statement uses. A held clone is not collected. When its last holder
+/// releases it, it is collected if a holder created it or its last object went away meanwhile, no holder kept it,
+/// and nothing refers to it.
+class DefinerHolds : private boost::noncopyable
+{
+public:
+    DefinerHolds() = default;
+    ~DefinerHolds();
+
+    /// Call before the statement reads or stores the clone. Names of other users are ignored.
+    void hold(const String & definer);
+
+    /// The statement is about to store the held clone `definer`, which does not exist.
+    void created(const String & definer);
+
+    /// The statement makes objects that are not registered when it ends, so it never collects the clones it holds.
+    void keep();
+
+private:
+    std::vector<String> definers;
+    bool kept = false;
 };
 
 }

@@ -1,0 +1,17 @@
+-- two failing statements of one user
+UNKNOWN_TABLE
+['b:definer']
+TABLE_ALREADY_EXISTS
+[]
+-- a DROP of the last object while a statement holds the clone
+OK
+2
+['c:definer']
+-- an object that names the clone while a failing statement holds it
+TABLE_ALREADY_EXISTS
+3
+['c:definer','d:definer']
+-- a view without a UUID while a failing statement holds the clone
+TABLE_ALREADY_EXISTS
+4
+['c:definer','d:definer','e:definer']

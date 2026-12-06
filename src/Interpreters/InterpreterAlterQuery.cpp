@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -613,13 +614,14 @@ BlockIO InterpreterAlterQuery::execute()
 
 BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 {
+    DefinerHolds definer_holds;
     ASTSelectWithUnionQuery * modify_query = nullptr;
 
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
         if (command_ast->sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
+            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>(), definer_holds);
         else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
@@ -702,6 +704,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
         };
+        /// The hosts alter the object after this statement ends.
+        definer_holds.keep();
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
@@ -735,6 +739,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     {
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
+        definer_holds.keep();
         return database->tryEnqueueReplicatedDDL(
             query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user}, std::move(guard));
     }
@@ -742,6 +747,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 #if CLICKHOUSE_CLOUD
     if (SharedDatabaseCatalog::shouldReplicateQuery(getContext(), query_ptr))
     {
+        definer_holds.keep();
         return SharedDatabaseCatalog::instance().tryExecuteDDLQuery(query_ptr, getContext());
     }
 #endif

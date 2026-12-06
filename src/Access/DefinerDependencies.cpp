@@ -1,9 +1,13 @@
 #include <Access/AccessControl.h>
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
+#include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/Context.h>
 
+#include <algorithm>
 #include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -24,23 +28,36 @@ DefinerDependencies & DefinerDependencies::instance()
 
 void DefinerDependencies::addDependency(const String & definer, const StorageID & object_id)
 {
-    /// Objects without a UUID are not tracked.
+    /// Objects without a UUID are not tracked, so a statement that holds their definer must not collect it.
     if (object_id.uuid == UUIDHelpers::Nil)
+    {
+        if (definer.ends_with(":definer"))
+        {
+            std::lock_guard lock(mutex);
+            if (auto it = held.find(definer); it != held.end())
+                it->second.keep = true;
+        }
         return;
+    }
 
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::lock_guard lock(mutex);
 
-    auto object_it = object_to_definer.find(object_id.uuid);
-    if (object_it != object_to_definer.end())
+    std::optional<String> previous;
+    if (auto object_it = object_to_definer.find(object_id.uuid); object_it != object_to_definer.end())
     {
         if (object_it->second == definer)
             return;
-
-        unregisterObject(object_id.uuid);
+        previous = object_it->second;
+        unregisterObject(object_id.uuid, /*release_definer=*/ false);
     }
 
     definer_to_objects[definer].insert(object_id.uuid);
     object_to_definer[object_id.uuid] = definer;
+
+    /// After the new definer is recorded: releasing the previous one can throw.
+    if (previous)
+        releaseDefinerIfUnusedLocked(*previous);
 }
 
 void DefinerDependencies::removeDependencies(const StorageID & object_id)
@@ -49,7 +66,13 @@ void DefinerDependencies::removeDependencies(const StorageID & object_id)
     unregisterObject(object_id.uuid);
 }
 
-void DefinerDependencies::unregisterObject(const UUID & object_uuid)
+void DefinerDependencies::cancelDependency(const UUID & object_uuid)
+{
+    std::lock_guard lock(mutex);
+    unregisterObject(object_uuid, /*release_definer=*/ false);
+}
+
+void DefinerDependencies::unregisterObject(const UUID & object_uuid, bool release_definer)
 {
     auto object_it = object_to_definer.find(object_uuid);
     if (object_it == object_to_definer.end())
@@ -65,13 +88,20 @@ void DefinerDependencies::unregisterObject(const UUID & object_uuid)
         if (definer_it->second.empty())
             definer_to_objects.erase(definer_it);
     }
-    releaseDefinerIfUnusedLocked(definer);
+    if (release_definer)
+        releaseDefinerIfUnusedLocked(definer);
 }
 
 void DefinerDependencies::releaseDefinerIfUnusedLocked(const String & definer)
 {
     if (!definer.ends_with(":definer") || definer_to_objects.contains(definer) || definer_to_handlers.contains(definer))
         return;
+
+    if (auto it = held.find(definer); it != held.end())
+    {
+        it->second.collect = true;
+        return;
+    }
 
     auto & access_control = Context::getGlobalContextInstance()->getGlobalContext()->getAccessControl();
     if (const auto uuid = access_control.find<User>(definer))
@@ -128,6 +158,68 @@ bool DefinerDependencies::hasDependencies(const String & definer) const
 
     auto handlers_it = definer_to_handlers.find(definer);
     return handlers_it != definer_to_handlers.end() && !handlers_it->second.empty();
+}
+
+void DefinerHolds::hold(const String & definer)
+{
+    if (!definer.ends_with(":definer") || std::ranges::find(definers, definer) != definers.end())
+        return;
+    /// Allocate first: `definers` lists only the names whose count this statement incremented.
+    String name = definer;
+    definers.reserve(definers.size() + 1);
+    auto & dependencies = DefinerDependencies::instance();
+    std::lock_guard lock(dependencies.mutex);
+    auto & clone = dependencies.held[name];
+    ++clone.holders;
+    clone.keep |= kept;
+    definers.push_back(std::move(name));
+}
+
+void DefinerHolds::created(const String & definer)
+{
+    chassert(std::ranges::find(definers, definer) != definers.end());
+    if (kept)
+        return;
+    auto & dependencies = DefinerDependencies::instance();
+    std::lock_guard lock(dependencies.mutex);
+    if (auto it = dependencies.held.find(definer); it != dependencies.held.end())
+        it->second.collect = true;
+}
+
+void DefinerHolds::keep()
+{
+    kept = true;
+    auto & dependencies = DefinerDependencies::instance();
+    std::lock_guard lock(dependencies.mutex);
+    for (const auto & definer : definers)
+        if (auto it = dependencies.held.find(definer); it != dependencies.held.end())
+            it->second.keep = true;
+}
+
+DefinerHolds::~DefinerHolds()
+{
+    if (definers.empty())
+        return;
+    auto & dependencies = DefinerDependencies::instance();
+    std::lock_guard lock(dependencies.mutex);
+    for (const auto & definer : definers)
+    {
+        auto it = dependencies.held.find(definer);
+        if (it == dependencies.held.end() || --it->second.holders > 0)
+            continue;
+        const bool collect = it->second.collect && !it->second.keep;
+        dependencies.held.erase(it);
+        if (!collect)
+            continue;
+        try
+        {
+            dependencies.releaseDefinerIfUnusedLocked(definer);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("DefinerHolds");
+        }
+    }
 }
 
 }
