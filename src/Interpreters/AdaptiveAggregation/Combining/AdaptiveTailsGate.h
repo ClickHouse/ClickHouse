@@ -10,24 +10,49 @@
 namespace DB
 {
 
+class AdaptiveRowArguments;
+
 /// What the misses of a chunk of rows did at the open tails (see `AdaptiveTailsGate::addLookups`).
 struct AdaptiveTailLookups
 {
     size_t lookups = 0;
-    /// The lookups that found a record of their key.
+    /// The lookups whose miss combined into the record of its key.
     size_t hits = 0;
+};
+
+/// How the watch of closed tails tells that a record repeats the previous record of its partition, so that an
+/// open tail would have combined it (see `AdaptiveTailsGate::watchClosedBatch`). A record repeats by its key,
+/// which an equal hash stands for. A record of a row selection that compares arguments (see
+/// `AdaptiveRowSelection`) repeats only when its arguments repeat too: `row_arguments` compares the rows of
+/// the batch's records in the current block, `source_rows`, and is null when the selection compares none.
+struct AdaptiveRecordRepeats
+{
+    const UInt32 * source_rows = nullptr;
+    AdaptiveRowArguments * row_arguments = nullptr;
+
+    /// Whether the records of a batch compare with those of earlier batches. The arguments of rows compare
+    /// only within the current block, so a record whose arguments compare does so only with the records of
+    /// its batch.
+    [[nodiscard]] bool comparesAcrossBatches() const { return !row_arguments; }
+
+    /// Whether record `record` of the batch, of the key of the earlier record `previous`, repeats the
+    /// arguments of `previous`. A record without compared arguments always does. The first comparison
+    /// prepares the rows of the block (see `AdaptiveRowArguments::prepareAll`): the rows of the watched
+    /// records lie anywhere in it.
+    [[nodiscard]] bool argumentsRepeat(size_t previous, size_t record) const;
 };
 
 /// Decides whether the misses of a frozen producer look the tails of their partitions up (see
 /// `AdaptivePartitionTails`). A lookup, the tail it leaves behind and the writer's report of where the tail's
-/// record went cost every miss, and pay only for the misses that find their key. So the tails stay open while
-/// the lookups find enough keys, and close when they stop: the misses then stage records of their own, and
-/// only the repeats of the previous miss combine.
+/// record went cost every miss, and pay only for the misses that combine. So the tails stay open while enough
+/// lookups combine, and close when they stop: the misses then stage records of their own, and only the
+/// repeats of the previous miss can combine (see `combineRowMisses`).
 ///
 /// While the tails are closed, the gate watches the records that the writer appends to a sample of the
-/// partitions (see `watchClosedBatch`): a record whose key is that of the previous record of its partition
-/// is a miss that an open tail would have combined. So the gate keeps measuring how often a lookup would find
-/// its key, at no cost to the kernel's loop, and the tails come back when the data turns repetitive.
+/// partitions (see `watchClosedBatch`): a record that repeats the previous record of its partition is a miss
+/// that an open tail would have combined. So the gate keeps measuring how often a lookup would combine, at no
+/// cost to the kernel's loop, and the tails come back when the data turns repetitive. A record repeats by its
+/// key, and a record whose arguments compare by its key and its arguments (see `AdaptiveRecordRepeats`).
 ///
 /// One credit follows the hits of the recent windows of lookups: every window takes a quarter of the credit
 /// away and adds its hits per `window` lookups. While the tails are open, a window is `window` lookups or
@@ -36,7 +61,7 @@ struct AdaptiveTailLookups
 /// window is `watch_window` watched records or more. The tails are open while the credit is at least what
 /// windows with one hit in `min_hit_rate_inverse` lookups keep it at. They close as soon as a window takes
 /// the credit below that, and reopen at the first block after the watched records have taken it back. So
-/// tails that have been finding their keys outlast a few empty windows: after windows in which every third
+/// tails whose lookups have been combining outlast a few empty windows: after windows in which every third
 /// lookup hit, three windows without a hit leave the tails open and the fourth closes them. And closed tails
 /// reopen after one watched window in which half the records repeat, or after about four in which every
 /// fifth does.
@@ -84,8 +109,8 @@ public:
         return open;
     }
 
-    /// Takes the lookups of a chunk through open tails, and returns whether the tails stay open. The caller
-    /// empties tails that close before the next block (see `AdaptivePartitionTails::clear`).
+    /// Takes the lookups of a chunk through open tails, and returns whether the tails stay open. Tails that
+    /// close empty themselves (see `AdaptivePartitionTails::addLookups`).
     bool addLookups(AdaptiveTailLookups chunk)
     {
         lookups += chunk.lookups;
@@ -111,11 +136,11 @@ public:
 
     /// Watches a batch of `records` records with `hashes`, in staging order, that the writer is about to
     /// append while the tails are closed. Of the last records of the batch, those that go to the watched
-    /// partitions are compared with the previous record of their partition: an equal hash is a miss that an
-    /// open tail would have combined. The watch covers about `watch_window` such comparisons, which is one
-    /// window, and it takes the batch's last records, so that it sees what the data has just turned into.
-    /// The caller guarantees that the tails are closed.
-    void watchClosedBatch(const UInt64 * hashes, size_t records);
+    /// partitions are compared with the previous record of their partition: a repeat by `record_repeats` is a
+    /// miss that an open tail would have combined. The watch covers about `watch_window` such comparisons,
+    /// which is one window, and it takes the batch's last records, so that it sees what the data has just
+    /// turned into. The caller guarantees that the tails are closed.
+    void watchClosedBatch(const UInt64 * hashes, size_t records, const AdaptiveRecordRepeats & record_repeats);
 
 private:
     /// The credit of windows with exactly the hit rate that keeps the tails open: each takes a quarter away
@@ -151,8 +176,10 @@ private:
     size_t closed_misses = 0;
 
     /// The watched partitions are the first partition of every bucket. For each of them, the hash of the last
-    /// record that `watchClosedBatch` saw go to it, and whether it saw one since the watch started anew.
+    /// record that `watchClosedBatch` saw go to it, its place in the batch, and whether it saw one since the
+    /// watch started anew.
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_hashes{};
+    std::array<UInt32, ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_records{};
     std::bitset<ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_seen;
 };
 

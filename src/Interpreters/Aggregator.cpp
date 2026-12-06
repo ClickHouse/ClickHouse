@@ -462,7 +462,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_,
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
-    bool adaptive_aggregator_combine_arg_min_max_,
+    bool adaptive_aggregator_combine_rows_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -491,7 +491,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold(adaptive_aggregator_freeze_threshold_)
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
-    , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
+    , adaptive_aggregator_combine_rows(adaptive_aggregator_combine_rows_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -1030,17 +1030,29 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
-        if (params.adaptive_aggregator_combine_arg_min_max)
+        /// A lone `count` stages count records, which combine without a row selection. Under the bucket
+        /// top-K, the count bins and the count-first units add the rows that each record carries as rows of
+        /// its group, which must bound the group's rank. A rank of `count` makes the selection count rows. A
+        /// rank of `uniqExact` or `uniqExactIf` is compared, so a record carries at most one of its distinct
+        /// values. The other rank, `count` of a `Nullable` argument, depends on every row, so its aggregation
+        /// has no selection.
+        if (params.adaptive_aggregator_combine_rows && !is_simple_count)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
-        /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
-        /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
-        /// row. The count bins and the count-first units add the rows that each record carries.
-        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        chassert(
+            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
+            || adaptive_row_selection->compares(params.bucket_top_k_rank_index));
+        /// A record of several ordering groups keeps a row per group, and the layout gives the arguments that
+        /// the aggregates of the further groups read from theirs. The slot of group 0 is a base, so the slots
+        /// of the other groups fit the bits of the divergence byte.
+        static_assert(adaptive_max_ordering_groups - 1 <= staged_max_sharing_slots);
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,
             aggregates_positions,
-            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows());
+            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows(),
+            adaptive_row_selection ? std::span<const std::optional<size_t>>(adaptive_row_selection->aggregate_slots)
+                                   : std::span<const std::optional<size_t>>{},
+            adaptive_row_selection ? std::span<const size_t>(adaptive_row_selection->compared_aggregates) : std::span<const size_t>{});
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
@@ -2293,7 +2305,7 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
 #endif
         if (inst->constant_argument_rows)
         {
-            const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
+            const size_t rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
                 addBatchSinglePlace(0, std::min(inst->constant_argument_rows, rows - added), inst, res + inst->state_offset, arena);
         }
@@ -2442,7 +2454,7 @@ void Aggregator::prepareAggregateInstructions(
         bool allow_sparse_arguments = aggregate_columns[i].size() == 1;
         bool has_sparse_arguments = false;
         const bool allow_low_cardinality_argument
-            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->ignoresRepeatedValues();
+            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->getRowSelection().ignoresRepeatedRows();
         bool has_low_cardinality_argument = false;
 
         size_t constant_argument_rows = 0;
@@ -2462,7 +2474,7 @@ void Aggregator::prepareAggregateInstructions(
 
             static constexpr size_t max_bytes_of_constant_copy = 1_MiB;
             if (all_constant)
-                constant_argument_rows = aggregate_functions[i]->ignoresRepeatedValues()
+                constant_argument_rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows()
                     ? 1
                     : std::clamp(max_bytes_of_constant_copy / std::max<size_t>(row_bytes, 1), static_cast<size_t>(1), rows);
         }

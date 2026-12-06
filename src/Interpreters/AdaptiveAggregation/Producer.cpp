@@ -4,24 +4,24 @@
 /// `ClientBaseOptimizedParts.cpp`), dispatched over the aggregation-method variants.
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <vector>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Columns/ColumnSparse.h>
-#include <Columns/ColumnString.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
-#include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveMissCombiner.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
+#include <Interpreters/AdaptiveAggregation/StagedArgumentSources.h>
 #include <Interpreters/Aggregator.h>
 #include <base/sort.h>
 
@@ -101,14 +101,6 @@ namespace
             keyHolderDiscardKey(key_holder);
         }
     }
-
-    /// Where the staging reads an aggregate argument of a batch of misses: `rows[i]` is the row of `column` that record
-    /// `i` reads.
-    struct ArgumentSource
-    {
-        const IColumn * column;
-        const UInt32 * rows;
-    };
 
     /// What the probe loop of a kernel whose records carry no aggregate arguments does with its rows besides
     /// staging the misses (see `FrozenTableProbe`). A hit of an aggregation by a lone `count` (`with_count`)
@@ -289,8 +281,11 @@ namespace
     /// for a range of its rows: one for all of them, or, for a row selection that counts rows, one per range
     /// of `rows_per_miss` rows, because a record stands for at most `staged_multiplicity_max` rows. The
     /// misses after the first repeat it, so they combine into its record while the record takes their rows.
-    /// The miss of a row selection takes the arguments of the first row of the largest rank of its range, so
-    /// the block's best row is among the records.
+    /// The miss of a row selection with one ordering group takes the arguments of the first row of the
+    /// largest rank of its range, so the block's best row is among the records, and the miss of a selection
+    /// without one those of the first row of its range. A selection that compares arguments compares the
+    /// rows, and the best rows of several ordering groups are different rows, so there each row is a miss of
+    /// its own.
     template <typename RecordKey, AdaptiveMissCombine kind>
     class ConstantKeyMissProbe
     {
@@ -301,8 +296,8 @@ namespace
         /// weigh as many lookups without a hit.
         static constexpr bool reports_lookups = false;
 
-        /// `ranks` are the producer's ranks of the block, which a row selection requires and the other kinds
-        /// ignore.
+        /// `ranks` are the producer's ranks of the block, which a selection with one ordering group requires
+        /// and the other kinds ignore.
         ConstantKeyMissProbe(UInt64 hash_, const RecordKey & key_, AdaptiveRowSelectionRanks * ranks_, size_t rows_per_miss_)
             : hash(hash_)
             , key(key_)
@@ -314,15 +309,26 @@ namespace
         template <typename Stager>
         AdaptiveLocalProbes ALWAYS_INLINE probeRows(Stager & stager, size_t begin, size_t end) const
         {
-            if constexpr (kind == AdaptiveMissCombine::selection)
+            if constexpr (kind.compares || kind.ordering == AdaptiveMissOrdering::several)
             {
-                ranks->rankUpTo(end);
-                const Int64 * row_ranks = ranks->data();
+                for (size_t row = begin; row < end; ++row)
+                    stager.add(static_cast<UInt32>(row), hash, key);
+            }
+            else if constexpr (kind.selectsRows())
+            {
+                const Int64 * row_ranks = nullptr;
+                if constexpr (kind.orders())
+                {
+                    ranks->rankUpTo(end);
+                    row_ranks = ranks->data();
+                }
                 for (size_t range_begin = begin; range_begin < end;)
                 {
                     const size_t range_end = range_begin + std::min(end - range_begin, rows_per_miss);
-                    const size_t best = *findExtremeMaxIndex(row_ranks, range_begin, range_end);
-                    stager.add(static_cast<UInt32>(best), hash, key, static_cast<UInt32>(range_end - range_begin));
+                    size_t row = range_begin;
+                    if constexpr (kind.orders())
+                        row = *findExtremeMaxIndex(row_ranks, range_begin, range_end);
+                    stager.add(static_cast<UInt32>(row), hash, key, static_cast<UInt32>(range_end - range_begin));
                     range_begin = range_end;
                 }
             }
@@ -338,6 +344,82 @@ namespace
         const size_t rows_per_miss;
     };
 
+    /// Stages the misses of the rows from `row_begin` to `row_end` of a kernel whose records combine. `probe`
+    /// is the kernel's probe loop: `probe.probeRows(stager, begin, end)` probes the rows from `begin` to
+    /// `end`, stages their misses through `stager`, and returns the hits and the rows of the NULL key. While
+    /// the tails are open, the loop runs through an `AdaptiveMissCombiner`, up to `Probe::chunk_rows` rows at
+    /// a time, and the tails take the lookups of each chunk for their gate (see `AdaptiveTailsGate`), unless
+    /// the probe reports none (`Probe::reports_lookups`). The rest of the block, or a whole block that starts
+    /// with the tails closed, runs in a loop of its own, so that it carries none of the state of the tails,
+    /// and its misses count toward the gate's next try. It runs through an `AdaptiveRunCombiner`, except for
+    /// a selection that compares arguments, whose closed tails stage every miss as a record of its own: a
+    /// repeat of the previous miss combines only when its arguments repeat too, and the gate closes the tails
+    /// when few misses combine. The combiners get the parts of the producer that they work on: its batch of
+    /// misses, its tails, the ranks and the compared arguments of the block's rows, and its count bins.
+    template <typename RecordKey, AdaptiveMissCombine kind, typename KeepKeyBytes, typename Probe>
+    AdaptiveLocalProbes ALWAYS_INLINE combineRowMisses(
+        AdaptiveAggregationProducer & adaptive,
+        KeepKeyBytes keep_key_bytes,
+        const AdaptiveRowSelection * selection,
+        size_t row_begin,
+        size_t row_end,
+        const Probe & probe)
+    {
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(
+            /*compares_arguments=*/kind.compares, /*ordering_groups=*/kind.orders() ? selection->ordering_groups.size() : 0);
+        AdaptiveLocalProbes probes;
+        size_t row = row_begin;
+        if (tails.startBlock())
+        {
+            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.isAllocated() ? &adaptive.count_bins : nullptr;
+            AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
+                adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
+            bool open = true;
+            while (open && row != row_end)
+            {
+                const size_t chunk_end = row + std::min(row_end - row, Probe::chunk_rows);
+                combiner.prepareRowsUpTo(chunk_end);
+                const AdaptiveLocalProbes chunk = probe.probeRows(combiner, row, chunk_end);
+                probes.hits += chunk.hits;
+                probes.null_rows += chunk.null_rows;
+                row = chunk_end;
+                if constexpr (Probe::reports_lookups)
+                    open = tails.addLookups(combiner.takeChunkLookups());
+            }
+            combiner.finish(row - row_begin - probes.hits - probes.null_rows);
+        }
+        if (row != row_end)
+        {
+            AdaptiveLocalProbes rest;
+            if constexpr (kind.compares)
+            {
+                if (adaptive.misses.hasMultiplicities())
+                {
+                    AdaptiveMissStager<RecordKey, KeepKeyBytes, /*with_multiplicities=*/true> stager{adaptive.misses, keep_key_bytes};
+                    rest = probe.probeRows(stager, row, row_end);
+                }
+                else
+                {
+                    AdaptiveMissStager<RecordKey, KeepKeyBytes> stager{adaptive.misses, keep_key_bytes};
+                    rest = probe.probeRows(stager, row, row_end);
+                }
+                tails.addClosedMisses(row_end - row - rest.hits - rest.null_rows);
+            }
+            else
+            {
+                AdaptiveRunCombiner<RecordKey, kind, KeepKeyBytes> combiner(
+                    adaptive.misses, adaptive.ordering_ranks, keep_key_bytes, selection);
+                rest = probe.probeRows(combiner, row, row_end);
+                const size_t missed_rows = row_end - row - rest.hits - rest.null_rows;
+                combiner.finish(missed_rows);
+                tails.addClosedMisses(missed_rows);
+            }
+            probes.hits += rest.hits;
+            probes.null_rows += rest.null_rows;
+        }
+        return probes;
+    }
+
     /// Stages the misses of the rows from `row_begin` to `row_end` of a block whose keys are all one constant
     /// key, of `hash`, that missed the frozen table, through the tails of the producer's partitions (see
     /// `ConstantKeyMissProbe`). `selection` is the aggregation's row selection, which a row selection
@@ -352,13 +434,112 @@ namespace
         size_t row_begin,
         size_t row_end)
     {
-        const bool counts_rows = kind == AdaptiveMissCombine::selection && selection->countsRows();
+        const bool counts_rows = kind.selectsRows() && selection->countsRows();
         const ConstantKeyMissProbe<RecordKey, kind> probe(
             hash,
             key,
-            kind == AdaptiveMissCombine::selection ? &adaptive.row_selection_ranks : nullptr,
+            kind.ordering == AdaptiveMissOrdering::one ? &adaptive.ordering_ranks[0] : nullptr,
             counts_rows ? size_t{staged_multiplicity_max} : row_end - row_begin);
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
+    }
+
+    /// The argument columns of a block by their positions in the header, as `aggregate_instructions` hold them:
+    /// whole rows, with constant, replicated and `LowCardinality` columns materialized (see
+    /// `Aggregator::prepareAggregateInstructions`). `aggregates_positions` gives the header position of each
+    /// argument. Of a column that several aggregates read, a full instance that one of them prepared is
+    /// preferred to a `Sparse` one, which an aggregate of one argument keeps as it is, because reading a
+    /// `Sparse` column takes a pass over its offsets.
+    VectorWithMemoryTracking<const IColumn *> argumentColumnsByPosition(
+        const ColumnNumbersList & aggregates_positions, const Aggregator::AggregateFunctionInstruction * aggregate_instructions)
+    {
+        VectorWithMemoryTracking<const IColumn *> columns;
+        for (size_t i = 0; i < aggregates_positions.size(); ++i)
+            for (size_t j = 0; j < aggregates_positions[i].size(); ++j)
+            {
+                const size_t position = aggregates_positions[i][j];
+                if (columns.size() <= position)
+                    columns.resize(position + 1);
+                const IColumn *& column = columns[position];
+                if (!column || column->isSparse())
+                    column = aggregate_instructions[i].arguments[j];
+            }
+        return columns;
+    }
+
+    /// Writes the fixed-size slot fields of the diverged records of a batch, the records that carry slot fields
+    /// (see `AdaptiveArgumentLayout`). Those of each sharing slot go to the records whose divergence byte names
+    /// the slot, after the fixed-size slot fields of the slots before it. `diverged_records` are the indexes of
+    /// those records among the misses, `fixed_fields` where their fixed-size slot fields start (see
+    /// `StagedRecordSlots::fixedFields`), and `masks` the divergence byte of every miss. `arguments` are the
+    /// sources of the staged positions (see `StagedArgumentSources::byPosition`). The caller guarantees that
+    /// the batch holds at most `adaptive_argument_staging_batch_rows` records. A function of its own, because
+    /// it does not depend on the record format, so it compiles once instead of once per format.
+    void gatherFixedSlotFields(
+        const AdaptiveArgumentLayout & layout,
+        const StagedRecordSlots & slots,
+        std::span<const StagedArgumentSource> arguments,
+        const StagedSlotMask * masks,
+        std::span<const UInt32> diverged_records,
+        std::span<char * const> fixed_fields)
+    {
+        std::array<UInt32, adaptive_argument_staging_batch_rows> slot_records{};
+        std::array<char *, adaptive_argument_staging_batch_rows> slot_fields{};
+        std::array<UInt32, adaptive_argument_staging_batch_rows> slot_rows{};
+        for (size_t k = 0; k < layout.sharing_slots.size(); ++k)
+        {
+            size_t records = 0;
+            for (size_t d = 0; d < diverged_records.size(); ++d)
+            {
+                const StagedSlotMask record_mask = masks[diverged_records[d]];
+                if (!((record_mask >> k) & 1U))
+                    continue;
+                slot_records[records] = diverged_records[d];
+                slot_fields[records] = fixed_fields[d] + slots.fixedFieldsOffset(record_mask, k);
+                ++records;
+            }
+            for (const auto & field : layout.sharing_slots[k].fixed_fields)
+            {
+                const auto & [column, rows] = arguments[field.staged_position];
+                for (size_t r = 0; r < records; ++r)
+                    slot_rows[r] = rows[slot_records[r]];
+                column->gatherSelectedIntoRows(
+                    {slot_rows.data(), records}, {slot_fields.data(), records}, field.offset, /*null_map=*/ nullptr);
+            }
+        }
+    }
+
+    /// Starts the producer's state of `selection` for the rows from `row_begin` to `row_end` of a block,
+    /// whose arguments `aggregate_instructions` hold, at the header positions `aggregates_positions`: the
+    /// ranks of each ordering column, and the argument columns of the compared aggregates.
+    void startRowSelectionBlock(
+        AdaptiveAggregationProducer & adaptive,
+        const AdaptiveRowSelection & selection,
+        const Aggregator::AggregateFunctionInstruction * aggregate_instructions,
+        const ColumnNumbersList & aggregates_positions,
+        size_t row_begin,
+        size_t row_end)
+    {
+        if (!selection.ordering_columns.empty())
+        {
+            /// The aggregates that read an ordering column may hold different instances of it, with the same
+            /// values.
+            const auto columns = argumentColumnsByPosition(aggregates_positions, aggregate_instructions);
+            for (size_t column = 0; column < selection.ordering_columns.size(); ++column)
+            {
+                const auto & ordering = selection.ordering_columns[column];
+                const IColumn & instance = *columns[aggregates_positions[ordering.aggregate][ordering.argument]];
+                adaptive.ordering_ranks[column].startBlock(ordering, instance, row_begin, row_end);
+            }
+        }
+        if (selection.compares())
+        {
+            adaptive.row_arguments.startBlock(row_begin, row_end);
+            for (const size_t aggregate : selection.compared_aggregates)
+            {
+                for (size_t argument = 0; argument < aggregates_positions[aggregate].size(); ++argument)
+                    adaptive.row_arguments.addColumn(*aggregate_instructions[aggregate].arguments[argument]);
+            }
+        }
     }
 
 }
@@ -500,7 +681,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         {
             misses.setKeysConst();
             using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-            stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys, KeepKeyBytes>(
+            stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys(), KeepKeyBytes>(
                 adaptive, keep_key_bytes, /*selection=*/nullptr, hash, key, row_begin, row_end);
             stage_misses();
         }
@@ -542,7 +723,7 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectCombinedMisses(
     using Rows = KeyRecordRows<with_count>;
     const FrozenTableProbe<RecordKey, LocalMethod, State, KeepKeyBytes, StageMisses, Rows> probe(
         local_method, find_state, scratch_pool, adaptive.misses, bypass_local_probe, keep_key_bytes, stage_misses, Rows{});
-    constexpr auto kind = with_count ? AdaptiveMissCombine::counts : AdaptiveMissCombine::keys;
+    constexpr auto kind = with_count ? AdaptiveMissCombine::counts() : AdaptiveMissCombine::keys();
     return combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, /*selection=*/nullptr, row_begin, row_end, probe);
 }
 
@@ -572,11 +753,15 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectArgumentMisses(
         stage_misses,
         Rows{.places = places_data, .emplace_null_key = emplace_null_key});
 
-    /// Under a row selection the misses of a key combine into the tail of its partition, whose record keeps
-    /// the best of their rows (see `AdaptiveMissCombiner`). Otherwise every miss is a record of its own.
-    if (adaptive_row_selection)
-        return combineRowMisses<RecordKey, AdaptiveMissCombine::selection, KeepKeyBytes>(
-            adaptive, keep_key_bytes, adaptive_row_selection.get(), row_begin, row_end, probe);
+    /// Under a row selection the misses of a key combine into the tail of its partition by the rules of the
+    /// selection (see `AdaptiveRowSelection`). Otherwise every miss is a record of its own.
+    if (const AdaptiveRowSelection * selection = adaptive_row_selection.get())
+    {
+        return withRowSelectionCombine(*selection, [&]<AdaptiveMissCombine kind>() ALWAYS_INLINE
+        {
+            return combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
+        });
+    }
     AdaptiveMissStager<RecordKey, KeepKeyBytes> stager{adaptive.misses, keep_key_bytes};
     return probe.probeRows(stager, row_begin, row_end);
 }
@@ -662,16 +847,13 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         return data.getNullKeyData();
     };
 
-    /// With a row selection, the misses of a key that combine into its partition's tail stage one record, of
-    /// their best row by the ranks of their blocks (see `AdaptiveMissCombiner`). When the selection counts
-    /// rows, the record also counts them.
+    /// With a row selection, the misses of a key that combine into its partition's tail stage one record (see
+    /// `AdaptiveRowSelection`), which keeps the best of their rows in each ordering group and whose rows have
+    /// the same bytes in the compared arguments. When the selection counts rows, the record also counts them.
+    /// The combiners read the ranks and the compared arguments of the block's rows, which start here.
     const AdaptiveRowSelection * selection = adaptive_row_selection.get();
     if (selection)
-    {
-        const IColumn & ordering_column
-            = *aggregate_instructions[selection->ordering_aggregate].arguments[selection->ordering_argument];
-        adaptive.row_selection_ranks.startBlock(*selection, ordering_column, row_begin, row_end);
-    }
+        startRowSelectionBlock(adaptive, *selection, aggregate_instructions, aggregates_positions, row_begin, row_end);
 
     if (all_keys_are_const)
     {
@@ -724,16 +906,19 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             /// When the records combine, the block's misses go through the tails of the producer's partitions
             /// or past them, as one chunk (see `ConstantKeyMissProbe`): a count record counts the block's
             /// rows, a record without aggregate functions carries the key alone, and the record of a row
-            /// selection takes the block's best row.
+            /// selection stands for the rows of the block that the selection lets it take.
             using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
             if (is_simple_count)
-                stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::counts, KeepKeyBytes>(
+                stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::counts(), KeepKeyBytes>(
                     adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
             else if (selection)
-                stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::selection, KeepKeyBytes>(
-                    adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
+                withRowSelectionCombine(*selection, [&]<AdaptiveMissCombine kind>() ALWAYS_INLINE
+                {
+                    stageConstantKeyMisses<RecordKey, kind, KeepKeyBytes>(
+                        adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
+                });
             else if (params.aggregates_size == 0)
-                stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys, KeepKeyBytes>(
+                stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys(), KeepKeyBytes>(
                     adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
             else
             {
@@ -829,6 +1014,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 {
     using RecordKey = AdaptiveRecordKey<Method>;
 
+    /// The writer reads the row of every slot of every record.
+    adaptive.misses.fillSlotRows();
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
     if (!total)
@@ -862,8 +1049,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// (see `AdaptivePartitionTails::startBatch`). The loops below are compiled with and without the
     /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
     /// many records' cache misses overlap.
-    auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
-    char ** const record_positions = tails ? tails->startBatch(hashes, total) : nullptr;
+    auto * tails = adaptive.tryGetTails<RecordKey>();
+    char ** const record_positions = tails ? tails->startBatch(misses) : nullptr;
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.
@@ -904,14 +1091,17 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             memcpy(to, staged_keys + record * sizeof(RecordKey), sizeof(RecordKey));
     };
 
-    /// The merge reads back the routing hash of a byte-staged key and the whole value of a fixed-width key from the
-    /// bytes that the record stores.
-    const auto check_record = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash)
+    /// The merge reads back the routing hash of a byte-staged key and the whole value of a fixed-width key from
+    /// the bytes that the record stores. Every walk over the records, the rollback of a tail and the read-back
+    /// of a spill step from a record to the next by the size that the format reads from the record.
+    const auto check_record
+        = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, [[maybe_unused]] size_t bytes)
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
             chassert(format.routingHash(record) == hash);
         else
             chassert(format.readKey(record, hash) == unalignedLoad<RecordKey>(staged_keys + i * sizeof(RecordKey)));
+        chassert(format.bytes(record) == bytes);
     };
 
     size_t key_bytes = 0;
@@ -937,7 +1127,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             char * const stored_key = format.writeHeader(record, hash, key_size, count);
             write_key(i, key_size, stored_key, format);
             const size_t stored_key_size = format.keyBytes(key_size);
-            check_record(format, record, i, hash);
+            check_record(format, record, i, hash, bytes);
             key_bytes += stored_key_size;
             record_bytes += bytes;
 
@@ -973,127 +1163,53 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         [[maybe_unused]] const UInt32 * const batch_multiplicities = misses.hasMultiplicities() ? misses.getMultiplicities().data() : nullptr;
 
         /// The arguments are staged in the form the drain rebuilds and the instructions consume (see
-        /// `AdaptiveArgumentLayout::build`): the instructions' `arguments`, which `prepareAggregateInstructions` built
-        /// for the whole block with constant, replicated and `LowCardinality` columns materialized. They hold whole
-        /// rows, unlike the `batch_arguments` that an `-Array` combinator unnests: the drain rebuilds the instructions
-        /// from the staged rows and unnests them again. Building them again from the block's own columns would copy
-        /// each such column once more, however few rows miss. Of a column that several aggregates read, a dense form
-        /// that one of them prepared is preferred to a sparse one, which takes a pass over its offsets (below).
-        std::vector<ArgumentSource> arguments(argument_layout.num_positions, {nullptr, source_rows});
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            for (size_t j = 0; j < aggregates_positions[i].size(); ++j)
-            {
-                const IColumn *& argument = arguments[aggregates_positions[i][j]].column;
-                if (!argument || argument->isSparse())
-                    argument = aggregate_instructions[i].arguments[j];
-            }
+        /// `AdaptiveArgumentLayout::build`): the instructions' `arguments` (see `argumentColumnsByPosition`).
+        /// They hold whole rows, unlike the `batch_arguments` that an `-Array` combinator unnests: the drain
+        /// rebuilds the instructions from the staged rows and unnests them again. Building them again from the
+        /// block's own columns would copy each such column once more, however few rows miss.
+        const auto columns = argumentColumnsByPosition(aggregates_positions, aggregate_instructions);
+        const StagedArgumentSources sources(argument_layout, misses, columns);
+        const std::span<const StagedArgumentSource> arguments = sources.byPosition();
+        StagedVariableArgumentsWriter variable_arguments(argument_layout, arguments);
+        /// The divergence byte of each record, which names the sharing slots whose slot fields the record
+        /// carries (see `AdaptiveArgumentLayout`), or null when no record carries any.
+        const StagedSlotMask * const masks = sources.divergenceMasks();
 
-        /// A sparse column, which an aggregate of one argument consumes as it is, is read through its values.
-        /// A dense copy of the column would also copy the values of the rows that hit the local table. While
-        /// the source rows of the records ascend, one pass of an iterator along its offsets finds the value
-        /// of every record. A row selection may have moved a record to a later row (see
-        /// `AdaptiveMissBatch::setSourceRow`), and then each row is looked up in the offsets.
-        std::vector<PaddedPODArray<UInt32>> value_rows(argument_layout.num_positions);
-        const auto read_through_values = [&](size_t position)
-        {
-            ArgumentSource & argument = arguments[position];
-            const auto * sparse = typeid_cast<const ColumnSparse *>(argument.column);
-            if (!sparse)
-                return;
-            auto & rows = value_rows[position];
-            rows.resize(total);
-            if (std::is_sorted(source_rows, source_rows + total))
-            {
-                auto iterator = sparse->getIterator(source_rows[0]);
-                for (size_t i = 0; i < total; ++i)
-                {
-                    iterator.advanceToRow(source_rows[i]);
-                    rows[i] = static_cast<UInt32>(iterator.getValueIndex());
-                }
-            }
-            else
-            {
-                for (size_t i = 0; i < total; ++i)
-                    rows[i] = static_cast<UInt32>(sparse->getValueIndex(source_rows[i]));
-            }
-            argument = {&sparse->getValuesColumn(), rows.data()};
-        };
-
-        for (const auto & field : argument_layout.fixed_fields)
-            read_through_values(field.position);
-
-        std::vector<ArgumentSource> variable_sources;
-        variable_sources.reserve(argument_layout.variable_fields.size());
-        for (const auto & field : argument_layout.variable_fields)
-        {
-            read_through_values(field.position);
-            variable_sources.push_back(arguments[field.position]);
-        }
-
-        /// A value whose serialized size cannot be computed in advance is serialized into a scratch arena first and
-        /// copied from there. The values of one row form one contiguous range, which is rolled back once the record is
-        /// written, so the scratch copies do not accumulate until the spill check. The arena is separate from
-        /// `scratch_pool`, where the key holders of `write_key` may allocate and roll back in between.
-        const IColumn::SerializationSettings serialization_settings;
-        std::vector<std::optional<size_t>> serialized_in_scratch(variable_sources.size());
-        std::optional<Arena> argument_scratch;
-
-        /// A `String` argument, the common variable-size case, is staged by `writeStagedString` (see `isStagedString`). The
-        /// other variable-size arguments take their column's own serialization.
-        std::vector<const ColumnString *> string_sources(variable_sources.size(), nullptr);
-        for (size_t j = 0; j < variable_sources.size(); ++j)
-            if (isStagedString(argument_layout.variable_fields[j]))
-                string_sources[j] = &assert_cast<const ColumnString &>(*variable_sources[j].column);
+        /// Where the fixed-size slot fields of the batch's diverged records start, and the indexes of those
+        /// records.
+        std::array<char *, adaptive_argument_staging_batch_rows> slot_field_rows{};
+        std::array<UInt32, adaptive_argument_staging_batch_rows> diverged_records{};
 
         std::array<char *, adaptive_argument_staging_batch_rows> argument_rows{};
         for (size_t batch_begin = 0; batch_begin < total; batch_begin += argument_rows.size())
         {
             const size_t batch_end = std::min(total, batch_begin + argument_rows.size());
+            size_t batch_diverged = 0;
             for (size_t i = batch_begin; i < batch_end; ++i)
             {
                 prefetch_append(i);
                 const UInt64 hash = hashes[i];
                 const size_t partition = layout.partitionOf(hash);
                 const size_t key_size = key_size_of(i);
+                const StagedSlotMask record_mask = masks ? masks[i] : 0;
 
-                size_t variable_bytes = 0;
-                const char * scratch_begin = nullptr;
-                size_t scratch_bytes = 0;
+                StagedVariableArgumentsWriter::Measured variable_values;
                 if constexpr (Record::with_variable_arguments)
-                {
-                    for (size_t j = 0; j < variable_sources.size(); ++j)
-                    {
-                        const auto & [column, rows] = variable_sources[j];
-                        if (const auto * string = string_sources[j])
-                        {
-                            serialized_in_scratch[j].reset();
-                            variable_bytes += stagedStringBytes(string->getDataAt(rows[i]));
-                        }
-                        else if (const auto size = column->getSerializedValueSize(rows[i], &serialization_settings))
-                        {
-                            serialized_in_scratch[j].reset();
-                            variable_bytes += *size;
-                        }
-                        else
-                        {
-                            /// Continuing the range may move it, so only the sizes are kept, and the values are read
-                            /// from `scratch_begin` afterwards.
-                            if (!argument_scratch)
-                                argument_scratch.emplace();
-                            const size_t size_of_value
-                                = column->serializeValueIntoArena(rows[i], *argument_scratch, scratch_begin, &serialization_settings).size();
-                            serialized_in_scratch[j] = size_of_value;
-                            variable_bytes += size_of_value;
-                            scratch_bytes += size_of_value;
-                        }
-                    }
-                }
+                    variable_values = variable_arguments.measure(i, record_mask);
 
-                const size_t bytes = format.bytesFor(key_size, variable_bytes);
+                const size_t fixed_slot_bytes = format.slots.fixedFieldBytes(record_mask);
+                const size_t bytes = format.bytesFor(key_size, variable_values.bytes()) + fixed_slot_bytes;
                 char * record = partitions.append(partition, bytes);
                 argument_rows[i - batch_begin] = record;
                 if constexpr (with_positions)
                     record_positions[i] = record;
+                format.slots.writeMask(record, record_mask);
+                if (record_mask)
+                {
+                    slot_field_rows[batch_diverged] = format.slots.fixedFields(record, bytes, record_mask);
+                    diverged_records[batch_diverged] = static_cast<UInt32>(i);
+                    ++batch_diverged;
+                }
 
                 /// The multiplicity goes into the record here, with the key, for which the loop waits on the
                 /// record's memory anyway: a pass of its own over the records would wait on it once more.
@@ -1108,29 +1224,11 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 
                 if constexpr (Record::with_variable_arguments)
                 {
-                    char * variable = key + stored_key_size;
-                    const char * scratch = scratch_begin;
-                    for (size_t j = 0; j < variable_sources.size(); ++j)
-                    {
-                        const auto & [column, rows] = variable_sources[j];
-                        if (const auto * string = string_sources[j])
-                            variable = writeStagedString(variable, string->getDataAt(rows[i]));
-                        else if (const auto & serialized_size = serialized_in_scratch[j])
-                        {
-                            /// The loop above serialized the value into the scratch range of the row.
-                            chassert(scratch);
-                            memcpy(variable, scratch, *serialized_size);
-                            variable += *serialized_size;
-                            scratch += *serialized_size;
-                        }
-                        else
-                            variable = column->serializeValueIntoMemory(rows[i], variable, &serialization_settings);
-                    }
-                    chassert(variable == record + bytes);
-                    if (scratch_bytes)
-                        argument_scratch->rollback(scratch_bytes);
+                    [[maybe_unused]] const char * variable_values_end = variable_arguments.write(variable_values, key + stored_key_size);
+                    /// The gather below writes the fixed-size slot fields.
+                    chassert(variable_values_end + fixed_slot_bytes == record + bytes);
                 }
-                check_record(format, record, i, hash);
+                check_record(format, record, i, hash, bytes);
 
                 key_bytes += stored_key_size;
                 record_bytes += bytes;
@@ -1146,6 +1244,14 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                     field.offset,
                     /*null_map=*/ nullptr);
             }
+            if (batch_diverged)
+                gatherFixedSlotFields(
+                    argument_layout,
+                    format.slots,
+                    arguments,
+                    masks,
+                    {diverged_records.data(), batch_diverged},
+                    {slot_field_rows.data(), batch_diverged});
         }
     };
 

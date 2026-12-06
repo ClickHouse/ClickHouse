@@ -1,0 +1,100 @@
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
+
+#include <algorithm>
+
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Common/Exception.h>
+#include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+bool AdaptiveRowArguments::comparesType(const IDataType & type)
+{
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return comparesType(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return comparesType(*low_cardinality->getDictionaryType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::all_of(tuple->getElements(), [](const DataTypePtr & element) { return comparesType(*element); });
+    return isString(type) || type.isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion();
+}
+
+void AdaptiveRowArguments::addColumn(const IColumn & column)
+{
+    if (std::ranges::find(added_columns, &column) != added_columns.end())
+        return;
+    added_columns.push_back(&column);
+    addParts(column, /*value_rows=*/nullptr);
+}
+
+void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value_rows)
+{
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        /// The instructions keep only a top-level column sparse, so the values of a sparse column are full.
+        chassert(!value_rows);
+        if (used_sparse_rows == sparse_rows.size())
+            sparse_rows.emplace_back();
+        SparseRows & rows = sparse_rows[used_sparse_rows++];
+        rows.column = sparse;
+        /// The indexes take their final place now, so that the parts may point to them through the block.
+        rows.value_rows.resize(row_end);
+        prepared_end = row_begin;
+        addParts(sparse->getValuesColumn(), rows.value_rows.data());
+    }
+    else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        addParts(nullable->getNullMapColumn(), value_rows);
+        addParts(nullable->getNestedColumn(), value_rows);
+    }
+    else if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
+    {
+        for (const auto & element : tuple->getColumns())
+            addParts(*element, value_rows);
+    }
+    else if (const auto * string = typeid_cast<const ColumnString *>(&column))
+    {
+        const Part part{
+            .data = reinterpret_cast<const char *>(string->getChars().data()), .width = 0, .offsets = string->getOffsets().data()};
+        addPart(part, value_rows);
+    }
+    else if (column.isFixedAndContiguous())
+        addPart({.data = column.getRawData().data(), .width = column.sizeOfValueIfFixed(), .offsets = nullptr}, value_rows);
+    else
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "The column {} of a compared aggregate argument does not compare by its bytes", column.getName());
+}
+
+void AdaptiveRowArguments::addPart(const Part & part, const UInt32 * value_rows)
+{
+    if (value_rows)
+        sparse_parts.push_back({.values = part, .value_rows = value_rows});
+    else
+        parts.push_back(part);
+}
+
+void AdaptiveRowArguments::prepareSparseRows(size_t end)
+{
+    for (size_t i = 0; i < used_sparse_rows; ++i)
+    {
+        UInt32 * value_rows = sparse_rows[i].value_rows.data();
+        auto iterator = sparse_rows[i].column->getIterator(prepared_end);
+        for (size_t row = prepared_end; row < end; ++row, ++iterator)
+            value_rows[row] = static_cast<UInt32>(iterator.getValueIndex());
+    }
+    prepared_end = end;
+}
+
+}

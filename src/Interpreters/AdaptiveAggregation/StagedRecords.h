@@ -1,9 +1,11 @@
 #pragma once
 
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -13,14 +15,18 @@
 #include <base/defines.h>
 #include <base/types.h>
 #include <base/unaligned.h>
+#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/KeysAndPackedString.h>
 #include <Common/memcpySmall.h>
 #include <Core/Block_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/AggregationCommon.h>
 
 /// The representation of the records the adaptive aggregation stages for its merge: their formats, the layout of
@@ -30,22 +36,60 @@
 namespace DB
 {
 
+/// The divergence byte of a record, which tells whose slot fields the record carries (see
+/// `AdaptiveArgumentLayout::divergence_offset`): bit `k` stands for `AdaptiveArgumentLayout::sharing_slots[k]`.
+/// It is unsigned, because it indexes the tables of the layout.
+using StagedSlotMask = UInt8;
+
+/// The most sharing slots of a layout, one per bit of the divergence byte.
+inline constexpr size_t staged_max_sharing_slots = std::numeric_limits<StagedSlotMask>::digits;
+
 /// The record layout of the aggregate arguments that general payloads stage, fixed for the query by the header.
 /// Fixed-size arguments open the record at their offsets and use the `RowDataStore` representation: a
 /// `Nullable` field is a null byte followed by the value. The drain rebuilds each of these arguments with
-/// one `IColumn::gatherFromRows` over the records. Variable-size arguments follow the key, serialized
-/// one after another in their layout order. A column read by several aggregates is staged once. A single
-/// numeric key used as an argument shares its key bytes instead of occupying another field.
+/// one `IColumn::gatherFromRows` over the records. Variable-size arguments follow the key, serialized one
+/// after another in their layout order (see `StagedVariableArgumentsWriter`). A column read by several
+/// aggregates is staged once. A single numeric key used as an argument shares its key bytes instead of
+/// occupying another field.
+///
+/// A record of a row selection with several ordering groups keeps a row per group, its slots (see
+/// `AdaptiveRowSelection`). The arguments of an aggregate come from one row of the record, so the slots whose
+/// aggregates read a common column form a set with the columns that they read (see `ArgumentSets` in the
+/// .cpp). The fields of a set's columns hold the row of its lowest slot, its base, and its other slots are
+/// sharing slots. A column that no slot reads holds the record's source row, which the aggregates that read
+/// it accept as any other. A record in which a sharing slot holds another row than its base also carries the
+/// values of that slot's row in the columns the slot reads, its slot fields: a byte at `divergence_offset`
+/// has a bit for each sharing slot whose slot fields the record carries (see `StagedRecordSlots`). The
+/// variable-size slot fields follow the record's variable-size arguments, so that a reader walks all its
+/// variable-size values in one pass, and the fixed-size ones end the record, both in the order of the
+/// sharing slots. So the fields of every record give each aggregate one row of the record. The drain feeds
+/// the slot aggregates, the aggregates of the sharing slots that read slot fields, the rows of their slots
+/// from the slot fields of the records that carry them, before the fields (see
+/// `Aggregator::executeStagedSlotArguments`). A slot aggregate selects the best row of its group, and the
+/// row of the fields is no better and, on a tie, a later row, so it changes nothing. A column that every row
+/// of a record repeats, the single numeric key's or a compared aggregate's, joins no set and has no slot
+/// fields.
+///
+/// For example, under `min(t), max(t), min(w), max(w)` slots 0 and 1 form a set with `t`, and slots 2 and 3
+/// one with `w`. The field of `t` holds slot 0's row and the field of `w` slot 2's. A record carries the slot
+/// field of `t` for slot 1 when its rows with the smallest and the largest `t` differ, and the slot field of
+/// `w` for slot 3 only when its rows with the smallest and the largest `w` differ.
 struct AdaptiveArgumentLayout
 {
     /// The producers stage the normalized argument values (`LowCardinality` removed, constant, sparse and
     /// replicated columns read as full ones), so the layout follows the types without `LowCardinality`.
     /// `with_multiplicity` tells that a record may stand for several rows (see `multiplicity_offset`).
+    /// `aggregate_slots` gives the slot of each aggregate of an ordering group and `compared_aggregates` the
+    /// aggregates whose arguments every row of a record repeats, both empty without a row selection. The
+    /// caller guarantees that every aggregate of a slot selects the best row of its group, and that the slots
+    /// are at most one more than `staged_max_sharing_slots`.
     static std::unique_ptr<const AdaptiveArgumentLayout> build(
         const Block & header,
         const ColumnNumbers & keys_positions,
         const ColumnNumbersList & aggregates_positions,
-        bool with_multiplicity);
+        bool with_multiplicity,
+        std::span<const std::optional<size_t>> aggregate_slots,
+        std::span<const size_t> compared_aggregates);
 
     struct FixedField
     {
@@ -53,29 +97,82 @@ struct AdaptiveArgumentLayout
         DataTypePtr type;
         size_t offset;
         size_t size;
+        /// The slot whose row the field holds.
+        size_t slot = 0;
     };
 
     struct Field
     {
         size_t position;
         DataTypePtr type;
+        /// The slot whose row the field holds.
+        size_t slot = 0;
+    };
+
+    /// The value of the column at `position` in the row of a sharing slot, which the drain rebuilds as the
+    /// argument at `staged_position` of the records that carry the slot's fields. A fixed-size one is at
+    /// `offset` from the start of its slot's fixed-size slot fields, with the `size` and the representation of
+    /// the column's fixed field.
+    struct SlotField
+    {
+        size_t position;
+        size_t staged_position;
+        DataTypePtr type;
+        size_t offset = 0;
+        size_t size = 0;
+    };
+
+    /// An aggregate of a sharing slot that reads a column which the rows of a record do not all repeat (see
+    /// above), and the positions of its arguments among the arguments that the drain rebuilds for the records
+    /// that carry the slot's fields: the staged positions of its slot fields, and the header's positions of
+    /// the columns that every row of a record repeats.
+    struct SlotAggregate
+    {
+        size_t aggregate;
+        ColumnNumbers positions;
+    };
+
+    /// A sharing slot, of a set whose base is `base`: its slot fields, one per column that an aggregate of the
+    /// slot reads and that the rows of a record do not all repeat, of which the fixed-size ones take
+    /// `fixed_bytes` bytes, and its slot aggregates. An aggregate of the slot that reads only repeated columns
+    /// is no slot aggregate: it reads the row of its slot from the fields.
+    struct SharingSlot
+    {
+        size_t slot;
+        size_t base;
+        VectorWithMemoryTracking<SlotField> fixed_fields{};
+        VectorWithMemoryTracking<SlotField> variable_fields{};
+        size_t fixed_bytes = 0;
+        VectorWithMemoryTracking<SlotAggregate> aggregates{};
     };
 
     std::vector<FixedField> fixed_fields;
     std::vector<Field> variable_fields;
+    /// The sharing slots in slot order, at most `staged_max_sharing_slots`: bit `k` of the divergence byte
+    /// stands for `sharing_slots[k]`.
+    VectorWithMemoryTracking<SharingSlot> sharing_slots;
+    /// For every value of the divergence byte, a mask of the sharing slots: the bytes of the fixed-size slot
+    /// fields of a record that carries the slot fields of those slots, the last bytes of the record, and the
+    /// number of its variable-size slot fields. Without sharing slots there is one mask, 0, with none.
+    VectorWithMemoryTracking<UInt32> fixed_slot_bytes_of_mask;
+    VectorWithMemoryTracking<UInt32> variable_slot_values_of_mask;
     /// When a record may stand for several rows, as the record of a row selection with a `count` among the
     /// selecting aggregates (see `AdaptiveRowSelection`): where it keeps that number, as a staged
     /// multiplicity (see `staged_multiplicity_max`) after the fixed-size arguments, which open the record.
     /// The argument formats read and write it (see `StagedRecordMultiplicity`).
     std::optional<size_t> multiplicity_offset;
-    /// Whether every variable-size argument, if any, is staged as a `String` (see `isStagedString`), so that a record's
-    /// size follows from the lengths in it (see `StagedFixedKeyStringArgumentRecord` and
-    /// `StagedByteKeyStringArgumentRecord`).
+    /// When the layout has slot fields: where a record keeps the byte that tells whose slot fields it carries,
+    /// after the multiplicity (see `StagedRecordSlots`).
+    std::optional<size_t> divergence_offset;
+    /// Whether every variable-size argument and slot field, if any, is staged as a `String` (see
+    /// `isStagedString`), so that a record's size follows from the lengths in it (see
+    /// `StagedFixedKeyStringArgumentRecord` and `StagedByteKeyStringArgumentRecord`).
     bool variable_fields_are_strings = false;
     /// A single numeric grouping key used as an argument is read from the key's bytes in the record.
     std::optional<Field> key_field;
     size_t fixed_bytes = 0;
-    /// One past the highest argument position, the size of the column vectors the positions index.
+    /// One past the highest argument position, a slot field's included, the size of the column vectors the
+    /// positions index.
     size_t num_positions = 0;
 };
 
@@ -258,11 +355,12 @@ inline void ALWAYS_INLINE copyPaddedKeyBytes(const char * data, size_t size, cha
         memcpy(staged, data, size);
 }
 
-/// Whether a variable-size argument is staged by `writeStagedString` rather than in its column's serialization. The
-/// writer and the drain both decide by it, so they agree on the encoding of every field.
-inline bool isStagedString(const AdaptiveArgumentLayout::Field & field)
+/// Whether a variable-size argument of type `type` is staged by `writeStagedString` rather than in its
+/// column's serialization. The writer, the drain and the choice of the record format all decide by it, so
+/// they agree on the encoding of every field.
+inline bool isStagedString(const DataTypePtr & type)
 {
-    return isString(field.type);
+    return isString(type);
 }
 
 /// The routing hash in the records of a byte-staged key, with which the merge emplaces the key: rehashing the key
@@ -407,7 +505,10 @@ size_t stagedFixedKeyBytes(size_t packed_key_bytes)
 /// `with_variable_arguments` may hold variable-size arguments after the key; the others hold none, so the
 /// writer compiles their loop without the code for them. An argument format with `fixed_width_key` stores the
 /// key's `fixed_key.bytes` at `key_offset` in every record, from which the drain rebuilds a key that is also
-/// an argument (see `AdaptiveArgumentLayout::key_field`).
+/// an argument (see `AdaptiveArgumentLayout::key_field`). An argument format tells with its `slots` whether a
+/// record carries slot fields: the writer adds the sizes of the variable-size ones to the variable-size bytes
+/// that `bytesFor` takes, reserves the fixed-size ones past the size it gives, and `bytes` counts them all
+/// (see `StagedRecordSlots`).
 
 /// Count and key-only records of a byte-staged key: {hash, [count,] key size, key}. The count is the rows of
 /// one producer that combined into the record (see `AdaptivePartitionTails`), stored as a staged `UInt`, so
@@ -768,11 +869,280 @@ struct StagedRecordMultiplicity<StagedMultiplicity::from_layout>
     const std::optional<size_t> multiplicity_offset;
 };
 
+/// The slot fields of the records of an argument format (see `AdaptiveArgumentLayout::sharing_slots`), which
+/// a record carries for the sharing slots whose row differs from their base's: which slots, and where their
+/// fields lie. The records of a layout without slot fields carry none, and the test costs their reads one
+/// predictable branch.
+struct StagedRecordSlots
+{
+    explicit StagedRecordSlots(const AdaptiveArgumentLayout & layout)
+        : divergence_offset(layout.divergence_offset)
+        , fixed_bytes_of_mask(layout.fixed_slot_bytes_of_mask.data())
+        , variable_values_of_mask(layout.variable_slot_values_of_mask.data())
+    {
+    }
+
+    /// The divergence byte of the record, 0 when it carries no slot fields.
+    [[nodiscard]] StagedSlotMask ALWAYS_INLINE mask(const char * record) const
+    {
+        return divergence_offset ? static_cast<StagedSlotMask>(record[*divergence_offset]) : 0;
+    }
+
+    void ALWAYS_INLINE writeMask(char * record, StagedSlotMask record_mask) const
+    {
+        if (divergence_offset)
+            record[*divergence_offset] = static_cast<char>(record_mask);
+    }
+
+    /// The bytes of the fixed-size slot fields of a record whose divergence byte is `record_mask`.
+    [[nodiscard]] size_t ALWAYS_INLINE fixedFieldBytes(StagedSlotMask record_mask) const { return fixed_bytes_of_mask[record_mask]; }
+
+    /// The fixed-size slot fields of `record`, a record of `record_bytes` bytes whose divergence byte is
+    /// `record_mask`. They end the record.
+    [[nodiscard]] char * ALWAYS_INLINE fixedFields(char * record, size_t record_bytes, StagedSlotMask record_mask) const
+    {
+        return record + record_bytes - fixedFieldBytes(record_mask);
+    }
+
+    [[nodiscard]] const char * ALWAYS_INLINE fixedFields(const char * record, size_t record_bytes, StagedSlotMask record_mask) const
+    {
+        return record + record_bytes - fixedFieldBytes(record_mask);
+    }
+
+    /// Where the fixed-size slot fields of sharing slot `k` start among the fixed-size slot fields of a record
+    /// whose divergence byte `record_mask` names the slot. They follow those of the slots before `k`, because
+    /// the fixed-size slot fields of a record are in the order of the sharing slots.
+    [[nodiscard]] size_t ALWAYS_INLINE fixedFieldsOffset(StagedSlotMask record_mask, size_t k) const
+    {
+        return fixed_bytes_of_mask[record_mask & ((1U << k) - 1)];
+    }
+
+    /// The end of the record whose other parts end at `end`: past the slot fields that it carries, the
+    /// variable-size ones, which `StagedVariableArgumentsWriter` writes after the record's own, and then the
+    /// fixed-size ones. The caller guarantees that the variable-size slot fields are `String`s, as in a
+    /// format without a stored record size.
+    [[nodiscard]] const char * ALWAYS_INLINE end(const char * record, const char * end) const
+    {
+        const StagedSlotMask record_mask = mask(record);
+        if (!record_mask)
+            return end;
+        for (size_t i = 0; i < variable_values_of_mask[record_mask]; ++i)
+            readStagedString(end);
+        return end + fixed_bytes_of_mask[record_mask];
+    }
+
+    const std::optional<size_t> divergence_offset;
+    /// The tables of the layout (see `AdaptiveArgumentLayout::fixed_slot_bytes_of_mask`), which outlives
+    /// the format.
+    const UInt32 * const fixed_bytes_of_mask;
+    const UInt32 * const variable_values_of_mask;
+};
+
+/// Where the staging reads an aggregate argument of a batch of misses: `rows[i]` is the row of `column` that
+/// record `i` reads.
+struct StagedArgumentSource
+{
+    const IColumn * column;
+    const UInt32 * rows;
+};
+
+/// Writes the variable-size argument values of argument records. A record holds the values of its arguments,
+/// in the order of `AdaptiveArgumentLayout::variable_fields`, and then those of the variable-size slot fields
+/// of the sharing slots whose slot fields it carries, in the order of the sharing slots and of their
+/// `variable_fields`. A `String` value, the common case, is staged by
+/// `writeStagedString` (see `isStagedString`), and any other value in its column's own serialization.
+/// `measure` gives the size of the values of a record, for which the caller reserves the record, and `write`
+/// writes them. A value whose serialized size cannot be computed in advance is serialized into a scratch
+/// arena by `measure` and copied from there by `write`. The values of one record form one contiguous range of
+/// the arena, which `write` rolls back, so the scratch copies do not accumulate. The arena is the writer's
+/// own, so that whatever the caller allocates and rolls back in its own arenas between the two calls stays
+/// apart.
+class StagedVariableArgumentsWriter
+{
+public:
+    /// The values of one record, which `measure` sized for `write`.
+    class Measured
+    {
+    public:
+        /// The size of the values.
+        [[nodiscard]] size_t bytes() const { return total_bytes; }
+
+    private:
+        friend class StagedVariableArgumentsWriter;
+
+        size_t total_bytes = 0;
+        size_t record = 0;
+        StagedSlotMask mask = 0;
+        /// The range of the scratch arena that holds the values that `measure` serialized there.
+        const char * scratch_begin = nullptr;
+        size_t scratch_bytes = 0;
+    };
+
+    /// `arguments[position]` is where the records read the argument at `position` of `layout`, and the slot
+    /// field at that staged position (see `AdaptiveArgumentLayout::SlotField::staged_position`). The caller
+    /// guarantees that the column of a value staged as a `String` is a `ColumnString`.
+    StagedVariableArgumentsWriter(const AdaptiveArgumentLayout & layout, std::span<const StagedArgumentSource> arguments);
+
+    /// Sizes the values of record `record`, with those of the variable-size slot fields of the sharing slots
+    /// that `record_mask` names (see `StagedRecordSlots::mask`). The caller writes them with `write` before it
+    /// measures another record.
+    [[nodiscard]] Measured ALWAYS_INLINE measure(size_t record, StagedSlotMask record_mask)
+    {
+        Measured measured;
+        measured.record = record;
+        measured.mask = record_mask;
+        forEachValue(record_mask, [&](size_t j) ALWAYS_INLINE
+        {
+            const auto & [column, rows] = sources[j];
+            if (const auto * string = string_columns[j])
+            {
+                serialized_in_scratch[j].reset();
+                measured.total_bytes += stagedStringBytes(string->getDataAt(rows[record]));
+            }
+            else if (const auto size = column->getSerializedValueSize(rows[record], &serialization_settings))
+            {
+                serialized_in_scratch[j].reset();
+                measured.total_bytes += *size;
+            }
+            else
+            {
+                /// Continuing the range may move it, so only the sizes are kept, and `write` reads the values
+                /// from `scratch_begin`.
+                if (!scratch)
+                    scratch.emplace();
+                const size_t size_of_value
+                    = column->serializeValueIntoArena(rows[record], *scratch, measured.scratch_begin, &serialization_settings).size();
+                serialized_in_scratch[j] = size_of_value;
+                measured.total_bytes += size_of_value;
+                measured.scratch_bytes += size_of_value;
+            }
+        });
+        return measured;
+    }
+
+    /// Writes the values that `measured` sized at `to`, and returns the position after them.
+    char * ALWAYS_INLINE write(const Measured & measured, char * to)
+    {
+        const char * scratch_value = measured.scratch_begin;
+        forEachValue(measured.mask, [&](size_t j) ALWAYS_INLINE
+        {
+            const auto & [column, rows] = sources[j];
+            if (const auto * string = string_columns[j])
+                to = writeStagedString(to, string->getDataAt(rows[measured.record]));
+            else if (const auto & serialized_size = serialized_in_scratch[j])
+            {
+                chassert(scratch_value);
+                memcpy(to, scratch_value, *serialized_size);
+                to += *serialized_size;
+                scratch_value += *serialized_size;
+            }
+            else
+                to = column->serializeValueIntoMemory(rows[measured.record], to, &serialization_settings);
+        });
+        if (measured.scratch_bytes)
+            scratch->rollback(measured.scratch_bytes);
+        return to;
+    }
+
+private:
+    void addSource(const StagedArgumentSource & source, bool staged_string);
+
+    /// Calls `f` with the index of each value of a record whose divergence byte is `record_mask`: those of
+    /// the variable fields, and then those of the variable slot fields of the sharing slots that it names.
+    template <typename F>
+    void ALWAYS_INLINE forEachValue(StagedSlotMask record_mask, F && f) const
+    {
+        for (size_t j = 0; j < argument_values; ++j)
+            f(j);
+        for (UInt32 slots = record_mask; slots; slots &= slots - 1)
+        {
+            const auto [begin, end] = slot_values[static_cast<size_t>(std::countr_zero(slots))];
+            for (size_t j = begin; j < end; ++j)
+                f(j);
+        }
+    }
+
+    /// Where the records read each value: those of the layout's variable fields, and then those of the
+    /// variable slot fields of each sharing slot.
+    VectorWithMemoryTracking<StagedArgumentSource> sources;
+    /// The number of values of the variable fields, which every record holds, and the range of the values of
+    /// each sharing slot's variable slot fields.
+    const size_t argument_values;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> slot_values;
+    /// The `ColumnString` of each value staged as a `String`, null for the others.
+    VectorWithMemoryTracking<const ColumnString *> string_columns;
+    /// The size of each value of the record being written that `measure` serialized into the scratch arena.
+    VectorWithMemoryTracking<std::optional<size_t>> serialized_in_scratch;
+    std::optional<Arena> scratch;
+    const IColumn::SerializationSettings serialization_settings;
+};
+
+/// Reads back the variable-size argument values that `StagedVariableArgumentsWriter` wrote, into one column
+/// per variable field of the layout, with a value of every record, and one per variable slot field, with the
+/// values of the records that carry the fields of its slot only.
+class StagedVariableArgumentsReader
+{
+public:
+    /// `records` is the number of records that `read` takes.
+    StagedVariableArgumentsReader(const AdaptiveArgumentLayout & layout, size_t records);
+
+    /// Reads the values of `record`, a record of `format`, which follow its key. A `String` value is appended
+    /// without a read buffer or a virtual call.
+    template <typename Format>
+    void ALWAYS_INLINE read(const Format & format, const char * record)
+    {
+        const auto [key_pos, key_size] = format.key(record);
+        const char * value = key_pos + key_size;
+        const auto read_column = [&](size_t j) ALWAYS_INLINE
+        {
+            if (auto * string = string_columns[j])
+            {
+                const std::string_view staged = readStagedString(value);
+                string->insertData(staged.data(), staged.size());
+            }
+            else
+            {
+                ReadBufferFromMemory in(value, record + format.bytes(record) - value);
+                columns[j]->deserializeAndInsertFromArena(in, &serialization_settings);
+                value = in.position();
+            }
+        };
+        for (size_t j = 0; j < argument_columns; ++j)
+            read_column(j);
+        for (UInt32 slots = format.slots.mask(record); slots; slots &= slots - 1)
+        {
+            const auto [begin, end] = slot_columns[static_cast<size_t>(std::countr_zero(slots))];
+            for (size_t j = begin; j < end; ++j)
+                read_column(j);
+        }
+    }
+
+    /// Moves the columns into `arguments`: the column of a variable field to the field's position, and that
+    /// of a variable slot field to its staged position (see `AdaptiveArgumentLayout::SlotField`). The reader
+    /// reads no more records afterwards.
+    void releaseInto(Columns & arguments);
+
+private:
+    void addColumn(size_t position, const DataTypePtr & type, bool staged_string, size_t rows);
+
+    /// The number of columns of the variable fields, which every record fills, and the range of the columns
+    /// of each sharing slot's variable slot fields.
+    const size_t argument_columns;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> slot_columns;
+    MutableColumns columns;
+    /// The position of each column among the arguments.
+    VectorWithMemoryTracking<size_t> positions;
+    /// Each column of values staged as a `String`, null for the others.
+    VectorWithMemoryTracking<ColumnString *> string_columns;
+    const IColumn::SerializationSettings serialization_settings;
+};
+
 /// Argument records of a key of fixed-width values and a string, whose bucket table is `Table`: {fixed-size
-/// arguments, [UInt32 record size,] key, variable-size arguments}, the key as `StagedKeysAndPackedStringKey`
-/// stores it. A record whose variable-size arguments are all `String`s, or that has none, needs no stored
-/// size: the reader skips the strings to find its end, as in `StagedByteKeyStringArgumentRecord`. Another
-/// record stores its size, as in `StagedByteKeyGeneralArgumentRecord`.
+/// arguments, [UInt32 record size,] key, variable-size arguments, [slot fields]}, the key as
+/// `StagedKeysAndPackedStringKey` stores it. A record whose variable-size arguments are all `String`s, or
+/// that has none, needs no stored size: the reader skips the strings to find its end, as in
+/// `StagedByteKeyStringArgumentRecord`. Another record stores its size, as in
+/// `StagedByteKeyGeneralArgumentRecord`.
 template <typename Table, bool stores_record_size, StagedMultiplicity multiplicity_>
 struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
@@ -786,6 +1156,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
 
     StagedKeysAndPackedStringArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , record_size_offset(layout.fixed_bytes)
         , key_layout(layout.fixed_bytes + (stores_record_size ? sizeof(UInt32) : 0), key_bytes)
         , strings(layout.variable_fields.size())
@@ -820,7 +1191,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
             const char * value = pos + size;
             for (size_t i = 0; i < strings; ++i)
                 readStagedString(value);
-            return static_cast<size_t>(value - record);
+            return static_cast<size_t>(slots.end(record, value) - record);
         }
     }
 
@@ -833,6 +1204,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
 
     bool hasString(const char * record) const { return key_layout.hasString(record); }
 
+    const StagedRecordSlots slots;
     /// The stored size follows the fixed-size arguments, whose area has one size for the query.
     const size_t record_size_offset;
     const StagedKeysAndPackedStringKey<Table, /*with_count=*/false> key_layout;
@@ -897,8 +1269,9 @@ struct StagedFixedKeyRecord
     const size_t stride;
 };
 
-/// Argument records of a fixed-width key with only fixed-size arguments: {fixed-size arguments, key}, of one size for
-/// the query.
+/// Argument records of a fixed-width key with only fixed-size arguments: {fixed-size arguments, key,
+/// [slot fields]}, of one size for the query apart from the slot fields of a diverged record (see
+/// `StagedRecordSlots`).
 template <typename Key, StagedMultiplicity multiplicity_>
 struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
@@ -909,6 +1282,7 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     StagedFixedKeyFixedArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , key_offset(layout.fixed_bytes)
         , fixed_key(key_bytes)
         , stride(key_offset + key_bytes)
@@ -923,22 +1297,24 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     std::pair<const char *, size_t> key(const char * record) const { return {record + key_offset, fixed_key.bytes}; }
 
-    size_t bytes(const char *) const { return stride; }
+    size_t bytes(const char * record) const { return static_cast<size_t>(slots.end(record, record + stride) - record); }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
+    const StagedRecordSlots slots;
     /// The key follows the fixed-size arguments, whose area has one size for the query.
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
-    /// The size of every record of the query.
+    /// The size of every record of the query that carries no slot fields.
     const size_t stride;
 };
 
-/// Argument records of a fixed-width key whose variable-size arguments are all `String`s: {fixed-size arguments, key,
-/// each `String` argument as `writeStagedString` stages it}. A record's size follows from the lengths.
+/// Argument records of a fixed-width key whose variable-size arguments are all `String`s: {fixed-size
+/// arguments, key, each `String` argument as `writeStagedString` stages it, [slot fields]}. A record's size
+/// follows from the lengths.
 template <typename Key, StagedMultiplicity multiplicity_>
 struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
@@ -949,6 +1325,7 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     StagedFixedKeyStringArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , key_offset(layout.fixed_bytes)
         , fixed_key(key_bytes)
         , strings(layout.variable_fields.size())
@@ -968,7 +1345,7 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
         const char * value = record + key_offset + fixed_key.bytes;
         for (size_t i = 0; i < strings; ++i)
             readStagedString(value);
-        return static_cast<size_t>(value - record);
+        return static_cast<size_t>(slots.end(record, value) - record);
     }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
@@ -976,6 +1353,7 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
+    const StagedRecordSlots slots;
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
     /// The number of `String` arguments, which follow the key.
@@ -983,8 +1361,8 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
 };
 
 /// Argument records of a fixed-width key with another variable-size argument: {fixed-size arguments, UInt32 record
-/// size, key, variable-size arguments}. The serialization of such an argument keeps its length to itself, so the record
-/// stores its own size.
+/// size, key, variable-size arguments, [slot fields]}. The serialization of such an argument keeps its length
+/// to itself, so the record stores its own size.
 template <typename Key, StagedMultiplicity multiplicity_>
 struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
@@ -995,6 +1373,7 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
 
     StagedFixedKeyGeneralArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , size_offset(layout.fixed_bytes)
         , key_offset(size_offset + sizeof(UInt32))
         , fixed_key(key_bytes)
@@ -1020,13 +1399,14 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
+    const StagedRecordSlots slots;
     const size_t size_offset;
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
 };
 
 /// Argument records of a byte-staged key whose variable-size arguments, if any, are all `String`s: {fixed-size
-/// arguments, hash, key size, key, each `String` argument as `writeStagedString` stages it}.
+/// arguments, hash, key size, key, each `String` argument as `writeStagedString` stages it, [slot fields]}.
 template <typename Key, typename Hash, StagedMultiplicity multiplicity_>
 struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
@@ -1038,6 +1418,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     explicit StagedByteKeyStringArgumentRecord(const AdaptiveArgumentLayout & layout)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , hash_offset(layout.fixed_bytes)
         , size_offset(hash_offset + sizeof(StoredHash))
         , strings(layout.variable_fields.size())
@@ -1070,7 +1451,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
         const char * value = pos + size;
         for (size_t i = 0; i < strings; ++i)
             readStagedString(value);
-        return static_cast<size_t>(value - record);
+        return static_cast<size_t>(slots.end(record, value) - record);
     }
 
     UInt64 routingHash(const char * record) const
@@ -1088,6 +1469,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
         return readStagedKey<Key>(pos, size, routing_hash);
     }
 
+    const StagedRecordSlots slots;
     /// The hash follows the fixed-size arguments, whose area has one size for the query.
     const size_t hash_offset;
     const size_t size_offset;
@@ -1096,7 +1478,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
 };
 
 /// Argument records of a byte-staged key with another variable-size argument: {fixed-size arguments, hash, UInt32
-/// record size, key size, key, variable-size arguments}. The record stores its own size, as in
+/// record size, key size, key, variable-size arguments, [slot fields]}. The record stores its own size, as in
 /// `StagedFixedKeyGeneralArgumentRecord`.
 template <typename Key, typename Hash, StagedMultiplicity multiplicity_>
 struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicity_>
@@ -1109,6 +1491,7 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     explicit StagedByteKeyGeneralArgumentRecord(const AdaptiveArgumentLayout & layout)
         : StagedRecordMultiplicity<multiplicity_>(layout)
+        , slots(layout)
         , hash_offset(layout.fixed_bytes)
         , record_size_offset(hash_offset + sizeof(StoredHash))
         , size_offset(record_size_offset + sizeof(UInt32))
@@ -1153,6 +1536,7 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
         return readStagedKey<Key>(pos, size, routing_hash);
     }
 
+    const StagedRecordSlots slots;
     const size_t hash_offset;
     const size_t record_size_offset;
     const size_t size_offset;
