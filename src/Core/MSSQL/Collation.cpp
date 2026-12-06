@@ -472,6 +472,40 @@ void CodePageDecoder::append(const char * data, size_t size, ColumnString::Chars
 #endif
 }
 
+size_t CodePageDecoder::getSizeOfWholeCharacters(const char * data, size_t size) const
+{
+    /// A character of a single-byte code page is a byte, and UTF-8 is copied as it is.
+    if (code_page == CODE_PAGE_UTF8 || single_byte_table || size == 0)
+        return size;
+
+#if USE_ICU
+    /// A byte that cannot begin a character of two bytes is either a character or the second byte of one: a character
+    /// begins after it. The bytes after the last such byte can all begin a character of two bytes, and every one of them
+    /// can be its second byte as well, so `append` takes them in pairs. If their number is odd, the last byte of the piece
+    /// is the first byte of a character.
+    const auto * bytes = reinterpret_cast<const UInt8 *>(data);
+    size_t num_lead_bytes = 0;
+    while (num_lead_bytes < size && isLeadByte(code_page, bytes[size - 1 - num_lead_bytes]))
+        ++num_lead_bytes;
+
+    return size - num_lead_bytes % 2;
+#else
+    return size;
+#endif
+}
+
+size_t getSizeOfWholeUTF16Characters(const char * data, size_t size_in_bytes)
+{
+    size_t size = size_in_bytes & ~static_cast<size_t>(1);
+    if (size)
+    {
+        const UInt32 last_unit = unalignedLoadLittleEndian<UInt16>(data + size - 2);
+        if (last_unit >= 0xD800 && last_unit < 0xDC00)
+            size -= 2;
+    }
+    return size;
+}
+
 void appendUTF16AsUTF8(const char * data, size_t size_in_bytes, ColumnString::Chars & out)
 {
     const size_t num_units = size_in_bytes / 2;

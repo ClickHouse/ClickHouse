@@ -41,6 +41,8 @@ COLLATION_CP1252 = bytes.fromhex("0904d00034")
 COLLATION_CP1251 = bytes.fromhex("1904d00000")
 # Latin1_General_100_CI_AS_SC_UTF8: the flag of UTF-8 is set.
 COLLATION_UTF8 = bytes.fromhex("0904d02400")
+# Japanese_CI_AS: the code page 932, where a character is one or two bytes.
+COLLATION_CP932 = bytes.fromhex("1104d00000")
 
 PLP_NULL = 0xFFFFFFFFFFFFFFFF
 PLP_UNKNOWN_LENGTH = 0xFFFFFFFFFFFFFFFE
@@ -199,12 +201,13 @@ def short_length_value(data):
 def chunked_value(data, chunk_size=None, known_length=True):
     if data is None:
         return struct.pack("<Q", PLP_NULL)
-    res = struct.pack("<Q", len(data) if known_length else PLP_UNKNOWN_LENGTH)
+    res = bytearray(struct.pack("<Q", len(data) if known_length else PLP_UNKNOWN_LENGTH))
     chunk_size = chunk_size or max(1, len(data))
     for pos in range(0, len(data), chunk_size):
         chunk = data[pos : pos + chunk_size]
-        res += struct.pack("<I", len(chunk)) + chunk
-    return res + struct.pack("<I", 0)
+        res += struct.pack("<I", len(chunk))
+        res += chunk
+    return bytes(res + struct.pack("<I", 0))
 
 
 def varchar(size, collation=COLLATION_CP1252, type_id=0xA7):
@@ -243,7 +246,7 @@ def varchar_max(collation=COLLATION_CP1252, chunk_size=None, known_length=True):
 def nvarchar_max(chunk_size=None, known_length=True):
     return Type(
         bytes([0xE7]) + b"\xff\xff" + COLLATION_CP1252,
-        lambda v: chunked_value(None if v is None else utf16(v), chunk_size, known_length),
+        lambda v: chunked_value(None if v is None else (v if isinstance(v, bytes) else utf16(v)), chunk_size, known_length),
     )
 
 
@@ -256,14 +259,14 @@ def long_value(data):
     return b"\x00" if data is None else b"\x10" + b"\xaa" * 16 + b"\xbb" * 8 + struct.pack("<I", len(data)) + data
 
 
-def text():
-    return Type(bytes([0x23]) + struct.pack("<I", 0x7FFFFFFF) + COLLATION_CP1252 + b"\x01" + us_varchar("legacy"), long_value)
+def text(collation=COLLATION_CP1252):
+    return Type(bytes([0x23]) + struct.pack("<I", 0x7FFFFFFF) + collation + b"\x01" + us_varchar("legacy"), long_value)
 
 
 def ntext():
     return Type(
         bytes([0x63]) + struct.pack("<I", 0x7FFFFFFE) + COLLATION_CP1252 + b"\x01" + us_varchar("legacy"),
-        lambda v: long_value(None if v is None else utf16(v)),
+        lambda v: long_value(None if v is None else (v if isinstance(v, bytes) else utf16(v))),
     )
 
 
@@ -469,6 +472,69 @@ TABLES["big"] = Table(
     [("id", int_n(4), 0), ("payload", nvarchar_max(chunk_size=7000), NULLABLE)],
     [(i, ("row %d " % i) + "x" * (20000 if i % 100 == 0 else 20)) for i in range(1000)],
 )
+
+
+def text_for_pieces(padding):
+    return "x" * padding + "".join("😀é世%d" % i for i in range(400))
+
+
+def japanese_text_for_pieces(padding):
+    # In the code page 932, "ソ" and "表" are two bytes whose second one is 0x5C, in the range of ASCII,
+    # "あ" is two bytes above ASCII, and "ｱ" is one byte above ASCII.
+    return ("x" * padding + "".join("ソ表ｱあ%d" % i for i in range(400))).encode("cp932")
+
+
+# Texts of a few kilobytes in every layout of a value, which a small packet size cuts into many pieces. A row begins with
+# a padding of its own size, so the packets end at every offset inside the characters of several bytes. The chunks have
+# an odd size, so they end inside the characters as well.
+# The last rows are texts that end inside a character: a surrogate without its pair, a half of a code unit of UTF-16,
+# the first byte of a character of two bytes.
+TABLES["pieces"] = Table(
+    [
+        ("id", int_n(4), 0),
+        ("c_nvarchar", nvarchar(8000), NULLABLE),
+        ("c_nvarchar_max", nvarchar_max(chunk_size=333, known_length=False), NULLABLE),
+        ("c_ntext", ntext(), NULLABLE),
+        ("c_varchar_932", varchar(8000, COLLATION_CP932), NULLABLE),
+        ("c_varchar_max_932", varchar_max(COLLATION_CP932, chunk_size=333), NULLABLE),
+        ("c_text_932", text(COLLATION_CP932), NULLABLE),
+        ("c_varchar_max_utf8", varchar_max(COLLATION_UTF8, chunk_size=333), NULLABLE),
+    ],
+    [
+        (
+            padding,
+            text_for_pieces(padding),
+            text_for_pieces(padding),
+            text_for_pieces(padding),
+            japanese_text_for_pieces(padding),
+            japanese_text_for_pieces(padding),
+            japanese_text_for_pieces(padding),
+            text_for_pieces(padding).encode(),
+        )
+        for padding in range(8)
+    ]
+    + [
+        (
+            100 + padding,
+            utf16(text_for_pieces(padding)) + b"\x3d\xd8",
+            utf16(text_for_pieces(padding)) + b"\x3d\xd8",
+            utf16(text_for_pieces(padding)) + b"\x41",
+            japanese_text_for_pieces(padding) + b"\x83",
+            japanese_text_for_pieces(padding) + b"\x83",
+            japanese_text_for_pieces(padding) + b"\x83",
+            text_for_pieces(padding).encode() + b"\xe4\xb8",
+        )
+        for padding in range(2)
+    ],
+)
+
+
+def make_large_value_table():
+    # One value of 24 MiB in UTF-16, in one chunk. It is made when it is asked for.
+    return Table([("id", int_n(4), 0), ("payload", nvarchar_max(), NULLABLE)], [(1, "ю" * (12 * 1024 * 1024))])
+
+
+LAZY_TABLES = {"large_value": make_large_value_table}
 
 TABLES["error_after_rows"] = Table(TABLES["numbers"].columns, TABLES["numbers"].rows, error_after_rows=2)
 
@@ -794,7 +860,7 @@ class Session:
 
     def send_message(self, packet_type, payload):
         chunk_size = self.packet_size - 8
-        packets = b""
+        packets = bytearray()
         packet_id = 1
         pos = 0
         while True:
@@ -934,6 +1000,8 @@ class Session:
 
         table_name = match.group(4) or "numbers"
         table = TABLES.get(table_name)
+        if table is None and table_name in LAZY_TABLES:
+            table = LAZY_TABLES[table_name]()
         if table is None:
             self.send_message(PACKET_RESPONSE, token_error(208, "Invalid object name '%s'." % table_name, 16) + token_done(0x02))
             return

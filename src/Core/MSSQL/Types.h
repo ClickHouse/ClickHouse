@@ -120,6 +120,8 @@ private:
     void readString(ReadBuffer & in, size_t size, IColumn & column);
     void readChunkedString(ReadBuffer & in, IColumn & column);
     void appendString(const char * data, size_t size, ColumnString::Chars & chars);
+    void readStringInPieces(ReadBuffer & in, size_t size, ColumnString::Chars & chars);
+    void finishStringInPieces(ColumnString::Chars & chars);
 
     TypeInfo type;
     String column_name;
@@ -133,6 +135,7 @@ private:
     Int64 scale_multiplier = 1;
 
     std::optional<CodePageDecoder> code_page_decoder;
+    /// The bytes of a character that a piece of a text ends in the middle of, until the next piece arrives.
     PaddedPODArray<char> buffer;
 };
 

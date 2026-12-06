@@ -1006,11 +1006,63 @@ void ValueReader::readString(ReadBuffer & in, size_t size, IColumn & column)
     else
     {
         buffer.resize(0);
-        readIncrementally(in, size, buffer);
-        appendString(buffer.data(), buffer.size(), chars);
+        readStringInPieces(in, size, chars);
+        finishStringInPieces(chars);
     }
 
     column_string.getOffsets().push_back(chars.size());
+}
+
+/// Reads a text, or a part of it, and converts it as it arrives, a piece at a time: a value can be as large as 2 GiB,
+/// and it is not kept in memory in the encoding of SQL Server next to the result of its conversion.
+/// A piece may end in the middle of a character: its bytes are kept in `buffer` and go before the next piece.
+void ValueReader::readStringInPieces(ReadBuffer & in, size_t size, ColumnString::Chars & chars)
+{
+    while (size)
+    {
+        if (in.eof())
+            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of a response of SQL Server inside a value");
+
+        const size_t part = std::min(size, in.available());
+        const char * piece = in.position();
+        size_t piece_size = part;
+
+        /// A few bytes of the previous piece are waiting: at most a packet is copied to be after them.
+        const bool has_rest_of_previous_piece = !buffer.empty();
+        if (has_rest_of_previous_piece)
+        {
+            buffer.insert(piece, piece + part);
+            piece = buffer.data();
+            piece_size = buffer.size();
+        }
+
+        const size_t whole_characters_size = kind == Kind::UnicodeString
+            ? getSizeOfWholeUTF16Characters(piece, piece_size)
+            : code_page_decoder->getSizeOfWholeCharacters(piece, piece_size);
+
+        appendString(piece, whole_characters_size, chars);
+
+        /// What remains is at most three bytes: a byte of a code unit of UTF-16 after a high surrogate.
+        const size_t rest_size = piece_size - whole_characters_size;
+        if (has_rest_of_previous_piece)
+        {
+            memmove(buffer.data(), piece + whole_characters_size, rest_size);
+            buffer.resize(rest_size);
+        }
+        else
+            buffer.assign(piece + whole_characters_size, piece + piece_size);
+
+        in.position() += part;
+        size -= part;
+    }
+}
+
+/// The end of a text that was read in pieces: what remains is a character that is not complete.
+/// It is converted as it is at the end of a text that is converted as a whole.
+void ValueReader::finishStringInPieces(ColumnString::Chars & chars)
+{
+    appendString(buffer.data(), buffer.size(), chars);
+    buffer.resize(0);
 }
 
 void ValueReader::readChunkedString(ReadBuffer & in, IColumn & column)
@@ -1037,11 +1089,11 @@ void ValueReader::readChunkedString(ReadBuffer & in, IColumn & column)
         if (kind == Kind::Binary)
             readIncrementally(in, chunk_size, chars);
         else
-            readIncrementally(in, chunk_size, buffer);
+            readStringInPieces(in, chunk_size, chars);
     }
 
     if (kind != Kind::Binary)
-        appendString(buffer.data(), buffer.size(), chars);
+        finishStringInPieces(chars);
 
     column_string.getOffsets().push_back(chars.size());
 }
