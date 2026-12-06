@@ -17,6 +17,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -218,6 +221,11 @@ public:
     bool supportsDelete() const override
     {
         return getMetadata()->supportsDelete();
+    }
+
+    bool supportsTruncate() const override
+    {
+        return DataLakeMetadata::supportsTruncate();
     }
 
     bool supportsParallelInsert() const override
@@ -435,6 +443,28 @@ public:
             catalog);
     }
 
+    StorageWriteSessionPtr beginWrite(
+        SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
+        const StorageID & table_id,
+        ObjectStoragePtr object_storage,
+        const std::optional<FormatSettings> & format_settings,
+        ContextPtr context,
+        std::shared_ptr<DataLake::ICatalog> catalog) override
+    {
+        lazyInitializeIfNeeded(object_storage, context);
+        /// The same format settings as in `write`.
+        return getMetadata()->beginWrite(
+            sample_block,
+            metadata_snapshot,
+            table_id,
+            object_storage,
+            shared_from_this(),
+            format_settings.has_value() ? *format_settings : getFormatSettings(context),
+            context,
+            catalog);
+    }
+
     std::shared_ptr<DataLake::ICatalog> getCatalog([[maybe_unused]] ContextPtr context, [[maybe_unused]] const StorageID & table_id) const override
     {
 #if USE_AVRO && USE_PARQUET
@@ -617,6 +647,13 @@ private:
 #    if USE_AWS_S3
 using StorageS3IcebergConfiguration = DataLakeConfiguration<StorageS3Configuration, IcebergMetadata>;
 using StorageS3PaimonConfiguration = DataLakeConfiguration<StorageS3Configuration, PaimonMetadata>;
+#endif
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+/// Iceberg on a native GCS backend. Reaching it requires a `gcs` disk, which can only be created with the
+/// experimental `use_native_gcs` setting, so the feature gate is the disk's. An Iceberg table on GCS remains
+/// reachable through `icebergS3` and the S3-compatibility API without the native backend.
+using StorageGCSIcebergConfiguration = DataLakeConfiguration<StorageGCSConfiguration, IcebergMetadata>;
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
