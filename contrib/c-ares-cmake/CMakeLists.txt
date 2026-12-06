@@ -107,10 +107,12 @@ target_include_directories(_c-ares SYSTEM PUBLIC
 if (OS_LINUX)
     target_include_directories(_c-ares SYSTEM PUBLIC "${ClickHouse_SOURCE_DIR}/contrib/c-ares-cmake/linux")
     target_compile_definitions(_c-ares PRIVATE -D_GNU_SOURCE -D_POSIX_C_SOURCE=199309L -D_XOPEN_SOURCE=600)
-    if (USE_MUSL)
+    if (USE_MUSL OR (ARCH_AMD64 AND NOT OS_ANDROID))
         # Take random bytes from `getrandom`. Without it c-ares opens /dev/urandom for every channel,
         # and when that fails (no free file descriptors) it seeds an RC4 generator with `rand`,
-        # which base/harmful traps. (Not for every Linux build: the sysroot of ppc64le has no <sys/random.h>.)
+        # which base/harmful traps. The condition is where the traps are linked: every executable
+        # with musl, and `clickhouse` on x86-64 with glibc (see programs/CMakeLists.txt).
+        # (Not for every Linux build: the sysroot of ppc64le has no <sys/random.h>.)
         target_compile_definitions(_c-ares PRIVATE HAVE_GETRANDOM HAVE_SYS_RANDOM_H)
     endif ()
 elseif (OS_DARWIN)
