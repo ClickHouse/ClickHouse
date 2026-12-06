@@ -152,6 +152,7 @@ ECT 1
 ```
 
 The `QUERY` method sends the query in the request body, as POST does, but is always 'readonly', as GET is.
+As with GET, 'readonly' does not block session changes when `session_id` is used (`SET`, `USE`, temporary tables).
 As with POST, the request's `Content-Type` is not checked.
 
 ```bash title="command"

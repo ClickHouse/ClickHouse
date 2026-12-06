@@ -103,8 +103,6 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
 
     /// The body-carrying methods. SQL-defined HTTP handlers (CREATE HANDLER) accept form bodies over DELETE as
     /// well, matching the set of methods the HTTP layer treats as carrying a body (see `HTTPHandler`).
-    /// QUERY (RFC 10008) carries its query in the body like POST; for it, a multipart body holds external
-    /// tables for a readonly query.
     if (isBodyCarryingHTTPMethod(request.getMethod()))
     {
         std::string media_type;

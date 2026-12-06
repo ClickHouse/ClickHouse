@@ -306,8 +306,7 @@ bool isMutatingHTTPMethod(const String & method)
     return method == "POST" || method == "PUT" || method == "DELETE";
 }
 
-/// The HTTP methods that carry a request body: the mutating ones plus QUERY (RFC 10008), which carries its
-/// query in the body but is safe, so it always runs readonly.
+/// The mutating methods plus QUERY, which carries a body but always runs readonly.
 bool isBodyCarryingHTTPMethod(const String & method)
 {
     return isMutatingHTTPMethod(method) || method == "QUERY";
@@ -507,11 +506,7 @@ SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
     /// query would silently bind an empty body instead of ever reading or rejecting the request. And a
     /// declared `GET` is also served for `HEAD` (see `HTTPHandlerFactory`), so allowing such methods
     /// alongside body-carrying ones would keep those silent invocations reachable.
-    ///
-    /// The two ways of reading the body need different methods. An `INSERT` that takes its data from the body
-    /// writes, so every method must be a mutating one: over `QUERY` it would always fail in readonly mode.
-    /// The `_request_body` parameter only reads the body, so `QUERY` (body-carrying, but safe) qualifies too.
-    /// The two cannot be combined (checked above).
+    /// An `INSERT` from the body writes, so it needs mutating methods; `_request_body` only reads, so `QUERY` fits too.
     if (queryConsumesRequestBody(*create.query)
         && !std::all_of(handler->methods.begin(), handler->methods.end(), isMutatingHTTPMethod))
     {
