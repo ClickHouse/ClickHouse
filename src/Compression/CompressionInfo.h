@@ -75,7 +75,8 @@ enum class CompressionMethodByte : uint8_t
     PCO             = 0xa0,
     GDeflate        = 0xa1,
     Wallaby         = 0xa2,
-    ByteStreamSplit = 0xa3,
+    MinLZ           = 0xa3,
+    ByteStreamSplit = 0xa4,
 };
 
 }
