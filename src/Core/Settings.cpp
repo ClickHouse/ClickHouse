@@ -1101,7 +1101,7 @@ The number of read sessions, the number of streams and the size of the data that
     DECLARE(Bool, bigquery_storage_read_api_filter_push_down, true, R"(
 When reading from BigQuery through the Storage Read API (`bigquery_use_storage_read_api`), send the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse to BigQuery as the row restriction of the read session, so that BigQuery returns only the rows that satisfy them and skips the partitions and clustered blocks that have none.
 
-These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
+These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME` (declared in a time zone with a fixed offset, such as `UTC`), `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
 )", 0, \
         {"26.12", true, true, "New setting to push the filter of a query down to BigQuery when reading through the Storage Read API."}) \
     DECLARE(UInt64, hsts_max_age, 0, R"(
@@ -11666,6 +11666,10 @@ Allows using the experimental `Wallaby` compression codec.
 Enables the `GDeflate` compression codec.
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to enable the experimental `GDeflate` compression codec."}) \
+    DECLARE(Bool, enable_minlz_codec, false, R"(
+Enables the `MinLZ` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `MinLZ` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \
@@ -12183,11 +12187,15 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
         {"25.10", 10000, 10000, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_bytes, 512_KiB, R"(
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_hash_functions, 3, R"(
 Number of hash functions in a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+It applies only to a runtime filter sent between servers (see `distributed_plan_join_runtime_filters`). Any other runtime filter sets one bit in each of the 8 words of a 32-byte block.
 )", 0, \
         {"26.9", 3, 3, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 3, 3, "New setting"}) \
@@ -12203,6 +12211,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
         {"26.1", 30, 30, "New setting"}) \
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, R"(
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
+
+A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \

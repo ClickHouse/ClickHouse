@@ -349,11 +349,17 @@ namespace impl
     /// `DateTime64`, `Time64` and `Decimal*` range columns), so it would value-initialize to zero.
     /// That turns an open-ended (NULL bound) interval into an empty one, so a lookup falling into it
     /// returns the default value. Use the limits of the underlying native type for such ranges.
+    ///
+    /// `std::numeric_limits::min` of a floating point type is its least positive value, and `max` is its greatest
+    /// finite value. An open-ended interval with these bounds has no zero, no negative values and no infinity,
+    /// so the bounds of such an interval of floating point numbers are the infinities.
     template <typename RangeStorageType>
     constexpr RangeStorageType rangeStorageTypeMin()
     {
         if constexpr (is_decimal<RangeStorageType>)
             return RangeStorageType{std::numeric_limits<typename RangeStorageType::NativeType>::min()};
+        else if constexpr (std::is_floating_point_v<RangeStorageType>)
+            return -std::numeric_limits<RangeStorageType>::infinity();
         else
             return std::numeric_limits<RangeStorageType>::min();
     }
@@ -363,6 +369,8 @@ namespace impl
     {
         if constexpr (is_decimal<RangeStorageType>)
             return RangeStorageType{std::numeric_limits<typename RangeStorageType::NativeType>::max()};
+        else if constexpr (std::is_floating_point_v<RangeStorageType>)
+            return std::numeric_limits<RangeStorageType>::infinity();
         else
             return std::numeric_limits<RangeStorageType>::max();
     }
