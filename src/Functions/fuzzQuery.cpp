@@ -5,7 +5,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/IAST.h>
@@ -32,7 +31,7 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionFuzzQuery final : public IFunction
+class FunctionFuzzQuery : public IFunction
 {
 public:
     static constexpr auto name = "fuzzQuery";
@@ -51,19 +50,23 @@ public:
         implicit_select = settings[Setting::implicit_select];
     }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    [[nodiscard]] bool isDeterministic() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 1; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isDeterministic() const override { return false; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(String) -> String";
+        FunctionArgumentDescriptors args{
+            {"query", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
+        };
+        validateFunctionArguments(*this, arguments, args);
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr col_query = arguments[0].column;
 
@@ -87,17 +90,11 @@ public:
             ParserQuery parser(end, false, implicit_select);
             ASTPtr ast = parseQuery(parser, begin, end, "fuzzQuery", max_query_size, max_parser_depth, max_parser_backtracks);
 
-            /// Checked on every row, after taking the lock: each row waits for the process-global fuzzer
-            /// mutex, and under contention that wait is unrelated to the size of the row, so a check
-            /// throttled by bytes could leave thousands of such waits between two checks.
-            const std::function<void()> check_cancellation = makeCancellationCheck(name);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 ASTPtr fuzzed_ast = ast->clone();
                 {
                     auto [fuzzer, lock] = getGlobalASTFuzzer();
-                    if (check_cancellation)
-                        check_cancellation();
                     fuzzer->fuzzMain(fuzzed_ast);
                 }
 
@@ -119,8 +116,6 @@ private:
         ColumnString & col_res,
         size_t input_rows_count) const
     {
-        /// Checked on every row, see the constant case above.
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
         size_t prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -133,8 +128,6 @@ private:
             ASTPtr fuzzed_ast;
             {
                 auto [fuzzer, lock] = getGlobalASTFuzzer();
-                if (check_cancellation)
-                    check_cancellation();
                 fuzzer->fuzzMain(ast);
             }
 
@@ -163,7 +156,7 @@ REGISTER_FUNCTION(fuzzQuery)
                            "Non-deterministic: each call may produce a different result. "
                            "Requires `allow_fuzz_query_functions = 1`.",
             .syntax = "fuzzQuery(query)",
-            .arguments = {{"query", "The SQL query to be fuzzed. [String](/reference/data-types/string)"}},
+            .arguments = {{"query", "The SQL query to be fuzzed. [String](../../sql-reference/data-types/string.md)"}},
             .returned_value = {"The fuzzed query string", {"String"}},
             .examples{
                 {"basic",

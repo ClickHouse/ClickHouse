@@ -7,7 +7,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <base/insertAtEnd.h>
@@ -20,7 +19,6 @@
 #include <boost/range/adaptor/map.hpp>
 
 #include <filesystem>
-#include <IO/ReadHelpers.h>
 
 namespace fs = std::filesystem;
 
@@ -39,10 +37,12 @@ BackupMetadataFinder::BackupMetadataFinder(
     const RestoreSettings & restore_settings_,
     const BackupPtr & backup_,
     const ContextMutablePtr & context_,
+    const ContextPtr & query_context_,
     ThreadPool & thread_pool_)
     : restore_settings(restore_settings_)
     , backup(backup_)
     , context(context_)
+    , query_context(query_context_)
     , process_list_element(context->getProcessListElement())
     , log(getLogger("BackupMetadataFinder"))
     , tables_dependencies("BackupMetadataFinder")
@@ -298,47 +298,6 @@ void BackupMetadataFinder::findTableInBackupImpl(
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false),
             backQuoteIfNeed(create.as_table));
 
-    /// `BACKUP` never writes `ATTACH ... FROM` either. It would take a directory in `user_files` as the data of the table.
-    if (create_table_query->as<const ASTCreateQuery &>().has_attach_from_path)
-        throw Exception(
-            ErrorCodes::CANNOT_RESTORE_TABLE,
-            "The definition of {} in the backup uses ATTACH ... FROM, which BACKUP never writes",
-            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
-
-    /// Nor `AS SELECT` for a table that is not a view. A restore takes the data from the backup, and the hosts of
-    /// `ON CLUSTER` would analyze the query without the rights of the user.
-    if (const auto & create = create_table_query->as<const ASTCreateQuery &>(); create.select && !create.isView())
-        throw Exception(
-            ErrorCodes::CANNOT_RESTORE_TABLE,
-            "The definition of {} in the backup uses AS SELECT, which BACKUP never writes for a table",
-            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
-
-    /// The rights of a restore are checked for the table of the backup entry, so its definition must be of that table.
-    if (const auto & create = create_table_query->as<const ASTCreateQuery &>();
-        create.getTable() != table_name_in_backup.table || create.isTemporary() != is_temporary_table
-        || (!is_temporary_table && create.getDatabase() != table_name_in_backup.database))
-        throw Exception(
-            ErrorCodes::CANNOT_RESTORE_TABLE,
-            "The definition of {} in the backup is of another object: {}",
-            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false),
-            create_table_query->formatForErrorMessage());
-
-    /// `BACKUP` writes `CREATE`. A restore creates the table, so an `ATTACH` definition is validated like `CREATE` too,
-    /// and `OR REPLACE` must not replace an existing table, which `create_table_mode` decides about.
-    {
-        auto & create = create_table_query->as<ASTCreateQuery &>();
-        create.attach = false;
-        create.replace_table = false;
-        create.create_or_replace = false;
-        create.replace_view = false;
-    }
-
-    /// Servers before 26.10 wrote the resolved columns of an `Alias` table into its definition. `BACKUP` drops them now
-    /// (see `DDLAdjustingForBackupVisitor`), and so does a restore of an older backup.
-    if (auto & create = create_table_query->as<ASTCreateQuery &>();
-        create.storage && create.storage->engine && create.storage->engine->name == "Alias")
-        create.reset(create.columns_list);
-
     applyCustomStoragePolicy(create_table_query);
     renameDatabaseAndTableNameInCreateQuery(create_table_query, renaming_map, context->getGlobalContext());
     String create_table_query_str = create_table_query->formatWithSecretsOneLine();
@@ -433,28 +392,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
         ParserCreateQuery create_parser;
         ASTPtr create_database_query
             = parseQuery(create_parser, create_query_str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        /// The same for the definition of a database.
-        if (const auto & create = create_database_query->as<const ASTCreateQuery &>();
-            create.table || create.getDatabase() != database_name_in_backup)
-            throw Exception(
-                ErrorCodes::CANNOT_RESTORE_DATABASE,
-                "The definition of database {} in the backup is of another object: {}",
-                backQuoteIfNeed(database_name_in_backup),
-                create_database_query->formatForErrorMessage());
-
-        create_database_query->as<ASTCreateQuery &>().attach = false;
-
-        ASTPtr create_database_query_with_disk = create_database_query->clone();
-        if (BackupUtils::removeDiskOfBigLakeCatalogWithGoogleCredentials(create_database_query->as<ASTCreateQuery &>()))
-            LOG_WARNING(log, "The `disk` setting of the BigLake catalog {} in the backup is combined with Google credentials. "
-                "It is restored without `disk`, so its data files are read with the credentials of the catalog",
-                backQuoteIfNeed(database_name_in_backup));
-        else
-            create_database_query_with_disk = nullptr;
-
         renameDatabaseAndTableNameInCreateQuery(create_database_query, renaming_map, context->getGlobalContext());
-        if (create_database_query_with_disk)
-            renameDatabaseAndTableNameInCreateQuery(create_database_query_with_disk, renaming_map, context->getGlobalContext());
         String create_database_query_str = create_database_query->formatWithSecretsOneLine();
 
         String database_name = renaming_map.getNewDatabaseName(database_name_in_backup);
@@ -476,7 +414,6 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 
         database_info.create_database_query = create_database_query;
         database_info.create_database_query_str = create_database_query_str;
-        database_info.create_database_query_with_disk = create_database_query_with_disk;
         database_info.is_predefined_database = is_predefined_database;
         database_info.metadata_path_in_backup = *metadata_path;
     }

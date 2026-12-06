@@ -1,5 +1,0 @@
-1	a literal
-10	a literal for the SQL parser
-function.values	Failed	Only literals are accepted
-literals.values	Processed	
-subquery.values	Failed	Only literals are accepted

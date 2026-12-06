@@ -6,7 +6,6 @@
 
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Types.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -18,7 +17,6 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/castTypeToEither.h>
 
-#include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 
 #include <base/TypeList.h>
@@ -27,19 +25,16 @@
 #include <limits>
 #include <type_traits>
 
-#if USE_EMBEDDED_COMPILER
-#    include <llvm/IR/IRBuilder.h>
-#endif
-
 namespace DB
 {
 
 namespace ErrorCodes
 {
+extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-class FunctionMidpoint final : public IFunction
+class FunctionMidpoint : public IFunction
 {
 public:
     static constexpr auto name = "midpoint";
@@ -48,16 +43,19 @@ public:
     explicit FunctionMidpoint(ContextPtr) { }
 
 private:
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {
-        return "(T1, ...) -> leastSupertype(T1, ...)";
+        if (types.empty())
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} cannot be called without arguments", getName());
+
+        return getLeastSupertype(types);
     }
 
     template <typename T>
@@ -113,7 +111,7 @@ private:
     static void calculateForNumericType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const std::vector<const ColumnUInt8::Container *> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -185,7 +183,7 @@ private:
     static void calculateForDecimalType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const std::vector<const ColumnUInt8::Container *> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -226,7 +224,7 @@ private:
     }
 
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const bool result_is_nullable = result_type->isNullable();
         const DataTypePtr nested_result_type = result_is_nullable ? removeNullable(result_type) : result_type;
@@ -254,7 +252,7 @@ private:
         Columns columns;
         columns.reserve(converted_columns.size());
 
-        VectorWithMemoryTracking<const ColumnUInt8::Container *> input_null_maps;
+        std::vector<const ColumnUInt8::Container *> input_null_maps;
         ColumnUInt8::MutablePtr result_null_map;
         ColumnUInt8::Container * result_null_map_data = nullptr;
 
@@ -369,13 +367,6 @@ private:
     }
 };
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `MidpointImpl`, in `midpoint.cpp`. It is not in the method of the struct, which is a function
-/// for every pair of types of the arguments: the code does not depend on them, and the linker does not fold
-/// the copies of such a function.
-llvm::Value * compileMidpoint(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed);
-#endif
-
 /// Two-arg midpoint used by FunctionBinaryArithmetic fast-path.
 /// Integer rounding is trunc-toward-zero.
 template <typename A, typename B>
@@ -432,7 +423,28 @@ struct MidpointImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        return compileMidpoint(b, left, right, is_signed);
+        auto * ty = left->getType();
+
+        /// Floating point
+        if (!ty->isIntegerTy())
+        {
+            auto * sum = b.CreateFAdd(left, right);
+            auto * two = llvm::ConstantFP::get(ty, 2.0);
+            return b.CreateFDiv(sum, two);
+        }
+
+        /// Integer: widen to avoid overflow
+        unsigned bits = ty->getScalarSizeInBits();
+        auto * wide_ty = llvm::IntegerType::get(ty->getContext(), bits * 2);
+
+        llvm::Value * ext_l = is_signed ? b.CreateSExt(left, wide_ty) : b.CreateZExt(left, wide_ty);
+        llvm::Value * ext_r = is_signed ? b.CreateSExt(right, wide_ty) : b.CreateZExt(right, wide_ty);
+
+        auto * sum = b.CreateAdd(ext_l, ext_r);
+        auto * two = llvm::ConstantInt::get(wide_ty, 2);
+        auto * avg = is_signed ? b.CreateSDiv(sum, two) : b.CreateUDiv(sum, two);
+
+        return b.CreateTrunc(avg, ty);
     }
 #endif
 };
@@ -442,9 +454,9 @@ class MidpointResolver : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "midpoint";
-    static FunctionOverloadResolverPtr create(ContextPtr context_)
+    static FunctionOverloadResolverPtr create(ContextPtr context)
     {
-        return std::make_unique<MidpointResolver<SpecializedFunction>>(context_);
+        return std::make_unique<MidpointResolver<SpecializedFunction>>(context);
     }
 
     explicit MidpointResolver(ContextPtr context_)
@@ -490,12 +502,15 @@ public:
         return std::make_unique<FunctionToFunctionBaseAdaptor>(FunctionMidpoint::create(context), argument_types, return_type);
     }
 
-    String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {
-        return "(T1, ...) -> leastSupertype(T1, ...)";
+        if (types.empty())
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} cannot be called without arguments", getName());
+
+        return getLeastSupertype(types);
     }
 
-private:
+protected:
     ContextPtr context;
 };
 
