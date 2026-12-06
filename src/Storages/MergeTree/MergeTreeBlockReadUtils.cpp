@@ -160,8 +160,14 @@ bool injectRequiredColumnsRecursively(
         /// to it, instead of substituting its own default into the expression of the column that reads it.
         /// The column is not physical in this part, so this does not count as a column to read the row
         /// count from.
+        /// Only a column with a `DEFAULT` expression of its own is read so: one without it is filled with the default
+        /// of its type before the patches are applied, and so would be patched before the first evaluation of the
+        /// `DEFAULT` columns reading it, including a sort-key column, which must keep the value its `DEFAULT` gave.
         if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
-            add_column(column_name);
+        {
+            if (storage_snapshot->getDefault(column_in_storage->getNameInStorage()))
+                add_column(column_name);
+        }
 
         /// A sort-key column the part does not store keeps the value its `DEFAULT` gave before patches, as the rows
         /// of the part are sorted by it (see `IMergeTreeReader::getDefaultsDependingOn`). When a patch overwrites
