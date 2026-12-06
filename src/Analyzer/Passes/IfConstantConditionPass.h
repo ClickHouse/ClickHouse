@@ -7,15 +7,15 @@ namespace DB
 
 class QueryNode;
 
-/** Convert `if` with constant condition or `multiIf` with single constant condition into true condition argument value
-  * or false condition argument value.
-  * Not done when the other argument contains an aggregate function or `arrayJoin`.
+/** Replace `if` or `multiIf` with the only value that it can return because of constant conditions.
+  * Not done when an argument that goes away contains an aggregate function or `arrayJoin`,
+  * or when the value does not have the type of the function.
   *
-  * Example: SELECT if(1, true_value, false_value);
-  * Result: SELECT true_value;
+  * Example: SELECT if(1, a, b);
+  * Result: SELECT a;
   *
-  * Example: SELECT if(0, true_value, false_value);
-  * Result: SELECT false_value;
+  * Example: SELECT multiIf(0, a, 1, b, x, c, d);
+  * Result: SELECT b;
   */
 class IfConstantConditionPass final : public IQueryTreePass
 {
