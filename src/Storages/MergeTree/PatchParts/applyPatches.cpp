@@ -13,6 +13,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
+#include <base/range.h>
 #include <base/scope_guard.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/SipHash.h>
@@ -306,8 +307,7 @@ ALWAYS_INLINE size_t gallopingBinarySearch(
 }
 
 /// Pack `(block_number, block_offset)` into a `UInt128`: `block_offset` in the low 64 bits,
-/// `block_number` in the high 64 bits. `UInt128TrivialHash` takes the low limb as the hash,
-/// so putting the per-row-unique `block_offset` there keeps buckets well spread.
+/// `block_number` in the high 64 bits, so identities compare in `(block_number, block_offset)` order.
 ALWAYS_INLINE UInt128 makeBlockIdentity(UInt64 block_number, UInt64 block_offset)
 {
     return (UInt128(block_number) << 64) | UInt128(block_offset);
@@ -348,11 +348,13 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
 
 /// Read results of MergeOnKey patches that share one sorting key and are applied in one merge pass.
 /// `updated_columns[i]` is the set of result columns updated from `blocks[i]`.
+/// `sorted_by_identity[i]` is `PatchPartInfo::sorted_by_identity_within_keys` of the patch of `blocks[i]`.
 struct MergeOnKeyGroup
 {
     const KeyDescription * sorting_key = nullptr;
     std::vector<const Names *> updated_columns;
     std::vector<const Block *> blocks;
+    VectorWithMemoryTracking<bool> sorted_by_identity;
 };
 
 /// Combined patches, one per distinct set of updated columns.
@@ -376,6 +378,8 @@ struct BlockCursor
     size_t row = 0;
     /// End of the current run of equal sort keys.
     size_t run_end = 0;
+    /// Rows with equal sort keys are sorted by identity, see `PatchPartInfo::sorted_by_identity_within_keys`.
+    bool sorted_by_identity = false;
 
     BlockCursor(const Block & block, const KeyDescription & sorting_key)
         : num_rows(block.rows())
@@ -390,6 +394,7 @@ struct BlockCursor
     [[nodiscard]] ALWAYS_INLINE size_t blockOffset() const { return (*block_offset)[row]; }
     [[nodiscard]] ALWAYS_INLINE size_t runLength() const { return run_end - row; }
     [[nodiscard]] ALWAYS_INLINE bool isFinished() const { return row >= num_rows; }
+    [[nodiscard]] ALWAYS_INLINE UInt128 identityAt(size_t i) const { return makeBlockIdentity((*block_number)[i], (*block_offset)[i]); }
 
     [[nodiscard]] ALWAYS_INLINE int compare(const BlockCursor & other, const std::vector<bool> & reverse_flags) const
     {
@@ -406,11 +411,21 @@ struct BlockCursor
         run_end = gallopingBinarySearch<false>(sorting_key_columns, row + 1, num_rows, other.sorting_key_columns, other.row, reverse_flags);
     }
 
-    void advanceRunEndLinear(const BlockCursor & other, const std::vector<bool> & reverse_flags)
+    /// Patch runs are usually short, so scan a few rows before galloping.
+    void advanceRunEndLinearThenGalloping(const BlockCursor & other, const std::vector<bool> & reverse_flags)
     {
+        static constexpr size_t max_linear_steps = 8;
         run_end = row + 1;
-        while (run_end < num_rows && compareSortKeyRows(sorting_key_columns, run_end, other.sorting_key_columns, other.row, reverse_flags) == 0)
+
+        for (size_t step = 0; step < max_linear_steps; ++step)
+        {
+            if (run_end >= num_rows || compareSortKeyRows(sorting_key_columns, run_end, other.sorting_key_columns, other.row, reverse_flags) != 0)
+                return;
+
             ++run_end;
+        }
+
+        run_end = gallopingBinarySearch<false>(sorting_key_columns, run_end, num_rows, other.sorting_key_columns, other.row, reverse_flags);
     }
 };
 
@@ -428,8 +443,11 @@ struct RunEntry
 /// Scratch structures for one equal-sort-key run, reused across runs.
 struct EqualRunScratch
 {
-    absl::flat_hash_map<UInt128, UInt32, UInt128TrivialHash> run_map;
+    /// Identities need a mixing hash: absl takes the control tag from the top bits of the hash.
+    absl::flat_hash_map<UInt128, UInt32, UInt128Hash> run_map;
     PaddedPODArray<RunEntry> run_entries;
+    /// Rows [first, second) of each cursor in the run that may match a main row.
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> patch_ranges;
 };
 
 /// Emits a matched pair of a result row and a patch row into `patch`.
@@ -467,21 +485,68 @@ void processEqualKeyCursors(
     }
 
     size_t num_groups = groups.size();
+    size_t result_begin = result_cursor.row;
+    size_t result_end = result_cursor.run_end;
+
+    UInt128 min_identity = 0;
+    UInt128 max_identity = 0;
+
+    if (std::ranges::any_of(equal_cursors, [&](size_t cursor_idx) { return cursors[cursor_idx].sorted_by_identity; }))
+    {
+        min_identity = result_cursor.identityAt(result_begin);
+        max_identity = min_identity;
+
+        for (size_t i = result_begin + 1; i < result_end; ++i)
+        {
+            UInt128 identity = result_cursor.identityAt(i);
+            min_identity = std::min(min_identity, identity);
+            max_identity = std::max(max_identity, identity);
+        }
+    }
+
+    /// Only patch rows within the identity range of the main rows of the run can match.
+    auto & patch_ranges = scratch.patch_ranges;
+    patch_ranges.clear();
+    size_t num_patch_rows_to_match = 0;
+
+    for (size_t cursor_idx : equal_cursors)
+    {
+        const auto & cursor = cursors[cursor_idx];
+        size_t begin = cursor.row;
+        size_t end = cursor.run_end;
+
+        if (cursor.sorted_by_identity)
+        {
+            auto rows = collections::range(begin, end);
+            auto identity_at = [&](size_t row) { return cursor.identityAt(row); };
+            auto lower = std::ranges::lower_bound(rows, min_identity, std::less{}, identity_at);
+            auto upper = std::ranges::upper_bound(lower, rows.end(), max_identity, std::less{}, identity_at);
+            end = begin + (upper - rows.begin());
+            begin += lower - rows.begin();
+        }
+
+        patch_ranges.emplace_back(begin, end);
+        num_patch_rows_to_match += end - begin;
+    }
+
+    if (num_patch_rows_to_match == 0)
+        return;
+
     auto & run_map = scratch.run_map;
     auto & run_entries = scratch.run_entries;
 
     run_map.clear();
     run_entries.clear();
-    run_map.reserve(num_patch_rows_in_run);
+    run_map.reserve(num_patch_rows_to_match);
 
-    for (size_t cursor_idx : equal_cursors)
+    for (size_t cursor_pos = 0; cursor_pos < equal_cursors.size(); ++cursor_pos)
     {
-        const auto & cursor = cursors[cursor_idx];
+        const auto & cursor = cursors[equal_cursors[cursor_pos]];
+        const auto [patch_begin, patch_end] = patch_ranges[cursor_pos];
 
-        for (size_t i = cursor.row; i < cursor.run_end; ++i)
+        for (size_t i = patch_begin; i < patch_end; ++i)
         {
-            UInt128 identity = makeBlockIdentity((*cursor.block_number)[i], (*cursor.block_offset)[i]);
-            auto [it, inserted] = run_map.try_emplace(identity, static_cast<UInt32>(run_entries.size()));
+            auto [it, inserted] = run_map.try_emplace(cursor.identityAt(i), static_cast<UInt32>(run_entries.size()));
 
             if (inserted)
                 run_entries.resize_fill(run_entries.size() + num_groups, RunEntry{});
@@ -498,10 +563,9 @@ void processEqualKeyCursors(
 
     /// Emit matches in the order of main rows, so that result rows are unique and
     /// ascending in each group, as required by updateFrom and updateInplaceFrom.
-    for (size_t i = result_cursor.row; i < result_cursor.run_end; ++i)
+    for (size_t i = result_begin; i < result_end; ++i)
     {
-        auto identity = makeBlockIdentity((*result_cursor.block_number)[i], (*result_cursor.block_offset)[i]);
-        auto it = run_map.find(identity);
+        auto it = run_map.find(result_cursor.identityAt(i));
 
         if (it == run_map.end())
             continue;
@@ -583,8 +647,7 @@ void applyCursorsLinear(
             if (i != min_pos && cursor.compare(result_cursor, reverse_flags) != 0)
                 continue;
 
-            /// Scan the patch side linearly because patch runs are usually small.
-            cursor.advanceRunEndLinear(result_cursor, reverse_flags);
+            cursor.advanceRunEndLinearThenGalloping(result_cursor, reverse_flags);
             num_patch_rows_in_run += cursor.runLength();
             equal_cursors.push_back(live_cursors[i]);
         }
@@ -674,8 +737,7 @@ void applyCursorsHeap(
             if (cursor.compare(result_cursor, reverse_flags) != 0)
                 break;
 
-            /// Scan the patch side linearly because patch runs are usually small.
-            cursor.advanceRunEndLinear(result_cursor, reverse_flags);
+            cursor.advanceRunEndLinearThenGalloping(result_cursor, reverse_flags);
             num_patch_rows_in_run += cursor.runLength();
             equal_cursors.push_back(heap.front());
 
@@ -732,6 +794,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
     patch_blocks.reserve(group.blocks.size());
     cursors.reserve(group.blocks.size());
     chassert(group.blocks.size() == group.updated_columns.size());
+    chassert(group.blocks.size() == group.sorted_by_identity.size());
 
     for (size_t block_idx = 0; block_idx < group.blocks.size(); ++block_idx)
     {
@@ -771,6 +834,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
 
         cursor.group_idx = group_it->second;
         cursor.block_idx_in_group = static_cast<UInt32>(columns_group->patch_blocks.size());
+        cursor.sorted_by_identity = group.sorted_by_identity[block_idx];
         cursor.advanceRowToCursor(result_cursor, reverse_flags);
 
         columns_group->patch_blocks.push_back(std::move(updated_block));
@@ -826,6 +890,7 @@ void applyPatchesToBlock(
         const auto & patch_data = typeid_cast<const PatchMergeOnKeyReadResult &>(*read_result);
         group_it->blocks.emplace_back(&patch_data.block);
         group_it->updated_columns.emplace_back(&updated_columns);
+        group_it->sorted_by_identity.push_back(patch.sorted_by_identity_within_keys);
     }
 
     /// A combined MergeOnKey patch already has version-resolved row indices
