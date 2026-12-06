@@ -213,6 +213,15 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
+    /// A floating-point `NaN` is never `==` to a kept one, so each `NaN` counts.
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (is_floating_point<T>)
+            return {};
+        else
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
+
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -272,6 +281,11 @@ public:
     [[nodiscard]] String getName() const override { return "uniqUpTo"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

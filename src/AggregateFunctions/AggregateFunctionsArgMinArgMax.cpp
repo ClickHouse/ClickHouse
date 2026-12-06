@@ -199,12 +199,13 @@ public:
 
     /// The row with the extreme value, the second argument, of the rows that a state receives, and the first
     /// of several rows with that value, because the value replaces the kept one only when it is strictly
-    /// better. The values need a total order, as for `min` and `max`.
+    /// better. The values compare as in `min` and `max`, so the same rules hold: selecting the row needs a
+    /// total order of the values, and without one a repeated row still changes nothing.
     [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
     {
-        if (!singleValueTypeIsTotallyOrdered(type_val))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
+        if (singleValueTypeIsTotallyOrdered(type_val))
+            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override

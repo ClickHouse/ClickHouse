@@ -76,7 +76,10 @@ public:
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     /// `final` devirtualizes the per-row call in addBatchSinglePlace (this class has subclasses).
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
@@ -189,7 +192,10 @@ public:
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -314,7 +320,10 @@ public:
     {
         return true;
     }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {

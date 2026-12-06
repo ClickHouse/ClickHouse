@@ -152,6 +152,11 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
+
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         const auto value = Traits::value(*columns[0], row_num);
@@ -341,6 +346,11 @@ public:
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

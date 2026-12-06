@@ -181,7 +181,10 @@ public:
         return nested_function->isLargeMergePair(nestedPlace(place), nestedPlace(rhs));
     }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return nested_function->canOptimizeEqualKeysRanges(); }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return nested_function->ignoresRepeatedValues(); }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return AggregateFunctionRowSelection::ofRowFilter(nested_function->getRowSelection());
+    }
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
