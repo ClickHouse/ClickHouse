@@ -409,6 +409,9 @@ public:
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
+    [[nodiscard]] bool shouldDetectUTFBOM(const String & format_name, const FormatSettings & format_settings) const;
+    [[nodiscard]] bool shouldDetectUTFBOM(const String & format_name) const;
+
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;

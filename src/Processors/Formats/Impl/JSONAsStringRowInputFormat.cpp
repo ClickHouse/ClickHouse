@@ -77,8 +77,8 @@ JSONAsStringRowInputFormat::JSONAsStringRowInputFormat(
 
 void JSONAsStringRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    JSONAsRowInputFormat::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    JSONAsRowInputFormat::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void JSONAsStringRowInputFormat::resetReadBuffer()

@@ -40,6 +40,7 @@ public:
 
     virtual void setMaxRowsAndBytesToRead(size_t, size_t) {}
     [[nodiscard]] virtual size_t getNumRowsRead() const { return 0; }
+    [[nodiscard]] virtual size_t getNumBytesRead() const;
 
     virtual void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type);
     virtual void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) { transformTypesIfNeeded(type, new_type); }

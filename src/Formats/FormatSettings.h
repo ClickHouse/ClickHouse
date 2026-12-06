@@ -143,6 +143,8 @@ struct FormatSettings : FormatSettingsEnums
     /// formats do not look at it: their output has to be sanitized as a whole.
     bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
+    bool detect_utf_bom = true;
+    bool utf_replace_invalid_sequences = true;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
     /// settings built by hand, which then keep the zone of the parsed type.

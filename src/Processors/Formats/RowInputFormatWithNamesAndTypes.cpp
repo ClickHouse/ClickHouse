@@ -437,8 +437,15 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::isGarbageAfterField(size
 template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer & in_)
 {
-    format_reader->setReadBuffer(in_);
     IInputFormat::setReadBuffer(in_);
+    format_reader->setReadBuffer(*in);
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMWrapping(ReadBuffer & in_)
+{
+    IInputFormat::setReadBufferWithoutBOMWrapping(in_);
+    format_reader->setReadBuffer(*in);
 }
 
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(

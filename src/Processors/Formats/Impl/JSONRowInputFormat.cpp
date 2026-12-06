@@ -62,8 +62,8 @@ void JSONRowInputFormat::readSuffix()
 
 void JSONRowInputFormat::setReadBuffer(DB::ReadBuffer & in_)
 {
-    peekable_buf = std::make_unique<PeekableReadBuffer>(in_);
-    JSONEachRowRowInputFormat::setReadBuffer(*peekable_buf);
+    peekable_buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    JSONEachRowRowInputFormat::setReadBufferWithoutBOMWrapping(*peekable_buf);
 }
 
 void JSONRowInputFormat::resetReadBuffer()
