@@ -1155,6 +1155,8 @@ LineReader::InputStatus InteractiveLineReader::readOneLine(const String & prompt
             return RESET_LINE;
         case LineEditor::InputResult::EndOfInput:
             return ABORT;
+        case LineEditor::InputResult::TerminalLost:
+            return INPUT_LOST;
     }
 
     rightTrim(input);

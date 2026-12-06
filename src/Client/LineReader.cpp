@@ -290,6 +290,14 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
         if (!status)
             break;
 
+        if (status == INPUT_LOST)
+        {
+            /// Nobody has finished this text. The lines that were entered before as its beginning are not a query
+            /// to run: the part that is lost could have been a condition that narrows what the query changes.
+            line.clear();
+            break;
+        }
+
         if (status == RESET_LINE)
         {
             line.clear();

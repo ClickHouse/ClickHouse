@@ -110,6 +110,8 @@ protected:
         ABORT = 0,
         RESET_LINE,
         INPUT_LINE,
+        /// The terminal is gone while the input was not finished.
+        INPUT_LOST,
     };
 
     const String history_file_path;

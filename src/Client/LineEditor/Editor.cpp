@@ -438,18 +438,28 @@ InputResult Editor::readLine(const std::string & prompt_text, std::string & line
 {
     line.clear();
 
-    /// The input is redirected: there is nothing to edit.
     if (!terminal.isInputInteractive())
+    {
+        /// It was a terminal before, so it is not a redirected input that has ended.
+        if (input_was_interactive)
+            return InputResult::TerminalLost;
+        /// The input is redirected: there is nothing to edit.
         return readFromStream(line);
+    }
+    input_was_interactive = true;
 
     if (isUnsupportedTerminal())
     {
         terminal.write(std::string_view(prompt_text));
-        return readFromStream(line);
+        const InputResult result = readFromStream(line);
+        /// The end of the input of a terminal that is still there is `Ctrl-D`.
+        if (result == InputResult::EndOfInput && !terminal.isInputInteractive())
+            return InputResult::TerminalLost;
+        return result;
     }
 
     if (!terminal.enableRawMode())
-        return InputResult::EndOfInput;
+        return InputResult::TerminalLost;
 
     reading = true;
     SCOPE_EXIT({
@@ -471,7 +481,7 @@ InputResult Editor::readLine(const std::string & prompt_text, std::string & line
     }
     /// The terminal is gone: nobody has seen what was typed.
     if (terminal.hasWriteFailed())
-        return InputResult::EndOfInput;
+        return InputResult::TerminalLost;
     return result;
 }
 
@@ -496,12 +506,12 @@ InputResult Editor::editLine()
     while (next == ActionResult::Continue)
     {
         if (terminal.hasWriteFailed())
-            return InputResult::EndOfInput;
+            return InputResult::TerminalLost;
 
         /// The input can end before the line is entered only if the terminal is gone.
         const auto key = readKey();
         if (!key)
-            return InputResult::EndOfInput;
+            return InputResult::TerminalLost;
 
         /// A sequence of a key that the editor does not know.
         if (*key == Key::UNKNOWN)
@@ -584,6 +594,9 @@ void Editor::clear()
     completion_selection = -1;
     data.clear();
     hint_selection = -1;
+    /// The hints of a new line are asked for again, also if its text is the one that was drawn the last time:
+    /// what the hints are made of can be different by now (the words for them are loaded in the background).
+    hint_context_length = -1;
     display.clear();
     display_input_size = 0;
     display_has_newlines = false;
@@ -827,6 +840,12 @@ std::optional<std::pair<int, bool>> Editor::findMatchingBracket() const
 /// Draws the line after the prompt, which is on the screen already.
 void Editor::refreshLine(HintAction hint_action, bool refresh_prompt)
 {
+    /// The selection of a hint belongs to the picture that is replaced. It is dropped here, and not only where
+    /// the hints are drawn: the drawing is skipped when the keys come fast, and the next key must not find
+    /// a selection that was made for another text or for another position of the cursor.
+    if (hint_action == HintAction::Regenerate || (hint_action == HintAction::Repaint && (!hint_callback || pos != length())))
+        hint_selection = -1;
+
     const Int64 now = nowMicroseconds();
     if (now - last_refresh_time_us < RAPID_REFRESH_US)
     {
@@ -990,6 +1009,8 @@ ActionResult Editor::insertCharacter(char32_t c)
     old_pos = pos;
     ++pos;
     callModifyCallback();
+    /// The hints are of another text now, see `refreshLine`.
+    hint_selection = -1;
 
     const Int64 now = nowMicroseconds();
     if (now - last_refresh_time_us < RAPID_REFRESH_US)

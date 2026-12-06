@@ -103,8 +103,11 @@ enum class InputResult
     Line,
     /// The line was abandoned (`Ctrl-C`).
     Aborted,
-    /// There will be no more input (`Ctrl-D` on an empty line, or the terminal is gone).
+    /// There will be no more input: `Ctrl-D` on an empty line, or the end of the redirected input.
     EndOfInput,
+    /// The terminal is gone. There will be no more input as well, but nobody has said that the input is over:
+    /// what was entered before as the beginning of a longer text is not to be taken without the rest.
+    TerminalLost,
 };
 
 struct Completion
@@ -364,6 +367,8 @@ private:
     Prompt prompt;
     /// Whether a line is being read: the prompt and the line are on the screen.
     bool reading = false;
+    /// Whether the input was a terminal when a line was read before. If it is not one anymore, the terminal is gone.
+    bool input_was_interactive = false;
     /// What `readLine` returns when the function of a key tells to return without a line.
     InputResult bail_result = InputResult::EndOfInput;
 
