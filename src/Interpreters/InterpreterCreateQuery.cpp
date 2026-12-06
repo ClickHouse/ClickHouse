@@ -940,15 +940,23 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
 
 ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
-    const ASTExpressionList * constraints, const ColumnsDescription & columns, ContextPtr local_context)
+    const ASTExpressionList * constraints,
+    const ColumnsDescription & columns,
+    ContextPtr local_context,
+    bool validate_expressions)
 {
     ASTs constraints_data;
     const auto column_names_and_types = columns.getAllPhysical();
     if (constraints)
         for (const auto & constraint : constraints->children)
         {
-            auto clone = constraint->clone();
-            TreeRewriter(local_context).analyze(clone, column_names_and_types);
+            /// A grandfathered `CHECK` constraint with a subquery (fresh definitions reject it before this point)
+            /// is not analyzed: `TreeRewriter` would execute its scalar subqueries.
+            if (validate_expressions && !ConstraintsDescription::hasForbiddenSubquery(constraint, local_context))
+            {
+                auto clone = constraint->clone();
+                TreeRewriter(local_context).analyze(clone, column_names_and_types);
+            }
             constraints_data.push_back(constraint->clone());
         }
     return ConstraintsDescription{constraints_data};
@@ -1218,6 +1226,18 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     TableProperties properties;
     TableLockHolder as_storage_lock;
 
+    /// Whether the table definition is fresh user input, as opposed to metadata read back from disk.
+    /// A full-definition `ATTACH TABLE t (...) ENGINE = ...` (with or without `FROM '/path/'`) is CREATE-like
+    /// user input that also runs under `LoadingStrictnessLevel::ATTACH`, so it counts as fresh too. Definitions
+    /// read back from metadata stored on this server (short `ATTACH TABLE t`, `ATTACH DATABASE`, server restart)
+    /// are marked with `attach_short_syntax` or use `FORCE_ATTACH`/`FORCE_RESTORE`. `SECONDARY_CREATE` covers
+    /// DDL replay in `Replicated` databases (already validated on the initiator). A `RESTORE` creates new state
+    /// from a definition in the backup, so it is validated like a `CREATE`.
+    /// A definition replayed on a secondary replica of a `Replicated` database, or reconstructed from metadata stored
+    /// in Keeper (`SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES`), can arrive as a plain `CREATE`,
+    /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
+    const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
+
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
     {
@@ -1253,7 +1273,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 constexpr bool is_implicitly_created = false;
                 constexpr bool escape_index_filenames = true; /// We don't care about this value because it won't be used
                 IndexDescription index_desc = IndexDescription::getIndexFromAST(
-                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, getContext());
+                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, getContext(),
+                    /* validate_expressions = */ is_fresh_definition);
                 if (properties.indices.has(index_desc.name))
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
 
@@ -1271,7 +1292,15 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 properties.projections.add(std::move(projection));
             }
 
-        properties.constraints = getConstraintsDescription(create.columns_list->constraints, properties.columns, getContext());
+        /// Do not let a `CHECK` constraint that can never be evaluated (it contains a subquery) into the metadata.
+        /// Validate the raw AST before `getConstraintsDescription`: its `TreeRewriter` expands UDFs and executes
+        /// scalar subqueries. Only fresh definitions are checked, so an already existing table keeps loading even
+        /// if its metadata has one.
+        if (is_fresh_definition && create.columns_list->constraints)
+            ConstraintsDescription::validateNoSubqueries(create.columns_list->constraints->children, getContext());
+
+        properties.constraints = getConstraintsDescription(
+            create.columns_list->constraints, properties.columns, getContext(), /* validate_expressions = */ is_fresh_definition);
     }
     else if (!create.as_table.empty())
     {
@@ -1317,13 +1346,22 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             /// Copy secondary indexes but only the ones which were not implicitly created. These will be re-generated later again and need
             /// not be copied.
+            /// The copied indices become fresh metadata of the new table, so they are validated like on a
+            /// plain `CREATE`: an index grandfathered in the source table (e.g. over an `ALIAS` column that
+            /// hides an `IN` over a table) must not be copied into it.
             const auto & indices = as_storage_metadata->getSecondaryIndices();
             for (const auto & index : indices)
             {
                 if (index.isImplicitlyCreated())
                     continue;
+
                 check_text_index_allowed(index);
-                properties.indices.push_back(index);
+                if (is_fresh_definition)
+                    properties.indices.push_back(IndexDescription::getIndexFromAST(
+                        index.definition_ast, properties.columns, /* is_implicitly_created = */ false, index.escape_filenames,
+                        getContext(), /* validate_expressions = */ true));
+                else
+                    properties.indices.push_back(index);
             }
 
             /// Copy projections.
@@ -1368,6 +1406,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
 
         properties.constraints = as_storage_metadata->getConstraints();
+
+        /// The copied constraints become fresh metadata of the new table, so they are validated
+        /// like on a plain `CREATE`: a grandfathered `CHECK` constraint with a subquery in the source
+        /// table (created before the validation existed) must not be copied into it. The companion
+        /// row-count check runs below, for every branch, via `checkExpressionsPreserveRowCount`.
+        if (is_fresh_definition)
+            ConstraintsDescription::validateNoSubqueries(properties.constraints.getConstraints(), getContext());
 
         for (const auto & copied :
              {formatColumns(properties.columns),
@@ -1884,14 +1929,16 @@ namespace
     /// engines with the `Null` table engine. This must run after the engine has been resolved, whether it
     /// was specified explicitly or inherited from the source table of `CREATE TABLE x AS y` (both the partial
     /// storage clause and the plain `AS` forms inherit the source engine, so both must be replaced).
+    bool isExternalEngineReplacedWithNull(const ASTStorage & storage, bool enabled)
+    {
+        return enabled && storage.engine
+            && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type.has_value();
+    }
+
     void replaceExternalEngineWithNullIfNeeded(ASTStorage & storage, bool enabled)
     {
-        if (enabled
-            && storage.engine
-            && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type)
-        {
+        if (isExternalEngineReplacedWithNull(storage, enabled))
             setNullTableEngine(storage);
-        }
     }
 
     void setNullDictionarySourceIfExternal(ASTCreateQuery & create_query, const ContextPtr & context)
@@ -2408,6 +2455,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+
+    /// A `Null` table that replaces an external engine runs nothing as a definer.
+    if (create.sql_security && !create.supportSQLSecurity() && create.storage
+        && isExternalEngineReplacedWithNull(*create.storage, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
+        create.reset(create.sql_security);
 
     if (create.sql_security)
     {
