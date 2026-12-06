@@ -128,7 +128,8 @@ is absent. Packets that do not contain a given layer (for example a non-IP
 packet, or a UDP packet that has no TCP fields) still produce a row.
 
 The TCP or UDP payload is a contiguous range of the raw frame. It only
-covers the bytes within the IP length, so bytes after the IP packet, such as the
+covers the bytes within the IP length, and for UDP only the bytes within the
+UDP length, so bytes after the datagram, such as the
 padding of short Ethernet frames or a link-layer trailer, are part of `raw` but
 not of `payload`. When a frame has no such trailing bytes, the payload is a
 suffix of `raw`, and

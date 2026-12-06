@@ -1319,10 +1319,17 @@ Chunk PCAPBlockInputFormat::read()
             /// the bytes past the IP length, such as the Ethernet padding of short frames. The bytes
             /// themselves are a contiguous range of the captured frame, so they are sliced from it at
             /// the captured offset of that raw PDU, and only when `payload` is requested.
+            /// For UDP, `libtins` also keeps every byte up to the end of the IP packet, even when the UDP
+            /// length field declares a shorter datagram (RFC 768: the length covers the header and the
+            /// data), so the payload is cut to that length. A length below the header size is invalid
+            /// (or zero, as in IPv6 jumbograms) and does not bound anything.
             UInt32 payload_size = 0;
             if (const auto * raw_payload = dynamic_cast<const Tins::RawPDU *>(inner))
             {
                 payload_size = raw_payload->payload_size();
+                constexpr UInt32 udp_header_size = 8;
+                if (udp && udp->length() >= udp_header_size)
+                    payload_size = std::min<UInt32>(payload_size, udp->length() - udp_header_size);
                 if (need[COL_PAYLOAD])
                 {
                     const size_t payload_offset = offsetOfLayer(*pdu, *raw_payload, data, caplen);
@@ -1552,7 +1559,8 @@ is absent. Packets that do not contain a given layer (for example a non-IP
 packet, or a UDP packet that has no TCP fields) still produce a row.
 
 The TCP or UDP payload is a contiguous range of the raw frame. It only
-covers the bytes within the IP length, so bytes after the IP packet, such as the
+covers the bytes within the IP length, and for UDP only the bytes within the
+UDP length, so bytes after the datagram, such as the
 padding of short Ethernet frames or a link-layer trailer, are part of `raw` but
 not of `payload`. When a frame has no such trailing bytes, the payload is a
 suffix of `raw`, and
