@@ -552,6 +552,12 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
 
+    /// The text of the bytes of a `FixedString(N, 'representation')` is only one of the spellings that a `String` is compared with,
+    /// so the encoded constant is not a bound of the `String` domain: `s = 'ABCD' AND s = CAST('abcd' AS FixedString(2, 'Hex'))`.
+    /// The same holds for the `String` elements of an `Array`, a `Tuple` or a `Map`.
+    if (hasFixedStringWithTextRepresentation(*from_type) && isStringFacingTextRepresentation(from_type, expr_type))
+        return std::nullopt;
+
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull())

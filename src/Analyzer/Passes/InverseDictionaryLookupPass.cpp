@@ -897,7 +897,7 @@ private:
         if (isNullableOrLowCardinalityNullable(attr.type))
             return;
 
-        const auto default_in_list = isDefaultValueInConstantSet(attr.null_value, dictget_function_info->return_type, *constants_node);
+        const auto default_in_list = isDefaultValueInConstantSet(attr.null_value, attr.type, dictget_function_info->return_type, *constants_node);
         if (!default_in_list)
             return;
 
@@ -1013,7 +1013,8 @@ private:
 
     /// Whether the attribute `DEFAULT` is an element of the constant right-hand side of `IN`, converted to
     /// `lhs_type` in the same way as the set of `IN` itself. Returns `std::nullopt` if the constant contains `NULL`.
-    std::optional<bool> isDefaultValueInConstantSet(const Field & default_value, const DataTypePtr & lhs_type, const ConstantNode & constants_node)
+    std::optional<bool> isDefaultValueInConstantSet(
+        const Field & default_value, const DataTypePtr & default_type, const DataTypePtr & lhs_type, const ConstantNode & constants_node)
     {
         const Field constants = constants_node.getValue();
         auto is_null = [](const Field & element) { return element.isNull(); };
@@ -1042,7 +1043,7 @@ private:
         set->insertFromColumns({elements.column});
         set->finishInsert();
 
-        auto default_column = elements.type->createColumnConst(1, convertFieldToType(default_value, *elements.type))->convertToFullColumnIfConst();
+        auto default_column = elements.type->createColumnConst(1, convertFieldToType(default_value, *elements.type, default_type.get()))->convertToFullColumnIfConst();
         auto result = set->execute({ColumnWithTypeAndName(default_column, elements.type, elements.name)}, /* negative */ false);
         return result->getBool(0);
     }

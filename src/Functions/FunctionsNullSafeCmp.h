@@ -4,6 +4,7 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsComparison.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/quoteString.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
@@ -85,6 +86,13 @@ public:
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// A `String` that faces a `FixedString(N, 'representation')` is parsed, and the empty default of the dictionary of a `LowCardinality`
+    /// is not a valid text.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return arguments.size() != 2 || !isStringFacingTextRepresentation(arguments[0].type, arguments[1].type);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForNothing() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -220,13 +228,37 @@ public:
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_nested);
 
+        /// A `String` that faces a `FixedString(N, 'representation')` is parsed, which throws on the empty default value that a NULL row
+        /// holds. So compare the rows without a NULL only, as the default implementation for Nullable does.
+        PaddedPODArray<UInt8> compared_rows;
+        size_t compared_rows_count = input_rows_count;
+        if ((left_null_map || right_null_map) && isStringFacingTextRepresentation(left_nested.type, right_nested.type))
+        {
+            compared_rows.resize_fill(input_rows_count, 1);
+            compared_rows_count = 0;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                const bool has_null = (left_null_map && assert_cast<const ColumnUInt8 &>(*left_null_map).getData()[i])
+                    || (right_null_map && assert_cast<const ColumnUInt8 &>(*right_null_map).getData()[i]);
+                compared_rows[i] = !has_null;
+                compared_rows_count += !has_null;
+            }
+            if (compared_rows_count != input_rows_count)
+            {
+                left_nested.column = left_nested.column->filter(compared_rows, compared_rows_count);
+                right_nested.column = right_nested.column->filter(compared_rows, compared_rows_count);
+            }
+            else
+                compared_rows.clear();
+        }
+
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(
             std::make_shared<FunctionComparison<CompareOp, CompareName, true /*is null safe*/>>(params));
 
         ColumnsWithTypeAndName nested_args{left_nested, right_nested};
         auto executable = comparator->build(nested_args);
-        ColumnPtr value_cmp = executable->execute(nested_args, executable->getResultType(), input_rows_count, /* dry_run = */ false);
+        ColumnPtr value_cmp = executable->execute(nested_args, executable->getResultType(), compared_rows_count, /* dry_run = */ false);
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
@@ -237,6 +269,7 @@ public:
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();
+        size_t value_index = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             const bool left_is_null = left_nulls && (*left_nulls)[i];
@@ -247,13 +280,28 @@ public:
             else if (left_is_null != right_is_null)
                 res_data[i] = is_equal_mode ? 0 : 1;
             else
-                res_data[i] = value_data[i];
+                res_data[i] = value_data[compared_rows.empty() ? i : value_index++];
         }
         return res;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments_, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        /// A `String` is parsed when it faces a `FixedString(N, 'representation')`, and the dictionary of a `LowCardinality` holds
+        /// a default value that is not a valid text, so compare the values of the rows only.
+        ColumnsWithTypeAndName arguments = arguments_;
+        if (arguments.size() == 2 && (hasFixedStringWithTextRepresentation(*arguments[0].type) || hasFixedStringWithTextRepresentation(*arguments[1].type)))
+        {
+            for (auto & argument : arguments)
+            {
+                if (argument.column && argument.type->lowCardinality())
+                {
+                    argument.column = argument.column->convertToFullColumnIfLowCardinality();
+                    argument.type = removeLowCardinality(argument.type);
+                }
+            }
+        }
+
         ColumnPtr left_col = arguments[0].column;
         ColumnPtr right_col = arguments[1].column;
         const ColumnWithTypeAndName & type_and_name_left_col = arguments[0];
@@ -311,12 +359,15 @@ public:
             const bool has_zero_padded_strings = (isStringOrFixedString(left_nested_type) && isStringOrFixedString(right_nested_type))
                 || hasAlignedStringVsFixedStringElement(left_nested_type, right_nested_type)
                 || hasAlignedStringVsFixedStringElement(right_nested_type, left_nested_type);
-            if (common_type->isNullable() && has_zero_padded_strings)
+            // A `String` that faces a `FixedString(N, 'representation')` is parsed, which throws on the value that a NULL row hides,
+            // so only the rows without a NULL are compared. The cast to the common type below would parse every row.
+            if (common_type->isNullable()
+                && (has_zero_padded_strings || isStringFacingTextRepresentation(left_nested_type, right_nested_type)))
                 return executeNullableWithoutSupertype(arguments, input_rows_count);
             if (common_type->isNullable())
             {
-                ColumnPtr c0_converted = castColumn(arguments[0], common_type);
-                ColumnPtr c1_converted = castColumn(arguments[1], common_type);
+                ColumnPtr c0_converted = castColumnToCommonType(arguments[0], common_type);
+                ColumnPtr c1_converted = castColumnToCommonType(arguments[1], common_type);
 
                 auto c_res = ColumnUInt8::create();
                 ColumnUInt8::Container & vec_res = c_res->getData();

@@ -203,7 +203,9 @@ ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, Da
 {
     if (canDeferColumn(value, *value_data_type))
         return std::make_shared<DeferredValue>(std::move(value), std::move(value_data_type));
-    return ConstantValue{convertFieldToTypeOrThrow(value, *value_data_type), std::move(value_data_type)};
+    /// The field is a value of `value_data_type`, so the bytes of a `FixedString(N, 'representation')` are not a text to parse.
+    const IDataType * from_type_hint = hasFixedStringWithTextRepresentation(*value_data_type) ? value_data_type.get() : nullptr;
+    return ConstantValue{convertFieldToTypeOrThrow(value, *value_data_type, from_type_hint), std::move(value_data_type)};
 }
 
 ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value)

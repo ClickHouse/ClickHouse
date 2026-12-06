@@ -1,6 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
@@ -8,6 +9,7 @@
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
@@ -694,6 +696,24 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     buf->position() = const_cast<char *>((*token_iterator)->begin);
 
     std::pair<Field, DataTypePtr> value_raw = evaluateConstantExpression(ast, context);
+
+    /// A `Field` does not keep the type of the value that a `Dynamic` or a `Variant` holds, so a `FixedString(N, 'representation')` that it holds
+    /// would be read again as a text. The column of the value is cast to the type of the column instead.
+    if (value_raw.second && hasDynamicOrVariant(*value_raw.second))
+    {
+        const auto constant = evaluateConstantExpressionAsColumn(ast, context);
+        if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
+        {
+            /// A NULL of the value gets the default of the type, as the NULLs of the other values do with `null_as_default`.
+            ColumnWithTypeAndName casted{constant.getColumn()->convertToFullColumnIfConst(), constant.getType(), ""};
+            if (format_settings.null_as_default)
+                castColumnToRequestedType(casted, type.getPtr(), RequestedTypeCastSettings{.null_as_default = true});
+            else
+                casted.column = castColumn(casted, type.getPtr(), nullptr);
+            column.insertFrom(*casted.column->convertToFullColumnIfConst(), 0);
+            return true;
+        }
+    }
 
     Field & expression_value = value_raw.first;
 

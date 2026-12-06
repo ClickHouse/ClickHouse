@@ -35,6 +35,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -3314,10 +3315,13 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// A value-checking cast (e.g. Int8 -> Enum8) must not inspect the placeholder values ORC leaves at
                 /// null-payload positions: those rows become the Variant NULL discriminator below and are never read.
                 const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+                /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them
+                /// as a text. The columns of the two types are the same, so the result is used as a column of the hinted type.
+                const DataTypePtr cast_hint = removeFixedStringTextRepresentation(branch_hints[i]);
                 if (branch_null_maps[i])
-                    castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
+                    castColumnToRequestedType(branch_non_nullable, cast_hint, *branch_null_maps[i], cast_settings);
                 else
-                    castColumnToRequestedType(branch_non_nullable, branch_hints[i], cast_settings);
+                    castColumnToRequestedType(branch_non_nullable, cast_hint, cast_settings);
                 branch_non_nullable.type = branch_hints[i];
             }
 
@@ -3569,7 +3573,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// that parsed type cannot be ClickHouse Map key type.
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested, .case_insensitive = case_insensitive_matching};
-                castColumnToRequestedType(key_column, key_type_hint, cast_settings);
+                /// The bytes of a `FixedString(N, 'representation')` are read as they are, not parsed as a text: the columns of the two types are the same.
+                castColumnToRequestedType(key_column, removeFixedStringTextRepresentation(key_type_hint), cast_settings);
+                key_column.type = key_type_hint;
             }
 
             auto value_column = readColumnFromORCColumn(
@@ -4002,7 +4008,12 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         }
 
         const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
-        castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, so the result is used as a column of the requested type.
+        if (hasFixedStringWithTextRepresentation(*header_column.type))
+            castColumnToRequestedType(column, removeFixedStringTextRepresentation(header_column.type), cast_settings, column_i, block_missing_values);
+        else
+            castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }
 

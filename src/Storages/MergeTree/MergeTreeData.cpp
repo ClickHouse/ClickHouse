@@ -50,6 +50,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -92,6 +93,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Planner/TableExpressionData.h>
 #include <Storages/StorageDummy.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/convertColumnToType.h>
@@ -6364,6 +6366,14 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
         return false;
     }
 
+    /// FixedString(N, 'representation') stores and serializes the same N bytes as FixedString(N),
+    /// the representation only affects the conversion from and to text.
+    if (const auto * from_fixed_string = typeid_cast<const DataTypeFixedString *>(from))
+    {
+        if (const auto * to_fixed_string = typeid_cast<const DataTypeFixedString *>(to))
+            return from_fixed_string->getN() == to_fixed_string->getN();
+    }
+
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from))
         return from_lc->getDictionaryType()->equals(*to);
 
@@ -11673,6 +11683,66 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
+/// The type to cast the value of a partition expression to, so that a `FixedString(N, 'representation')` that a `Dynamic` or a `Variant` holds,
+/// also in an `Array`, is read from its type and not parsed again as a text: the key type for a key that holds such a `FixedString`,
+/// and the type of the value for any other key. It is `nullptr` if the shape of the value does not match the key.
+static DataTypePtr getPartitionCastTarget(const DataTypePtr & value_type, const DataTypes & key_types)
+{
+    /// A key that holds a `String` also takes the value of a represented `FixedString` by its type: the text of the bytes is the name of the partition.
+    const auto pick = [](const DataTypePtr & value_element_type, const DataTypePtr & key_type)
+    {
+        const bool key_reads_text = hasFixedStringWithTextRepresentation(*key_type)
+            || anyInTypeTree(*key_type, [](const IDataType & nested) { return WhichDataType(nested).isString(); });
+        return key_reads_text ? key_type : value_element_type;
+    };
+
+    /// A tuple can be `Nullable`: its elements are then read the same way, and the target is `Nullable` too.
+    const DataTypePtr nested_value_type = removeNullable(value_type);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_value_type.get());
+    const auto make_tuple_target = [&](DataTypes targets) -> DataTypePtr
+    {
+        DataTypePtr target = std::make_shared<DataTypeTuple>(std::move(targets));
+        return value_type->isNullable() ? makeNullable(target) : target;
+    };
+
+    if (key_types.size() == 1)
+    {
+        /// A cast of a one-element tuple evaluates to a tuple, which is unwrapped unless the key itself is a tuple.
+        if (tuple_type && tuple_type->getElements().size() == 1 && !isTuple(key_types[0]))
+            return make_tuple_target(DataTypes{pick(tuple_type->getElement(0), key_types[0])});
+        return pick(value_type, key_types[0]);
+    }
+
+    if (!tuple_type || tuple_type->getElements().size() != key_types.size())
+        return nullptr;
+
+    DataTypes targets;
+    for (size_t i = 0; i < key_types.size(); ++i)
+        targets.push_back(pick(tuple_type->getElement(i), key_types[i]));
+    return make_tuple_target(std::move(targets));
+}
+
+/// Evaluates a constant partition expression. A `Field` has no type, so when the type holds a `Dynamic` or a `Variant`, the value is cast to
+/// the key types if it holds a represented `FixedString`, and the type that is returned is the one of the value that the column holds.
+static std::pair<Field, DataTypePtr> evaluatePartitionExpression(const ASTPtr & ast, const ContextPtr & context, const DataTypes & key_types)
+{
+    auto [value, type] = evaluateConstantExpression(ast, context);
+    if (!type || !hasDynamicOrVariant(*type))
+        return {std::move(value), std::move(type)};
+
+    const auto constant = evaluateConstantExpressionAsColumn(ast, context);
+    if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
+    {
+        /// The shape of the value is the one of its active alternative when an outer `Dynamic` or `Variant` holds it.
+        if (DataTypePtr target = getPartitionCastTarget(getActiveValueType(*constant.getColumn(), 0, constant.getType()), key_types))
+        {
+            const ColumnPtr casted = castColumnAccurate(ColumnWithTypeAndName{constant.getColumn(), constant.getType(), ""}, target);
+            return {(*casted)[0], target};
+        }
+    }
+    return {std::move(value), getActiveValueType(*constant.getColumn(), 0, constant.getType())};
+}
+
 /// Converts one field of a partition value to the type of the partition key column.
 ///
 /// Text parsing of the date and time types is lenient: a day or a time of day that does not exist rolls over
@@ -11688,7 +11758,11 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     const WhichDataType which(nested_type);
     if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
     {
-        Field converted = convertFieldToTypeOrThrow(value, *type);
+        /// A constant of FixedString(N, 'representation') holds bytes: without its type it would be parsed as text again,
+        /// and name another partition.
+        const bool value_is_represented = value_type && hasFixedStringWithTextRepresentation(*value_type);
+        Field converted = convertFieldToTypeOrThrow(
+            value, *type, hasFixedStringWithTextRepresentation(*type) || value_is_represented ? value_type.get() : nullptr);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
         /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,
@@ -11936,7 +12010,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             }
         }
         /// Simple partition key, need to evaluate and cast
-        auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context, key_sample_block.getDataTypes());
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -11947,7 +12021,8 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
                 throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                                 "Wrong number of fields in the partition expression: {}, must be: 1", tuple_value.size());
             partition_key_value = std::move(tuple_value[0]);
-            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+            const DataTypePtr nested_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get());
             partition_key_type = tuple_type ? tuple_type->getElement(0) : nullptr;
         }
 
@@ -11956,7 +12031,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        const auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        const auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context, key_sample_block.getDataTypes());
         if (partition_key_value.getType() != Field::Types::Tuple)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Expected tuple for complex partition key, got {}", partition_key_value.getTypeName());
@@ -11966,7 +12041,8 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Wrong number of fields in the partition expression: {}, must be: {}", tuple.size(), fields_count);
 
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+        const DataTypePtr nested_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get());
         for (size_t i = 0; i < fields_count; ++i)
             partition_row[i] = convertPartitionFieldToType(
                 tuple[i], tuple_type ? tuple_type->getElement(i) : nullptr, key_sample_block.getByPosition(i).type);

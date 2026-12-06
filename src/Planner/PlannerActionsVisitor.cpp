@@ -9,6 +9,7 @@
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
+#include <Planner/CollectSets.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -312,7 +313,7 @@ public:
                 {
                     const auto & in_first_argument_node = function_node.getArguments().getNodes().at(0);
                     const auto & in_second_argument_node = function_node.getArguments().getNodes().at(1);
-                    in_function_second_argument_node_name = PlannerContext::createSetKey(in_first_argument_node->getResultType(), in_second_argument_node);
+                    in_function_second_argument_node_name = PlannerContext::createSetKey(getInProbeType(in_first_argument_node), in_second_argument_node);
                 }
 
                 WriteBufferFromOwnString buffer;
@@ -1100,13 +1101,20 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
         if (left_tuple_type && left_tuple_type->getElements().size() > 1)
             set_element_types = left_tuple_type->getElements();
 
+        /// The set was built with the key types adapted to the members of a constant right side (see `getSetElementsForConstantValue`).
+        if (in_second_argument->as<const ConstantNode>())
+            set_element_types = adaptSetKeyTypesToConstantMembers(std::move(set_element_types), getInProbeType(in_second_argument));
+
         set_element_types
             = Set::getElementTypes(std::move(set_element_types), planner_context->getQueryContext()->getSettingsRef()[Setting::transform_null_in]);
         set = planner_context->getPreparedSets().findTuple(set_key, set_element_types);
     }
     else
     {
-        set = planner_context->getPreparedSets().findSubquery(set_key);
+        /// The set of a subquery has the key of its conversion to the type of the left side, see `prepareSubquerySetSource`.
+        const auto subquery_key
+            = prepareSubquerySetSource(in_first_argument, in_second_argument, planner_context->getQueryContext()).key;
+        set = planner_context->getPreparedSets().findSubquery(subquery_key);
         if (!set)
             set = planner_context->getPreparedSets().findStorage(set_key);
     }
@@ -1116,7 +1124,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             "No set is registered for key {}",
             PreparedSets::toString(set_key, set_element_types));
 
-    auto name = DB::PlannerContext::createSetKey(in_first_argument->getResultType(), in_second_argument);
+    auto name = DB::PlannerContext::createSetKey(getInProbeType(in_first_argument), in_second_argument);
     auto type = std::make_shared<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 

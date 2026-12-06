@@ -59,7 +59,7 @@ public:
 
         Columns preprocessed_columns(num_args);
         for (size_t i = 0; i < num_args; ++i)
-            preprocessed_columns[i] = castColumn(arguments[i], common_type);
+            preprocessed_columns[i] = castColumnToCommonType(arguments[i], common_type);
 
         VectorWithMemoryTracking<std::unique_ptr<GatherUtils::IArraySource>> sources;
 

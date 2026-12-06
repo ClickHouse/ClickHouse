@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -32,6 +33,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypeObject.h>
@@ -708,8 +710,11 @@ public:
         if (auto res = executeObject(arguments, result_type))
             return res;
 
-        if (auto res = executeArrayLowCardinality(arguments))
-            return res;
+        /// The dictionary of LowCardinality holds the text of a value, and several texts decode to the same bytes of a
+        /// FixedString(N, 'representation'), so the elements are cast to the common type below instead.
+        if (!hasFixedStringWithTextRepresentation(*arguments[0].type) && !hasFixedStringWithTextRepresentation(*arguments[1].type))
+            if (auto res = executeArrayLowCardinality(arguments))
+                return res;
 
         auto new_arguments = arguments;
 
@@ -718,6 +723,9 @@ public:
             argument.column = recursiveRemoveLowCardinality(argument.column);
             argument.type = recursiveRemoveLowCardinality(argument.type);
         }
+
+        if (needsCommonTypeForTextRepresentation(new_arguments))
+            return executeInCommonType(new_arguments, result_type);
 
         return executeArrayImpl(new_arguments, result_type);
     }
@@ -728,6 +736,21 @@ private:
     using ResultColumnPtr = decltype(ResultColumnType::create());
 
     using NullMaps = std::pair<const NullMap *, const NullMap *>;
+
+    /// FixedString(N, 'representation') stores raw bytes, while String values are its text representation.
+    /// The specialized implementations (e.g. for constant arrays) compare values as is, so the array elements and
+    /// the value are cast to the common type, which decodes the strings (also a value nested in an Array or a Tuple).
+    static bool needsCommonTypeForTextRepresentation(const ColumnsWithTypeAndName & arguments)
+    {
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!array_type)
+            return false;
+
+        const DataTypePtr & element_type = array_type->getNestedType();
+        const DataTypePtr & value_type = arguments[1].type;
+        return !element_type->equals(*value_type)
+            && (hasFixedStringWithTextRepresentation(*element_type) || hasFixedStringWithTextRepresentation(*value_type));
+    }
 
     static bool allowArguments(const DataTypePtr & inner_type, const DataTypePtr & arg)
     {
@@ -813,9 +836,9 @@ private:
         const auto common_array_type = std::make_shared<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
-        new_arguments[0].column = castColumn(arguments[0], common_array_type);
+        new_arguments[0].column = castColumnToCommonType(arguments[0], common_array_type);
         new_arguments[0].type = common_array_type;
-        new_arguments[1].column = castColumn(arguments[1], common_type);
+        new_arguments[1].column = castColumnToCommonType(arguments[1], common_type);
         new_arguments[1].type = common_type;
 
         return executeArrayImpl(new_arguments, result_type);
@@ -1211,6 +1234,10 @@ private:
             argument.column = recursiveRemoveLowCardinality(argument.column);
             argument.type = recursiveRemoveLowCardinality(argument.type);
         }
+
+        /// The keys are compared as the elements of an array, so the same text representation rule applies.
+        if (needsCommonTypeForTextRepresentation(arguments_copy))
+            return executeInCommonType(arguments_copy, result_type);
 
         return executeArrayImpl(arguments_copy, result_type);
     }

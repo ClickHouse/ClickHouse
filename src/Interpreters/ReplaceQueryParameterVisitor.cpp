@@ -10,6 +10,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -184,7 +185,9 @@ bool needCastFromString(const DataTypePtr & type)
     if (type->getCustomSerialization())
         return true;
 
-    return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
+    /// A `String` is parsed as the text representation of `FixedString(N, 'representation')`, and not as its bytes.
+    return hasFixedStringWithTextRepresentation(*type)
+        || anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
 }
 
 /// Return true if the text of a `Field` of this type is not cast back from `String` to the same value:

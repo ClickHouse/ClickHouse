@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -36,6 +37,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/validateColumnType.h>
 
@@ -47,6 +49,7 @@
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionHelpers.h>
@@ -60,6 +63,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -993,7 +997,7 @@ inline Array getParameterValues(const FunctionNode & function_node)
     for (const auto & param : function_node.getParameters())
     {
         auto * constant = param->as<ConstantNode>();
-        parameters.push_back(constant->getValue());
+        parameters.push_back(getConstantAsFunctionParameter(*constant));
     }
 
     return parameters;
@@ -1003,7 +1007,10 @@ inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_nod
 {
     AggregateFunctionProperties properties;
     auto action = NullsAction::EMPTY;
-    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), getParameterValues(function_node), properties);
+    const auto argument_types = getArgumentNodeTypes(function_node);
+    auto parameters = getParameterValues(function_node);
+    adaptFunctionParametersToArgumentTypes(function_name, argument_types, function_node.getParameters().getNodes(), parameters);
+    return AggregateFunctionFactory::instance().get(function_name, action, argument_types, parameters, properties);
 }
 
 inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
@@ -1114,7 +1121,7 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
             const auto & parameter_nodes = function_node->getParameters().getNodes();
             parameters.reserve(parameter_nodes.size());
             for (const auto & parameter_node : parameter_nodes)
-                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+                parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
 
             function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
         }
@@ -1583,13 +1590,13 @@ namespace
 /// `date_time_as_numbers` is the same answer for a plain `DateTime` leaf, and it is set for every consumer
 /// that re-applies the leaf's declared type. It is cleared wherever the value's type is inferred from the
 /// literal instead: `Variant`, `Dynamic`, dynamic `JSON` paths, shared data and `JSON` object names.
-Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool is_inside_object, bool datetime64_as_numbers, bool date_time_as_numbers)
+Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool is_inside_object, bool datetime64_as_numbers, bool date_time_as_numbers, bool maps_as_map)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
 
     if (isColumnConst(*column))
-        return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+        return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
 
     switch (data_type->getTypeId())
     {
@@ -1599,7 +1606,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
             if (nullable_column.isNullAt(row))
                 return Null();
-            return getFieldFromColumnForASTLiteralImpl(nullable_column.getNestedColumnPtr(), row, nullable_data_type.getNestedType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+            return getFieldFromColumnForASTLiteralImpl(nullable_column.getNestedColumnPtr(), row, nullable_data_type.getNestedType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
         }
         case TypeIndex::DateTime64: [[fallthrough]];
         case TypeIndex::Time64:
@@ -1612,7 +1619,8 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// already spells out.
             if (datetime64_as_numbers)
             {
-                if (data_type->getTypeId() == TypeIndex::Time64)
+                /// A function parameter (`maps_as_map`) keeps the `Field` of a constant, which the function reads through the type of its arguments.
+                if (data_type->getTypeId() == TypeIndex::Time64 && !maps_as_map)
                     return Field(static_cast<Int64>((*column)[row].safeGet<DecimalField<Decimal64>>().getValue()));
                 return (*column)[row];
             }
@@ -1655,7 +1663,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             Array array;
             array.reserve(end - start);
             for (size_t i = start; i != end; ++i)
-                array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers));
+                array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map));
             return array;
         }
         case TypeIndex::Map:
@@ -1674,8 +1682,8 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 for (size_t i = start; i != end; ++i)
                 {
                     /// Keys become JSON object path names (always strings), so they keep the text form.
-                    auto key_field = convertFieldToString(getFieldFromColumnForASTLiteralImpl(key_column, i, map_type.getKeyType(), is_inside_object, false, false));
-                    auto value_field = getFieldFromColumnForASTLiteralImpl(value_column, i, map_type.getValueType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+                    auto key_field = convertFieldToString(getFieldFromColumnForASTLiteralImpl(key_column, i, map_type.getKeyType(), is_inside_object, false, false, maps_as_map));
+                    auto value_field = getFieldFromColumnForASTLiteralImpl(value_column, i, map_type.getValueType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
                     object[key_field] = value_field;
                 }
 
@@ -1684,7 +1692,15 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
 
             const auto & nested_type = assert_cast<const DataTypeMap &>(*data_type).getNestedType();
             const auto & nested_column = assert_cast<const ColumnMap &>(*column).getNestedColumnPtr();
-            return getFieldFromColumnForASTLiteralImpl(nested_column, row, nested_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+            Field entries = getFieldFromColumnForASTLiteralImpl(nested_column, row, nested_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
+            if (!maps_as_map)
+                return entries;
+
+            /// A function parameter of the type `Map` must be a `Map` field, and not an `Array` of `Tuple`, also in a `Dynamic` or a `Variant`.
+            Map map;
+            for (auto & entry : entries.safeGet<Array>())
+                map.push_back(std::move(entry));
+            return map;
         }
         case TypeIndex::Tuple:
         {
@@ -1693,7 +1709,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             Tuple tuple;
             tuple.reserve(element_columns.size());
             for (size_t i = 0; i != element_types.size(); ++i)
-                tuple.push_back(getFieldFromColumnForASTLiteralImpl(element_columns[i], row, element_types[i], is_inside_object, datetime64_as_numbers, date_time_as_numbers));
+                tuple.push_back(getFieldFromColumnForASTLiteralImpl(element_columns[i], row, element_types[i], is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map));
             return tuple;
         }
         case TypeIndex::Variant:
@@ -1706,8 +1722,11 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & variant = variant_column.getVariantPtrByGlobalDiscriminator(global_discr);
             size_t variant_offset = variant_column.offsetAt(row);
             /// The active type is not visible in the JSON token, and this walker emits no cast to the member
-            /// type, so keep the text form for date-times.
-            return getFieldFromColumnForASTLiteralImpl(variant, variant_offset, variant_types[global_discr], is_inside_object, false, false);
+            /// type, so keep the text form for date-times. A function parameter is read as a `Field`, not as a JSON token: the
+            /// number of a date-time stays, as the local text of an instant in a DST overlap is shared with another instant.
+            return getFieldFromColumnForASTLiteralImpl(
+                variant, variant_offset, variant_types[global_discr], is_inside_object,
+                maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
         }
         case TypeIndex::Dynamic:
         {
@@ -1715,7 +1734,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & variant_column = dynamic_column.getVariantColumn();
             auto global_discr = variant_column.globalDiscriminatorAt(row);
             if (global_discr != dynamic_column.getSharedVariantDiscriminator())
-                return getFieldFromColumnForASTLiteralImpl(dynamic_column.getVariantColumnPtr(), row, dynamic_column.getVariantInfo().variant_type, is_inside_object, false, false);
+                return getFieldFromColumnForASTLiteralImpl(
+                    dynamic_column.getVariantColumnPtr(), row, dynamic_column.getVariantInfo().variant_type, is_inside_object,
+                    maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
 
             const auto & shared_variant = dynamic_column.getSharedVariant();
             auto value_data = shared_variant.getDataAt(variant_column.offsetAt(row));
@@ -1724,7 +1745,28 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
             type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
-            return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false);
+            return getFieldFromColumnForASTLiteralImpl(
+                std::move(tmp_column), 0, type, is_inside_object, maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
+        }
+        case TypeIndex::LowCardinality:
+        {
+            /// The dictionary holds the bytes of a `FixedString(N, 'representation')`, which the `CAST` of the literal parses as a text.
+            /// So read the value through the full column, to emit the text, like for a plain `FixedString`.
+            const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*data_type).getDictionaryType();
+            if (!hasFixedStringWithTextRepresentation(*dictionary_type))
+                return (*column)[row];
+            return getFieldFromColumnForASTLiteralImpl(
+                column->convertToFullColumnIfLowCardinality(), row, dictionary_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
+        }
+        case TypeIndex::FixedString:
+        {
+            /// A `CAST` of the literal to `FixedString(N, 'representation')` parses a `String` as the text representation,
+            /// so the literal is that text, and not the raw bytes, which would be parsed a second time.
+            if (!assert_cast<const DataTypeFixedString &>(*data_type).hasCustomTextRepresentation())
+                return (*column)[row];
+            WriteBufferFromOwnString buf;
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
+            return Field(buf.str());
         }
         case TypeIndex::Object:
         {
@@ -1735,10 +1777,10 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// exact ticks. Dynamic and shared-data paths infer their type from the JSON token and must
             /// keep the text form (a bare integer there would be read back as an integer, not a date-time).
             for (const auto & [path, path_column] : object_column.getTypedPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers, maps_as_map);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, std::make_shared<DataTypeDynamic>(), true, false, false);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, std::make_shared<DataTypeDynamic>(), true, false, false, maps_as_map);
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
             const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
@@ -1756,7 +1798,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 auto tmp_column = dynamic_type->createColumn();
                 tmp_column->reserve(1);
                 dynamic_serialization->deserializeBinary(*tmp_column, buf, format_settings);
-                object[path] = getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, dynamic_type, true, false, false);
+                object[path] = getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, dynamic_type, true, false, false, maps_as_map);
             }
 
             return is_inside_object ? Field(object) : Field(convertObjectToString(object));
@@ -1770,7 +1812,114 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
 
 Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool date_time_as_numbers)
 {
-    return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, date_time_as_numbers);
+    return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, date_time_as_numbers, false);
+}
+
+Field getFieldFromColumnForFunctionParameter(const ColumnPtr & column, size_t row, const DataTypePtr & data_type)
+{
+    /// A `DateTime` and a `DateTime64` keep their number: the local text of an instant in a DST overlap is shared with another instant.
+    return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, true, true, true);
+}
+
+void adaptFunctionParametersToArgumentTypes(
+    const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters)
+{
+    if (argument_types.empty() || parameters.empty() || parameter_nodes.size() != parameters.size())
+        return;
+
+    /// Only a parameter that holds a `FixedString`, or a `Dynamic` or a `Variant` that can hold one, can be read in another way than it is given.
+    const bool holds_fixed_string = std::ranges::any_of(
+        parameter_nodes,
+        [](const QueryTreeNodePtr & node)
+        {
+            const auto * constant = node->as<ConstantNode>();
+            return constant
+                && (hasDynamicOrVariant(*constant->getResultType())
+                    || anyInTypeTree(*constant->getResultType(), [](const IDataType & nested) { return WhichDataType(nested).isFixedString(); }));
+        });
+    if (!holds_fixed_string)
+        return;
+
+    /// Go through the combinators the way the factory does, to get the function that reads the parameters, its arguments and its parameters.
+    /// The factory calls the same functions of the combinators when it creates the function, so an error of a combinator is the same.
+    constexpr std::string_view reading_functions[] = {"groupArrayInsertAt", "sumMapFiltered", "sumMapFilteredWithOverflow"};
+    String name = function_name;
+    DataTypes types = argument_types;
+    Array nested_parameters = parameters;
+    while (std::ranges::find(reading_functions, name) == std::end(reading_functions))
+    {
+        const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator)
+            return;
+        if (combinator->transformsMultipleNestedFunctions())
+        {
+            /// The combinator `Tuple` creates a nested function for each element of the tuples, and all of them read the same parameters.
+            /// So the parameters can be adapted only if the first argument has the same type for each of them.
+            const auto nested_types_list = combinator->transformArgumentsForMultipleNestedFunctions(types);
+            if (nested_types_list.empty() || nested_types_list[0].empty())
+                return;
+            for (const auto & nested_types : nested_types_list)
+                if (nested_types.empty() || !nested_types[0]->equals(*nested_types_list[0][0]))
+                    return;
+            types = nested_types_list[0];
+        }
+        else
+            types = combinator->transformArguments(types);
+        nested_parameters = combinator->transformParameters(nested_parameters);
+        name.resize(name.size() - combinator->getName().size());
+        if (types.empty() || nested_parameters.empty())
+            return;
+    }
+
+    /// The combinators that take parameters, as `Resample`, take the last ones, so the parameters of the function are the first ones.
+    constexpr size_t parameter_index = 0;
+
+    DataTypePtr target = types[0];
+    if (name != "groupArrayInsertAt")
+    {
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(target.get()); tuple_type && !tuple_type->getElements().empty())
+            target = tuple_type->getElement(0);
+        if (!typeid_cast<const DataTypeArray *>(target.get()))
+            return;
+    }
+
+    const auto * constant_node = parameter_nodes[parameter_index]->as<ConstantNode>();
+    if (!constant_node)
+        return;
+
+    const DataTypePtr & type = constant_node->getResultType();
+    const bool parameter_holds_fixed_string = hasDynamicOrVariant(*type)
+        || anyInTypeTree(*type, [](const IDataType & nested) { return WhichDataType(nested).isFixedString(); });
+    if (!parameter_holds_fixed_string || type->equals(*target))
+        return;
+    if (!hasFixedStringWithTextRepresentation(*target) && !columnHoldsRepresentedFixedString(*constant_node->getColumn(), type))
+        return;
+
+    /// A `FixedString` of another size or representation is not comparable, which is an error, and not a value that matches nothing.
+    const ColumnPtr converted = castColumnAccurate(ColumnWithTypeAndName{constant_node->getColumn(), type, ""}, target);
+    parameters[parameter_index] = getFieldFromColumnForFunctionParameter(converted, 0, target);
+}
+
+Array getAggregateFunctionParameters(const FunctionNode & function_node)
+{
+    Array parameters;
+    const auto & parameter_nodes = function_node.getParameters().getNodes();
+    parameters.reserve(parameter_nodes.size());
+    for (const auto & parameter_node : parameter_nodes)
+        parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
+
+    adaptFunctionParametersToArgumentTypes(function_node.getFunctionName(), getArgumentNodeTypes(function_node), parameter_nodes, parameters);
+    return parameters;
+}
+
+Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
+{
+    /// A `Field` has no type, so the value of a `FixedString(N, 'representation')` is given as its text, which the function parameter parses.
+    /// A `Dynamic` or a `Variant` holds such a value in its active alternative, also in the elements of an `Array`, a `Tuple` or a `Map`.
+    if (!columnHoldsRepresentedFixedString(*constant_node.getColumn(), constant_node.getResultType()))
+        return constant_node.getValue();
+
+    return getFieldFromColumnForFunctionParameter(constant_node.getColumn(), 0, constant_node.getResultType());
 }
 
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:
@@ -2061,7 +2210,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// local date-time text used by the default String path. Dynamic/shared-data paths keep the text
             /// form because their value type is inferred from the JSON token.
             return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteralImpl(
-                column, row, type, /*is_inside_object=*/false, /*datetime64_as_numbers=*/true, date_time_as_numbers));
+                column, row, type, /*is_inside_object=*/false, /*datetime64_as_numbers=*/true, date_time_as_numbers, /*maps_as_map=*/false));
         }
         default:
             return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));

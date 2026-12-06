@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Interpreters/convertFieldToType.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Core/ColumnNumbers.h>
@@ -40,6 +41,21 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of the arguments to their common type parses a `String` that faces a `FixedString(N, 'representation')`. The empty string of a NULL
+    /// row or of the default value of a `LowCardinality` dictionary is not a valid text, so the function does not run on them.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !hasPairStringFacingTextRepresentation(arguments);
+    }
+
+    /// The comparison parses a `String` that faces a `FixedString(N, 'representation')`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.size() == 2 && isStringFacingTextRepresentation(arguments[0].type, arguments[1].type))
+            return true;
+        return {};
+    }
 
     [[nodiscard]] String getSignatureString() const override { return "(T, Any) -> Nullable(T)"; }
 

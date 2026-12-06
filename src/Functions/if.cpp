@@ -35,6 +35,7 @@
 #include <Functions/LowCardinalityOfKnownValues.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
@@ -887,6 +888,24 @@ private:
         result.insertFromEither(then_source, then_is_const, else_source, else_is_const, cond);
     }
 
+    /// Cast both branches to `type`. The rows that the condition does not select hold a placeholder if the branch was
+    /// short-circuited, so a type that parses a text converts only the rows that its branch gives to the result.
+    static std::pair<ColumnPtr, ColumnPtr> castBranches(
+        const PaddedPODArray<UInt8> & cond, const ColumnWithTypeAndName & then_arg, const ColumnWithTypeAndName & else_arg, const DataTypePtr & type)
+    {
+        if (!hasFixedStringWithTextRepresentation(*type))
+            return {castColumn(then_arg, type), castColumn(else_arg, type)};
+
+        IColumn::Filter then_rows(cond.size());
+        IColumn::Filter else_rows(cond.size());
+        for (size_t i = 0; i < cond.size(); ++i)
+        {
+            then_rows[i] = cond[i] != 0;
+            else_rows[i] = cond[i] == 0;
+        }
+        return {castColumnForSelectedRows(then_arg, type, then_rows), castColumnForSelectedRows(else_arg, type, else_rows)};
+    }
+
     static ColumnPtr executeGenericWithType(
         const ColumnUInt8 * cond_col, const ColumnsWithTypeAndName & arguments, size_t input_rows_count, const DataTypePtr & common_type)
     {
@@ -894,8 +913,7 @@ private:
         const ColumnWithTypeAndName & arg1 = arguments[1];
         const ColumnWithTypeAndName & arg2 = arguments[2];
 
-        ColumnPtr col_then = castColumn(arg1, common_type);
-        ColumnPtr col_else = castColumn(arg2, common_type);
+        const auto [col_then, col_else] = castBranches(cond_col->getData(), arg1, arg2, common_type);
 
         MutableColumnPtr result_column = common_type->createColumn();
         result_column->reserve(input_rows_count);
@@ -919,8 +937,7 @@ private:
         const ColumnWithTypeAndName & arg1 = arguments[1];
         const ColumnWithTypeAndName & arg2 = arguments[2];
 
-        ColumnPtr col_then = castColumn(arg1, result_type);
-        ColumnPtr col_else = castColumn(arg2, result_type);
+        const auto [col_then, col_else] = castBranches(cond_col->getData(), arg1, arg2, result_type);
 
         MutableColumnPtr result_column = result_type->createColumn();
         result_column->reserve(input_rows_count);
@@ -940,7 +957,7 @@ private:
         const auto src_inner = removeNullable(arg.type);
         const auto dst_inner = removeNullable(result_type);
         if (!isFixedString(src_inner) || !isString(dst_inner))
-            return castColumn(arg, result_type);
+            return castColumnToCommonType(arg, result_type);
 
         /// Unwrap `ColumnConst` and `ColumnNullable` to reach the underlying `ColumnFixedString`.
         ColumnPtr column = arg.column;
@@ -954,7 +971,7 @@ private:
 
         const ColumnFixedString * fs = checkAndGetColumn<ColumnFixedString>(column.get());
         if (!fs)
-            return castColumn(arg, result_type);
+            return castColumnToCommonType(arg, result_type);
 
         const size_t n = fs->getN();
         const size_t rows = fs->size();
@@ -1113,6 +1130,11 @@ private:
     {
         /// If result type is Variant/Dynamic, we don't need to remove Nullable.
         if (isVariant(result_type) || isDynamic(result_type))
+            return nullptr;
+
+        /// A `String` that faces a `FixedString(N, 'representation')` is parsed, and the conversion below runs on every row, also on the ones that
+        /// the condition does not select. The generic path converts the rows that it selects.
+        if (isStringFacingTextRepresentation(arguments[1].type, arguments[2].type))
             return nullptr;
 
         const ColumnWithTypeAndName & arg_cond = arguments[0];
@@ -1346,6 +1368,15 @@ public:
         return true;
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of a branch to the common type parses a `String` that faces a `FixedString(N, 'representation')`, so it throws on a row that
+    /// the query does not use. The rows of a replicated column that are not referenced must then be removed before the call.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (hasPairStringFacingTextRepresentation(arguments))
+            return true;
+        return {};
+    }
     [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
     [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 

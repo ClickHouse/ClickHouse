@@ -40,6 +40,7 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -576,7 +577,10 @@ template <typename JSONParser>
 class FixedStringNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit FixedStringNode(size_t fixed_length_) : fixed_length(fixed_length_) { }
+    explicit FixedStringNode(size_t fixed_length_, FixedStringTextRepresentation text_representation_ = FixedStringTextRepresentation::Raw)
+        : fixed_length(fixed_length_), text_representation(text_representation_)
+    {
+    }
     bool insertResultToColumn(
         IColumn & column,
         const typename JSONParser::Element & element,
@@ -613,6 +617,24 @@ private:
     template <typename T>
     bool checkValueSizeAndInsert(IColumn & column, const T & value, String & error) const
     {
+        if (text_representation != FixedStringTextRepresentation::Raw)
+        {
+            /// The text is decoded to exactly `fixed_length` bytes.
+            String decoded(fixed_length, '\0');
+            if (!SerializationFixedStringWithTextRepresentation::tryDecode(
+                    text_representation, fixed_length, std::string_view(value.data(), value.size()), reinterpret_cast<UInt8 *>(decoded.data())))
+            {
+                error = fmt::format(
+                    "cannot parse '{}' as FixedString({}, '{}')",
+                    std::string_view(value.data(), value.size()).substr(0, 128),
+                    fixed_length,
+                    fixedStringTextRepresentationToString(text_representation));
+                return false;
+            }
+            assert_cast<ColumnFixedString &>(column).insertData(decoded.data(), decoded.size());
+            return true;
+        }
+
         if (value.size() > fixed_length)
         {
             error = fmt::format("too large string for FixedString({}): {}", fixed_length, value);
@@ -623,13 +645,16 @@ private:
     }
 
     size_t fixed_length;
+    FixedStringTextRepresentation text_representation;
 };
 
 template <typename JSONParser>
 class LowCardinalityFixedStringNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit LowCardinalityFixedStringNode(bool is_nullable_, size_t fixed_length_) : is_nullable(is_nullable_), fixed_length(fixed_length_)
+    explicit LowCardinalityFixedStringNode(
+        bool is_nullable_, size_t fixed_length_, FixedStringTextRepresentation text_representation_ = FixedStringTextRepresentation::Raw)
+        : is_nullable(is_nullable_), fixed_length(fixed_length_), text_representation(text_representation_)
     {
     }
 
@@ -671,6 +696,24 @@ private:
     template <typename T>
     bool checkValueSizeAndInsert(IColumn & column, const T & value, String & error) const
     {
+        if (text_representation != FixedStringTextRepresentation::Raw)
+        {
+            /// The text is decoded to exactly `fixed_length` bytes.
+            String decoded(fixed_length, '\0');
+            if (!SerializationFixedStringWithTextRepresentation::tryDecode(
+                    text_representation, fixed_length, std::string_view(value.data(), value.size()), reinterpret_cast<UInt8 *>(decoded.data())))
+            {
+                error = fmt::format(
+                    "cannot parse '{}' as FixedString({}, '{}')",
+                    std::string_view(value.data(), value.size()).substr(0, 128),
+                    fixed_length,
+                    fixedStringTextRepresentationToString(text_representation));
+                return false;
+            }
+            assert_cast<ColumnLowCardinality &>(column).insertData(decoded.data(), decoded.size());
+            return true;
+        }
+
         if (value.size() > fixed_length)
         {
             error = fmt::format("too large string for FixedString({}): {}", fixed_length, value);
@@ -705,6 +748,7 @@ private:
 
     bool is_nullable;
     size_t fixed_length;
+    FixedStringTextRepresentation text_representation;
 };
 
 template <typename JSONParser>
@@ -3154,7 +3198,10 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         case TypeIndex::String:
             return std::make_unique<StringNode<JSONParser>>();
         case TypeIndex::FixedString:
-            return std::make_unique<FixedStringNode<JSONParser>>(assert_cast<const DataTypeFixedString &>(*type).getN());
+        {
+            const auto & fixed_string_type = assert_cast<const DataTypeFixedString &>(*type);
+            return std::make_unique<FixedStringNode<JSONParser>>(fixed_string_type.getN(), fixed_string_type.getTextRepresentation());
+        }
         case TypeIndex::UUID:
             return std::make_unique<UUIDNode<JSONParser>>();
         case TypeIndex::IPv4:
@@ -3224,7 +3271,11 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                 case TypeIndex::String:
                     return std::make_unique<LowCardinalityStringNode<JSONParser>>(is_nullable);
                 case TypeIndex::FixedString:
-                    return std::make_unique<LowCardinalityFixedStringNode<JSONParser>>(is_nullable, assert_cast<const DataTypeFixedString &>(*dictionary_type).getN());
+                {
+                    const auto & fixed_string_type = assert_cast<const DataTypeFixedString &>(*dictionary_type);
+                    return std::make_unique<LowCardinalityFixedStringNode<JSONParser>>(
+                        is_nullable, fixed_string_type.getN(), fixed_string_type.getTextRepresentation());
+                }
                 case TypeIndex::UUID:
                     return std::make_unique<LowCardinalityUUIDNode<JSONParser>>(is_nullable);
                 default:

@@ -9,8 +9,10 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
@@ -18,6 +20,7 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
@@ -607,6 +610,20 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     }
 }
 
+/// The types that the values of a literal collection can have: the nested type of an `Array`, or the elements of a `Tuple`,
+/// which can differ from one another (`'text' IN ('0000', fixed_string)`). The `Array` or `Tuple` itself is also listed, since it can be
+/// the only value of the collection: `['text'] IN ([fixed_string])`.
+DataTypes getCollectionMemberTypes(const DataTypePtr & rhs_type)
+{
+    DataTypes members;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(rhs_type.get()))
+        members.push_back(array_type->getNestedType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
+        members = tuple_type->getElements();
+    members.push_back(rhs_type);
+    return members;
+}
+
 /// Build set members from a `Tuple` collection column (size-1, holds one tuple): the members are the
 /// tuple's elements (each a size-1 column), with the tuple element types.
 SetMembers membersFromTuple(const ColumnPtr & rhs_column, const DataTypePtr & tuple_type)
@@ -695,6 +712,36 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
         && std::ranges::all_of(elements, [](const auto & element) { return canContainNull(*element); });
 }
 
+DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypePtr & rhs_type)
+{
+    /// The members of a literal collection are matched by the bytes of a `FixedString(N, 'representation')` that a `String` faces,
+    /// whichever of the members it is: a key of a single element, or of each element of a multi-column key.
+    /// Nothing to adapt, or to reject, without such a `FixedString` on one of the sides.
+    if (!hasFixedStringWithTextRepresentation(*rhs_type)
+        && std::ranges::none_of(key_types, [](const auto & key_type) { return hasFixedStringWithTextRepresentation(*key_type); }))
+        return key_types;
+
+    const DataTypes member_types = getCollectionMemberTypes(rhs_type);
+    if (key_types.size() == 1)
+    {
+        for (const auto & member_type : member_types)
+            key_types[0] = adaptStringToRepresentedFixedString(key_types[0], member_type);
+    }
+    else if (key_types.size() > 1)
+    {
+        for (const auto & member_type : member_types)
+        {
+            const auto member_unwrapped = removeLowCardinalityAndNullable(member_type);
+            const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_unwrapped.get());
+            if (!member_tuple || member_tuple->getElements().size() != key_types.size())
+                continue;
+            for (size_t i = 0; i < key_types.size(); ++i)
+                key_types[i] = adaptStringToRepresentedFixedString(key_types[i], member_tuple->getElements()[i]);
+        }
+    }
+    return key_types;
+}
+
 /// Format: lhs IN rhs
 /// Explanation of the setting: `transform_null_in`. First of all, it is only applicable if the lhs is nullable.
 /// Then if lhs is nullable and `transform_null_in` is true, then NULLs from rhs are inserted into the result set as well.
@@ -723,11 +770,24 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
             lhs_element_type = set_element_low_cardinality_type->getDictionaryType();
     }
 
+    /// A `Variant` or a `Dynamic` member holds its type in the value, and a constant holds one value: the members are read by the active types.
+    const DataTypePtr member_source_type
+        = rhs_column && !rhs_column->empty() && hasDynamicOrVariant(*rhs_type) ? getActiveValueType(*rhs_column, 0, rhs_type) : rhs_type;
+    lhs_unpacked_types = adaptSetKeyTypesToConstantMembers(std::move(lhs_unpacked_types), member_source_type);
+
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.
     if (lhs_tuple_type && lhs_nullable_type && lhs_tuple_type->getElements().size() > 1)
     {
         DataTypes nested_tuple_element_types = lhs_tuple_type->getElements();
+        /// The elements that were adapted to the bytes of a `FixedString(N, 'representation')`.
+        if (lhs_unpacked_types.size() == 1)
+        {
+            const DataTypePtr adapted_nested = removeNullable(lhs_unpacked_types[0]);
+            if (const auto * adapted_tuple = typeid_cast<const DataTypeTuple *>(adapted_nested.get());
+                adapted_tuple && adapted_tuple->getElements().size() == nested_tuple_element_types.size())
+                nested_tuple_element_types = adapted_tuple->getElements();
+        }
         for (auto & element_type : nested_tuple_element_types)
         {
             if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(element_type.get()))

@@ -14,6 +14,7 @@
 
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/FieldVisitorSum.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
@@ -577,8 +578,10 @@ public:
 
         this->parameters = params_;
 
+        /// The keys of a `FixedString(N, 'representation')` are given as their text, and the input holds their bytes.
+        const bool parse_keys = hasFixedStringWithTextRepresentation(*keys_type_);
         for (const Field & f : keys_to_keep_values)
-            keys_to_keep.emplace(f);
+            keys_to_keep.emplace(parse_keys ? convertFieldToType(f, *keys_type_) : f);
     }
 
     static String getNameImpl()
