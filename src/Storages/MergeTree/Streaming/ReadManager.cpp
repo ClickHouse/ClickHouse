@@ -121,7 +121,7 @@ std::map<String, Int64> applyBudget(
     std::map<String, Int64> end_block_numbers;
     for (const auto & ready_part : getReadyPartsOldestFirst(context, state, pending_partitions, safe_block_numbers))
         if (budget.tryAccount(ready_part.rows, ready_part.bytes))
-            end_block_numbers[ready_part.partition_id] = ready_part.part->info.max_block;
+            end_block_numbers[ready_part.partition_id] = std::min(ready_part.part->info.max_block, safe_block_numbers.at(ready_part.partition_id));
 
     for (const auto & partition_id : pending_partitions)
     {
