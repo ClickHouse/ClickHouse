@@ -130,6 +130,10 @@ void TTLColumnAlgorithm::execute(Block & block)
         else
         {
             new_ttl_info.update(cur_ttl);
+            /// A zero TTL never expires but `update` skips it; keep `max` open so a later merge does
+            /// not read the column as fully expired and reset every value (whole-column shortcut above).
+            if (cur_ttl == 0)
+                new_ttl_info.max = std::max<time_t>(new_ttl_info.max, std::numeric_limits<UInt32>::max());
             is_fully_empty = false;
             if (result_column)
                 result_column->insertFrom(*values_column, i);

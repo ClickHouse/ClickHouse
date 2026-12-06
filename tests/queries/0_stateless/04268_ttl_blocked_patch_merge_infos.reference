@@ -19,3 +19,13 @@ rolled up: 1
 1	1	42
 1	1	42
 2	0	0
+-- Case 24: a zero TTL row survives a TTL merge after a future-dated neighbour expires
+0	1	42
+1	0	42
+0	1	42
+0	1	42
+1	0	42
+2	0	0
+0	1	42
+1	0	0
+2	0	0

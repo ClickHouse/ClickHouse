@@ -29,6 +29,10 @@ void TTLDeleteAlgorithm::execute(Block & block)
     PaddedPODArray<Int64> timestamps;
     extractTimestamps(ttl_column.get(), timestamps);
 
+    /// A zero TTL never expires but `update` skips it, so a bound over the surviving rows alone would
+    /// let a later merge drop the whole part via the TTLTransform shortcut. Table TTL only (mirrors TTLUpdateInfoAlgorithm).
+    const bool zero_keeps_max_open = !ttl_expressions.where_expression;
+
     IColumn::Filter filter(rows);
     size_t removed = 0;
 
@@ -49,6 +53,8 @@ void TTLDeleteAlgorithm::execute(Block & block)
             /// Update ttl info only if row passes the filter.
             /// Rows that don't pass the filter should not affect TTL.
             new_ttl_info.update(cur_ttl);
+            if (zero_keeps_max_open && cur_ttl == 0)
+                new_ttl_info.max = std::max<time_t>(new_ttl_info.max, std::numeric_limits<UInt32>::max());
         }
     }
 
