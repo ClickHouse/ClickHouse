@@ -1,15 +1,15 @@
 {
   "groups": [
     {
-      "group": "Explore articles",
+      "group": "Explorer les articles",
       "root": "fr/resources/support-center/home",
       "pages": []
     },
     {
-      "group": "Knowledgebase",
+      "group": "Base de connaissances",
       "pages": [
         {
-          "group": "Performance & optimization",
+          "group": "Performances et optimisation",
           "pages": [
             "fr/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning",
             "fr/resources/support-center/knowledge-base/performance-optimization/async-vs-optimize-read-in-order",
@@ -51,7 +51,7 @@
           ]
         },
         {
-          "group": "Data import & export",
+          "group": "Importation et exportation de données",
           "pages": [
             "fr/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts",
             "fr/resources/support-center/knowledge-base/data-import-export/cannot-append-data-to-parquet-format",
@@ -76,7 +76,7 @@
           ]
         },
         {
-          "group": "Configuration & settings",
+          "group": "Configuration et paramètres",
           "pages": [
             "fr/resources/support-center/knowledge-base/configuration-settings/about-quotas-and-query-complexity",
             "fr/resources/support-center/knowledge-base/configuration-settings/alter-user-settings-exception",
@@ -91,7 +91,7 @@
           ]
         },
         {
-          "group": "Integrations & client libraries",
+          "group": "Intégrations et bibliothèques clientes",
           "pages": [
             "fr/resources/support-center/knowledge-base/integrations/node-js-example",
             "fr/resources/support-center/knowledge-base/integrations/ODBC-authentication-failed-error-using-PowerBI-CH-connector",
@@ -107,7 +107,7 @@
           ]
         },
         {
-          "group": "Troubleshooting & errors",
+          "group": "Dépannage et erreurs",
           "pages": [
             "fr/resources/support-center/troubleshooting/index",
             "fr/resources/support-center/troubleshooting/troubleshooting",
@@ -150,7 +150,7 @@
           ]
         },
         {
-          "group": "Tables & schema",
+          "group": "Tables et schéma",
           "pages": [
             "fr/resources/support-center/knowledge-base/tables-schema/add-column",
             "fr/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -167,7 +167,7 @@
           ]
         },
         {
-          "group": "Queries & SQL",
+          "group": "Requêtes et SQL",
           "pages": [
             "fr/resources/support-center/knowledge-base/queries-sql/calculate-pi-using-sql",
             "fr/resources/support-center/knowledge-base/queries-sql/compare-resultsets",
@@ -189,7 +189,7 @@
           ]
         },
         {
-          "group": "Materialized views & projections",
+          "group": "Vues matérialisées et projections",
           "pages": [
             "fr/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "fr/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
@@ -204,7 +204,7 @@
           ]
         },
         {
-          "group": "Monitoring & debugging",
+          "group": "Supervision et débogage",
           "pages": [
             "fr/resources/support-center/knowledge-base/monitoring-debugging/check-query-cache-in-use",
             "fr/resources/support-center/knowledge-base/monitoring-debugging/collect-and-draw-traces",
@@ -224,7 +224,7 @@
           ]
         },
         {
-          "group": "Security & access control",
+          "group": "Sécurité et contrôle d’accès",
           "pages": [
             "fr/resources/support-center/knowledge-base/security/check-users-roles",
             "fr/resources/support-center/knowledge-base/security/common-rbac-queries",
@@ -242,7 +242,7 @@
           ]
         },
         {
-          "group": "Data management",
+          "group": "Gestion des données",
           "pages": [
             "fr/resources/support-center/knowledge-base/data-management/backing-up-a-specific-partition",
             "fr/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
@@ -258,7 +258,7 @@
           ]
         },
         {
-          "group": "Setup & installation",
+          "group": "Configuration et installation",
           "pages": [
             "fr/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
             "fr/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
@@ -271,11 +271,11 @@
           ]
         },
         {
-          "group": "General & FAQs",
+          "group": "Généralités et FAQ",
           "pages": [
             "fr/resources/support-center/knowledge-base/general-faqs/faq-index",
             {
-              "group": "General",
+              "group": "Généralités",
               "pages": [
                 "fr/resources/support-center/knowledge-base/general-faqs/index",
                 "fr/resources/support-center/knowledge-base/general-faqs/columnar-database",
@@ -302,7 +302,7 @@
               ]
             },
             {
-              "group": "Use cases",
+              "group": "Cas d’utilisation",
               "pages": [
                 "fr/resources/support-center/knowledge-base/general-faqs/use-cases-index",
                 "fr/resources/support-center/knowledge-base/general-faqs/key-value",
@@ -312,7 +312,7 @@
               ]
             },
             {
-              "group": "Integration",
+              "group": "Intégration",
               "pages": [
                 "fr/resources/support-center/knowledge-base/integrations/index",
                 "fr/resources/support-center/knowledge-base/data-import-export/json-import",
@@ -320,7 +320,7 @@
               ]
             },
             {
-              "group": "Operations",
+              "group": "Exploitation",
               "pages": [
                 "fr/resources/support-center/knowledge-base/general-faqs/operations-index",
                 "fr/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -332,7 +332,7 @@
           ]
         },
         {
-          "group": "Tips & tricks",
+          "group": "Conseils et astuces",
           "pages": [
             "fr/resources/support-center/tips-and-tricks/community-wisdom",
             "fr/resources/support-center/tips-and-tricks/cost-optimization",
@@ -346,5 +346,5 @@
       ]
     }
   ],
-  "item": "Knowledge base & FAQ"
+  "item": "Base de connaissances et FAQ"
 }

@@ -4,47 +4,47 @@
   "entries": [
     {
       "fileId": "b7b4169fa5b2e02aa17d40553a73c5d9520086753c501eeb926c63b162bb6d9e",
-      "versionId": "5004a9c3088732ca9bb9ecadf901e6add340eb24799fbb13cde2b1c3d9005c1f",
+      "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-06T20:48:05.904Z",
-          "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
-        },
         "zh": {
-          "updatedAt": "2026-12-06T20:48:06.178Z",
+          "updatedAt": "2026-12-06T20:53:57.927Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-06T20:48:06.074Z",
+          "updatedAt": "2026-12-06T20:53:57.997Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
-        },
-        "fr": {
-          "updatedAt": "2026-12-06T20:48:06.281Z",
-          "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         },
         "ja": {
-          "updatedAt": "2026-12-06T20:48:05.966Z",
+          "updatedAt": "2026-12-06T20:53:58.074Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         },
-        "ru": {
-          "updatedAt": "2026-12-06T20:48:06.126Z",
+        "fr": {
+          "updatedAt": "2026-12-06T20:53:58.170Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:58.241Z",
+          "fileName": "docs.json",
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         },
         "ar": {
-          "updatedAt": "2026-12-06T20:48:06.229Z",
+          "updatedAt": "2026-12-06T20:53:58.314Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T20:53:58.384Z",
+          "fileName": "docs.json",
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         },
         "ko": {
-          "updatedAt": "2026-12-06T20:48:06.022Z",
+          "updatedAt": "2026-12-06T20:53:58.454Z",
           "fileName": "docs.json",
-          "postProcessHash": "d5e8ff515b215a48067a31e670f40b5a97ea90182c7515aadfd211d473274b69"
+          "postProcessHash": "8dfabec0d49896ebf61c4a80c6d9da2eab573cb06607b39cfd6af0597d32cb8f"
         }
       },
       "fileName": "docs.json"
@@ -32079,51 +32079,50 @@
     },
     {
       "fileId": "7fd9c6218c9732783f67e92e5b85ee51da1589d40fa7ef18c9f0691448afe7c1",
-      "versionId": "984c9650fbfdd0b43d1c73faca089915b7a88572a1ff42185f127aac3b40f5da",
+      "versionId": "e63c85be3bcf8c140173fe7dc753698454f5e894204f9902802738d9dff8dd7e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.407Z",
-          "fileName": "es/concepts/features/security/index.mdx",
-          "postProcessHash": "97391f40b3fe9306041901d7780c92f49820d507db3caf47713aa5629191575b"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.407Z",
-          "fileName": "ja/concepts/features/security/index.mdx",
-          "postProcessHash": "f572cafea8dfea984b6137a68f04c3d8722ae39ea7068095364a1da57ccfcb74"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:06.407Z",
-          "fileName": "ko/concepts/features/security/index.mdx",
-          "postProcessHash": "a798da5f3daeb1862049910aa260e229f6a0a0c6aa7cbc248f195410633b2dd1"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.408Z",
-          "fileName": "pt-BR/concepts/features/security/index.mdx",
-          "postProcessHash": "76910e0f18095282b1dd329fede19bc9594ded4841470bdd830031e27f881aaa"
-        },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:06.408Z",
+          "updatedAt": "2026-12-06T20:53:57.846Z",
           "fileName": "ru/concepts/features/security/index.mdx",
-          "postProcessHash": "603590910f70cce8279174c824ecaa3efe68ef6c71b3e7bdb55bef06288b6933"
+          "postProcessHash": "3ac0c9634ca7473a83404a0f76b87c9ad27211e626e4ec126d2ac3242c35318b"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:06.408Z",
+          "updatedAt": "2026-12-06T20:53:57.847Z",
           "fileName": "zh/concepts/features/security/index.mdx",
-          "postProcessHash": "ecc83455213bdfe55dc668005dedd9360a98cfeafd1e370b0ffe5556ae6233aa"
+          "postProcessHash": "b988b108d6db68c235cb2b98335105516dab885f1993184eaa4719333528fc3b"
         },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:06.408Z",
-          "fileName": "ar/concepts/features/security/index.mdx",
-          "postProcessHash": "3171283060eb7959d1ca04cbce7ee17b04e9e61310ecc585bc1be39cd61d3274"
+        "ja": {
+          "updatedAt": "2026-12-06T20:53:57.847Z",
+          "fileName": "ja/concepts/features/security/index.mdx",
+          "postProcessHash": "b252c48c1cb614e8254dd1556252a6e3d2452d1685c48715d911d4a27fa10661"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.408Z",
+          "updatedAt": "2026-12-06T20:53:57.849Z",
           "fileName": "fr/concepts/features/security/index.mdx",
-          "postProcessHash": "58200c71786d5a920dee883e9266e6f472ea4cb34a37be75cef10dd05686c077"
+          "postProcessHash": "e701650a0780147790fb0951eb034978c8b62c7778067a21b3b9e7d2c9215ff8"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T20:53:57.849Z",
+          "fileName": "ko/concepts/features/security/index.mdx",
+          "postProcessHash": "6683b8a71db79a341598e2175ca7f69f6998998251de9f6659fd8a6d2cce1404"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:57.850Z",
+          "fileName": "es/concepts/features/security/index.mdx",
+          "postProcessHash": "0a24ea40a9d1ca4577692d72032cf72e0f704fe12b2ea04744c3070f65154e25"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T20:53:57.852Z",
+          "fileName": "ar/concepts/features/security/index.mdx",
+          "postProcessHash": "e8373a5a2dcf815f0decb5a63881d5374fc181b2491ead45636878884832f068"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T20:53:57.852Z",
+          "fileName": "pt-BR/concepts/features/security/index.mdx",
+          "postProcessHash": "5c7549c984592987dc311cdd4469fba696d0fa7c5cd1b599cae2f32eef4ef478"
         }
       },
-      "fileName": "concepts/features/security/index.mdx",
-      "staged": false
+      "fileName": "concepts/features/security/index.mdx"
     },
     {
       "fileId": "88be7bc29305ec35002c4e6e21b4a80370610c99f18f7d235ae5bfc958d6265a",
@@ -158698,6 +158697,194 @@
         }
       },
       "fileName": "resources/develop-contribute/build/build-cross-windows.mdx"
+    },
+    {
+      "fileId": "cf38cca9f89c9cc21eac844923504368ba2dc1b02edd4fb6acaaef071c5f5915",
+      "versionId": "2cfe97b4fd57a3cfcde7fa59bcc0b3bf437b3d247956e6270c99d67a8615d6a9",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-06T20:53:57.833Z",
+          "fileName": "ja/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "39e42fa4c3d212a76ecd0be3100c66752dafc6872428712da3a2893b32d0894b"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:57.842Z",
+          "fileName": "es/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "ae53c3cc1c23eff6f8b421abd70a5f415185a4977e29558d2e924ddeb326e4de"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T20:53:57.843Z",
+          "fileName": "pt-BR/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "30282d70aef2d32ea5dab247a2a9ca6d8fe49e2433e1147cf7d62524041dd12e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T20:53:57.844Z",
+          "fileName": "ko/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "87b3278bcee39013c4f55b4c3c7c8d12fa632c867bc588016eddcef8167d7e39"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T20:53:57.845Z",
+          "fileName": "ru/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "5dc2c87dd27dab49c719a271efa0a9722a053c9aa7316167cc2fe9239132b2e1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T20:53:57.848Z",
+          "fileName": "fr/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "5b00dbbd97416ced21522902aea22062ebee3572d905563d7d2cb34e38fd494a"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T20:53:57.849Z",
+          "fileName": "ar/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "14707d6fc9666bfef3c9ac931b9402c05bc33827b9f0d36aafa085c1bd1f45b2"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T20:53:57.849Z",
+          "fileName": "zh/reference/functions/aggregate-functions/groupPolygonIntersection.mdx",
+          "postProcessHash": "8fb712d8211568ef6e09ce9cd236922ca53bc9e886a079d41392f288c2021cb0"
+        }
+      },
+      "fileName": "reference/functions/aggregate-functions/groupPolygonIntersection.mdx"
+    },
+    {
+      "fileId": "2a6c601c9e9839ab57e5fd77ad2b1d32767825777f5b8a11ca1b2eedfbee699e",
+      "versionId": "4963e4d79435c3e37479a615d5450f6ddac25e3107b5c3bd4c2a9785f29f47d0",
+      "translations": {
+        "ko": {
+          "updatedAt": "2026-12-06T20:53:57.844Z",
+          "fileName": "ko/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "9ff57e04a588b7685ea1fdaa35c2b053cc44ff07e00b936ec06c2cc435548171"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T20:53:57.845Z",
+          "fileName": "zh/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "150592bfbd76032f14bbe1f1ba1fe0c5f8fd9a73901679079bfde32848fa1d7d"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:57.848Z",
+          "fileName": "es/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "669205cf62b651e73f12d911370e3953a11f512b93dde6f090d313ee6b2f5917"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T20:53:57.848Z",
+          "fileName": "ja/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "45f9fd0e70d2a03fc497436a5768a012db616f56c669410cb88fe020ae4d05b0"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "ar/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "82fb1268b4b8d124a41a6bdced26cd90077b6577d8777e11985a283c257d4ea6"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "ru/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "fc66266947cec2e4edb4378d00b93f0a85cd815c7779a33718c3cec9cd5689ba"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "fr/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "32cd79c0ecb741e2d1053649eca6b4bf10a0ee53d30dac08c7a18e61092e495f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T20:53:57.852Z",
+          "fileName": "pt-BR/reference/functions/aggregate-functions/groupPolygonUnion.mdx",
+          "postProcessHash": "fac21cb750e1d832b93504bafc68c8629d4cdbbc0621bbad974d47994576564c"
+        }
+      },
+      "fileName": "reference/functions/aggregate-functions/groupPolygonUnion.mdx"
+    },
+    {
+      "fileId": "9e7dff6264b5d3e512eb3e4f6d9945ebe47a51171a8544714b60d2928c19f10f",
+      "versionId": "ef4df37eb2b0c0ebee1e32831f2fe7f801034886f79c980d5fe0428d80eb7913",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-06T20:53:57.844Z",
+          "fileName": "pt-BR/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "9f153887ed530bf21290e57ba55a8647d38b2e6752ad4445da2808fcbf1e724b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T20:53:57.844Z",
+          "fileName": "zh/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "7f09527d480624cfb50192a9c100e980153d85d7c8d509fa4776a3486fe8e41f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T20:53:57.845Z",
+          "fileName": "ru/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "8038423572e5014352050d2660bacf4d6a3558a8e9d69fb4662ebc0dfaef9454"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T20:53:57.846Z",
+          "fileName": "ar/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "7122aeb1904b288bf84117b3b448e9c792d228b046d6506c243e388c345a7ed7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "ko/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "a85c8ec5e58b6ba2d12389718bf4904c0eabe052f7001915bb09d4698d782cef"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "ja/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "19c6f2d5a461b7b79c1f5ab3898cc8e0c5c0137d4d467026805c72fcf353fc59"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "es/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "aad1b595c57b4ea0b5c5e9456e3e06a1d6296fc462b55abbd456817c9ded7215"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T20:53:57.852Z",
+          "fileName": "fr/reference/functions/aggregate-functions/groupConvexHull.mdx",
+          "postProcessHash": "09338b0831e244974a0865d70f8e49a3ec87ea371581097e37728a98980253d1"
+        }
+      },
+      "fileName": "reference/functions/aggregate-functions/groupConvexHull.mdx"
+    },
+    {
+      "fileId": "0b0caec9d24edda849f6e59b08815fcc3efbc7dca58274b0636f2217d24e8c41",
+      "versionId": "cc3d60b20088d3c0107736bc9d3f2a7e287e661ade48176173e71a12f10ee310",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-06T20:53:57.850Z",
+          "fileName": "pt-BR/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "7611866a55105733823dc0204c504d4c3bcc016237367beff7f8d891d48e97c3"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T20:53:57.851Z",
+          "fileName": "ru/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "a6233dc234f4c6b8d927443764a5819b996826b7becc367035e894358492102a"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "zh/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "6eaa2e6ad9ab4b8e08443228764e9fb6175deb767615ea384c652e95ef31708a"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "ar/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "08c9e89e608ec8b7f408ccfc8c3cfa6f46a0c1bb9feba8ead13b0d6484caad66"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "fr/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "00d57a7a0790ae47897dbc3860c752153c53d519e46bb39bb5339241d8c5a1b4"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "es/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "b489de0a15bc96ad0ed9d3e3bcc02cfb2373dd5143f5eb565bd1ca2f9e13382d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "ja/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "ee50372f1d717535eab611b2089f83dc97439494af360cc0ac8a4961e52045f0"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "fileName": "ko/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "ff0465c698ea9c5e07a9557f62ed050e1a9190a5706e7275bd66a8499f14dc31"
+        }
+      },
+      "fileName": "concepts/features/security/secret-masking.mdx"
     }
   ]
 }
