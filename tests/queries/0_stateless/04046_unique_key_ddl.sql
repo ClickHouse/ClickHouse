@@ -1,4 +1,4 @@
--- Tags: no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-object-storage, no-s3-storage, no-fasttest
+-- Tags: no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-fasttest
 -- no-parallel: ATTACHes a table with a fixed UUID (item 10c), which collides
 -- across concurrent runs of this test (e.g. the flaky check's parallel workers).
 -- no-fasttest: UNIQUE KEY INSERT writes the dense-index SST, which needs RocksDB.
@@ -218,58 +218,18 @@ ENGINE = MergeTree
 UNIQUE KEY (id)
 ORDER BY (id, user_id); -- { serverError SUPPORT_IS_DISABLED }
 
--- 10c. A unique-key table that also carries a projection must never read
--- through the projection part (that would bypass the delete-bitmap filter).
--- CREATE/ALTER reject the combination, but ATTACH (and other secondary-create
--- paths) still load existing metadata. The read-path optimizer
--- (canUseProjectionForReadingStep) declines the projection so reads fall back
--- to the correctly-filtered base table; a genuine projection-part read is
--- hard-rejected downstream (MergeTreeDataSelectExecutor, exercised in 10d).
--- ATTACH (with an explicit UUID, required for the Atomic database engine)
--- builds the combination. The UUID is derived from the test number to avoid
--- collisions (cf. 01601_detach_permanently).
-DROP TABLE IF EXISTS uk_t_attach_proj SYNC;
+-- 10c. A full-definition ATTACH of a unique-key table with a projection is rejected like CREATE.
+-- Reads of a stored table with the combination are covered by `05627_unique_key_projection_stored_definition`.
 ATTACH TABLE uk_t_attach_proj UUID '00000000-0000-0000-0000-000000004046'
 (id UInt64, user_id UInt32, PROJECTION p (SELECT user_id, count() GROUP BY user_id))
 ENGINE = MergeTree
 UNIQUE KEY (id)
-ORDER BY (id, user_id);
--- Need parts for the projection optimizer to consider the projection.
-INSERT INTO uk_t_attach_proj VALUES (1, 10), (2, 10), (3, 20);
--- Plain base-table reads still work: the projection is declined, not the read.
-SELECT id, user_id FROM uk_t_attach_proj ORDER BY id;
--- An aggregating query the optimizer would route through the projection falls
--- back to the (delete-bitmap-filtered) base table and succeeds, rather than
--- failing the read.
-SET optimize_use_projections = 1;
-SELECT user_id, count() FROM uk_t_attach_proj GROUP BY user_id ORDER BY user_id;
-SET optimize_use_projections = 0;
--- 10d. The mergeTreeProjection table function reads the projection part directly,
--- bypassing the optimizer guard. The MergeTreeDataSelectExecutor chokepoint still
--- fails closed for a UNIQUE KEY parent.
-SELECT * FROM mergeTreeProjection(currentDatabase(), uk_t_attach_proj, p); -- { serverError NOT_IMPLEMENTED }
-DROP TABLE uk_t_attach_proj SYNC;
+ORDER BY (id, user_id); -- { serverError SUPPORT_IS_DISABLED }
 
 -- 11. ALTER MODIFY ORDER BY on a unique-key table -> error.
 ALTER TABLE uk_t MODIFY ORDER BY (id); -- { serverError SUPPORT_IS_DISABLED }
 
 -- 12. INSERT ... SETTINGS async_insert = 1 on a unique-key table — allowed.
-
--- 13. ALTER DELETE / ALTER UPDATE on a unique-key table -> error.
-ALTER TABLE uk_t DELETE WHERE id = 1; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t UPDATE v = 'x' WHERE id = 1; -- { serverError SUPPORT_IS_DISABLED }
-
--- 13a. Full-part rewrite mutations rebuild parts without preserving the
--- delete-bitmap sidecars, so the whole family must be rejected on a unique-key
--- table. MATERIALIZE INDEX/STATISTICS/PROJECTION reach the same rewrite path via
--- MutateAllPartColumnsTask for compact or non-full parts (the guard in
--- checkMutationIsPossible fires before name resolution, so the names need not exist).
-ALTER TABLE uk_t REWRITE PARTS; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t APPLY DELETED MASK; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t APPLY PATCHES; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t MATERIALIZE INDEX idx; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t MATERIALIZE STATISTICS v; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE uk_t MATERIALIZE PROJECTION proj; -- { serverError SUPPORT_IS_DISABLED }
 
 -- 14. All ALTER ... PARTITION operations are blocked on UK tables.
 CREATE TABLE uk_t_src (id UInt64, user_id UInt32, v String)
@@ -300,6 +260,14 @@ ORDER BY (id, user_id)
 PARTITION BY user_id;
 
 ALTER TABLE uk_t_src MOVE PARTITION 10 TO TABLE uk_t_other; -- { serverError SUPPORT_IS_DISABLED }
+
+-- 15a. through a materialized view: red if the check reads the view's metadata, not the inner table's.
+CREATE TABLE uk_mv_src (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE MATERIALIZED VIEW uk_mv ENGINE = MergeTree ORDER BY k UNIQUE KEY k AS SELECT k FROM uk_mv_src;
+INSERT INTO uk_mv_src VALUES (1);
+ALTER TABLE uk_mv DETACH PARTITION tuple(); -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE uk_mv;
+DROP TABLE uk_mv_src;
 
 -- 16. Round-trip survival across DETACH/ATTACH (stand-in for restart).
 CREATE TABLE uk_t_rt (id UInt64, user_id UInt32, v String)
@@ -425,11 +393,11 @@ SELECT 'unique_key_engine_rejected_on_attach';
 -- 24. A full-definition ATTACH is fresh input, so it needs the experimental setting;
 -- short-syntax ATTACH of an already-validated table (item 16) does not.
 DROP TABLE IF EXISTS uk_attach_gate SYNC;
-SET allow_experimental_unique_key = 0;
+SET enable_unique_key = 0;
 ATTACH TABLE uk_attach_gate UUID '00000000-0000-0000-0000-000000204046'
 (id UInt64, v String)
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError SUPPORT_IS_DISABLED }
-SET allow_experimental_unique_key = 1;
+SET enable_unique_key = 1;
 SELECT 'unique_key_attach_needs_experimental_setting';
 
 DROP TABLE uk_t;

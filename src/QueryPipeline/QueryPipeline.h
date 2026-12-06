@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
-#include <Processors/Executors/WorkInterval.h>
-#include <Processors/StepWallClock.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <QueryPipeline/StreamLocalLimits.h>
@@ -11,7 +9,8 @@
 
 #include <functional>
 
-#include <list>
+#include <Processors/IProcessor_fwd.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
 #include <memory>
 
 namespace DB
@@ -20,14 +19,9 @@ namespace DB
 class InputPort;
 class OutputPort;
 
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-
-class StepWallClockRegistry;
-using StepWallClockRegistryPtr = std::unique_ptr<StepWallClockRegistry>;
-
 class QueryStatus;
+class StepProfiler;
+using StepProfilerPtr = std::shared_ptr<StepProfiler>;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 
 struct Progress;
@@ -94,7 +88,7 @@ public:
         OutputPort * totals_ = nullptr,
         OutputPort * extremes_ = nullptr);
 
-    bool initialized() const { return !processors->empty(); }
+    bool initialized() const { return processors && !processors->empty(); }
     /// When initialized, exactly one of the following is true.
     /// Use PullingPipelineExecutor or PullingAsyncPipelineExecutor.
     bool pulling() const { return output != nullptr; }
@@ -127,13 +121,6 @@ public:
     void setLimitsAndQuota(const StreamLocalLimits & limits, std::shared_ptr<const EnabledQuota> quota_);
     bool tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & result_bytes) const;
 
-    void setStepWallClockRegistry(StepWallClockRegistryPtr step_wall_clock_registry_);
-    StepWallClockRegistry * getStepClocks() const { return step_wall_clock_registry.get(); }
-
-    void setCollectWorkIntervals(bool collect_work_intervals_) { collect_work_intervals = collect_work_intervals_; }
-    /// Moves the collected intervals out; the pipeline holds none afterwards.
-    WorkIntervalsPerThread takeWorkIntervals() { return std::move(work_intervals); }
-
     void writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer);
     void finalizeWriteInQueryResultCache();
     void readFromQueryResultCache(
@@ -151,6 +138,7 @@ public:
 
     /// Existing resources are not released here, see move ctor for QueryPlanResourceHolder.
     void addResources(QueryPlanResourceHolder holder) { resources = std::move(holder); }
+    const QueryPlanResourceHolder & getResources() const { return resources; }
 
     /// Skip updating profile events.
     /// For merges in mutations it may need special logic, it's done inside ProgressCallback.
@@ -161,11 +149,27 @@ public:
     /// Create progress callback from limits and quotas.
     std::unique_ptr<ReadProgressCallback> getReadProgressCallback() const;
 
+    /// EXPLAIN ANALYZE: the executor of this pipeline records step timings into it.
+    void setStepProfiler(StepProfilerPtr step_profiler_);
+    StepProfilerPtr getStepProfiler() const { return step_profiler; }
+
+    /// Only for completed. Make a pipe from all processors of the pipeline and `output_processor`,
+    /// whose inputs are connected to the processors of the pipeline, and whose not connected outputs become the outputs of the pipe.
+    /// The resources of the pipeline are moved to `resources_`.
+    static Pipe toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorPtr output_processor, QueryPlanResourceHolder & resources_);
+
     /// Add processors and resources from other pipeline. Other pipeline should be completed.
     void addCompletedPipeline(QueryPipeline && other);
     void addCompletedPipeline(const QueryPipeline & other);
 
     const Processors & getProcessors() const { return *processors; }
+
+    /// The profiles of the processors that the executor removed from the pipeline during execution, which
+    /// `getProcessors` no longer returns.
+    const RemovedProcessorProfiles & getRemovedProcessorProfiles() const { return *removed_processor_profiles; }
+
+    /// The profiles of every processor that the pipeline ran: the remaining ones and the removed ones.
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
 
     /// For pulling pipeline, convert structure to expected.
     /// Trash, need to remove later.
@@ -182,9 +186,11 @@ private:
     UInt64 normalized_query_hash = 0;
     bool update_profile_events = true;
     bool report_read_progress = true;
-    StepWallClockRegistryPtr step_wall_clock_registry;
+    StepProfilerPtr step_profiler;
 
     std::shared_ptr<Processors> processors;
+    /// Shared with the executor, which adds the profile of every processor that it removes from `processors`.
+    RemovedProcessorProfilesPtr removed_processor_profiles = std::make_shared<RemovedProcessorProfiles>();
 
     InputPort * input = nullptr;
 
@@ -198,9 +204,6 @@ private:
 
     size_t num_threads = 0;
     bool concurrency_control = false;
-    bool collect_work_intervals = false;
-
-    WorkIntervalsPerThread work_intervals;
 
     friend class PushingPipelineExecutor;
     friend class PullingPipelineExecutor;

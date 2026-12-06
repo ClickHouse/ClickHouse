@@ -42,9 +42,10 @@ node = cluster.add_instance(
 
 # ── Query time parameters ────────────────────────────────────────────────────
 
-QUERY_START = BASE_TIME - 120
+# A 10 minute range at 10 second steps, the defaults of the upstream compliance tester.
+QUERY_START = BASE_TIME - 600
 QUERY_END = BASE_TIME
-QUERY_STEP = 60
+QUERY_STEP = 10
 
 FLOAT_FRACTION = 0.00001
 FLOAT_MARGIN = 0.0001
@@ -272,14 +273,15 @@ COMPLIANCE_TEST_CASES = [
     ('label_replace(demo_num_cpus, "job", "value-$1", "instance", "non-matching-regex")', [], False),
     ('label_replace(demo_num_cpus, "job", "", "dst", ".*")', [], False),
     ('label_replace(demo_num_cpus, "job", "value-$1", "src", "(.*")', [], True),
-    ('label_replace(demo_num_cpus, "~invalid", "", "src", "(.*)")', [], True),
+    # Prometheus 3 accepts `~invalid` as a valid UTF-8 label name.
+    ('label_replace(demo_num_cpus, "~invalid", "", "src", "(.*)")', [], False),
     ('label_replace(demo_num_cpus, "instance", "", "", "")', [], True),
 
     # label_join
     ('label_join(demo_num_cpus, "new_label", "-", "instance", "job")', [], False),
     ('label_join(demo_num_cpus, "job", "-", "instance", "job")', [], False),
     ('label_join(demo_num_cpus, "job", "-", "instance")', [], False),
-    ('label_join(demo_num_cpus, "~invalid", "-", "instance")', [], True),
+    ('label_join(demo_num_cpus, "~invalid", "-", "instance")', [], False),
 
     # Date functions
     ("{{.dateFunc}}()", ["dateFunc"], False),
@@ -760,3 +762,37 @@ def test_promql_extended_support():
         for key, count in sorted(record["breakdown"].items(), key=lambda kv: -kv[1])[:20]:
             print(f"  [{count:3d}] {key}")
     print()
+
+
+def test_promqltest_label_escapes_round_trip(tmp_path):
+    path = tmp_path / "label_escapes.test"
+    labels = r"""{src="a\\b", end="c\\", q="x'y", nl="l1\nl2", bn="a\\nb", tab="a\tb", dq="a\"b", plain="ab"}"""
+    path.write_text(f"load 1m\n  m{labels} 1\n\neval instant at 0m m{labels}\n  m{labels} 1\n")
+    [scenario] = promqltest.parse_test_file(path)
+    load, case = scenario.commands
+    assert load.series[0].labels == {
+        "src": "a\\b", "end": "c\\", "q": "x'y", "nl": "l1\nl2",
+        "bn": "a\\nb", "tab": "a\tb", "dq": 'a"b', "plain": "ab",
+    }
+    for escaped in (r"\xc3\xa9", r"\303\251"):
+        assert promqltest.parse_series_line(f'm{{src="{escaped}"}} 1').labels == {"src": "\u00e9"}
+    for bad in (r"\q", r"\'", r"\xff"):
+        with pytest.raises(promqltest.PromqltestParseError):
+            promqltest.parse_series_line(f'm{{src="{bad}"}} 1')
+    negative = promqltest.EvalCase(
+        eval_id="negative.test:1", file_name="negative.test", line=1, kind="instant",
+        time_s=0, expr=r'm{src="\q"}', expect_fail=True,
+    )
+    assert promqltest.classify_eval(negative) is None
+    for separator in ("\v", "\u2028"):
+        tsv = "{'src':'a" + separator + "b'}\t1970-01-01 00:00:00.000\t1\n"
+        assert promqltest.parse_sql_result(tsv)[0]["metric"] == {"src": "a" + separator + "b"}
+    table = "promqltest_label_escapes"
+    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+    try:
+        values = promqltest.series_insert_values(load.interval_ns, load.series[0])
+        _run_promql_ddl(f"INSERT INTO {table} (metric_name, tags, samples) VALUES {values}")
+        tsv, err = _run_promql_sql(promqltest.eval_sql(table, case))
+        assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")

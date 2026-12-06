@@ -44,6 +44,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int OK;
     extern const int POCO_EXCEPTION;
     extern const int STD_EXCEPTION;
     extern const int AVRO_EXCEPTION;
@@ -175,6 +176,31 @@ void Exception::recordToSystemErrors()
 {
     if (error_index == static_cast<size_t>(ErrorIndexState::Suppressed))
         error_index = ErrorCodes::increment(code(), remote, message(), std::string(message_format_string), getStackFramePointers());
+}
+
+Exception::Exception(const PreformattedMessage & msg, int code)
+    : Exception(msg.text, code, std::string(msg.format_string))
+{
+    if (terminate_on_any_exception)
+        std::terminate();
+    capture_thread_frame_pointers = getThreadFramePointers();
+    message_format_string = msg.format_string;
+    message_format_string_args = msg.format_string_args;
+}
+
+Exception::Exception(PreformattedMessage && msg, int code)
+    : Exception(std::move(msg.text), code, std::string(msg.format_string))
+{
+    if (terminate_on_any_exception)
+        std::terminate();
+    capture_thread_frame_pointers = getThreadFramePointers();
+    message_format_string = msg.format_string;
+    message_format_string_args = std::move(msg.format_string_args);
+}
+
+Exception::Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args)
+    : Exception(PreformattedMessage::format(message_format_string_, fmt_str, args, num_args), code)
+{
 }
 
 Exception::Exception(CreateFromPocoTag, const Poco::Exception & exc)
@@ -483,6 +509,10 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
     bool with_extra_info /*= true*/,
     bool with_version /*= true*/)
 {
+    /// `throw;` without an exception being handled terminates, e.g. in a destructor during unwinding.
+    if (!std::current_exception())
+        return {};
+
     /// Explicitly block MEMORY_LIMIT_EXCEEDED
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
@@ -573,6 +603,9 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
 
 int getCurrentExceptionCode()
 {
+    if (!std::current_exception())
+        return ErrorCodes::OK;
+
     try
     {
         throw;
