@@ -758,7 +758,7 @@ private:
         if (!isDynamic(needle.type) || !checkAndGetDataType<DataTypeArray>(arguments[0].type.get()) || input_rows_count == 0)
             return nullptr;
 
-        std::vector<DataTypePtr> active_types(input_rows_count);
+        DataTypes active_types(input_rows_count);
         bool has_represented = false;
         for (size_t row = 0; row < input_rows_count; ++row)
         {
@@ -803,7 +803,7 @@ private:
         const auto convert = [&](const ColumnArray & array)
         {
             ColumnPtr elements = castColumnAccurateOrNull(ColumnWithTypeAndName{array.getDataPtr(), array_type->getNestedType(), ""}, elements_type);
-            return ColumnArray::create(std::move(elements), array.getOffsetsPtr());
+            return ColumnArray::create(elements, array.getOffsetsPtr());
         };
 
         ColumnsWithTypeAndName new_arguments = arguments;
