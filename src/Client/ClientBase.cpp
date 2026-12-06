@@ -4,7 +4,6 @@
 #include <Client/ClientBase.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
-#include <Client/InteractiveLineReader.h>
 #include <Client/InternalTextLogs.h>
 #include <Client/LineReader.h>
 #include <Client/TerminalKeystrokeInterceptor.h>
@@ -8033,7 +8032,7 @@ void ClientBase::runInteractive()
 
     std::unique_ptr<LineReader> lr;
 
-    InteractiveLineReader::Highlighter highlight_callback{};
+    LineReader::Highlighter highlight_callback{};
 
     if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
     {
@@ -8093,7 +8092,7 @@ void ClientBase::runInteractive()
     }
 #endif
 
-    auto options = InteractiveLineReader::Options
+    auto options = LineReader::Options
     {
         .suggest = *suggest,
         .history_file_path = actual_history_file_path,
@@ -8119,13 +8118,12 @@ void ClientBase::runInteractive()
         .word_break_characters = word_break_characters,
         .highlighter = highlight_callback,
         .input_stream = input_stream,
-        .output_stream = output_stream,
         .in_fd = stdin_fd,
         .out_fd = stdout_fd,
         .err_fd = stderr_fd,
     };
 
-    lr = std::make_unique<InteractiveLineReader>(std::move(options));
+    lr = std::make_unique<LineReader>(std::move(options));
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be

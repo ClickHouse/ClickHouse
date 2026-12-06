@@ -1,4 +1,4 @@
-#include <Client/InteractiveLineReader.h>
+#include <Client/LineReader.h>
 #include <Common/UTF8Helpers.h>
 
 #include <algorithm>
@@ -8,7 +8,7 @@
 namespace DB
 {
 
-void InteractiveLineReader::withVimState(const std::function<void(int &, std::u32string &)> & func)
+void LineReader::withVimState(const std::function<void(int &, std::u32string &)> & func)
 {
     int pos = line_editor.getCursorPosition();
     std::u32string text = line_editor.getCodePoints();
@@ -18,19 +18,19 @@ void InteractiveLineReader::withVimState(const std::function<void(int &, std::u3
     line_editor.setCodePoints(std::move(text), pos);
 }
 
-void InteractiveLineReader::resetVimForNewInput()
+void LineReader::resetVimForNewInput()
 {
     resetVim();
     line_editor.setEditingMode(MODE_INSERT);
 }
 
-int InteractiveLineReader::vimReps() const
+int LineReader::vimReps() const
 {
     uint64_t reps = std::max<uint64_t>(vimbuffer, 1) * std::max<uint64_t>(vimbufferinner, 1);
     return static_cast<int>(std::min<uint64_t>(reps, 1000000));
 }
 
-void InteractiveLineReader::fixTrailingNewline(int * pos, std::u32string * text)
+void LineReader::fixTrailingNewline(int * pos, std::u32string * text)
 {
     if (pos)
     {
@@ -45,7 +45,7 @@ void InteractiveLineReader::fixTrailingNewline(int * pos, std::u32string * text)
     }
 }
 
-void InteractiveLineReader::resetVim(int * pos, std::u32string * text)
+void LineReader::resetVim(int * pos, std::u32string * text)
 {
     vimbuffer = vimbufferinner = flag = op = 0;
     inclusivity_flip = 0;
@@ -58,7 +58,7 @@ void InteractiveLineReader::resetVim(int * pos, std::u32string * text)
     }
 }
 
-void InteractiveLineReader::find(std::u32string & text, int & pos, char direction, char32_t c, bool repeat)
+void LineReader::find(std::u32string & text, int & pos, char direction, char32_t c, bool repeat)
 {
     int oldpos = pos;
     int length = static_cast<int>(text.length());
@@ -514,7 +514,7 @@ static bool isVimCharacter(char32_t c)
 }
 
 template <typename T>
-LineEditor::KeyHandler InteractiveLineReader::vimHandler(T && f)
+LineEditor::KeyHandler LineReader::vimHandler(T && f)
 {
     using F = std::decay_t<T>;
     return [this, func = std::forward<T>(f)](char32_t c)
@@ -533,7 +533,7 @@ LineEditor::KeyHandler InteractiveLineReader::vimHandler(T && f)
 }
 
 template <typename T>
-void InteractiveLineReader::bindKey(char32_t key, T && f, int mode)
+void LineReader::bindKey(char32_t key, T && f, int mode)
 {
     LineEditor::KeyHandler handler = vimHandler(std::forward<T>(f));
     /* After `di` or `da` only a text object can complete the command: any other key cancels it
@@ -554,7 +554,7 @@ void InteractiveLineReader::bindKey(char32_t key, T && f, int mode)
 }
 
 template <typename T>
-void InteractiveLineReader::bindDefaultKey(T && f, int mode)
+void LineReader::bindDefaultKey(T && f, int mode)
 {
     line_editor.bindDefaultKey(vimHandler(std::forward<T>(f)), mode);
 }
@@ -593,7 +593,7 @@ int displayColumnToPos(const std::u32string & text, int line_start, int column)
 
 }
 
-void InteractiveLineReader::recomputeCurswant(int pos, std::u32string & text)
+void LineReader::recomputeCurswant(int pos, std::u32string & text)
 {
     /* Like vim, `j` and `k` keep the display column rather than the character offset, so tabs and
      * wide characters are accounted for. The column is relative to the input text: continuation
@@ -608,7 +608,7 @@ void InteractiveLineReader::recomputeCurswant(int pos, std::u32string & text)
         curswant += displayWidth(text[i]);
 }
 
-void InteractiveLineReader::vimWordMotion(int & pos, std::u32string & text, char motion)
+void LineReader::vimWordMotion(int & pos, std::u32string & text, char motion)
 {
     if (flag)
     {
@@ -747,7 +747,7 @@ void InteractiveLineReader::vimWordMotion(int & pos, std::u32string & text, char
         resetVim(&pos, &text);
 }
 
-void InteractiveLineReader::vimWordObject(int & pos, std::u32string & text, bool bigword)
+void LineReader::vimWordObject(int & pos, std::u32string & text, bool bigword)
 {
     int length = static_cast<int>(text.length());
     bool around = flag == FLAG_AROUND;
@@ -876,7 +876,7 @@ void InteractiveLineReader::vimWordObject(int & pos, std::u32string & text, bool
         resetVim(&pos, &text);
 }
 
-void InteractiveLineReader::vimForcedBracketObject(int & pos, std::u32string & text, int open, int close, bool around)
+void LineReader::vimForcedBracketObject(int & pos, std::u32string & text, int open, int close, bool around)
 {
     /* Like vim, `v` after the operator toggles the inclusivity of the characterwise bracket object,
      * e.g. `dvi(` or `dva(`. Vim computes the object as follows: `a(` is inclusive from the opening
@@ -952,7 +952,7 @@ void InteractiveLineReader::vimForcedBracketObject(int & pos, std::u32string & t
     vimLinewise(pos, text, end);
 }
 
-void InteractiveLineReader::vimBracketObject(int & pos, std::u32string & text, char32_t open_char, char32_t close_char)
+void LineReader::vimBracketObject(int & pos, std::u32string & text, char32_t open_char, char32_t close_char)
 {
     if (!op || !flag)
     {
@@ -1024,7 +1024,7 @@ void InteractiveLineReader::vimBracketObject(int & pos, std::u32string & text, c
         resetVim(&pos, &text);
 }
 
-void InteractiveLineReader::vimCharwise(int & pos, std::u32string & text, int oldpos, bool allow_empty)
+void LineReader::vimCharwise(int & pos, std::u32string & text, int oldpos, bool allow_empty)
 {
     /* Exclusive characterwise range between the old and the new position, e.g. `dh`, `cl`.
      * An empty range means that the motion failed, unless `allow_empty` is set: like vim,
@@ -1047,7 +1047,7 @@ void InteractiveLineReader::vimCharwise(int & pos, std::u32string & text, int ol
         resetVim(&pos, &text);
 }
 
-void InteractiveLineReader::vimLinewise(int & pos, std::u32string & text, int oldpos)
+void LineReader::vimLinewise(int & pos, std::u32string & text, int oldpos)
 {
     /* Like vim, `v` after the operator forces a linewise motion to be characterwise exclusive, e.g. `dvj`.
      * Like for an empty exclusive range, `c` still enters insert mode. */
@@ -1115,7 +1115,7 @@ void InteractiveLineReader::vimLinewise(int & pos, std::u32string & text, int ol
     }
 }
 
-bool InteractiveLineReader::vimDeleteLinewise(int & pos, std::u32string & text, int start, int end)
+bool LineReader::vimDeleteLinewise(int & pos, std::u32string & text, int start, int end)
 {
     /* Like vim, a characterwise delete without `v` over several lines becomes linewise when only
      * blanks precede its start and follow its end on their lines, e.g. `d%` over whole lines. */
@@ -1144,7 +1144,7 @@ bool InteractiveLineReader::vimDeleteLinewise(int & pos, std::u32string & text, 
     return true;
 }
 
-void InteractiveLineReader::vimForcedDoubledOperator(int & pos, std::u32string & text)
+void LineReader::vimForcedDoubledOperator(int & pos, std::u32string & text)
 {
     /* Like vim, `v` forces a doubled operator, e.g. `dvd` or `cvc`, to be characterwise exclusive:
      * from the cursor to the first non-blank of the last line of the count. */
@@ -1178,7 +1178,7 @@ void InteractiveLineReader::vimForcedDoubledOperator(int & pos, std::u32string &
     vimLinewise(pos, text, oldpos);
 }
 
-void InteractiveLineReader::vimChangeLines(int & pos, std::u32string & text)
+void LineReader::vimChangeLines(int & pos, std::u32string & text)
 {
     /* Replace count lines, starting from the current one, with an empty line. Like vim, a count
      * fails on the last line, and stops there otherwise. */
@@ -1204,7 +1204,7 @@ void InteractiveLineReader::vimChangeLines(int & pos, std::u32string & text)
     resetVim();
 }
 
-void InteractiveLineReader::vimDollar(int & pos, std::u32string & text)
+void LineReader::vimDollar(int & pos, std::u32string & text)
 {
     int oldpos = pos;
     int length = static_cast<int>(text.length());
@@ -1263,7 +1263,7 @@ void InteractiveLineReader::vimDollar(int & pos, std::u32string & text)
     }
 }
 
-void InteractiveLineReader::setupVimKeybindings(bool allow_editor)
+void LineReader::setupVimKeybindings(bool allow_editor)
 {
     for (int i = 0; i < MODE_END; i++)
     {

@@ -1,5 +1,5 @@
 #include <KeeperClient.h>
-#include <Client/InteractiveLineReader.h>
+#include <Client/LineReader.h>
 #include <Client/ClientBase.h>
 #include <Common/VersionNumber.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -576,7 +576,7 @@ void KeeperClient::runInteractiveLineReader()
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {};
 
-    auto reader_options = InteractiveLineReader::Options
+    auto reader_options = LineReader::Options
     {
         .suggest = suggest,
         .history_file_path = history_file,
@@ -588,7 +588,7 @@ void KeeperClient::runInteractiveLineReader()
         .word_break_characters = WORD_BREAK_CHARACTERS,
         .highlighter = {},
     };
-    InteractiveLineReader lr(std::move(reader_options));
+    LineReader lr(std::move(reader_options));
     lr.enableBracketedPaste();
 
     while (true)
