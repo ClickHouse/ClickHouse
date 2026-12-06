@@ -443,6 +443,8 @@ class Session:
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_BASE_URL",
+                "GOOGLE_API_KEY",
+                "GEMINI_API_KEY",
             ]:
                 os.environ.pop(variable, None)
             os.environ["HOME"] = self.home
