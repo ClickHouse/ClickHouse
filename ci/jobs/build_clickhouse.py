@@ -9,6 +9,7 @@ import subprocess
 from ci.defs.defs import BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
+from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -122,6 +123,60 @@ UNUSED_BUILD_OUTPUTS = {
     BuildTypes.AMD_RELEASE: ("programs/stripped",),
     BuildTypes.ARM_RELEASE: ("programs/stripped",),
 }
+
+
+# The profiles of the release builds, in the builder image (see ci/docker/binary-builder/Dockerfile).
+PGO_PROFILE = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
+BOLT_PROFILE = "/opt/clickhouse-profiles/clickhouse-bolt.fdata"
+
+
+def bolt_command(binary, output, profile=BOLT_PROFILE):
+    """The BOLT post-link optimization of the release builds (also used by ci/jobs/reproducible_build.py)."""
+    return (
+        f"llvm-bolt {binary} "
+        f"-o {output} "
+        f"-data={profile} "
+        f"-reorder-blocks=ext-tsp "
+        f"-reorder-functions=cdsort "
+        f"-split-functions "
+        f"-split-all-cold "
+        f"-split-eh "
+        f"-dyno-stats "
+        f"-use-gnu-stack"
+    )
+
+
+def checkout_submodules():
+    """Populate the working trees of the submodules (also used by ci/jobs/reproducible_build.py)."""
+    res = Shell.check(
+        f"mkdir -p {build_dir} && git submodule sync && git submodule init",
+        strict=True,
+    )
+
+    if os.path.isdir(".git/modules/contrib") and os.listdir(".git/modules/contrib"):
+        # Submodule cache was restored by runner.py — just populate working trees.
+        # A bare `git submodule update` walks the submodules one by one on a
+        # single core (~40s of the job with nothing else running), so fan the
+        # working-tree checkouts out over the idle cores, the same way
+        # `contrib/update-submodules.sh` and the fast test job do it.
+        print("Submodule cache detected, populating working trees from cache")
+        submodules = Shell.get_output_or_raise(
+            "git config --file .gitmodules --get-regexp '.*path' | sed 's/[^ ]* //'"
+        ).split()
+        assert submodules, "No submodule paths found in .gitmodules"
+        res = res and Shell.check(
+            command=f"xargs --max-procs={min(Utils.cpu_count(), 20)} --null --no-run-if-empty --max-args=1 git submodule update --depth 1 --single-branch --",
+            stdin_str="\0".join(submodules) + "\0",
+            retries=3,
+            strict=True,
+        )
+    else:
+        res = res and Shell.check(
+            "contrib/update-submodules.sh --max-procs 10",
+            retries=3,
+            strict=True,
+        )
+    return res
 
 
 class JobStages(metaclass=MetaClasses.WithIter):
@@ -264,7 +319,7 @@ def warn_on_low_sccache_hit_rate(info):
         )
 
 
-def setup_build_caches_env(info):
+def setup_build_caches_env(info, cmake_cmd):
     """Configure compiler/clang-tidy cache environment for a build.
 
     Extracted so that other jobs (e.g. the unit-test bugfix validation job, which
@@ -279,6 +334,9 @@ def setup_build_caches_env(info):
     os.environ["SCCACHE_S3_KEY_PREFIX"] = "ccache/sccache"
     os.environ["SCCACHE_ERROR_LOG"] = f"{build_dir}/sccache.log"
     os.environ["SCCACHE_LOG"] = "info"
+    # Debug builds have no build path mapping, so their cache entries keep the checkout path.
+    if "-DCMAKE_BUILD_TYPE=Debug" not in cmake_cmd:
+        os.environ["SCCACHE_BASEDIRS"] = repo_path_normalized
     # PR builds must not pollute the shared sccache bucket. Only master/release
     # builds (pr_number == 0) and backport PRs from this repository write entries.
     backport_from_repo = (
@@ -286,6 +344,9 @@ def setup_build_caches_env(info):
     )
     if info.pr_number > 0 and not backport_from_repo:
         os.environ["SCCACHE_S3_RW_MODE"] = "READ_ONLY"
+        # Read-only builds in the main repo use the bucket anonymously; writers and other repos keep credentials.
+        if info.repo_name == "ClickHouse/ClickHouse":
+            os.environ["SCCACHE_S3_NO_CREDENTIALS"] = "true"
     os.makedirs(build_dir, exist_ok=True)
 
     if info.is_local_run:
@@ -293,6 +354,8 @@ def setup_build_caches_env(info):
             print(f"NOTE: Using custom sccache endpoint: {os.environ['SCCACHE_ENDPOINT']}")
         if os.environ.get("AWS_ACCESS_KEY_ID"):
             print("NOTE: Using custom AWS credentials for sccache")
+            # Explicit credentials and anonymous access are mutually exclusive.
+            os.environ.pop("SCCACHE_S3_NO_CREDENTIALS", None)
         else:
             os.environ["SCCACHE_S3_NO_CREDENTIALS"] = "true"
     else:
@@ -306,21 +369,34 @@ def setup_build_caches_env(info):
         # master/release builds (pr_number == 0) are allowed to write entries.
         if info.pr_number > 0:
             os.environ["CTCACHE_S3_READ_ONLY"] = "true"
+            # Read-only builds in the main repo read anonymously; other repos keep credentials.
+            if info.repo_name == "ClickHouse/ClickHouse":
+                os.environ["CTCACHE_S3_NO_CREDENTIALS"] = "true"
 
 
 # Next to sccache: PR runners can only read the `ccache` prefix.
 THINLTO_CACHE_S3_PATH = f"{Settings.S3_ARTIFACT_BUCKET}/ccache/thinlto_cache"
 THINLTO_CACHE_DIR = f"{temp_dir}/thinlto_cache"
 THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
+# How many commits of the build's master history a restore tries before the newest archive.
+THINLTO_CACHE_ANCESTORS = 10
+
+
+def thinlto_cache_name(release_type, official):
+    """The S3 name of a ThinLTO cache. Official builds keep debug info, so their entries never match a PR build's."""
+    return f"{release_type}_official" if official else release_type
 
 
 def uses_thinlto_cache(info, cmake_cmd, release_type, official):
     """Whether this build links with the ThinLTO cache shared through S3.
 
     PR builds into master and the performance reference builds, which build master with the PR flags, share one cache per release type.
-    Official builds link without it: the "Build profile diff" check needs every function of their link in the trace.
+    Official master `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
+    "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) needs every function of their link in the trace.
     """
-    if official or info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
+    if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
+        return False
+    if official and release_type != BuildTypes.AMD_RELEASE:
         return False
     if release_type not in PERFORMANCE_REFERENCE_TO_RELEASE.values():
         return False
@@ -342,9 +418,12 @@ def records_access_time(directory):
     return recorded
 
 
-def restore_thinlto_cache(info, release_type):
+def restore_thinlto_cache(info, release_type, official):
+    cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
+    # Read-only builds in the main repo read anonymously; publishers keep credentials.
+    anonymous = not publishes and info.repo_name == "ClickHouse/ClickHouse"
     atime = records_access_time(THINLTO_CACHE_DIR)
     print(
         f"NOTE: the file system of the ThinLTO cache {'records' if atime else 'does not record'} access times"
@@ -353,12 +432,20 @@ def restore_thinlto_cache(info, release_type):
         # The build could not tell which restored entries it used, so it publishes only its own.
         return
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
-    if not S3.copy_file_from_s3(
-        s3_path=f"{THINLTO_CACHE_S3_PATH}/{release_type}.tar.zst",
-        local_path=archive,
-        no_strict=True,
-    ):
-        print(f"NOTE: no ThinLTO cache for [{release_type}], the links optimize every module")
+    # lld keys a module's entry on the modules it imports, so the archive of the
+    # nearest commit of this build's master history misses the fewest entries.
+    commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
+    for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
+        if S3.copy_file_from_s3(
+            s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
+            local_path=archive,
+            no_strict=True,
+            anonymous=anonymous,
+        ):
+            print(f"ThinLTO cache: restoring [{name}]")
+            break
+    else:
+        print(f"NOTE: no ThinLTO cache for [{cache_name}], the links optimize every module")
         return
     if not Shell.check(
         f"set -o pipefail; zstd -d {archive} --stdout | tar -xf - -C {THINLTO_CACHE_DIR}",
@@ -378,7 +465,8 @@ def restore_thinlto_cache(info, release_type):
                 os.utime(entry.path, ns=(restored, entry.stat().st_mtime_ns))
 
 
-def publish_thinlto_cache(release_type):
+def publish_thinlto_cache(info, release_type, official):
+    cache_name = thinlto_cache_name(release_type, official)
     if os.path.exists(THINLTO_CACHE_MARKER):
         # Keep the entries this build's links read or wrote.
         Shell.check(
@@ -391,12 +479,14 @@ def publish_thinlto_cache(release_type):
         f"set -o pipefail; tar -cf - -C {THINLTO_CACHE_DIR} . | zstd -T0 -1 -q -f -o {archive}",
         verbose=True,
     ):
-        S3.copy_file_to_s3(
-            s3_path=f"{THINLTO_CACHE_S3_PATH}/{release_type}.tar.zst",
-            local_path=archive,
-            no_strict=True,
-            tags={"retention": "default"},
-        )
+        for name in (f"{cache_name}/{info.sha}", cache_name):
+            S3.copy_file_to_s3(
+                s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
+                local_path=archive,
+                with_rename=True,
+                no_strict=True,
+                tags={"retention": "default"},
+            )
     Shell.check(f"rm -f {archive}")
 
 
@@ -422,8 +512,8 @@ def main():
     # Only for a build without ThinLTO: with it, `clickhouse-examples` costs a second ThinLTO
     # backend run over the same modules as `clickhouse`.
     assert (
-        not args.build_examples or build_type == BuildTypes.ARM_BINARY
-    ), "--build-examples is only supported for the arm_binary build"
+        not args.build_examples or build_type == BuildTypes.ARM_DEBUG
+    ), "--build-examples is only supported for the arm_debug build"
 
     shard = parse_shard(args.shard) if args.shard else None
     assert not shard or build_type in (
@@ -443,26 +533,12 @@ def main():
         reference_build and info.pr_number > 0
     ), "performance reference builds are only meant to run on master/release (pr_number == 0)"
 
-    setup_build_caches_env(info)
+    setup_build_caches_env(info, cmake_cmd)
 
     is_private = (
         "PRIVATE_BUILDS_TO_CMAKE" in vars() or "PRIVATE_BUILDS_TO_CMAKE" in globals()
     )
     official = info.pr_number == 0 and not reference_build
-    # A PR without the AMD performance comparison builds `amd_release` without ThinLTO, PGO
-    # and BOLT, see `configure_amd_release_thinlto`. Its compile commands are then those of
-    # `amd_binary`, so the compiler cache that master fills for that build serves it.
-    from ci.jobs.scripts.workflow_hooks.filter_job import AMD_RELEASE_WITHOUT_THINLTO_KV
-
-    without_thinlto = build_type == BuildTypes.AMD_RELEASE and info.get_kv_data(
-        AMD_RELEASE_WITHOUT_THINLTO_KV
-    ) is True
-    if without_thinlto:
-        assert info.pr_number > 0, "only PR builds may skip ThinLTO"
-        print("NOTE: no AMD performance comparison in this PR - build without ThinLTO, PGO and BOLT")
-        assert "-DENABLE_THINLTO=1" in cmake_cmd
-        cmake_cmd = cmake_cmd.replace("-DENABLE_THINLTO=1", "-DENABLE_THINLTO=0")
-
     cmake_cmd += flavor_cmake_options(
         cmake_cmd,
         official=official,
@@ -470,15 +546,15 @@ def main():
     )
 
     # PGO/BOLT profile integration for release builds.
-    pgo_profile = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
-    bolt_profile = "/opt/clickhouse-profiles/clickhouse-bolt.fdata"
+    pgo_profile = PGO_PROFILE
+    bolt_profile = BOLT_PROFILE
     release_type = PERFORMANCE_REFERENCE_TO_RELEASE.get(build_type, build_type)
-    use_pgo = not without_thinlto and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
-    use_bolt = not without_thinlto and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
+    use_pgo = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
+    use_bolt = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
 
     thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official)
     if thinlto_cache:
-        restore_thinlto_cache(info, release_type)
+        restore_thinlto_cache(info, release_type, official)
         cmake_cmd += f" -DTHINLTO_CACHE_DIR={THINLTO_CACHE_DIR}"
     elif not info.is_local_run and "-DENABLE_THINLTO=1" in cmake_cmd:
         # Any other CI build links once in a fresh build directory, so it would never reuse a cache.
@@ -509,42 +585,8 @@ def main():
         )
 
     if res and JobStages.CHECKOUT_SUBMODULES in stages:
-
-        def do_checkout():
-            res = Shell.check(
-                f"mkdir -p {build_dir} && git submodule sync && git submodule init",
-                strict=True,
-            )
-
-            if os.path.isdir(".git/modules/contrib") and os.listdir(
-                ".git/modules/contrib"
-            ):
-                # Submodule cache was restored by runner.py — just populate working trees.
-                # A bare `git submodule update` walks the submodules one by one on a
-                # single core (~40s of the job with nothing else running), so fan the
-                # working-tree checkouts out over the idle cores, the same way
-                # `contrib/update-submodules.sh` and the fast test job do it.
-                print("Submodule cache detected, populating working trees from cache")
-                submodules = Shell.get_output_or_raise(
-                    "git config --file .gitmodules --get-regexp '.*path' | sed 's/[^ ]* //'"
-                ).split()
-                assert submodules, "No submodule paths found in .gitmodules"
-                res = res and Shell.check(
-                    command=f"xargs --max-procs={min(Utils.cpu_count(), 20)} --null --no-run-if-empty --max-args=1 git submodule update --depth 1 --single-branch --",
-                    stdin_str="\0".join(submodules) + "\0",
-                    retries=3,
-                    strict=True,
-                )
-            else:
-                res = res and Shell.check(
-                    "contrib/update-submodules.sh --max-procs 10",
-                    retries=3,
-                    strict=True,
-                )
-            return res
-
         results.append(
-            Result.from_commands_run(name="Checkout Submodules", command=do_checkout)
+            Result.from_commands_run(name="Checkout Submodules", command=checkout_submodules)
         )
         res = results[-1].is_ok()
 
@@ -786,24 +828,13 @@ def main():
         Shell.check("pwd")
         res = results[-1].is_ok()
         if res and thinlto_cache and info.pr_number == 0:
-            publish_thinlto_cache(release_type)
+            publish_thinlto_cache(info, release_type, official)
 
         # Apply BOLT post-link optimization if profiles are available
         if res and use_bolt:
             clickhouse_binary = f"{build_dir}/programs/clickhouse"
             clickhouse_bolted = f"{build_dir}/programs/clickhouse.bolt"
-            bolt_cmd = (
-                f"llvm-bolt {clickhouse_binary} "
-                f"-o {clickhouse_bolted} "
-                f"-data={bolt_profile} "
-                f"-reorder-blocks=ext-tsp "
-                f"-reorder-functions=cdsort "
-                f"-split-functions "
-                f"-split-all-cold "
-                f"-split-eh "
-                f"-dyno-stats "
-                f"-use-gnu-stack"
-            )
+            bolt_cmd = bolt_command(clickhouse_binary, clickhouse_bolted, bolt_profile)
             bolt_result = Result.from_commands_run(
                 name="BOLT optimization",
                 command=bolt_cmd,
@@ -881,6 +912,12 @@ def main():
                     ],
                 )
             )
+            res = results[-1].is_ok()
+
+        # Cross-compiled builds that nothing else in CI executes: start the server under QEMU,
+        # so a bug that only shows at run time is caught, e.g. #127366 on ppc64le.
+        if res and build_type in qemu_smoke.TARGETS:
+            results.append(qemu_smoke.check(build_dir, current_directory, temp_dir, build_type))
             res = results[-1].is_ok()
 
     if (

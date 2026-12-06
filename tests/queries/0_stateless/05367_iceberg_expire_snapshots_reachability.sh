@@ -91,7 +91,7 @@ echo "scale"
 # Without the metadata cache every read of a metadata file opens it, so `FileOpen` counts reads.
 # Each snapshot adds one manifest list and one manifest: a linear pass opens about 2 files per snapshot,
 # and the ceiling of 4 per snapshot still catches quadratic work (about 30 per snapshot here).
-SCALE="${CH} --use_iceberg_metadata_files_cache=0 --async_insert=0"
+SCALE="${CH} --use_iceberg_metadata_files_cache=0 --async_insert=0 --iceberg_insert_merge_manifests=0"
 TABLE="t_${CLICKHOUSE_DATABASE}_scale"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}"
 $SCALE --query "CREATE TABLE ${TABLE} (id Int64) ENGINE = IcebergLocal('${TABLE_PATH}/', 'Parquet') SETTINGS allow_experimental_iceberg_compaction = 0"

@@ -64,7 +64,9 @@ public:
     void doInsertFrom(const IColumn & src, size_t n) override
 #endif
     {
-        data.push_back(assert_cast<const Self &>(src).getData()[n]);
+        /// Snapshot before growing: the source may be this column.
+        const T value = assert_cast<const Self &>(src).getData()[n];
+        data.push_back(value);
     }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -324,7 +326,7 @@ public:
 
     [[nodiscard]] bool structureEquals(const IColumn & rhs) const override
     {
-        return typeid(rhs) == typeid(ColumnVector<T>);
+        return typeidEquals(typeid(rhs), typeid(ColumnVector<T>));
     }
 
     [[nodiscard]] ColumnPtr createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;

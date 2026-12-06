@@ -11,7 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerSwitcher.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/maskURIPassword.h>
 #include <Common/Scheduler/ResourceGuard.h>
@@ -725,7 +725,7 @@ private:
         static Ptr create(Args &&... args)
         {
             /// Pool is global, we shouldn't attribute this memory to query/user.
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
 
             struct make_shared_enabler : public PooledConnection
             {
@@ -939,7 +939,7 @@ public:
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             expired_connections.clear();
         });
 
@@ -1416,7 +1416,7 @@ private:
             connection_to_store->markIdle();
 
             {
-                MemoryTrackerSwitcher switcher{&total_memory_tracker};
+                ServerOwnedMemoryScope server_owned;
                 std::lock_guard lock(mutex);
                 stored_connections.push(connection_to_store);
             }
@@ -1560,7 +1560,7 @@ public:
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
         std::vector<IExtendedPool::Ptr> dropped_pools;
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             dropped_pools.clear();
             expired_connections.clear();
         });
@@ -1634,7 +1634,7 @@ public:
         /// The pools and their stored connections are destroyed after `mutex` is released.
         decltype(endpoints_pool) dropped_pools;
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             dropped_pools.clear();
         });
 
@@ -1653,7 +1653,73 @@ public:
         };
     }
 
+    std::unique_ptr<HTTPConnectionPools::ExternalConnection> registerExternalConnection(
+        HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
+    {
+        /// ConnectionGroup has its own mutex, no need for Impl::mutex here.
+        /// The groups are created once in the constructor and never replaced.
+        return std::make_unique<ExternalConnectionImpl>(getGroup(type), session);
+    }
+
 protected:
+    class ExternalConnectionImpl final : public HTTPConnectionPools::ExternalConnection
+    {
+    public:
+        ExternalConnectionImpl(ConnectionGroup::Ptr group_, Poco::Net::HTTPClientSession & session_)
+            : group(std::move(group_))
+            , session(&session_)
+        {
+            /// Can throw. Then this object is not constructed and its destructor does not run, so the
+            /// metric below is incremented only once the registration has succeeded.
+            group->atConnectionCreate(session, session->getHost(), session->getPort());
+            CurrentMetrics::add(group->getMetrics().active_count);
+        }
+
+        ~ExternalConnectionImpl() override
+        {
+            if (stored)
+                group->releaseStoredConnections(1);
+            group->atConnectionDestroy(session);
+            CurrentMetrics::sub(group->getMetrics().active_count);
+        }
+
+        void onConnected(Poco::Net::HTTPClientSession & connected_session) override
+        {
+            chassert(&connected_session == session);
+            const auto buf_sizes = group->getSocketBufferSizes();
+            if (buf_sizes.rcvbuf > 0)
+                connected_session.socket().setReceiveBufferSize(static_cast<int>(buf_sizes.rcvbuf));
+            if (buf_sizes.sndbuf > 0)
+                connected_session.socket().setSendBufferSize(static_cast<int>(buf_sizes.sndbuf));
+
+            const auto fd = connected_session.socket().impl()->sockfd();
+            struct stat st; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+            if (fd >= 0 && fstat(fd, &st) == 0)
+                group->updateSocketInode(session, st.st_ino);
+        }
+
+        bool tryReserveStored() override
+        {
+            chassert(!stored);
+            stored = group->tryReserveStoredConnection();
+            return stored;
+        }
+
+        void releaseStored() noexcept override
+        {
+            chassert(stored);
+            if (!stored)
+                return;
+            group->releaseStoredConnections(1);
+            stored = false;
+        }
+
+    private:
+        const ConnectionGroup::Ptr group;
+        Poco::Net::HTTPClientSession * const session;
+        bool stored = false;
+    };
+
     ConnectionGroup::Ptr & getGroup(HTTPConnectionGroupType type)
     {
         switch (type)
@@ -1785,6 +1851,25 @@ IHTTPConnectionPoolForEndpoint::Ptr HTTPConnectionPools::getPool(
 HTTPConnectionPools::PoolSocketInodes HTTPConnectionPools::getSocketInodes()
 {
     return impl->getSocketInodes();
+}
+
+std::unique_ptr<HTTPConnectionPools::ExternalConnection>
+HTTPConnectionPools::registerExternalConnection(HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
+{
+    return impl->registerExternalConnection(type, session);
+}
+
+void setIOSchedulingSessionHooks(Poco::Net::HTTPClientSession & session, const Poco::Net::HTTPRequest & request)
+{
+    static LoggerPtr log = getLogger("HTTPSessionIOScheduling");
+    if (ResourceLink link = CurrentThread::getReadResourceLink())
+        session.setReceiveDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIORead(), log, request.getMethod(), request.getURI()));
+    else
+        session.setReceiveDataHooks();
+    if (ResourceLink link = CurrentThread::getWriteResourceLink())
+        session.setSendDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIOWrite(), log, request.getMethod(), request.getURI()));
+    else
+        session.setSendDataHooks();
 }
 
 }
