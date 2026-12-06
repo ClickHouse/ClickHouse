@@ -53,20 +53,32 @@ ORDER BY column_position;
 
 SELECT 'estimateCompressionRatio';
 
+-- The aggregate function cuts its input into blocks of 65536 bytes, like the writer of the table did, but the blocks are
+-- the same only if it gets the values in the order of the table, in one thread. A `SELECT` from the table does not
+-- promise that: a thread can read the last, incomplete granule before a complete one. So the values are generated again.
 WITH
     (
         SELECT [
-            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted_byte_mask),
-            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted_bit_mask),
-            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted_signed_byte_mask),
-            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted_signed_bit_mask),
-            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted_negative_byte_mask),
-            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted_negative_bit_mask),
-            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(amount_byte_mask),
-            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(amount_bit_mask),
-            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(counter_byte_mask),
-            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(counter_bit_mask)]
-        FROM t64_mask_size
+            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted),
+            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted),
+            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted_signed),
+            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted_signed),
+            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(shifted_negative),
+            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(shifted_negative),
+            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(amount),
+            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(amount),
+            estimateCompressionRatio('T64(\'byte_mask\')', 65536)(counter),
+            estimateCompressionRatio('T64(\'bit_mask\')', 65536)(counter)]
+        FROM
+        (
+            SELECT
+                number * 4096 AS shifted,
+                (toInt64(number) - 50000) * 4096 AS shifted_signed,
+                (-1 - toInt64(number)) * 4096 AS shifted_negative,
+                toDecimal64(number, 4) AS amount,
+                number AS counter
+            FROM numbers(100000)
+        )
     ) AS ratios
 SELECT
     column,
@@ -78,7 +90,8 @@ SELECT
     on_disk_bytes = predicted_bytes AS matches
 FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't64_mask_size' AND active AND column LIKE '%\_mask'
-ORDER BY column_position;
+ORDER BY column_position
+SETTINGS max_threads = 1;
 
 SELECT 'round trip';
 
