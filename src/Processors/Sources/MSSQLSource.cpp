@@ -4,6 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/DateLUT.h>
 #include <Common/assert_cast.h>
+#include <Common/quoteString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -18,7 +19,9 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int THERE_IS_NO_COLUMN;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
@@ -61,11 +64,13 @@ const DateLUTImpl & getTimeZone(const DataTypePtr & type)
 
 }
 
-MSSQLSource::MSSQLSource(MSSQL::ConnectionPoolPtr pool_, const String & query_, SharedHeader header, UInt64 max_block_size_)
+MSSQLSource::MSSQLSource(
+    MSSQL::ConnectionPoolPtr pool_, const String & query_, SharedHeader header, UInt64 max_block_size_, ColumnMatching column_matching_)
     : ISource(std::move(header))
     , pool(std::move(pool_))
     , query(query_)
     , max_block_size(max_block_size_)
+    , column_matching(column_matching_)
 {
 }
 
@@ -114,27 +119,60 @@ void MSSQLSource::start()
     const auto & remote_columns = session.getColumns();
     const auto & header = getPort().getHeader();
 
-    if (remote_columns.size() != header.columns())
+    if (column_matching == ColumnMatching::ByPosition && remote_columns.size() != header.columns())
         throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
             "The query to SQL Server returned {} columns instead of {}: {}", remote_columns.size(), header.columns(), query);
+
+    /// For the matching by name: which columns of the header are found in the result.
+    VectorWithMemoryTracking<UInt8> is_found(header.columns());
 
     readers.reserve(remote_columns.size());
     for (size_t i = 0; i < remote_columns.size(); ++i)
     {
         const auto & remote_column = remote_columns[i];
-        const auto & target = header.getByPosition(i);
 
         ColumnReader reader;
-        reader.reader = std::make_unique<MSSQL::ValueReader>(remote_column.type, target.name, getTimeZone(target.type));
-        reader.is_nullable = removeLowCardinality(target.type)->isNullable();
-        reader.type = MSSQL::getNaturalDataType(remote_column.type, target.name);
-        if (reader.is_nullable)
-            reader.type = makeNullable(reader.type);
-        /// The names are compared and not the types: `Bool` is `UInt8` with another name, and a `tinyint`
-        /// has to be converted to it like `CAST` does, to 0 or 1.
-        reader.needs_conversion = reader.type->getName() != target.type->getName();
+        if (column_matching == ColumnMatching::ByPosition)
+        {
+            reader.position = i;
+        }
+        else if (header.has(remote_column.name))
+        {
+            reader.position = header.getPositionByName(remote_column.name);
+            if (is_found[*reader.position])
+                throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME,
+                    "The query to SQL Server returned more than one column with the name {}: {}", backQuote(remote_column.name), query);
+            is_found[*reader.position] = 1;
+        }
+
+        if (reader.position)
+        {
+            const auto & target = header.getByPosition(*reader.position);
+
+            reader.reader = std::make_unique<MSSQL::ValueReader>(remote_column.type, target.name, getTimeZone(target.type));
+            reader.is_nullable = removeLowCardinality(target.type)->isNullable();
+            reader.type = MSSQL::getNaturalDataType(remote_column.type, target.name);
+            if (reader.is_nullable)
+                reader.type = makeNullable(reader.type);
+            /// The names are compared and not the types: `Bool` is `UInt8` with another name, and a `tinyint`
+            /// has to be converted to it like `CAST` does, to 0 or 1.
+            reader.needs_conversion = reader.type->getName() != target.type->getName();
+        }
+        else
+        {
+            /// A column that nobody asked for: its values are in the rows, and they are skipped, whatever its type is.
+            reader.reader = std::make_unique<MSSQL::ValueReader>(remote_column.type, remote_column.name, DateLUT::instance("UTC"));
+        }
 
         readers.push_back(std::move(reader));
+    }
+
+    if (column_matching == ColumnMatching::ByName)
+    {
+        for (size_t position = 0; position < header.columns(); ++position)
+            if (!is_found[position])
+                throw Exception(ErrorCodes::THERE_IS_NO_COLUMN,
+                    "The query to SQL Server did not return the column {}: {}", backQuote(header.getByPosition(position).name), query);
     }
 }
 
@@ -148,9 +186,11 @@ Chunk MSSQLSource::generate()
 
     const size_t num_columns = readers.size();
 
+    /// A column of the result that nobody asked for has no column here.
     MutableColumns columns(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
-        columns[i] = readers[i].type->createColumn();
+        if (readers[i].position)
+            columns[i] = readers[i].type->createColumn();
 
     /// For the columns that are not `Nullable` and are converted to another type: which rows have a value.
     /// A `NULL` becomes the default value of the type of the column, so it is added after the conversion.
@@ -179,7 +219,12 @@ Chunk MSSQLSource::generate()
         {
             auto & reader = readers[i];
 
-            if (reader.is_nullable)
+            if (!reader.position)
+            {
+                if (!session.isNullInRow(i))
+                    reader.reader->skip(in);
+            }
+            else if (reader.is_nullable)
             {
                 auto & column = assert_cast<ColumnNullable &>(*columns[i]);
                 const bool has_value = !session.isNullInRow(i) && reader.reader->read(in, column.getNestedColumn());
@@ -210,13 +255,17 @@ Chunk MSSQLSource::generate()
 
     const auto & header = getPort().getHeader();
 
-    Columns result(num_columns);
+    Columns result(header.columns());
     for (size_t i = 0; i < num_columns; ++i)
     {
+        if (!readers[i].position)
+            continue;
+
+        const size_t position_in_header = *readers[i].position;
         ColumnPtr column = std::move(columns[i]);
         if (readers[i].needs_conversion)
         {
-            const auto & target = header.getByPosition(i);
+            const auto & target = header.getByPosition(position_in_header);
             column = convertColumn(ColumnWithTypeAndName(column, readers[i].type, target.name), target.type);
 
             const auto & mask = value_masks[i];
@@ -237,7 +286,7 @@ Chunk MSSQLSource::generate()
                 column = std::move(with_defaults);
             }
         }
-        result[i] = std::move(column);
+        result[position_in_header] = std::move(column);
     }
 
     return Chunk(std::move(result), num_rows);

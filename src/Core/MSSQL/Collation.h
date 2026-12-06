@@ -41,6 +41,11 @@ public:
     /// Appends the UTF-8 representation of `data` to `out`.
     void append(const char * data, size_t size, ColumnString::Chars & out);
 
+    /// For a piece of a string that is followed by more of it: the size of its beginning that consists of whole characters,
+    /// so it can be converted apart from the rest. It is the piece without its last byte, if that byte is the first one
+    /// of a character of two bytes.
+    [[nodiscard]] size_t getSizeOfWholeCharacters(const char * data, size_t size) const;
+
     [[nodiscard]] UInt32 getCodePage() const { return code_page; }
 
 private:
@@ -57,6 +62,11 @@ private:
 /// SQL Server does not validate `nchar` / `nvarchar` data, so a surrogate without its pair is possible:
 /// it is replaced by U+FFFD. A trailing odd byte is dropped.
 void appendUTF16AsUTF8(const char * data, size_t size_in_bytes, ColumnString::Chars & out);
+
+/// For a piece of a UTF-16LE string that is followed by more of it: the size of its beginning that can be converted
+/// apart from the rest. It is the piece without the byte of a code unit that is not complete, and without a high surrogate
+/// at its end, whose pair may follow.
+[[nodiscard]] size_t getSizeOfWholeUTF16Characters(const char * data, size_t size_in_bytes);
 
 /// Appends the UTF-16LE representation of a UTF-8 string to `out`.
 /// Throws if the string is not valid UTF-8 and `throw_on_invalid` is set; otherwise replaces invalid sequences by U+FFFD.

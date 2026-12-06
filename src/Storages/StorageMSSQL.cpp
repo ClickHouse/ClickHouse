@@ -585,18 +585,21 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
         String query;
+        auto column_matching = MSSQLSource::ColumnMatching::ByPosition;
         if (remote_table_or_query.isQuery())
         {
-            /// The query of the user is sent as it is, inside a subquery that selects the columns.
-            /// Nothing of the outer query is pushed down into it.
+            /// The query of the user is sent as it is, and nothing of the outer query is pushed down into it.
+            /// It is not put into a subquery that selects the columns: Transact-SQL accepts less in a subquery than
+            /// in a statement, no common table expression, no `ORDER BY`, no hints, no call of a procedure.
+            /// So the result has all its columns, and the ones that are needed are found by their names.
             rejectOuterFilterForQueryBackedExternalSourceIfStrict(
                 query_info,
                 storage_snapshot->metadata->getColumns().getAllPhysical(),
                 context,
                 storage_snapshot->storage.getStorageID(),
                 local_only_columns);
-            query = buildQueryForExternalDatabaseSubquery(
-                remote_table_or_query.getQuery(), required_source_columns, IdentifierQuotingStyle::DoubleQuotesPostgreSQL);
+            query = remote_table_or_query.getQuery();
+            column_matching = MSSQLSource::ColumnMatching::ByName;
         }
         else
         {
@@ -670,7 +673,7 @@ public:
 
         LOG_TRACE(log, "Query: {}", query);
 
-        pipeline.init(Pipe(std::make_shared<MSSQLSource>(pool, query, getOutputHeader(), max_block_size)));
+        pipeline.init(Pipe(std::make_shared<MSSQLSource>(pool, query, getOutputHeader(), max_block_size, column_matching)));
     }
 
 private:
@@ -919,13 +922,26 @@ ColumnsDescription StorageMSSQL::getTableStructureFromData(
 {
     const bool use_nulls = context->getSettingsRef()[Setting::external_table_functions_use_nulls];
 
-    /// No rows are asked for: the description of the result is all that is needed.
-    const String query = table_or_query.isQuery()
-        ? "SELECT TOP 0 * FROM (" + table_or_query.getQuery() + ") AS __subquery"
-        : "SELECT TOP 0 * FROM " + quoteTableName(schema, table_or_query.getTableName());
-
+    /// The description of the result is all that is needed. SQL Server gives it for a query without running it,
+    /// and no rows are asked for from a table.
     auto connection = pool->get();
-    const auto remote_columns = connection->describe(query);
+    MSSQL::ColumnsInfo remote_columns;
+    if (table_or_query.isQuery())
+    {
+        try
+        {
+            remote_columns = connection->describeQuery(table_or_query.getQuery());
+        }
+        catch (Exception & e)
+        {
+            /// SQL Server cannot describe every query that it can run, and its message does not tell what to do here.
+            e.addMessage("While asking SQL Server for the structure of the result of the query. "
+                "If SQL Server can run the query and cannot describe its result, create a table with the `MSSQL` engine and declare its columns");
+            throw;
+        }
+    }
+    else
+        remote_columns = connection->describe("SELECT TOP 0 * FROM " + quoteTableName(schema, table_or_query.getTableName()));
 
     if (remote_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL Server returned no columns for {}", table_or_query.format());
@@ -1296,7 +1312,7 @@ A column that allows `NULL` is [Nullable](/reference/data-types/nullable) if the
 
 ## Implementation details {#implementation-details}
 
-A `SELECT` query reads the rows as SQL Server produces them. Only the columns that the query needs are requested.
+A `SELECT` query reads the rows as SQL Server produces them. Only the columns that the query needs are requested from a table.
 
 ### Conditions executed by SQL Server {#conditions-executed-by-sql-server}
 
@@ -1328,7 +1344,18 @@ CREATE TABLE totals ENGINE = MSSQL('mssql.example.com:1433', 'sales', query('SEL
 
 With a named collection, pass the query in the `query` key instead of `table`.
 
-ClickHouse puts the query into `SELECT ... FROM (<query>) AS __subquery`, so it has to be a single `SELECT` that Transact-SQL accepts as a derived table: every column has a unique name, there is no `ORDER BY` without `TOP` or `OFFSET`, no common table expression (`WITH`), and no trailing semicolon. Such a table is read-only. No condition and no `LIMIT` of the outer ClickHouse query is sent to SQL Server.
+The query is a batch of Transact-SQL statements that returns one result set. It is not put into a subquery, so it can be a `SELECT` with a common table expression (`WITH`), with `ORDER BY` or with query hints (`OPTION`), or a call of a stored procedure (`EXEC`):
+
+```sql
+SELECT * FROM mssql('mssql.example.com:1433', 'sales', query('WITH recent AS (SELECT * FROM dbo.orders WHERE created >= ''2026-01-01'') SELECT customer_id, COUNT(*) AS orders FROM recent GROUP BY customer_id OPTION (MAXDOP 4)'), 'reader', '...');
+SELECT * FROM mssql('mssql.example.com:1433', 'sales', query('EXEC dbo.monthly_report @year = 2026'), 'reader', '...');
+```
+
+Such a table is read-only. Nothing of the outer ClickHouse query is sent to SQL Server: no condition, no `LIMIT`, and no list of columns. SQL Server runs the query as it is written and sends all the columns of its result. ClickHouse finds the columns that it needs by their names, in which the case of the letters matters, so every such column has to have a name that no other column of the result has, and it skips the values of the other columns, whatever their types are.
+
+ClickHouse asks SQL Server for the structure of the result with the system procedure `sp_describe_first_result_set` (SQL Server 2012 and newer), which does not run the query. SQL Server cannot describe some batches, for example one that fills a temporary table and reads it in another statement, or a procedure that does so. For such a query, create a table with the `MSSQL` engine and declare its columns: then the structure is not asked for.
+
+The query runs with the permissions of the login, whatever its statements do, so give the login only the permissions that the queries need.
 
 ### Inserting data {#inserting-data}
 

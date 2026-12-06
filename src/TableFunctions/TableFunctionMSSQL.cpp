@@ -159,7 +159,7 @@ mssql({host:port, database, table, user, password[, schema] | named_collection[,
 |-------------|---------------------------------------------------------------------------------------------------------------------|
 | `host:port` | The address of SQL Server. The default port is 1433.                                                                |
 | `database`  | The name of the database.                                                                                           |
-| `table`     | The name of the table, or a query in Transact-SQL to send to SQL Server as it is, wrapped into the `query` function. |
+| `table`     | The name of the table, or a query in Transact-SQL to send to SQL Server as it is, wrapped into the `query` function (see [Passing a query instead of a table name](/reference/engines/table-engines/integrations/mssql#passing-a-query)). |
 | `user`      | The name of a login of SQL Server.                                                                                  |
 | `password`  | The password of the login.                                                                                          |
 | `schema`    | The schema of the table. Optional.                                                                                  |
@@ -178,7 +178,7 @@ In an `INSERT` query, write `TABLE FUNCTION` before `mssql(...)` to distinguish 
 
 ## Implementation details {#implementation-details}
 
-See the [`MSSQL` table engine](/reference/engines/table-engines/integrations/mssql#implementation-details) for the data types, for the conditions that are executed by SQL Server, for how the data is inserted, and for the limitations.
+See the [`MSSQL` table engine](/reference/engines/table-engines/integrations/mssql#implementation-details) for the data types, for the conditions that are executed by SQL Server, for what a query can be, for how the data is inserted, and for the limitations.
 
 ## Examples {#examples}
 
