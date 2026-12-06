@@ -41,7 +41,7 @@ protected:
     }
 
     ColumnPtr getResultColumn(
-        const typename ColumnVector<UInt64>::Container & data,
+        typename ColumnVector<UInt64>::ContainerView data,
         size_t input_rows_count,
         const std::function<void()> & check_cancellation) const override
     {
