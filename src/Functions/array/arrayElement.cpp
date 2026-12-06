@@ -297,7 +297,7 @@ private:
     static ColumnPtr executeConst(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        PaddedSpan<const IndexType> indices,
+        const PaddedPODArray<IndexType> & indices,
         ArrayImpl::NullMapBuilder<mode> & builder,
         size_t input_rows_count);
 
@@ -1630,7 +1630,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 ColumnPtr FunctionArrayElement<mode>::executeConst(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    PaddedSpan<const IndexType> indices,
+    const PaddedPODArray<IndexType> & indices,
     ArrayImpl::NullMapBuilder<mode> & builder,
     size_t input_rows_count)
 {
