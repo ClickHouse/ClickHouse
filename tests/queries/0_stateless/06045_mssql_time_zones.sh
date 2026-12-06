@@ -63,3 +63,15 @@ $CLICKHOUSE_CLIENT --session_timezone Asia/Tokyo --external_table_strict_query 1
     SELECT count() FROM mssql_new_york WHERE c_datetime2_3 > toDateTime64('2024-03-01 02:34:56', 0);
     DROP TABLE mssql_new_york;"
 mssql_new_log_lines main '^query: SELECT.*WHERE'
+
+echo "--- A column of another type gets the date and time as they are written, like CAST from the default type, with any time zone of the session"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE mssql_other_types (c_datetime2_3 String, c_datetime Nullable(String), c_smalldatetime Date, c_datetimeoffset_7 String, c_datetime2_7 Date32)
+    ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS"
+for time_zone in Asia/Tokyo UTC America/New_York Pacific/Kiritimati; do
+    $CLICKHOUSE_CLIENT --session_timezone "$time_zone" -q "
+        SELECT * FROM mssql_other_types LIMIT 1;
+        SELECT CAST(c_datetime2_3 AS String), CAST(c_datetime AS Nullable(String)), CAST(c_smalldatetime AS Date), CAST(c_datetimeoffset_7 AS String), CAST(c_datetime2_7 AS Date32)
+        FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) LIMIT 1"
+done
+$CLICKHOUSE_CLIENT -q "DROP TABLE mssql_other_types"
