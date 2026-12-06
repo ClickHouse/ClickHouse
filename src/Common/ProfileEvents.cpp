@@ -1,20 +1,11 @@
-#include <Common/LoggingFormatStringHelpers.h>
-#include <Common/StackTrace.h>
-#include <Common/thread_local_rng.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsStorage.h>
+#include <Common/CacheLine.h>
 #include <Common/PerCPU.h>
-#include <Common/CurrentThread.h>
-#include <Common/TraceSender.h>
-#include <Interpreters/Context.h>
-#include <Common/ErrorCodes.h>
-#include <Common/Exception.h>
-#include <Common/NamePrompter.h>
-#include <Common/StringUtils.h>
-#include <Common/logger_useful.h>
 
-#include <cfloat>
-#include <random>
-#include <ranges>
+#include <array>
+#include <string_view>
+#include <type_traits>
 
 // clang-format off
 /// Available events. Add something here as you wish.
@@ -101,7 +92,7 @@
     M(ArenaAllocChunks, "Number of chunks allocated for memory Arena (used for GROUP BY and similar operations)", ValueType::Number) \
     M(ArenaAllocBytes, "Number of bytes allocated for memory Arena (used for GROUP BY and similar operations)", ValueType::Bytes) \
     M(FiberStackAllocs, "Number of stacks allocated for fibers (fibers are used for asynchronous communication with remote replicas).", ValueType::Number) \
-    M(FiberStackAllocBytes, "Number of bytes allocated for fiber stacks, including guard pages (guard pages are only used in debug and sanitizer builds).", ValueType::Bytes) \
+    M(FiberStackAllocBytes, "Number of bytes allocated for fiber stacks, including guard pages.", ValueType::Bytes) \
     M(FiberStackAllocNanoseconds, "Amount of time spent allocating fiber stacks. Nanoseconds are used because a single allocation is normally faster than a microsecond, unless the allocator or the kernel is contended.", ValueType::Nanoseconds) \
     M(FiberStackFreeNanoseconds, "Amount of time spent deallocating fiber stacks.", ValueType::Nanoseconds) \
     M(FunctionExecute, "Number of SQL ordinary function calls (SQL functions are called on per-block basis, so this number represents the number of blocks).", ValueType::Number) \
@@ -154,6 +145,7 @@
     M(IcebergMetadataJSONParsedBytes, "Total size of the Iceberg `metadata.json` content parsed.", ValueType::Bytes) \
     M(IcebergMetadataJSONParseMicroseconds, "Total time spent parsing Iceberg `metadata.json` files.", ValueType::Microseconds) \
     M(IcebergMetadataJSONValidations, "Number of times an Iceberg `metadata.json` was checked for the fields the Iceberg specification requires. A file served from the Iceberg metadata cache is checked once.", ValueType::Number) \
+    M(IcebergMetadataJSONSchemaRegistrations, "Number of times all schemas and snapshots of an Iceberg `metadata.json` were registered in the schema processor of the table.", ValueType::Number) \
     M(IcebergManifestListsRead, "Number of Iceberg manifest lists read from storage (not served from the Iceberg metadata cache).", ValueType::Number) \
     M(IcebergManifestListsReadMicroseconds, "Total time spent reading and decoding Iceberg manifest lists from storage.", ValueType::Microseconds) \
     M(IcebergManifestFilesRead, "Number of Iceberg manifest files read from storage (not served from the Iceberg metadata cache).", ValueType::Number) \
@@ -518,6 +510,8 @@
     M(ExternalProcessingCompressedBytesTotal, "Number of compressed bytes written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingUncompressedBytesTotal, "Amount of data (uncompressed, before compression) written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingFilesTotal, "Number of files used by external processing (sorting/aggregating/joining)", ValueType::Number) \
+    M(ExternalProcessingIntermediateMerge, "Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.", ValueType::Number) \
+    M(ExternalProcessingIntermediateMergeInputs, "Total number of temporary files read by intermediate merges, summed over all intermediate merges. A file produced by one intermediate merge is counted again if a later intermediate merge reads it. Subtracting ExternalProcessingIntermediateMerge gives the number of files eliminated by intermediate merges.", ValueType::Number) \
     M(ExternalSortWritePart, "Number of times a temporary file was written to disk for sorting in external memory.", ValueType::Number) \
     M(ExternalSortMerge, "Number of times temporary files were merged for sorting in external memory.", ValueType::Number) \
     M(ExternalSortCompressedBytes, "Number of compressed bytes written for sorting in external memory.", ValueType::Bytes) \
@@ -543,6 +537,12 @@
     M(ExternalDistinctTailKeptRows, "Number of buffered rows retained in memory for the final external DISTINCT merge.", ValueType::Number) \
     M(ExternalDistinctCompressedBytes, "Number of compressed bytes written for DISTINCT in external memory.", ValueType::Bytes) \
     M(ExternalDistinctUncompressedBytes, "Amount of data (uncompressed, before compression) written for DISTINCT in external memory.", ValueType::Bytes) \
+    M(ExternalLimitByWritePart, "Number of times a temporary file was written to disk for LIMIT BY in external memory.", ValueType::Number) \
+    M(ExternalLimitByMerge, "Number of times temporary files were merged for LIMIT BY in external memory.", ValueType::Number) \
+    M(ExternalLimitByTailSpilledRows, "Number of buffered rows selected for spilling before the final external LIMIT BY merge.", ValueType::Number) \
+    M(ExternalLimitByTailKeptRows, "Number of buffered rows retained in memory for the final external LIMIT BY merge.", ValueType::Number) \
+    M(ExternalLimitByCompressedBytes, "Number of compressed bytes written for LIMIT BY in external memory.", ValueType::Bytes) \
+    M(ExternalLimitByUncompressedBytes, "Amount of data (uncompressed, before compression) written for LIMIT BY in external memory.", ValueType::Bytes) \
     M(ExternalSetWritePart, "Number of times a temporary file was written to disk for an `IN` set in external memory.", ValueType::Number) \
     M(ExternalSetMerge, "Number of times temporary files were merged for an `IN` set in external memory.", ValueType::Number) \
     M(ExternalSetTailSpilledKeys, "Number of keys in memory written to a temporary file before the final merge of an `IN` set in external memory, so that the merge fits within the spill threshold.", ValueType::Number) \
@@ -575,6 +575,8 @@
     M(JoinSpillingHashJoinSwitchedToMergeJoin, "Number of times a HashJoin was switched to MergeJoin due to memory limit in SpillingHashJoin. MergeJoin is chosen instead of GraceHashJoin when the query plan requires the join to keep the row order of the left stream.", ValueType::Number) \
     M(HashJoinBuiltWithParallelLayout, "Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.", ValueType::Number) \
     M(HashJoinBuiltWithSerialLayout, "Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.", ValueType::Number) \
+    M(JoinRobinHoodHalvedBuckets, "Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
+    M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
@@ -596,6 +598,8 @@
     M(UniqueKeyIndexCacheLookupMicroseconds, "Wall-clock time inside `UniqueKeyIndexCache::Lookup` + `UniqueKeyIndexCache::Insert` (ClickHouse-side `CacheBase` adapter for the RocksDB block cache).", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheHits, "Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.", ValueType::Number) \
     M(UniqueKeyIndexCacheMisses, "Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.", ValueType::Number) \
+    M(UniqueKeySSTReaderCacheHits, "Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.", ValueType::Number) \
+    M(UniqueKeySSTReaderCacheMisses, "Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).", ValueType::Number) \
     M(UniqueKeySSTWriteMicroseconds, "Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` + `WriteBuffer` finalize (+ fsync) in `finish` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.", ValueType::Microseconds) \
     M(UniqueKeyLoadTimeSSTRebuildCount, "Number of UNIQUE KEY parts whose `unique_key_index.sst` was rebuilt at load time after the crash-before-flush window.", ValueType::Number) \
     M(UniqueKeyLoadTimeSSTRebuildMicroseconds, "Total time spent rebuilding `unique_key_index.sst` at load time (sequential read of UK columns + SST write).", ValueType::Microseconds) \
@@ -1008,6 +1012,50 @@ The server successfully detected this situation and will download merged part fr
     M(WriteBufferFromS3Bytes, "Bytes written to S3.", ValueType::Bytes) \
     M(WriteBufferFromS3RequestsErrors, "Number of exceptions while writing to S3.", ValueType::Number) \
     M(WriteBufferFromS3WaitInflightLimitMicroseconds, "Time spent on waiting while some of the current requests are done when its number reached the limit defined by s3_max_inflight_parts_for_one_file.", ValueType::Microseconds) \
+    \
+    M(GCSGetObject, "Number of GCS API ReadObject calls (native google-cloud-cpp backend).", ValueType::Number) \
+    M(GCSWriteObject, "Number of GCS API resumable upload (WriteObject) calls.", ValueType::Number) \
+    M(GCSInsertObject, "Number of GCS API single-request upload (InsertObject) calls, used for objects not larger than `max_single_part_upload_size`.", ValueType::Number) \
+    M(GCSGetObjectMetadata, "Number of GCS API GetObjectMetadata calls.", ValueType::Number) \
+    M(GCSListObjects, "Number of GCS API ListObjects calls.", ValueType::Number) \
+    M(GCSDeleteObjects, "Number of GCS API DeleteObject calls.", ValueType::Number) \
+    M(GCSCopyObject, "Number of GCS API RewriteObject calls.", ValueType::Number) \
+    \
+    M(BigQueryStorageReadSessions, "Number of read sessions created in the BigQuery Storage Read API.", ValueType::Number) \
+    M(BigQueryStorageReadStreams, "Number of streams that BigQuery split the read sessions of the BigQuery Storage Read API into.", ValueType::Number) \
+    M(BigQueryStorageReadEstimatedBytesScanned, "The size of the data that BigQuery estimated the read sessions of the BigQuery Storage Read API to scan, which is what reading them to the end is billed for. It is known before any row is read, and does not depend on how many rows satisfy the row restriction.", ValueType::Bytes) \
+    M(BigQueryStorageReadStreamResumptions, "Number of times a stream of the BigQuery Storage Read API was reopened at the row it stopped at after the connection broke.", ValueType::Number) \
+    M(BigQueryStorageReadReceivedBytes, "Size of the Arrow record batches received from the BigQuery Storage Read API.", ValueType::Bytes) \
+    \
+    M(DiskGCSGetObject, "Number of GCS API ReadObject calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSWriteObject, "Number of GCS API resumable upload (WriteObject) calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSInsertObject, "Number of GCS API single-request upload (InsertObject) calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSGetObjectMetadata, "Number of GCS API GetObjectMetadata calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSListObjects, "Number of GCS API ListObjects calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSDeleteObjects, "Number of GCS API DeleteObject calls for a GCS disk.", ValueType::Number) \
+    M(DiskGCSCopyObject, "Number of GCS API RewriteObject calls for a GCS disk.", ValueType::Number) \
+    \
+    M(GCSGetRequestThrottlerCount, "Number of native GCS GET requests passed through throttler: blocked and not blocked.", ValueType::Number) \
+    M(GCSGetRequestThrottlerBlocked, "Number of native GCS GET requests blocked by throttler.", ValueType::Number) \
+    M(GCSGetRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform native GCS GET request throttling.", ValueType::Microseconds) \
+    M(GCSPutRequestThrottlerCount, "Number of native GCS PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.", ValueType::Number) \
+    M(GCSPutRequestThrottlerBlocked, "Number of native GCS PUT, POST and PATCH requests (uploads, copies) blocked by throttler.", ValueType::Number) \
+    M(GCSPutRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform native GCS PUT, POST and PATCH request throttling.", ValueType::Microseconds) \
+    M(DiskGCSGetRequestThrottlerCount, "Number of native GCS disk GET requests passed through throttler: blocked and not blocked.", ValueType::Number) \
+    M(DiskGCSGetRequestThrottlerBlocked, "Number of native GCS disk GET requests blocked by throttler.", ValueType::Number) \
+    M(DiskGCSGetRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform native GCS disk GET request throttling.", ValueType::Microseconds) \
+    M(DiskGCSPutRequestThrottlerCount, "Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.", ValueType::Number) \
+    M(DiskGCSPutRequestThrottlerBlocked, "Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) blocked by throttler.", ValueType::Number) \
+    M(DiskGCSPutRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH request throttling.", ValueType::Microseconds) \
+    \
+    M(ReadBufferFromGCSMicroseconds, "Time spent on reading from GCS.", ValueType::Microseconds) \
+    M(ReadBufferFromGCSInitMicroseconds, "Time spent opening a GCS object read stream, which includes connecting.", ValueType::Microseconds) \
+    M(ReadBufferFromGCSBytes, "Bytes read from GCS.", ValueType::Bytes) \
+    M(ReadBufferFromGCSRequestsErrors, "Number of exceptions while reading from GCS.", ValueType::Number) \
+    \
+    M(WriteBufferFromGCSMicroseconds, "Time spent on writing to GCS.", ValueType::Microseconds) \
+    M(WriteBufferFromGCSBytes, "Bytes written to GCS.", ValueType::Bytes) \
+    M(WriteBufferFromGCSRequestsErrors, "Number of exceptions while writing to GCS.", ValueType::Number) \
     M(QueryMemoryLimitExceeded, "Number of times when memory limit exceeded for query.", ValueType::Number) \
     M(GlobalMemoryLimitExceeded, "Number of times the global memory limit was exceeded.", ValueType::Number) \
     M(MemoryAllocatedWithoutCheck, "Number of times memory has been allocated without checking for memory constraints.", ValueType::Number) \
@@ -1093,7 +1141,8 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheBackgroundEvictedFileSegments, "Number of file segments evicted by background thread", ValueType::Number) \
     M(FilesystemCacheBackgroundEvictedBytes, "Number of bytes evicted by background thread", ValueType::Number) \
     M(FilesystemCacheIdleClientEvictions, "Number of times all cache entries of an idle distributed-cache client (`user_id`) were purged because no access happened within `idle_client_ttl_sec`.", ValueType::Number) \
-    M(FilesystemCacheBackgroundRemovedInvalidatedEntries, "Number of invalidated (lazily-removed) priority queue entries purged by the background cleanup thread", ValueType::Number) \
+    M(FilesystemCacheBackgroundRemovedInvalidatedEntries, "Number of invalidated (lazily-removed) priority queue entries purged by the background maintenance task", ValueType::Number) \
+    M(FilesystemCacheMaintenanceTaskWakeUps, "Number of times the background maintenance task of a filesystem cache was started ahead of its schedule, because enough invalidated priority queue entries accumulated or because a setting of the invalidated entries cleanup or of idle client eviction was changed", ValueType::Number) \
     M(FilesystemCacheClientsMapLockWaitMicroseconds, "Time spent waiting on a contended per-client (`user_id`) usage map shard lock in the overcommit cache policy", ValueType::Microseconds) \
     M(FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, "Time for which the background thread executed the invalidated priority queue entries cleanup job", ValueType::Milliseconds) \
     M(FilesystemCacheCheckCorrectness, "Number of times FileCache::assertCacheCorrectness was called", ValueType::Number) \
@@ -1889,6 +1938,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetPrunedRowGroups, "The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.", ValueType::Number) \
     M(ParquetRuntimeFilterPrunedRowGroups, "Number of Parquet row groups skipped because their column statistics cannot contain a key of a JOIN runtime filter", ValueType::Number) \
     M(ParquetRuntimeFilterPrunedPages, "Number of Parquet pages skipped because their page index cannot contain a key of a JOIN runtime filter", ValueType::Number) \
+    M(ParquetRowGroupsFullyMatchingPrewhere, "The number of Parquet row groups read without evaluating PREWHERE, because the min/max statistics showed that all their rows pass (see `input_format_parquet_skip_prewhere_for_matching_row_groups`).", ValueType::Number) \
     M(ParquetBloomFilterPrunedRowGroups, "The total number of parquet row groups pruned by bloom filters.", ValueType::Number) \
     M(ParquetDictionaryFilterPrunedRowGroups, "The total number of parquet row groups pruned by dictionary filters (with a bloom filter fallback for columns whose dictionary does not fit the pruning memory budget).", ValueType::Number) \
     M(ParquetFooterReadMicroseconds, "Total time spent reading and deserializing parquet file footers (not served from the parquet metadata cache).", ValueType::Microseconds) \
@@ -1917,7 +1967,7 @@ The server successfully detected this situation and will download merged part fr
     M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
-    M(VortexConvertMicroseconds, "Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns", ValueType::Microseconds) \
+    M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \
     M(VortexReadWaitMicroseconds, "Time the pipeline spent waiting for a Vortex scan to deliver the next split", ValueType::Microseconds) \
     M(ParquetRowsDecodedAsDictionaryIndexes, "Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value", ValueType::Number) \
     M(FilterTransformPassedRows, "Number of rows that passed the filter in the query", ValueType::Number) \
@@ -2096,44 +2146,25 @@ The server successfully detected this situation and will download merged part fr
     #define APPLY_FOR_EVENTS(M) APPLY_FOR_BUILTIN_EVENTS(M)
 #endif
 
-namespace DB::ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-    extern const int SERVER_OVERLOADED;
-}
+/// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of events and its data;
+/// the counter code is in ProfileEventsCounters.cpp.
 
 namespace ProfileEvents
 {
-
 #define M(NAME, DOCUMENTATION, VALUE_TYPE) extern const Event NAME = Event(__COUNTER__);
     APPLY_FOR_EVENTS(M)
 #undef M
 constexpr Event END = Event(__COUNTER__);
+
+const Event Counters::num_counters = END;
 
 /// Row stride padded so each per-CPU row ends on a cache-line boundary. Without this the last
 /// few events of one row share a cache line with the first events of the next row, causing
 /// false sharing across CPUs at row boundaries.
 constexpr size_t counts_per_cache_line = DB::CH_CACHE_LINE_SIZE / sizeof(Count);
 static_assert((counts_per_cache_line & (counts_per_cache_line - 1)) == 0);
-constexpr size_t per_cpu_stride = (static_cast<size_t>(END) + counts_per_cache_line - 1) & ~(counts_per_cache_line - 1);
-
-/// Cell count for a layout: `cpus` padded rows, or a compact single row of raw events.
-ALWAYS_INLINE inline size_t cellCount(uint32_t cpus)
-{
-    return cpus ? static_cast<size_t>(cpus) * per_cpu_stride : static_cast<size_t>(END);
-}
-
-/// Cells are plain `Count` accessed via `std::atomic_ref`; over a suitably aligned object it is
-/// lock-free and generates the same code as a `std::atomic` member (required_alignment == 8).
-ALWAYS_INLINE inline std::atomic_ref<Count> cell(Count * counters, size_t cpu, Event event)
-{
-    return std::atomic_ref<Count>(counters[cpu * per_cpu_stride + event]);
-}
-
-ALWAYS_INLINE inline AlignedCounters allocateCounters(size_t n)
-{
-    return AlignedCounters(new (std::align_val_t{DB::CH_CACHE_LINE_SIZE}) Count[n] {});
-}
+extern const size_t per_cpu_stride = (static_cast<size_t>(END) + counts_per_cache_line - 1) & ~(counts_per_cache_line - 1);
+extern const size_t per_cpu_stride_bytes = per_cpu_stride * sizeof(Count);
 
 /// Per-CPU storage for `global_counters`, cache-line aligned. `Count` is trivially default-
 /// constructible, so this static array is a guaranteed zero-init BSS with no dynamic initializer:
@@ -2141,188 +2172,7 @@ ALWAYS_INLINE inline AlignedCounters allocateCounters(size_t n)
 /// touched rows fault in. An `atomic` element is not trivially constructible and would reintroduce
 /// dynamic initialization for an array this large — hence plain `Count` cells + `atomic_ref`.
 static_assert(std::is_trivially_default_constructible_v<Count>);
-alignas(DB::CH_CACHE_LINE_SIZE) static Count global_counters_storage[PerCPU::MAX_CPUS * per_cpu_stride];
-
-/// `cpus` starts at 0 (single-row layout); `ProfileEventsPerCPUInitializer` flips it to
-/// `PerCPU::getNumCPUs()` before any worker thread exists.
-constexpr Counters::Counters(Count * allocated_counters) noexcept
-    : counters(allocated_counters)
-    , parent(nullptr)
-    , level(VariableContext::Global)
-{}
-
-constinit Counters global_counters(global_counters_storage);
-
-/// Per-CPU width applied to newly-created `User`-level `Counters`. Set to `getNumCPUs()` during
-/// dynamic static init; `setUserPerCPUEnabled(false)` resets it to 0 to force the compact single-row
-/// layout. Read once per `User` ctor; the server sets it at startup before any user exists.
-constinit std::atomic<uint32_t> user_counters_cpus = 0;
-
-/// Switches `global_counters` to per-CPU layout during dynamic static init. Only `cpus` is
-/// mutated — storage stays put, so both pre- and post-flip readers see a valid view of the same
-/// BSS array (pre-flip increments land in row 0, which post-flip sums include). The store is
-/// relaxed-atomic because a thread spawned by an earlier TU's dynamic initializer may already be
-/// incrementing counters while this runs.
-struct ProfileEventsPerCPUInitializer
-{
-    ProfileEventsPerCPUInitializer()
-    {
-        const uint32_t cpus = PerCPU::getNumCPUs();
-        global_counters.cpus.store(cpus, std::memory_order_relaxed);
-        user_counters_cpus.store(cpus, std::memory_order_relaxed);
-    }
-};
-static const ProfileEventsPerCPUInitializer profile_events_per_cpu_initializer;
-
-void setUserPerCPUEnabled(bool enabled)
-{
-    user_counters_cpus.store(enabled ? PerCPU::getNumCPUs() : 0, std::memory_order_relaxed);
-}
-
-const Event Counters::num_counters = END;
-
-
-Timer::Timer(Counters & counters_, Event timer_event_, Resolution resolution_)
-    : counters(counters_), timer_event(timer_event_), resolution(resolution_)
-{
-}
-
-Timer::Timer(Counters & counters_, Event timer_event_, Event counter_event, Resolution resolution_)
-    : Timer(counters_, timer_event_, resolution_)
-{
-    counters.increment(counter_event);
-}
-
-UInt64 Timer::get()
-{
-    return watch.elapsedNanoseconds() / static_cast<UInt64>(resolution);
-}
-
-void Timer::end()
-{
-    counters.increment(timer_event, get());
-    watch.reset();
-}
-
-Counters::Counters(VariableContext level_, Counters * parent_)
-    /// `User`-level instances snapshot `user_counters_cpus` (stable post-init, server-tunable);
-    /// other levels stay single-row (`cpus == 0`). `cpus` is read once and the allocation is
-    /// sized from it, so the layout and the row count cannot disagree.
-    : cpus(level_ == VariableContext::User ? user_counters_cpus.load(std::memory_order_relaxed) : 0)
-    , counters_holder(allocateCounters(cellCount(cpus.load(std::memory_order_relaxed))))
-    , parent(parent_)
-    , level(level_)
-{
-    counters = counters_holder.get();
-}
-
-Counters::Counters(Counters && src) noexcept
-    : counters(std::exchange(src.counters, nullptr))
-    , cpus(src.cpus.exchange(0, std::memory_order_relaxed))
-    , counters_holder(std::move(src.counters_holder))
-    , parent(src.parent.exchange(nullptr, std::memory_order_acquire))
-    , should_trace_array(src.should_trace_array.exchange(nullptr, std::memory_order_acquire))
-    , should_trace_holder(std::move(src.should_trace_holder))
-    , trace_all_profile_events(src.trace_all_profile_events.load(std::memory_order_relaxed))
-    , level(src.level)
-{
-}
-
-void Counters::resetCounters()
-{
-    if (!counters)
-        return;
-    const size_t total = cellCount(cpus.load(std::memory_order_relaxed));
-    for (size_t i = 0; i < total; ++i)
-        std::atomic_ref<Count>(counters[i]).store(0, std::memory_order_relaxed);
-}
-
-Count Counters::load(Event event) const
-{
-    const uint32_t rows = cpus.load(std::memory_order_relaxed);
-    if (!rows)
-        return cell(counters, 0, event).load(std::memory_order_relaxed);
-    Count sum = 0;
-    for (uint32_t s = 0; s < rows; ++s)
-        sum += cell(counters, s, event).load(std::memory_order_relaxed);
-    return sum;
-}
-
-void Counters::setParent(Counters * parent_)
-{
-    parent.store(parent_, std::memory_order_release);
-}
-
-void Counters::setUserCounters(Counters * user)
-{
-    auto * current_val = this;
-    auto * parent_val = this->parent.load(std::memory_order_acquire);
-
-    while (parent_val != nullptr && parent_val->level != VariableContext::Global && parent_val->level != VariableContext::User)
-    {
-        current_val = parent_val;
-        parent_val = current_val->parent.load(std::memory_order_acquire);
-    }
-
-    current_val->parent.store(user, std::memory_order_release);
-}
-
-void Counters::setTraceAllProfileEvents()
-{
-    trace_all_profile_events.store(true, std::memory_order_relaxed);
-}
-
-void Counters::fetchAdd(Event event, Count amount, int32_t cpu)
-{
-    const uint32_t rows = cpus.load(std::memory_order_relaxed);
-    if (rows)
-    {
-        /// `cpu` may be >= rows if a CPU above `MAX_CPUS` is online, and -1 on error. In both
-        /// cases, fall back to row 0 — still atomic, still correct, just with less cache locality.
-        const size_t row = (cpu >= 0 && static_cast<uint32_t>(cpu) < rows) ? static_cast<size_t>(cpu) : 0;
-        cell(counters, row, event).fetch_add(amount, std::memory_order_relaxed);
-    }
-    else
-        cell(counters, 0, event).fetch_add(amount, std::memory_order_relaxed);
-}
-
-void Counters::reset()
-{
-    setParent(nullptr);
-    resetCounters();
-}
-
-Counters::Snapshot::Snapshot()
-    : counters_holder(new Count[num_counters] {})
-{}
-
-Counters::Snapshot::Snapshot(const Snapshot & other)
-    /// Every counter is overwritten right below, so zeroing the 12 KB first is pure waste. A query log
-    /// element carries a snapshot and is copied on every logged query.
-    : counters_holder(std::make_unique_for_overwrite<Count[]>(num_counters))
-{
-    std::copy(other.counters_holder.get(), other.counters_holder.get() + num_counters, counters_holder.get());
-}
-
-Counters::Snapshot & Counters::Snapshot::operator=(const Snapshot & other)
-{
-    if (this == &other)
-        return *this;
-
-    if (!counters_holder)
-        counters_holder = std::make_unique_for_overwrite<Count[]>(num_counters);
-
-    std::copy(other.counters_holder.get(), other.counters_holder.get() + num_counters, counters_holder.get());
-    return *this;
-}
-
-Counters::Snapshot Counters::getPartiallyAtomicSnapshot() const
-{
-    Snapshot res;
-    for (Event i = Event(0); i < num_counters; ++i)
-        res.counters_holder[i] = load(i);
-    return res;
-}
+alignas(DB::CH_CACHE_LINE_SIZE) Count global_counters_storage[PerCPU::MAX_CPUS * per_cpu_stride];
 
 static const std::array<std::string_view, END> names =
 {
@@ -2348,93 +2198,6 @@ const std::string_view & getDocumentation(Event event)
     return docs[event];
 }
 
-static const std::unordered_map<std::string_view, Event> & getNameToEventMap()
-{
-    static const std::unordered_map<std::string_view, Event> map =
-    {
-#define M(NAME, DOCUMENTATION, VALUE_TYPE) {#NAME, ProfileEvents::NAME},
-        APPLY_FOR_EVENTS(M)
-#undef M
-    };
-
-    return map;
-}
-
-/// Get ProfileEvent by its name
-Event getByName(std::string_view name)
-{
-    const auto & map = getNameToEventMap();
-    auto it = map.find(name);
-    if (it == map.end())
-    {
-        DB::VectorWithMemoryTracking<String> all_names;
-        all_names.reserve(names.size());
-        for (const auto & known_name : names)
-            all_names.emplace_back(known_name);
-
-        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unknown profile event: {}{}",
-            name, DB::getHintsErrorMessageSuffix(DB::NamePrompter<3>::getHints(String(name), all_names)));
-    }
-
-    return it->second;
-}
-
-std::optional<Event> tryGetByName(std::string_view name)
-{
-    const auto & map = getNameToEventMap();
-    auto it = map.find(name);
-    if (it == map.end())
-        return std::nullopt;
-    return it->second;
-}
-
-void Counters::setTraceProfileEvent(Event event)
-{
-    auto * trace_array = should_trace_array.load(std::memory_order_acquire);
-    if (!trace_array)
-    {
-        /// It is very unlikely that it will be allocated twice, since we set it at the beginning of the query
-        auto fresh = std::make_unique<std::atomic_bool[]>(num_counters);
-        std::atomic_bool * expected = nullptr;
-        if (should_trace_array.compare_exchange_strong(expected, fresh.get(), std::memory_order_release, std::memory_order_acquire))
-        {
-            should_trace_holder = std::move(fresh);
-            trace_array = should_trace_holder.get();
-        }
-        else
-            trace_array = expected;
-    }
-    trace_array[event].store(true, std::memory_order_relaxed);
-}
-
-/// A range adaptor that applies `trimWhitespace` to every element,
-/// e.g. `std::views::split(list, ',') | trimWhitespaceTransform`.
-/// It is kept local to this file on purpose: `Common/StringUtils.h` is directly included by more than
-/// two hundred translation units, and exporting this adaptor from there would pull `<ranges>` into all of them.
-static constexpr auto trimWhitespaceTransform = std::views::transform([](auto && token)
-{
-    return trimWhitespace(std::string_view(token.begin(), token.end()));
-});
-
-void Counters::setTraceProfileEvents(const String & events_list)
-{
-    /// The list is written by a human, so allow spaces around the names and a trailing comma.
-    bool has_any = false;
-    for (const auto name : std::views::split(std::string_view(events_list), ',') | trimWhitespaceTransform)
-    {
-        if (name.empty())
-            continue;
-
-        setTraceProfileEvent(getByName(name));
-        has_any = true;
-    }
-
-    /// An empty list means "trace everything" - keep this behaviour when the list contains only separators and spaces.
-    if (!has_any)
-        setTraceAllProfileEvents();
-}
-
-
 ValueType getValueType(Event event)
 {
     static ValueType strings[] =
@@ -2448,153 +2211,6 @@ ValueType getValueType(Event event)
 }
 
 Event end() { return END; }
-
-bool checkCPUOverload(Int64 os_cpu_busy_time_threshold, double min_ratio, double max_ratio, bool should_throw)
-{
-    if ((max_ratio <= 0.0) || (max_ratio <= min_ratio))
-        return false;
-    double cpu_load = global_counters.getCPUOverload(os_cpu_busy_time_threshold);
-
-    if (cpu_load > DBL_EPSILON)
-    {
-        double current_ratio = std::min(std::max(min_ratio, cpu_load), max_ratio);
-        double probability_to_throw = (max_ratio <= min_ratio) ? 0.0 : (current_ratio - min_ratio) / (max_ratio - min_ratio);
-
-        const PreformattedMessage error_message = PreformattedMessage::create("CPU is overloaded, CPU is waiting for execution way more than executing, "
-                "ratio of wait time (OSCPUWaitMicroseconds metric) to busy time (OSCPUVirtualTimeMicroseconds metric) is {}. "
-                "Min ratio for error {}{}, max ratio for error {}{}, probability used to decide whether to {} {}.{}",
-                current_ratio,
-                should_throw ? "(min_os_cpu_wait_time_ratio_to_throw setting) " : "",
-                min_ratio,
-                should_throw ? "(max_os_cpu_wait_time_ratio_to_throw setting) " : "",
-                max_ratio,
-                should_throw ? "discard the query" : "drop the connection",
-                probability_to_throw,
-                should_throw ? " Consider reducing the number of queries or increase backoff between retries." : "");
-
-        if (std::bernoulli_distribution server_overloaded(probability_to_throw); server_overloaded(thread_local_rng))
-        {
-            if (should_throw)
-                throw DB::Exception(error_message, DB::ErrorCodes::SERVER_OVERLOADED);
-            else
-            {
-                LOG_ERROR(getLogger("ProfileEvents"), error_message);
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-void increment(Event event, Count amount)
-{
-    DB::CurrentThread::getProfileEvents().increment(event, amount);
-}
-
-void incrementNoTrace(Event event, Count amount)
-{
-    DB::CurrentThread::getProfileEvents().incrementNoTrace(event, amount);
-}
-
-void incrementSignalSafe(Event event, Count amount)
-{
-    DB::CurrentThread::getProfileEvents().incrementSignalSafe(event, amount);
-}
-
-double Counters::getCPUOverload(Int64 os_cpu_busy_time_threshold, bool reset)
-{
-    /// It's possible that we'll have slightly inconsistent values between wait time and busy time. But since we take the value of CPU wait time first,
-    /// it should not affect the situation a lot. In the worst case scenario we will have a slightly lower CPU overload value than it should be, but it's fine.
-    Int64 curr_cpu_wait_microseconds = static_cast<Int64>(load(OSCPUWaitMicroseconds));
-    Int64 curr_cpu_virtual_time_microseconds = static_cast<Int64>(load(OSCPUVirtualTimeMicroseconds));
-
-    Int64 os_cpu_wait_microseconds = curr_cpu_wait_microseconds - static_cast<Int64>(prev_cpu_wait_microseconds.load(std::memory_order_acquire));
-    Int64 os_cpu_virtual_time_microseconds = curr_cpu_virtual_time_microseconds - static_cast<Int64>(prev_cpu_virtual_time_microseconds.load(std::memory_order_acquire));
-
-    if (reset)
-    {
-        /// It's important to update wait time first, since the atomicity is not guaranteed for both counters at the same time.
-        /// So in the worst case scenario, we'll update prev wait time first, which will result in an underestimated wait time and lower CPU overload value.
-        prev_cpu_wait_microseconds.store(curr_cpu_wait_microseconds, std::memory_order_release);
-        prev_cpu_virtual_time_microseconds.store(curr_cpu_virtual_time_microseconds, std::memory_order_release);
-    }
-
-    if (os_cpu_virtual_time_microseconds <= os_cpu_busy_time_threshold || os_cpu_wait_microseconds <= 0)
-        return 0;
-
-    return static_cast<double>(os_cpu_wait_microseconds) / static_cast<double>(os_cpu_virtual_time_microseconds);
-}
-
-void Counters::increment(Event event, Count amount)
-{
-    Counters * current = this;
-    bool send_to_trace_log = false;
-    const int32_t cpu = PerCPU::getCurrentCPU();
-
-    do
-    {
-        current->fetchAdd(event, amount, cpu);
-        /// Small optimization for quite a hot path.
-        /// Load with relaxed as it almost always returns null.
-        /// If non-null, add an acquire fence.
-        if (current->should_trace_array.load(std::memory_order_relaxed))
-        {
-            if (auto * trace_arr = current->should_trace_array.load(std::memory_order_acquire))
-                send_to_trace_log |= trace_arr[event].load(std::memory_order_relaxed);
-        }
-        send_to_trace_log |= current->trace_all_profile_events.load(std::memory_order_relaxed);
-
-        current = current->parent.load(std::memory_order_acquire);
-    } while (current != nullptr);
-
-    if (unlikely(send_to_trace_log))
-        DB::TraceSender::send(DB::TraceType::ProfileEvent, StackTrace(), {.event = event, .increment = amount});
-}
-
-void Counters::incrementNoTrace(Event event, Count amount)
-{
-    Counters * current = this;
-    const int32_t cpu = PerCPU::getCurrentCPU();
-    do
-    {
-        current->fetchAdd(event, amount, cpu);
-        current = current->parent.load(std::memory_order_acquire);
-    } while (current != nullptr);
-}
-
-void Counters::incrementSignalSafe(Event event, Count amount)
-{
-    static_assert(std::atomic_ref<Count>::is_always_lock_free);
-
-    Counters * current = this;
-    /// Must stay async-signal-safe (called from signal/crash handlers), so unlike `incrementNoTrace`
-    /// it does not call `sched_getcpu`; `cpu = -1` routes every level to its row 0.
-    do
-    {
-        current->fetchAdd(event, amount, -1);
-        current = current->parent.load(std::memory_order_acquire);
-    } while (current != nullptr);
-}
-
-CountersIncrement::CountersIncrement(Counters::Snapshot const & snapshot)
-{
-    init();
-    memcpy(increment_holder.get(), snapshot.counters_holder.get(), Counters::num_counters * sizeof(Increment));
-}
-
-/// NO_SANITIZE_UNDEFINED - Hardware perf event counters can overflow, prevent exception in ubsan build
-NO_SANITIZE_UNDEFINED CountersIncrement::CountersIncrement(Counters::Snapshot const & after, Counters::Snapshot const & before)
-{
-    init();
-    for (Event i = Event(0); i < Counters::num_counters; ++i)
-        increment_holder[i] = static_cast<Increment>(after[i]) - static_cast<Increment>(before[i]);
-}
-
-void CountersIncrement::init()
-{
-    increment_holder = std::make_unique<Increment[]>(Counters::num_counters);
-}
 
 }
 

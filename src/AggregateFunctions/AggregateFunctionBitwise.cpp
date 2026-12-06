@@ -120,7 +120,7 @@ struct AggregateFunctionGroupBitXorData
 
 /// Counts bitwise operation on numbers.
 template <typename T, typename Data>
-class AggregateFunctionBitwise final : public IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>
+class AggregateFunctionBitwise final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>
 {
 private:
     MULTITARGET_FUNCTION_X86_V4(
@@ -196,7 +196,7 @@ private:
 
 public:
     explicit AggregateFunctionBitwise(const DataTypePtr & type)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
     {}
 
     [[nodiscard]] String getName() const override { return Data::name(); }

@@ -230,6 +230,9 @@ private:
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
 
+    /// Remove the block ids of parts whose data is discarded from the deduplication log.
+    void dropDeduplicationLogParts(const DataPartsVector & parts);
+
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.
@@ -359,7 +362,7 @@ private:
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
     // Partition helpers
-    void dropPartNoWaitNoThrow(const String & part_name) override;
+    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);

@@ -621,7 +621,7 @@ def main():
         and not args.test
     ):
         changed_files = info.get_changed_files()
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         # The plan-based parallel replicas jobs too: a change to the job script can break how they
         # install and start the server with the plan-based profile.
@@ -634,8 +634,8 @@ def main():
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
                 j.name
-                for j in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
-                + JobConfigs.functional_tests_arm_binary_plan_based_parallel_replicas_jobs
+                for j in JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
+                + JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
             ]
         if changed_files:
             # A changed test data submodule is owned by the tests that read it:
@@ -986,19 +986,13 @@ def main():
     if is_targeted_check:
         assert not args.test, "--test cannot override the test selection"
         try:
-            # Every targeted job selects on its own. The inputs are pinned to
-            # `Targeting.selection_cutoff`, so all jobs of an attempt agree.
-            if targeter.selection_code_changed():
-                Shell.check(
-                    "python3 -m ci.jobs.scripts.test_selection_smoke", strict=True
-                )
-            # Always rerun the PR's changed/new tests, including in the merge
-            # queue: run against the merge group state they catch a changed test
-            # that a `master` commit landing after the PR's last CI run broke.
-            # (The merge queue used to leave this to a separate flaky check.)
-            tests, selection_result = targeter.get_all_relevant_tests_with_info(
-                include_changed_tests=True
-            )
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest. The pre-hook also runs the
+            # selector self-test (`test_selection_smoke`) before its live queries,
+            # so there is no in-container smoke check here.
+            tests, selection_result = targeter.load_prehook_selection()
             SELECTION_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
             SELECTION_MANIFEST.write_text(
                 json.dumps(
@@ -1224,7 +1218,11 @@ def main():
             f"prof_prefix:{temp_dir}/jemalloc_profiles/clickhouse.jemalloc"
         )
 
-        if not is_llvm_coverage:
+        # Bugfix validation runs with downloaded master-side binaries and has no
+        # CI Logs credentials provisioned for it, so configuring the export would
+        # only emit a "Failed to configure log export" workflow warning. Its system
+        # logs are not exported, so skip the setup entirely.
+        if not is_llvm_coverage and not is_bugfix_validation:
             commands.append(configure_log_export)
 
         results.append(
@@ -1298,7 +1296,9 @@ def main():
                 # triaging Kafka/Avro test failures caused by a broken setup.
                 return False
 
-            if not Info().is_local_run:
+            # Skipped for bugfix validation, which never configured the export
+            # (see the INSTALL stage); there is nothing to start.
+            if not Info().is_local_run and not is_bugfix_validation:
                 if not CH.start_log_exports(stop_watch.start_time):
                     info.add_workflow_warning("Failed to start log export")
                     print("Failed to start log export")
