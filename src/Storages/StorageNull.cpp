@@ -68,6 +68,11 @@ public:
 
     String getName() const override { return "NullStreamingSource"; }
 
+    /// The source never ends by itself: it returns the inserted blocks until the query is cancelled or its output
+    /// is closed. This prevents choosing transforms that buffer the output until the end of the input, e.g.
+    /// `ExternalLimitByTransform`.
+    bool isUnboundedSource() const override { return true; }
+
     Status prepare() override
     {
         if (isCancelled())
