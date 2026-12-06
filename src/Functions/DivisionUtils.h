@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/NaNUtils.h>
 #include <DataTypes/NumberTraits.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -124,6 +125,9 @@ struct DivideIntegralImpl
     using ResultType = typename NumberTraits::ResultOfIntegerDivision<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// No mainstream ISA (x86 SSE/AVX/AVX-512, ARM NEON/SVE/SVE2) has SIMD
     /// integer division. Auto-vectorization wraps each scalar div in
     /// extract/insert making the loop ~3x larger and slower.
@@ -187,6 +191,8 @@ template <typename A, typename B>
 struct DivideIntegralOrNullImpl : DivideIntegralImpl<A, B>
 {
     using ResultType = typename NumberTraits::ResultOfIntegerDivision<A, B>::Type;
+    /// Unlike in `intDiv`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 
     template<typename Result = ResultType>
     static Result apply(A a, B b)
@@ -207,6 +213,9 @@ struct ModuloImpl
 
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// Integer modulo uses the same `div` instruction as integer division — no
     /// SIMD benefit, only code bloat.  But the float path (a - trunc(a/b)*b)
     /// vectorizes well (divpd/roundpd are 2x throughput of divsd/roundsd).
@@ -217,6 +226,7 @@ struct ModuloImpl
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
 
     template <typename Result = ResultType>
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     static Result apply(A a, B b)
     {
         if constexpr (is_floating_point<ResultType>)
@@ -322,6 +332,8 @@ struct ModuloLegacyImpl : ModuloImpl<A, B>
     using ResultType = typename NumberTraits::ResultOfModuloLegacy<A, B>::Type;
     using IntegerAType = typename NumberTraits::ToInteger<A>::Type;
     using IntegerBType = typename NumberTraits::ToInteger<B>::Type;
+    /// Unlike in `modulo`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = false; /// moduloLegacy is only used in partition key expression
@@ -378,6 +390,8 @@ template <typename A, typename B>
 struct ModuloOrNullImpl : ModuloImpl<A, B>
 {
     using ResultType = typename NumberTraits::ResultOfModulo<A, B>::Type;
+    /// Unlike in `modulo`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
@@ -394,8 +408,11 @@ struct PositiveModuloImpl : ModuloImpl<A, B>
 {
     using OriginResultType = typename ModuloImpl<A, B>::ResultType;
     using ResultType = typename NumberTraits::ResultOfPositiveModulo<A, B>::Type;
+    /// Unlike in `modulo`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 
     template <typename Result = ResultType>
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     static Result apply(A a, B b)
     {
         auto res = ModuloImpl<A, B>::template apply<OriginResultType>(a, b);

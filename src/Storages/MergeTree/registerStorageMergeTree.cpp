@@ -54,6 +54,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
+    extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -68,6 +69,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_tuple_element_aggregation;
     extern const MergeTreeSettingsBool allow_floating_point_partition_key;
+    extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
@@ -292,7 +294,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
         if (!ast_replica_name || ast_replica_name->value.getType() != Field::Types::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name must be a string literal{}", verbose_help_message);
 
-        if (!query.attach && is_replicated_database
+        if ((isFreshDefinition(mode) || mode == LoadingStrictnessLevel::SECONDARY_CREATE) && is_replicated_database
             && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 0)
         {
             /// Allow specifying engine arguments even with database_replicated_allow_replicated_engine_arguments=0 (not allowed) but only
@@ -309,7 +311,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
                     "specify them explicitly, enable setting "
                     "database_replicated_allow_replicated_engine_arguments.");
         }
-        if (!query.attach && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 1)
+        if (!expectsExistingState(mode) && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 1)
         {
             LOG_WARNING(
                 &Poco::Logger::get("registerStorageMergeTree"),
@@ -317,7 +319,8 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
                 "zookeeper_path and replica_name in ReplicatedMergeTree arguments");
         }
 
-        if (!query.attach && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 2)
+        /// An existing table keeps its path.
+        if (!expectsExistingState(mode) && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 2)
         {
             LOG_WARNING(&Poco::Logger::get("registerStorageMergeTree"), "Replacing user-provided ZooKeeper path and replica name ({}, {}) "
                                                                      "with default arguments", ast_zk_path->value.safeGet<String>(), ast_replica_name->value.safeGet<String>());
@@ -582,7 +585,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// In new syntax argument can be literal or identifier or array/tuple of identifiers.
         evaluateEngineArgs(engine_args, args.getLocalContext());
     }
-    else if (args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
+    else if (isFreshDefinition(args.mode) && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "This syntax for *MergeTree engine is deprecated. "
                                                    "Use extended storage definition syntax with ORDER BY/PRIMARY KEY clause. "
@@ -590,8 +593,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// A `Replicated` database replays a full-definition `ATTACH` on every secondary with
-    /// `LoadingStrictnessLevel::ATTACH` (`attach` outranks `secondary`), so only the initial execution
-    /// judges it: a secondary refusing what the initiator committed would retry its queue entry forever.
+    /// `LoadingStrictnessLevel::ATTACH`, so only the initial execution judges it: a secondary
+    /// refusing what the initiator committed would retry its queue entry forever.
     const bool is_ddl_replay = isSecondaryDDLReplay(args.getLocalContext());
 
     /// Extract zookeeper path and replica name from engine arguments.
@@ -599,17 +602,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     if (replicated)
     {
-        /// Only a freshly supplied definition is validated: a CREATE, or a full-definition ATTACH.
+        /// Only a freshly supplied definition is validated: a CREATE, a RESTORE or a full-definition ATTACH.
         /// Every other route re-derives a table that already exists and must keep loading. Such a
         /// replay can arrive at CREATE, so `mode` cannot tell it apart and the context carries it.
-        const bool validate_substitutions = (args.mode <= LoadingStrictnessLevel::CREATE
-                || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax))
-            && !args.is_restore_from_backup
+        const bool validate_substitutions = isFreshDefinition(args.mode)
             && !args.getLocalContext()->isRecoveryFromStoredMetadata();
         zookeeper_info = extractZooKeeperPathAndReplicaNameFromEngineArgs(
             args.query, args.table_id, args.engine_name, args.engine_args, args.mode, args.getLocalContext(),
             validate_substitutions,
-            /*validate_injected_defaults=*/ validate_substitutions || (args.is_restore_from_backup && !is_ddl_replay));
+            /*validate_injected_defaults=*/ validate_substitutions);
 
         if (zookeeper_info.replica_name.empty())
             throw Exception(ErrorCodes::NO_REPLICA_NAME_GIVEN, "No replica name in config{}", verbose_help_message);
@@ -707,11 +708,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
 
-    /// A full-definition `ATTACH TABLE t UUID '...' (...)` is CREATE-like user input even though it
-    /// runs under `LoadingStrictnessLevel::ATTACH`. Definitions read back from metadata stored on this
-    /// server (short `ATTACH`, `ATTACH DATABASE`, restart) carry `attach_short_syntax`, and
-    /// `SECONDARY_CREATE` (`Replicated`-database DDL replay, `RESTORE`) also replays validated ones.
-    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
+    const bool is_fresh_definition = isFreshDefinition(args.mode);
 
     /// A definition re-derived from metadata stored in Keeper arrives as a plain `CREATE` with no
     /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
@@ -731,8 +728,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
     }
 
-    /// Like the check above, but a full-definition `ATTACH` is exempt too, so an existing table with such a column stays loadable.
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    /// Like the check above: a replayed definition with such a column stays loadable.
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkLossyCodecOnLowCardinality(columns);
 
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
@@ -783,7 +780,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         metadata.sorting_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// If primary key explicitly defined, than get it from AST
@@ -804,17 +801,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         if (args.storage_def->sample_by)
             metadata.sampling_key = KeyDescription::getKeyFromAST(args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context);
 
         if (args.storage_def->unique_key)
         {
-            /// Fresh definitions only; previously validated metadata loads with the setting off.
-            /// `isFreshTableDefinition` and not `mode <= CREATE`: a short-syntax ATTACH replaying
-            /// stored metadata is not a fresh definition, and gating it makes such a table
-            /// unattachable -- and therefore undroppable.
+            /// Fresh definitions only: gating a replayed one makes such a table unattachable,
+            /// and therefore undroppable.
             if (is_fresh_definition && !local_settings[Setting::enable_unique_key])
             {
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -950,10 +945,13 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         else if (local_settings[Setting::allow_suspicious_ttl_expressions])
             ttl_validation_mode = TTLValidationMode::SkipValidation;
 
+        /// Analyzed with the query context, as `ALTER TABLE ... MODIFY TTL` does, so that the settings of the query and the
+        /// session gate the codec of `RECOMPRESS` (`allow_suspicious_codecs`, `enable_*_codec`) like a column `CODEC`.
+        /// `getTTLForTableFromAST` checks itself that the TTL can also be analyzed in the global context, where it is loaded.
         if (args.storage_def->ttl_table)
         {
             metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
-                args.storage_def->ttl_table->ptr(), metadata.columns, context, metadata.primary_key, ttl_validation_mode);
+                args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
@@ -964,7 +962,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// intentionally skipped because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
-        /// `LoadingStrictnessLevel::ATTACH` and must still be subject to these checks.
+        /// an `ATTACH` level and must still be subject to these checks.
         storage_settings->loadFromQuery(
             *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
             args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
@@ -980,16 +978,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
-
-        /// `MergeTreeData` runs `sanityCheck` on the settings it is given when the mode says `CREATE`, so a
-        /// full-definition `ATTACH` is the fresh definition left to check. Without this it can state a value
-        /// such as `index_granularity = 0` that the same `CREATE` refuses, and the table is created broken.
-        if (is_fresh_definition && args.mode > LoadingStrictnessLevel::CREATE)
-        {
-            context->getGlobalContext()->initializeBackgroundExecutorsIfNeeded();
-            storage_settings->sanityCheck(
-                context->getMergeMutateExecutor()->getMaxTasksCount(), context->wasBackgroundPoolAutoLowered());
-        }
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
@@ -1054,24 +1042,31 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    if (args.mode <= LoadingStrictnessLevel::CREATE)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
-
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
                     /// as regular indices. Skip one identical to the index generated below, keep any other one.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
+                    bool is_legacy_implicit_index = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
-                        if (((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
+                        is_legacy_implicit_index
+                            = ((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
                                 || (metadata.add_minmax_index_for_string_columns && isString(col_type))
                                 || (metadata.add_minmax_index_for_temporal_columns && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type)))
-                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine())
-                            continue;
+                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine();
                     }
+
+                    /// A backup made before 25.12 has the implicit indices too.
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !is_legacy_implicit_index))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
+
+                    if (is_legacy_implicit_index)
+                        continue;
                 }
 
-                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
+                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
+                    index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    /* validate_expressions = */ check_aliases));
             }
         }
 
@@ -1106,12 +1101,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 try
                 {
                     auto projection = ProjectionDescription::getProjectionFromAST(
-                        projection_ast, columns, &metadata.partition_key, context, args.mode, args.query.attach_short_syntax);
+                        projection_ast, columns, &metadata.partition_key, context, args.mode);
                     metadata.projections.add(std::move(projection));
                 }
                 catch (...)
                 {
-                    if (args.mode < LoadingStrictnessLevel::FORCE_ATTACH)
+                    if (!isLoadingFromExistingMetadata(args.mode))
                         throw;
                     /// Only the analyzed description, which query execution needs, is missing. The declaration itself
                     /// stays in the metadata, so a later rewrite of the CREATE query still contains it.
@@ -1173,7 +1168,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             KeyDescription::checkNoAlias(engine_args[arg_num].get(), "PRIMARY KEY");
         metadata.sorting_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// In old syntax primary_key always equals to sorting key.
@@ -1188,7 +1183,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         const auto * ast = engine_args[arg_num]->as<ASTLiteral>();
         if (ast && ast->value.getType() == Field::Types::UInt64)
@@ -1206,7 +1201,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index granularity must be a positive integer{}", verbose_help_message);
         ++arg_num;
 
-        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
 
@@ -1214,11 +1209,17 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 
+    /// Not for a `RESTORE`, so that a backup of a table with such an expression stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
+        MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
+
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
-        MergeTreeData::checkStoredExpressions(metadata, args.getLocalContext());
+        MergeTreeData::checkStoredExpressions(
+            metadata, args.getLocalContext(), /*analyze_ttl_defaults=*/args.mode != LoadingStrictnessLevel::RESTORE);
 
     DataTypes data_types = metadata.partition_key.data_types;
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
+    if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
     {
         for (size_t i = 0; i < data_types.size(); ++i)
             if (isFloat(data_types[i]))
@@ -1226,9 +1227,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     "Floating point partition key is not supported: {}", metadata.partition_key.column_names[i]);
     }
 
-    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE)
+    if (metadata.hasProjections() && is_fresh_definition)
     {
-        /// Now let's handle the merge tree family. Note we only handle in the mode of CREATE due to backward compatibility.
+        /// Now let's handle the merge tree family. Note we only handle a fresh definition due to backward compatibility.
         /// Otherwise, it would fail to start in the case of existing projections with special mergetree.
         if (merging_params.mode != MergeTreeData::MergingParams::Mode::Ordinary
             && (*storage_settings)[MergeTreeSetting::deduplicate_merge_projection_mode] == DeduplicateMergeProjectionMode::THROW)
@@ -1238,7 +1239,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 merging_params.getModeName());
     }
 
-    if (metadata.secondary_indices.hasType("vector_similarity") && args.mode == LoadingStrictnessLevel::CREATE && !is_ddl_replay
+    if (metadata.secondary_indices.hasType("vector_similarity") && is_fresh_definition && !is_ddl_replay
         && !is_stored_definition)
         MergeTreeData::checkVectorSimilarityIndexIsAllowed(merging_params, *storage_settings);
 
@@ -1260,13 +1261,23 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         merging_params.allow_tuple_element_aggregation = false;
     }
 
+    /// Before construction, which creates directories and Keeper nodes that a rejected definition would leave behind.
+    /// Only for a fresh definition: a stored one is checked after construction, as before, only by the queries that
+    /// checked it, so a table stored before a check was added keeps loading on startup and on `ATTACH DATABASE`.
+    if (is_fresh_definition)
+        validateColumnsAgainstVirtuals(
+            metadata.columns,
+            MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),
+            !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
+            args.engine_name);
+
     if (replicated)
     {
         /** `table_readonly` is not supported for `ReplicatedMergeTree`, so a definition that states it
           * is refused. Only a fresh definition is: a table that already exists has to keep loading,
           * however its metadata came to carry the setting - which the `convert_to_replicated` flag
           * produced before it learned to refuse such a table. That covers a short `ATTACH TABLE t`,
-          * `SECONDARY_CREATE` (`RESTORE` from a backup) and the startup levels, as well as the replays
+          * `SECONDARY_CREATE` and the startup levels, as well as the replays
           * of a definition an older initiator committed. `ALTER TABLE ... RESET SETTING table_readonly`
           * is the way out of that state.
           */
@@ -2050,7 +2061,7 @@ TTL date_time + INTERVAL 15 HOUR
 
 When the values in the column expire, ClickHouse replaces them with the default values for the column data type. If all the column values in the data part expire, ClickHouse deletes this column from the data part in a filesystem.
 
-The `TTL` clause can't be used for key columns, or for columns whose subcolumns are used in the sorting or partition key.
+The `TTL` clause can't be used for key columns, or for columns whose subcolumns are used in the sorting or partition key. It can't be used for `ALIAS` or `EPHEMERAL` columns either: they are not stored.
 
 **Examples**
 
@@ -2699,6 +2710,8 @@ Certain MergeTree settings can be overridden at column level:
 
 - `max_compress_block_size` — Maximum size of blocks of uncompressed data before compressing for writing to a table. A compressed block holds at most 256 MiB of uncompressed data, so values above 256 MiB act as 256 MiB. Data written in larger blocks by older versions cannot be read.
 - `min_compress_block_size` — Minimum size of blocks of uncompressed data required for compression when writing the next mark.
+
+For a column with a `Quantized` codec, both settings apply only to its vectors (the array elements); its array sizes and quantized codes use the table-level values. Array sizes shared by several columns of a `Nested` structure are written once, with the settings of the column that writes them first.
 
 Example:
 
