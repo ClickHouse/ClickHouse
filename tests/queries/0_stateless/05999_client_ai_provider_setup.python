@@ -214,6 +214,7 @@ class Session:
                 "ANTHROPIC_BASE_URL",
                 "GOOGLE_API_KEY",
                 "GEMINI_API_KEY",
+                "AWS_BEARER_TOKEN_BEDROCK",
                 "DISPLAY",
                 "WAYLAND_DISPLAY",
                 "SSH_TTY",

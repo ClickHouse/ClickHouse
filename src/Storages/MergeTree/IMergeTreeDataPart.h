@@ -715,7 +715,8 @@ public:
 
 #if USE_ROCKSDB
     /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
-    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`.
+    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`
+    /// while the server has no block cache.
     SSTFileReaderPtr getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const;
 #endif
 
