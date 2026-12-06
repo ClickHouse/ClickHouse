@@ -790,18 +790,19 @@ public:
             const BitPermutation<U> diff = difference;
             const U common_diff = common_difference;
             const U stored_bits = static_cast<U>(negative_bit - 1);
-            const UInt32 negative_bit_index = std::countr_zero(negative_bit);
+            const UInt32 flag_to_sign_shift = BitPermutation<U>::num_bits - 1 - std::countr_zero(negative_bit);
 
             /// The bit that tells the groups apart is moved to the sign bit, where the steps keep it.
             for (UInt32 i = 0; i < count; ++i)
             {
                 const U x = static_cast<U>(values[i]);
-                const U is_negative = static_cast<U>(U(0) - static_cast<U>((x >> negative_bit_index) & 1));
-                values[i] = static_cast<T>(static_cast<U>((x & stored_bits) | (is_negative & sign_bit)));
+                values[i] = static_cast<T>(static_cast<U>((x & stored_bits) | (static_cast<U>(x << flag_to_sign_shift) & sign_bit)));
             }
 
-            for (UInt32 step = num_steps; step-- > 0;)
+            /// The steps of the compression in the reverse order.
+            for (UInt32 n = 0; n < num_steps; ++n)
             {
+                const UInt32 step = num_steps - 1 - n;
                 const U move = first.moves[step];
                 const U move_diff = diff.moves[step];
                 if (!(move | move_diff))
@@ -824,8 +825,9 @@ public:
         }
         else
         {
-            for (UInt32 step = num_steps; step-- > 0;)
+            for (UInt32 n = 0; n < num_steps; ++n)
             {
+                const UInt32 step = num_steps - 1 - n;
                 const U move = first.moves[step];
                 if (!move)
                     continue;
