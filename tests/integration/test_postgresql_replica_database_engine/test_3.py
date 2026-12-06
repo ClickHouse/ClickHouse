@@ -3741,8 +3741,8 @@ def test_table_engine_unsupported_structure_error(started_cluster):
             "PostgreSQL array has unsupported number of dimensions: 101",
         ),
         "mpg_unsupported_numeric": (
-            "(key integer PRIMARY KEY, a numeric(100, 2))",
-            "Precision 100 and scale 2 are too big and not supported",
+            "(key integer PRIMARY KEY, a numeric(200, 2))",
+            "Precision 200 and scale 2 are too big and not supported",
         ),
         "mpg_empty_like_array": (
             "(LIKE mpg_like_source INCLUDING ALL)",

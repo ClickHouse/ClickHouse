@@ -199,6 +199,10 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
                 /// there (fail-closed) rather than recovered - a distinct `UInt256` mapping would collide with
                 /// this contract for real PostgreSQL sources.
                 res = std::make_shared<DataTypeInt256>();
+            else if (precision <= DecimalUtils::max_precision<Decimal512>)
+                /// A numeric with a fractional part and more digits than Decimal256 holds. The mapping of a
+                /// numeric without a fractional part above stays as it was before Decimal512 existed.
+                res = createDecimal<DataTypeDecimal>(precision, scale);
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Precision {} and scale {} are too big and not supported", precision, scale);
         }
