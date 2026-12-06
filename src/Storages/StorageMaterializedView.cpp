@@ -339,9 +339,11 @@ namespace
                 *table);
 
         /// An `ALIAS` column of the source is expanded into its expression only by the analyzer, after this check,
-        /// so a `joinGet` or `IN table` in it is not visible in the query. Reject a source with such a column, also
-        /// when the query does not seem to use it: the analyzer can reach it through other `ALIAS` columns, and a refresh
-        /// that silently loses rows is worse than a rejected definition.
+        /// so a `joinGet` or `IN table` in it is not visible in the query. The same holds for a `DEFAULT` or
+        /// `MATERIALIZED` column: a part written before the column was added does not contain it, and its expression
+        /// is evaluated while reading the part. Reject a source with such a column, also when the query does not seem
+        /// to use it: the analyzer can reach it through other `ALIAS` columns, and a refresh that silently loses rows
+        /// is worse than a rejected definition.
         if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
         {
             const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
@@ -353,13 +355,15 @@ namespace
             alias_scope.source_columns = in_operand_scope.source_columns;
             for (const auto & column : in_operand_scope.source_columns)
             {
-                if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression)
+                const auto kind = column.default_desc.kind;
+                if ((kind != ColumnDefaultKind::Alias && kind != ColumnDefaultKind::Default && kind != ColumnDefaultKind::Materialized)
+                    || !column.default_desc.expression)
                     continue;
                 if (auto table = findTableOperand(*column.default_desc.expression, alias_scope, alias_context))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Incremental refresh requires exactly one source table, but the `ALIAS` column {} of the source "
+                        "Incremental refresh requires exactly one source table, but the `{}` column {} of the source "
                         "references another table ({}) in `IN` or `joinGet`",
-                        backQuoteIfNeed(column.name), *table);
+                        toString(kind), backQuoteIfNeed(column.name), *table);
             }
         }
 
