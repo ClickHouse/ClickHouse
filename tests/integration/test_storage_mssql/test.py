@@ -103,10 +103,10 @@ def test_data_types(started_cluster):
         "c_decimal\tNullable(Decimal(38, 10))\n"
         "c_date\tNullable(Date32)\n"
         "c_time\tNullable(Time64(7))\n"
-        "c_datetime2\tNullable(DateTime64(7))\n"
-        "c_datetimeoffset\tNullable(DateTime64(7))\n"
-        "c_datetime\tNullable(DateTime64(3))\n"
-        "c_smalldatetime\tNullable(DateTime64(0))\n"
+        "c_datetime2\tNullable(DateTime64(7, \\'UTC\\'))\n"
+        "c_datetimeoffset\tNullable(DateTime64(7, \\'UTC\\'))\n"
+        "c_datetime\tNullable(DateTime64(3, \\'UTC\\'))\n"
+        "c_smalldatetime\tNullable(DateTime64(0, \\'UTC\\'))\n"
         "c_guid\tNullable(UUID)\n"
         "c_char\tNullable(String)\n"
         "c_varchar\tNullable(String)\n"
@@ -144,6 +144,13 @@ def test_data_types(started_cluster):
         "2\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t"
         "\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t8\n"
     )
+
+    # A date and time without a time zone is the same text and the same point in time in a session with any time zone.
+    for time_zone in ("Asia/Tokyo", "America/New_York"):
+        assert node.query(
+            f"SELECT c_datetime2, c_datetime, c_smalldatetime, c_datetimeoffset, toUnixTimestamp64Milli(c_datetimeoffset) FROM {types} WHERE id = 1",
+            settings={"session_timezone": time_zone},
+        ) == "9999-12-31 23:59:59.9999999\t1753-01-01 00:00:00.003\t2079-06-06 23:59:00\t2024-02-29 18:00:00.1234567\t1709229600123\n"
 
     # The structure of a query, and a type that is not supported.
     aggregated = mssql("query('SELECT COUNT(*) AS n, MAX(c_bigint) AS m FROM dbo.types')")
@@ -188,6 +195,12 @@ def test_conditions(started_cluster):
         "created > '2024-01-02 00:00:00.002'", "created < '2024-01-04 12:00:00.998'", "created <= '2024-01-04 12:00:00.997'",
         "created >= '2024-01-04'", "created > toDateTime64('2024-01-04 12:00:00.9965', 4)", "created < now()",
         "updated > '2024-01-02 00:00:00.0025'", "updated >= '2024-01-04 12:00:00.997'", "updated < toDateTime('2024-01-05 00:00:00', 'Asia/Tokyo')",
+        # A constant of a date and time type is a point in time, in any place of a condition.
+        "updated = toDateTime64('2024-01-04 12:00:00.997', 3)", "updated = toDateTime64('2024-01-04 12:00:00.997', 3, 'UTC')",
+        "updated IN (toDateTime64('2024-01-04 12:00:00.997', 3), toDateTime64('2024-01-01 00:00:00', 3, 'UTC'))",
+        "updated NOT IN (toDateTime64('2024-01-04 21:00:00.997', 3, 'Asia/Tokyo'), toDateTime('2024-01-05 23:59:59'))",
+        "(id, updated) = (4, toNullable(toDateTime64('2024-01-04 12:00:00.997', 3, 'UTC')))", "updated = '2024-01-04T12:00:00.997Z'",
+        "created >= toDateTime('2024-01-04 07:00:00', 'America/New_York')", "created BETWEEN toDateTime('2024-01-02 00:00:00') AND now()",
         "d = '2024-01-02'", "d <= toDate('2024-01-04')", "d < toDateTime('2024-01-04 00:00:01')", "d IN ('2024-01-01', '2024-01-05')",
         "amount = 2.2", "amount >= 2.20", "amount < 4.4::Decimal(18, 2)", "amount IN (1.1, 5.5)", "amount > 3",
         "flag", "flag = 1", "NOT flag", "flag != true",
@@ -221,6 +234,27 @@ def test_conditions(started_cluster):
                 sent = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {table} WHERE {condition} ORDER BY id)", settings=settings)
                 local = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {query} WHERE {condition} ORDER BY id)", settings=settings)
                 assert sent == local, f"{condition} with {settings}"
+
+    # The columns of a table can be declared with a time zone: the values are local times of it then. The conditions on
+    # the dates and times, with the local times around the changes of the offset of New York, select the same rows as
+    # ClickHouse finds itself in all the rows.
+    node.query("DROP TABLE IF EXISTS conditions_new_york")
+    node.query(
+        f"""
+        CREATE TABLE conditions_new_york (id Int32, created Nullable(DateTime64(3, 'America/New_York')), updated Nullable(DateTime64(3, 'America/New_York')))
+        ENGINE = MSSQL('{cluster.mssql_host}:{cluster.mssql_internal_port}', '{DATABASE}', 'conditions', '{mssql_user}', '{mssql_pass}')
+        SETTINGS trust_server_certificate = 1
+        """
+    )
+    for condition in conditions:
+        if "created" not in condition and "updated" not in condition:
+            continue
+        for time_zone in ("UTC", "America/New_York", "Asia/Tokyo"):
+            settings = {"session_timezone": time_zone}
+            sent = node.query(f"SELECT groupArray(id) FROM (SELECT id FROM conditions_new_york WHERE {condition} ORDER BY id)", settings=settings)
+            local = node.query(f"SELECT groupArrayIf(id, {condition}) FROM (SELECT * FROM conditions_new_york ORDER BY id)", settings=settings)
+            assert sent == local, f"{condition} with {settings}"
+    node.query("DROP TABLE conditions_new_york")
 
     # The same with a table whose columns are not `Nullable`, whatever the setting is.
     node.query("DROP TABLE IF EXISTS conditions_not_nullable")
