@@ -1563,7 +1563,15 @@ void ZooKeeper::initSession()
     }
 
     createAncestors(session_path);
-    create(session_path, "", zkutil::CreateMode::Persistent);
+    const auto code = tryCreate(session_path, "", zkutil::CreateMode::Persistent);
+    if (code == Coordination::Error::ZNODEEXISTS)
+    {
+        /// Another session of this server has created the node concurrently, start after it.
+        set(session_path, "", -1, &stat);
+        session_node_version = stat.version;
+        return;
+    }
+    check(code, session_path);
     session_node_version = 0;
 }
 
