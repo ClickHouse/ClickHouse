@@ -163,7 +163,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, DataBlockIsCachedAndServerOwned)
     {
         SSTProbeTargetPart target(/*part=*/nullptr, /*pinned_bitmap=*/nullptr, reader);
         std::vector<std::optional<UInt64>> out;
-        target.findRowIndexBatch(views, out);
+        target.findRowIndexBatch(EncodedKeyBatch(views), out);
         EXPECT_EQ(out[0], 50000u);
     };
     const auto counter = [](ProfileEvents::Event event) { return ProfileEvents::global_counters[event]; };
@@ -278,7 +278,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
             for (size_t iter = 0; iter < 20; ++iter)
             {
                 std::vector<std::optional<UInt64>> out;
-                target.findRowIndexBatch(views, out);
+                target.findRowIndexBatch(EncodedKeyBatch(views), out);
                 for (size_t i = 0; i < NUM_KEYS; ++i)
                     if (out[i] != i)
                         failures.fetch_add(1, std::memory_order_relaxed);
@@ -308,7 +308,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, OnlySharedReaderOpensBufferPerReadBatch)
     {
         SSTProbeTargetPart target(/*part=*/nullptr, /*pinned_bitmap=*/nullptr, reader);
         std::vector<std::optional<UInt64>> out;
-        target.findRowIndexBatch(views, out);
+        target.findRowIndexBatch(EncodedKeyBatch(views), out);
     };
 
     const auto opened_buffers = [] { return ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferOrdinary]; };
