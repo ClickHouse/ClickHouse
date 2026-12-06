@@ -2,7 +2,7 @@
 
 #include <Common/ColumnsHashingImpl.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/HashTable/NullableFixedKeysHashTable.h>
+#include <Common/HashTable/NullableFixedKey.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -1085,7 +1085,8 @@ struct SubRangeStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys
 /// `packFixedBatchOrdered` packs them, then the rows with a NULL once more, as `HashMethodKeysFixed` does for packed
 /// nullable keys. A row thus takes `sizeof(Narrow)` bytes and one of packed keys instead of the 32 bytes that
 /// `packFixed` gives the values together with their null bitmap. A state built for a sub-range of the block
-/// (`for_sub_range`) packs only that range and packs a row outside it on its own.
+/// (`for_sub_range`) packs only that range, if it holds at least `min_rows_to_batch_pack_sub_range` rows, and packs
+/// any other row on its own.
 template <typename Value, typename Narrow, typename Mapped, bool for_sub_range = false>
 struct HashMethodNullableFixedKeys
     : public columns_hashing_impl::HashMethodBase<HashMethodNullableFixedKeys<Value, Narrow, Mapped, for_sub_range>, Value, Mapped, false>
@@ -1098,6 +1099,21 @@ struct HashMethodNullableFixedKeys
     /// The key is read from the packed forms; no allocation.
     static constexpr bool has_cheap_key_holder = true;
     static constexpr bool has_pre_computed_hashes = false;
+
+    /// The packed keys are allocated before probing, even when every key is already present. Matches the padding and
+    /// capacity rounding of `PaddedPODArray::resize_fill` on an empty array.
+    static size_t estimatePreparedKeysMemory(size_t num_rows, const Sizes &)
+    {
+        if (!num_rows)
+            return 0;
+
+        using NarrowArray = PaddedPODArray<Narrow>;
+        using FlagArray = PaddedPODArray<UInt8>;
+        return roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
+                   num_rows, sizeof(Narrow), NarrowArray::pad_left, NarrowArray::pad_right))
+            + roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
+                num_rows, sizeof(UInt8), FlagArray::pad_left, FlagArray::pad_right));
+    }
 
     HashMethodNullableFixedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes_, const HashMethodContextPtr &, RowRange rows = {})
         : key_sizes(key_sizes_)
@@ -1126,6 +1142,8 @@ struct HashMethodNullableFixedKeys
             end = std::min(rows.end, block_rows);
             keys_begin = std::min(rows.begin, end);
             covers_sub_range = keys_begin != 0 || end != block_rows;
+            if (covers_sub_range && end - keys_begin < min_rows_to_batch_pack_sub_range)
+                return;
         }
         packKeys(keys_begin, end);
     }

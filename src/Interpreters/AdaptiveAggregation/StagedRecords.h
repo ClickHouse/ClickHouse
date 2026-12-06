@@ -17,7 +17,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/KeysAndPackedString.h>
-#include <Common/HashTable/NullableFixedKeysHashTable.h>
+#include <Common/HashTable/NullableFixedKey.h>
 #include <Common/memcpySmall.h>
 #include <Core/Block_fwd.h>
 #include <Core/ColumnNumbers.h>

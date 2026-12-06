@@ -3,6 +3,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/HashTable/NullableFixedKey.h>
 #include <Common/HashTable/StringHashTable.h>
 #include <Common/HashTable/TwoLevelHashTable.h>
 
@@ -19,33 +20,6 @@
 
 template <typename Narrow, typename TMapped, typename NarrowHash, typename Allocator, size_t bits_for_bucket>
 class TwoLevelNullableFixedKeysHashTable;
-
-
-/** A key of `NullableFixedKeysHashTable`: the values of at most 8 fixed-width keys, some of them `Nullable`, that fit
-  * in `Narrow` but not together with their null bitmap, and whether one of them is NULL.
-  *
-  * A key without a NULL holds the values of the keys in `GROUP BY` order from the first byte of `narrow` on, as
-  * `packFixedBatchOrdered` packs them. A key with a NULL holds the values of the keys that are not NULL one after
-  * another from the first byte on, and the null bitmap of the keys, bit `i` for key `i`, in the last byte: the values
-  * leave that byte zero, because the key that is NULL takes at least one byte of the width of the values. `has_null`
-  * tells the two forms apart. So a key takes `sizeof(Narrow)` bytes and one, where the packed key of the
-  * `nullable_keys256` method takes 32: the key states, the misses and the staged records of the adaptive aggregator
-  * carry the narrow form, and no row is packed into, or rebuilt from, 32 bytes.
-  */
-template <typename Narrow>
-struct NullableFixedKey
-{
-    Narrow narrow;
-    UInt8 has_null;
-
-    bool operator==(const NullableFixedKey & rhs) const { return narrow == rhs.narrow && has_null == rhs.has_null; }
-};
-
-template <typename T>
-constexpr bool is_nullable_fixed_key = false;
-
-template <typename Narrow>
-constexpr bool is_nullable_fixed_key<NullableFixedKey<Narrow>> = true;
 
 
 /** The hash of the `nullable_keys256` method, `UInt256HashCRC32` of the 32-byte key that `packFixed` packs (the null
@@ -135,6 +109,9 @@ public:
         is_set,
         HashSetTable<Narrow, HashTableCell<Narrow, NarrowHash>, NarrowHash, Grower, Allocator>,
         HashMapTable<Narrow, HashMapCell<Narrow, TMapped, NarrowHash>, NarrowHash, Grower, Allocator>>;
+
+    /// The buffers of a fresh table (see `bytesForPrefetch`).
+    static constexpr size_t initial_buffer_bytes = 2 * T0::initial_buffer_bytes;
 
     /// Whether the hash of a narrow form depends on the class of its key (see `NullableKeys256CompatibleHash`).
     static constexpr bool key_class_aware_hash = requires { NarrowHash::key_class_aware; };
@@ -287,13 +264,6 @@ protected:
 
 public:
     NullableFixedKeysHashTable() { initKeyClasses(); }
-
-    /// Preallocates for `size_hint` keys, all of them taken to have no NULL.
-    explicit NullableFixedKeysHashTable(size_t size_hint)
-    {
-        initKeyClasses();
-        subs[0].reserve(size_hint);
-    }
 
     /// Preallocates for `size_hint` keys, `size_hint_with_null` of them with a NULL.
     NullableFixedKeysHashTable(size_t size_hint, size_t size_hint_with_null)
@@ -566,12 +536,14 @@ public:
     }
 
     /// Grows the sub-tables to hold `size_hint` keys, split between them in the proportion of the keys stored
-    /// already; an empty table takes them all to have no NULL. A merge sizes its destination by this, and a
+    /// already; an empty table tells no proportion and is left as it is. A merge sizes its destination by this, and a
     /// sub-table that the merge fills from another in hash order would be slow to fill unsized.
     void reserve(size_t size_hint)
     {
         const size_t stored = size();
-        const double share_with_null = stored ? static_cast<double>(subs[1].size()) / static_cast<double>(stored) : 0.0;
+        if (stored == 0)
+            return;
+        const double share_with_null = static_cast<double>(subs[1].size()) / static_cast<double>(stored);
         reserve(size_hint, static_cast<size_t>(share_with_null * static_cast<double>(size_hint)));
     }
 
@@ -617,13 +589,6 @@ public:
     Impl impls[NUM_BUCKETS];
 
     TwoLevelNullableFixedKeysHashTable() = default;
-
-    /// Preallocates the buckets for `size_hint` keys, all of them taken to have no NULL, spread evenly over the buckets.
-    explicit TwoLevelNullableFixedKeysHashTable(size_t size_hint)
-    {
-        for (auto & impl : impls)
-            impl.reserve(size_hint / NUM_BUCKETS, 0);
-    }
 
     /// Preallocates the buckets for `size_hint` keys, `size_hint_with_null` of them with a NULL, spread evenly over
     /// the buckets.

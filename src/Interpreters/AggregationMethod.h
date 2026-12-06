@@ -397,8 +397,6 @@ struct AggregationMethodNullableFixedKeys
 
     AggregationMethodNullableFixedKeys() = default;
 
-    explicit AggregationMethodNullableFixedKeys(size_t size_hint) : data(size_hint) { }
-
     /// Preallocates for `size_hint` keys, `size_hint_with_null` of them with a NULL.
     AggregationMethodNullableFixedKeys(size_t size_hint, size_t size_hint_with_null) : data(size_hint, size_hint_with_null) { }
 

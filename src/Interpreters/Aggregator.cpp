@@ -101,12 +101,6 @@ namespace CurrentMetrics
 namespace DB
 {
 
-/// Defined in AggregationMethod.cpp (see `AggregationMethodNullableFixedKeys`).
-template <typename Key>
-void insertNullableFixedKeysIntoColumns(const Key * keys, size_t num_keys, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
-extern template void insertNullableFixedKeysIntoColumns<NullableFixedKey<UInt128>>(
-    const NullableFixedKey<UInt128> *, size_t, std::vector<IColumn *> &, const Sizes &);
-
 namespace ErrorCodes
 {
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
@@ -5116,67 +5110,25 @@ Chunks Aggregator::convertToBlockImplKeysOnly(
     // should be invoked at least once, because null data might be the only content of the `data`
     init_out_cols();
 
-    if constexpr (is_nullable_fixed_key<typename Method::Key>)
-    {
-        /// The method inserts keys column by column: collect them into batches.
-        static constexpr size_t batch_size = 256;
-        std::array<typename Method::Key, batch_size> batch;
-        size_t keys_in_batch = 0;
-        const auto flush = [&]
+    data.forEachValue(
+        [&](const auto & key)
         {
-            if (keys_in_batch == 0)
-                return;
+            if (!out_cols.has_value())
+                init_out_cols();
+
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            insertNullableFixedKeysIntoColumns(batch.data(), keys_in_batch, out_cols->raw_key_columns, key_sizes_ref);
-            keys_in_batch = 0;
-        };
+            IColumn::SerializationSettings serialization_settings{
+                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
+            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
 
-        data.forEachValue(
-            [&](const auto & key)
+            ++rows_in_current_block;
+            if (!return_single_block && rows_in_current_block >= max_block_size)
             {
-                if (!out_cols.has_value())
-                    init_out_cols();
-
-                batch[keys_in_batch++] = key;
-                if (keys_in_batch == batch_size)
-                    flush();
-
-                ++rows_in_current_block;
-                if (!return_single_block && rows_in_current_block >= max_block_size)
-                {
-                    flush();
-                    chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
-                    out_cols.reset();
-                    rows_in_current_block = 0;
-                }
-            });
-
-        if (out_cols.has_value())
-            flush();
-        chassert(keys_in_batch == 0);
-    }
-    else
-    {
-        data.forEachValue(
-            [&](const auto & key)
-            {
-                if (!out_cols.has_value())
-                    init_out_cols();
-
-                const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-                IColumn::SerializationSettings serialization_settings{
-                    .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
-                method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
-
-                ++rows_in_current_block;
-                if (!return_single_block && rows_in_current_block >= max_block_size)
-                {
-                    chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
-                    out_cols.reset();
-                    rows_in_current_block = 0;
-                }
-            });
-    }
+                chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
+                out_cols.reset();
+                rows_in_current_block = 0;
+            }
+        });
 
     if (return_single_block)
     {
