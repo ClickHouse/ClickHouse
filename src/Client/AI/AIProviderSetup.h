@@ -61,7 +61,8 @@ public:
 /// - A model server of the user's own, through the OpenAI-compatible API: Ollama or LM Studio on
 ///   this machine, when one answers, and Ollama on another machine, when `OLLAMA_HOST` names one.
 ///   Only a server on this machine is asked anything before it is chosen.
-/// - An API key of Anthropic or OpenAI, typed with a bullet echoed for every character.
+/// - An API key of Anthropic, of OpenAI or of the Gemini API of Google, typed with a bullet echoed
+///   for every character.
 ///
 /// The choices are menus in the terminal (see `chooseInTerminal`): the arrow keys move the
 /// selection, and Enter takes it.
@@ -127,9 +128,10 @@ public:
     std::optional<String> chooseModel(std::string_view header, const ModelList & models, const String & current);
 
     /// Put the models of the newest generation first: by the version in the name (`gpt-6.2-sol`
-    /// is 6.2, `claude-opus-5-5` is 5.5; the date of a snapshot is not a version), the higher
-    /// the earlier, and for the same version the shorter name first, which is the alias of the
-    /// dated snapshots. Exposed for tests.
+    /// is 6.2, `claude-opus-5-5` is 5.5; the date of a snapshot is not a version, and neither is
+    /// a size such as the `27b` of `gemma-3-27b-it`), the higher the earlier, and for the same
+    /// version the shorter name first, which is the alias of the dated snapshots. Exposed for
+    /// tests.
     static void sortModelsByVersion(ModelList & models);
 
     /// Keep the models with `name_part` in their names, whatever the case of the letters.
@@ -145,6 +147,7 @@ private:
             ModelServer,
             AnthropicKey,
             OpenAIKey,
+            GoogleKey,
         };
 
         Kind kind;
@@ -165,7 +168,8 @@ private:
     std::optional<AIConfiguration> setUp(const Option & option);
     std::optional<AIConfiguration> setUpAnthropicCLI(const String & path);
     std::optional<AIConfiguration> setUpModelServer(const ModelServer & server);
-    std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & provider_title, std::string_view keys_url);
+    /// `key_title` is how the key is called in the prompt: `OpenAI` for `OpenAI API key: `.
+    std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & key_title, std::string_view keys_url);
 
     bool askToSave(const Option & option);
 
