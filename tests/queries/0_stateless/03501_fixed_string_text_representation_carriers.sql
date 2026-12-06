@@ -274,3 +274,18 @@ SELECT CASE s WHEN '6162' THEN CAST('6162' AS FixedString(2, 'Hex')) ELSE lower(
 SELECT '-- A parameter that holds a represented FixedString keeps the instants of a DST overlap';
 SELECT arrayMap(x -> toUnixTimestamp(x.2), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), toDateTime(1636266600, 'America/New_York')), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), toDateTime(1636266600, 'America/New_York')), 1));
 SELECT arrayMap(x -> toUnixTimestamp64Milli(x.2), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), toDateTime64(1636266600.123, 3, 'America/New_York')), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), toDateTime64(1636266600.123, 3, 'America/New_York')), 1));
+
+SELECT '-- An Array or a Map of Variant in the probe: the subquery container is read in every alternative';
+SELECT k IN (SELECT ['6162']), k IN (['6162']) FROM (SELECT [CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))] AS k) ORDER BY 1 DESC, 2 DESC;
+SELECT k IN (SELECT map('a', '6162')), k IN (map('a', '6162')) FROM (SELECT map('a', CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))) AS k) ORDER BY 1 DESC, 2 DESC;
+
+SELECT '-- A simple CASE does not parse an unused constant THEN value';
+SELECT CASE number WHEN 0 THEN 'zz' ELSE CAST('6162' AS FixedString(2, 'Hex')) END FROM numbers(1, 2) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT CASE number WHEN 0 THEN 'zz' ELSE CAST('6162' AS FixedString(2, 'Hex')) END FROM numbers(1, 2) SETTINGS short_circuit_function_evaluation = 'disable';
+
+SELECT '-- A constant condition does not parse the rows of a replicated column that the query does not use';
+SELECT if(1, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT multiIf(1, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+
+SELECT '-- A date-time in a Variant of a parameter keeps its instant';
+SELECT arrayMap(x -> toUnixTimestamp(variantElement(x.2, $$DateTime('America/New_York')$$)), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), CAST(toDateTime(1636266600, 'America/New_York') AS Variant(DateTime('America/New_York'), UInt64))), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), CAST(toDateTime(1636266600, 'America/New_York') AS Variant(DateTime('America/New_York'), UInt64))), 1));

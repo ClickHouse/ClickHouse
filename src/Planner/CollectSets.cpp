@@ -11,12 +11,15 @@
 #include <Analyzer/ConstantNode.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/LambdaNode.h>
+#include <DataTypes/DataTypeFunction.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/TableNode.h>
@@ -102,6 +105,20 @@ QueryTreeNodePtr convertSubqueryValueToTarget(
     if (target->equals(*removeLowCardinality(stored_type)))
         return node;
 
+    /// The values of the expansion are the rows of the `arrayJoin` of an array. Two expansions with the same expression would share one `arrayJoin`,
+    /// and the set would miss the pairs of different alternatives. A slice of the length `values_count + expansion_count` is the whole array,
+    /// and gives each expansion its own expression.
+    const auto join_values = [&](QueryTreeNodes values)
+    {
+        const size_t values_count = values.size();
+        QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
+        auto slice_start_node = std::make_shared<ConstantNode>(static_cast<UInt64>(1), std::make_shared<DataTypeUInt64>());
+        auto slice_length_node = std::make_shared<ConstantNode>(static_cast<UInt64>(values_count + expansion_count), std::make_shared<DataTypeUInt64>());
+        ++expansion_count;
+        all_values = createResolvedFunction(query_context, "arraySlice", {std::move(all_values), std::move(slice_start_node), std::move(slice_length_node)});
+        return createResolvedFunction(query_context, "arrayJoin", {std::move(all_values)});
+    };
+
     if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get()))
     {
         /// A text that is valid for several alternatives of a `Variant` is read as one of them by the cast to the `Variant`, but the probe
@@ -148,15 +165,63 @@ QueryTreeNodePtr convertSubqueryValueToTarget(
         }
         if (as_variant)
             values.push_back(std::move(as_variant));
-        const size_t values_count = values.size();
-        QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
-        /// Two expansions with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
-        /// A slice of the length `values_count + expansion_count` is the whole array, and gives each expansion its own expression.
-        auto slice_start_node = std::make_shared<ConstantNode>(static_cast<UInt64>(1), std::make_shared<DataTypeUInt64>());
-        auto slice_length_node = std::make_shared<ConstantNode>(static_cast<UInt64>(values_count + expansion_count), std::make_shared<DataTypeUInt64>());
-        ++expansion_count;
-        all_values = createResolvedFunction(query_context, "arraySlice", {std::move(all_values), std::move(slice_start_node), std::move(slice_length_node)});
-        return createResolvedFunction(query_context, "arrayJoin", {std::move(all_values)});
+        return join_values(std::move(values));
+    }
+
+    /// An `Array` or a `Map` whose elements are a `Variant`, stored as a `String`s container: the elements are read as one alternative, like
+    /// the `Variant` above, so the set holds the container read with each alternative for which every element is valid, and as the whole.
+    const DataTypePtr stored_container = removeLowCardinality(stored_type);
+    const auto * target_array = typeid_cast<const DataTypeArray *>(target.get());
+    const auto * stored_array = typeid_cast<const DataTypeArray *>(stored_container.get());
+    const auto * target_map = typeid_cast<const DataTypeMap *>(target.get());
+    const auto * stored_map = typeid_cast<const DataTypeMap *>(stored_container.get());
+    const auto * element_variant = target_array && stored_array ? typeid_cast<const DataTypeVariant *>(target_array->getNestedType().get())
+        : target_map && stored_map                              ? typeid_cast<const DataTypeVariant *>(target_map->getValueType().get())
+                                                                : nullptr;
+    if (element_variant)
+    {
+        const auto strict_value = [&]
+        {
+            auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+            return createResolvedFunction(query_context, "accurateCast", {node->clone(), std::move(type_name_node)});
+        };
+        const DataTypePtr stored_element = target_array ? stored_array->getNestedType() : stored_map->getValueType();
+        /// Only a `String` element is read as a text. The others are read by the whole cast.
+        const bool is_text_element = isString(removeNullable(removeLowCardinality(stored_element)));
+        QueryTreeNodes values;
+        for (const auto & alternative : element_variant->getVariants())
+        {
+            if (!is_text_element || !alternative->canBeInsideNullable() || !storedStringFacesRepresentedFixedString(alternative, stored_element))
+                continue;
+
+            /// The elements read as the alternative, or as NULL when their text is not valid for it: the container itself cannot be a NULL.
+            auto lambda_arguments = std::make_shared<LambdaArgumentsNode>(Names{"x"});
+            lambda_arguments->resolve(DataTypes{stored_element});
+            auto lambda_element = std::make_shared<ColumnNode>(NameAndTypePair{"x", stored_element}, lambda_arguments);
+            QueryTreeNodePtr element_or_null = createResolvedFunction(
+                query_context, "accurateCastOrNull",
+                {std::move(lambda_element), std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>())});
+            auto lambda_type = std::make_shared<DataTypeFunction>(DataTypes{stored_element}, element_or_null->getResultType());
+            auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(element_or_null), false, std::move(lambda_type));
+            QueryTreeNodePtr stored_elements = target_array ? node->clone() : createResolvedFunction(query_context, "mapValues", {node->clone()});
+            QueryTreeNodePtr or_null = createResolvedFunction(query_context, "arrayMap", {std::move(lambda), std::move(stored_elements)});
+
+            auto null_node = std::make_shared<ConstantNode>(Field(), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>()));
+            QueryTreeNodePtr has_invalid = createResolvedFunction(query_context, "has", {or_null->clone(), std::move(null_node)});
+            QueryTreeNodePtr as_container = std::move(or_null);
+            if (target_map)
+            {
+                auto key_type_node = std::make_shared<ConstantNode>(DataTypeArray(target_map->getKeyType()).getName(), std::make_shared<DataTypeString>());
+                QueryTreeNodePtr keys = createResolvedFunction(
+                    query_context, "accurateCast", {createResolvedFunction(query_context, "mapKeys", {node->clone()}), std::move(key_type_node)});
+                as_container = createResolvedFunction(query_context, "mapFromArrays", {std::move(keys), std::move(as_container)});
+            }
+            QueryTreeNodePtr as_target = createResolvedFunction(
+                query_context, "accurateCast", {std::move(as_container), std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>())});
+            values.push_back(createResolvedFunction(query_context, "if", {std::move(has_invalid), strict_value(), std::move(as_target)}));
+        }
+        values.push_back(strict_value());
+        return join_values(std::move(values));
     }
 
     /// A `Tuple` with a `Variant` in an element: each element is read in its own way, and the tuple is rebuilt.

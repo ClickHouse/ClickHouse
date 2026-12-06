@@ -10,6 +10,8 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -237,15 +239,17 @@ public:
             auto src_supertype = tryGetLeastSupertype(src_array_types);
             auto dst_supertype = tryGetLeastSupertype(dst_array_types);
             auto expr_type = removeNullable(args.front().type);
-            /// `transform` converts the whole lazy ELSE branch, with the placeholder of the rows that it does not take, to a
-            /// `FixedString(N, 'representation')`, and the placeholder is not a valid text. `multiIf` converts the selected rows only.
-            const bool else_needs_row_conversion
-                = hasFixedStringWithTextRepresentation(*result_type) && !args.back().type->equals(*result_type);
+            /// `transform` converts all the THEN values and the whole lazy ELSE branch to a `FixedString(N, 'representation')`. A THEN value
+            /// that no row takes, and the placeholder of the rows that the ELSE does not take, are not a valid text. `multiIf` converts the
+            /// selected rows only.
+            const bool result_needs_row_conversion = hasFixedStringWithTextRepresentation(*result_type)
+                && std::any_of(
+                    dst_array_types.begin(), dst_array_types.end(), [&](const DataTypePtr & type) { return !type->equals(*result_type); });
             bool can_use_transform = src_supertype && dst_supertype
                 && !isNullableOrLowCardinalityNullable(src_supertype)
                 && !isDynamic(expr_type)
                 && !isVariant(expr_type)
-                && !else_needs_row_conversion;
+                && !result_needs_row_conversion;
 
             if (can_use_transform)
             {

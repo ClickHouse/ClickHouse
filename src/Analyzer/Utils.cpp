@@ -1722,8 +1722,11 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & variant = variant_column.getVariantPtrByGlobalDiscriminator(global_discr);
             size_t variant_offset = variant_column.offsetAt(row);
             /// The active type is not visible in the JSON token, and this walker emits no cast to the member
-            /// type, so keep the text form for date-times.
-            return getFieldFromColumnForASTLiteralImpl(variant, variant_offset, variant_types[global_discr], is_inside_object, false, false, maps_as_map);
+            /// type, so keep the text form for date-times. A function parameter is read as a `Field`, not as a JSON token: the
+            /// number of a date-time stays, as the local text of an instant in a DST overlap is shared with another instant.
+            return getFieldFromColumnForASTLiteralImpl(
+                variant, variant_offset, variant_types[global_discr], is_inside_object,
+                maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
         }
         case TypeIndex::Dynamic:
         {
@@ -1731,7 +1734,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & variant_column = dynamic_column.getVariantColumn();
             auto global_discr = variant_column.globalDiscriminatorAt(row);
             if (global_discr != dynamic_column.getSharedVariantDiscriminator())
-                return getFieldFromColumnForASTLiteralImpl(dynamic_column.getVariantColumnPtr(), row, dynamic_column.getVariantInfo().variant_type, is_inside_object, false, false, maps_as_map);
+                return getFieldFromColumnForASTLiteralImpl(
+                    dynamic_column.getVariantColumnPtr(), row, dynamic_column.getVariantInfo().variant_type, is_inside_object,
+                    maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
 
             const auto & shared_variant = dynamic_column.getSharedVariant();
             auto value_data = shared_variant.getDataAt(variant_column.offsetAt(row));
@@ -1740,7 +1745,8 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
             type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
-            return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false, maps_as_map);
+            return getFieldFromColumnForASTLiteralImpl(
+                std::move(tmp_column), 0, type, is_inside_object, maps_as_map && datetime64_as_numbers, maps_as_map && date_time_as_numbers, maps_as_map);
         }
         case TypeIndex::LowCardinality:
         {

@@ -106,6 +106,15 @@ public:
         return true;
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of a branch to the common type parses a `String` that faces a `FixedString(N, 'representation')`, so it throws on a row that
+    /// the query does not use. The rows of a replicated column that are not referenced must then be removed before the call.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (hasPairStringFacingTextRepresentation(arguments))
+            return true;
+        return {};
+    }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

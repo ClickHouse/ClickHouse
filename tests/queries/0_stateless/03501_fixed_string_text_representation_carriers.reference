@@ -208,3 +208,22 @@ AKb	7A7A
 -- A parameter that holds a represented FixedString keeps the instants of a DST overlap
 [1636266600,1636266600]
 [1636266600123,1636266600123]
+-- An Array or a Map of Variant in the probe: the subquery container is read in every alternative
+1	1
+0	0
+1	1
+0	0
+-- A simple CASE does not parse an unused constant THEN value
+6162
+6162
+6162
+6162
+-- A constant condition does not parse the rows of a replicated column that the query does not use
+6162
+6162
+6162
+6162
+6162
+6162
+-- A date-time in a Variant of a parameter keeps its instant
+[1636266600,1636266600]
