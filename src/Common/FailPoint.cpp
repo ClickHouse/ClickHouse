@@ -503,6 +503,7 @@ namespace DB
     REGULAR(wide_part_writer_fail_in_add_streams) \
     REGULAR(compact_part_writer_fail_in_add_streams) \
     ONCE(grace_hash_join_fail_in_delayed_block_read) \
+    ONCE(grace_hash_join_fail_in_bucket_load) \
     PAUSEABLE_ONCE(smt_clone_partition_pause_before_commit) \
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
@@ -586,7 +587,8 @@ namespace DB
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
-    PAUSEABLE_ONCE(external_distinct_suppression_run_prepared_pause) \
+    PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
+    REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
     ONCE(spilling_hash_join_halving_does_not_fit) \
     ONCE(stored_columns_index_throw_on_add) \
