@@ -84,6 +84,7 @@ String makeFullClientInfoWire(
     writeBinary(String(""), buf);                              /// client_agent (>= 54485)
     writeBinary(false, buf);                                   /// is_internal (>= 54486)
     writeBinary(static_cast<UInt8>(0), buf);                   /// have_current_roles = no (>= 54488)
+    writeBinary(String(""), buf);                              /// http_host (>= 54499)
     writeBinary(String(""), buf);                              /// tls_sni (>= 54499)
     buf.finalize();
     return buf.str();
@@ -389,37 +390,42 @@ TEST(ClientInfoRead, CurrentRolesRoundTripsTriState)
 }
 
 /// `http_host` and `tls_sni` are forwarded from revision 54499: an older peer is not sent them and sends none.
+/// They do not depend on the interface: the interface of a query that came over HTTP changes on the way
+/// (to `TCP_INTERSERVER` on a server that got it through a cluster with a secret, to `LOCAL` in the web terminal).
 TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
 {
-    ClientInfo out;
-    out.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
-    out.initial_user = "default";
-    out.initial_query_id = "query-id";
-    out.initial_address = std::make_optional<Poco::Net::SocketAddress>("127.0.0.1:9000");
-    out.interface = ClientInfo::Interface::HTTP;
-    out.http_host = "some.host:8443";
-    out.tls_sni = "some.host";
-
-    auto round_trip = [&](UInt64 revision)
+    for (auto interface : {ClientInfo::Interface::HTTP, ClientInfo::Interface::TCP, ClientInfo::Interface::TCP_INTERSERVER, ClientInfo::Interface::LOCAL})
     {
-        WriteBufferFromOwnString buf;
-        out.write(buf, revision);
-        buf.finalize();
+        ClientInfo out;
+        out.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+        out.initial_user = "default";
+        out.initial_query_id = "query-id";
+        out.initial_address = std::make_optional<Poco::Net::SocketAddress>("127.0.0.1:9000");
+        out.interface = interface;
+        out.http_host = "some.host:8443";
+        out.tls_sni = "some.host";
 
-        ClientInfo in_info;
-        ReadBufferFromString in(buf.str());
-        in_info.read(in, revision);
-        EXPECT_TRUE(in.eof()) << "revision: " << revision;
-        return in_info;
-    };
+        auto round_trip = [&](UInt64 revision)
+        {
+            WriteBufferFromOwnString buf;
+            out.write(buf, revision);
+            buf.finalize();
 
-    const auto current = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO);
-    EXPECT_EQ(current.http_host, "some.host:8443");
-    EXPECT_EQ(current.tls_sni, "some.host");
+            ClientInfo in_info;
+            ReadBufferFromString in(buf.str());
+            in_info.read(in, revision);
+            EXPECT_TRUE(in.eof()) << "revision: " << revision << ", interface: " << static_cast<int>(interface);
+            return in_info;
+        };
 
-    const auto older = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO - 1);
-    EXPECT_TRUE(older.http_host.empty());
-    EXPECT_TRUE(older.tls_sni.empty());
+        const auto current = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO);
+        EXPECT_EQ(current.http_host, "some.host:8443") << "interface: " << static_cast<int>(interface);
+        EXPECT_EQ(current.tls_sni, "some.host") << "interface: " << static_cast<int>(interface);
+
+        const auto older = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO - 1);
+        EXPECT_TRUE(older.http_host.empty()) << "interface: " << static_cast<int>(interface);
+        EXPECT_TRUE(older.tls_sni.empty()) << "interface: " << static_cast<int>(interface);
+    }
 }
 
 /// A full `ClientInfo` wire payload whose `current_roles` declares `declared_roles` names, the first of
@@ -428,8 +434,8 @@ TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
 static String makeClientInfoWireWithOversizedRoles(UInt64 declared_roles, UInt64 declared_name_size)
 {
     String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
-    /// Drop the trailing `have_current_roles = no` and the empty `tls_sni` that follows it.
-    wire.resize(wire.size() - 2);
+    /// Drop the trailing `have_current_roles = no` and the empty `http_host` and `tls_sni` that follow it.
+    wire.resize(wire.size() - 3);
 
     WriteBufferFromString buf(wire, AppendModeTag{});
     writeBinary(static_cast<UInt8>(1), buf);
