@@ -142,6 +142,8 @@ Four-Letter Word command:
 
 Pass the current working directory in the `cwd` query parameter on each request. Update your local working directory only when the response includes `cwd`.
 
+A four-letter word command runs only if it is in `four_letter_word_allow_list`; otherwise the request returns `403`.
+
 Examples:
 ```bash
 # Four-Letter Word command

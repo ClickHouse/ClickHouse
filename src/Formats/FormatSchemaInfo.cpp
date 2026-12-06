@@ -23,7 +23,6 @@
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
-#include <Common/atomicRename.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -57,7 +56,8 @@ FormatSchemaInfo::FormatSchemaInfo(
     bool require_message,
     bool is_server,
     const String & format_schema_path,
-    bool generated_)
+    bool generated_,
+    ContextPtr definer_context_)
     : message_name(format_schema_message_name)
     , generated(generated_)
     , log(getLogger("FormatSchemaInfo"))
@@ -73,10 +73,11 @@ FormatSchemaInfo::FormatSchemaInfo(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "format_schema_message_name is specified {} when not required", message_name);
     }
 
+    /// Not cached in a static variable: it would keep the path of the first call for the lifetime of the process,
+    /// while `format_schema_path` is an argument and can differ between calls (e.g. between contexts).
     auto default_schema_directory = [&format_schema_path]()
     {
-        static const String str = fs::canonical(format_schema_path) / "";
-        return str;
+        return String(fs::canonical(format_schema_path) / "");
     };
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_FILE)
@@ -93,7 +94,7 @@ FormatSchemaInfo::FormatSchemaInfo(
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
     {
-        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory());
+        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory(), definer_context_);
         return;
     }
 
@@ -114,7 +115,9 @@ FormatSchemaInfo::FormatSchemaInfo(const FormatSettings & settings, const String
           format,
           require_message,
           settings.schema.is_server,
-          settings.schema.format_schema_path)
+          settings.schema.format_schema_path,
+          /*generated_=*/false,
+          settings.schema.definer_context)
 {
 }
 
@@ -187,10 +190,21 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
-    const String & format_schema, const String & format, bool is_server, const String & format_schema_path)
+    const String & format_schema,
+    const String & format,
+    bool is_server,
+    const String & format_schema_path,
+    const ContextPtr & definer_context)
 {
-    auto query_context = CurrentThread::get().tryGetQueryContext();
+    ContextPtr query_context = CurrentThread::get().tryGetQueryContext();
     auto user_id = query_context ? query_context->getUserID() : std::nullopt;
+
+    /// A user running the query always runs the schema query as itself, never as a definer.
+    if (!user_id && definer_context)
+    {
+        query_context = definer_context;
+        user_id = definer_context->getUserID();
+    }
 
     /// The query comes from the user-controlled `format_schema` setting, and a context without a user
     /// has full access, so an unattributed execution would run an arbitrary SELECT with all privileges.
@@ -201,7 +215,8 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             ErrorCodes::ACCESS_DENIED,
             "The schema query of format_schema_source='query' can only be executed on behalf of a user, "
             "and the current context has none. This is the case in background tasks, such as streaming "
-            "engine consumers, and when INSERT data is parsed on the client side");
+            "engine consumers, and when INSERT data is parsed on the client side. A `Kafka` table can name "
+            "the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
 
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
     /// The query is access-checked only when it is actually executed, so an entry cached for one user
@@ -301,12 +316,8 @@ void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const Strin
         out.sync();
         out.close();
 
-        if (fs::exists(file_path))
-            DB::renameExchange(temp_path, file_path);
-        else
-            DB::renameNoReplace(temp_path, file_path);
-
-        fs::remove(temp_path);
+        /// `rename` replaces the target atomically, so a concurrent writer of the same schema cannot make it fail.
+        fs::rename(temp_path, file_path);
     }
     catch (...)
     {

@@ -42,7 +42,7 @@ MergeTreeDataPartCompact::MergeTreeDataPartCompact(
 
 Strings MergeTreeDataPartCompact::getPreferredFileOrder() const
 {
-    Strings preferred_order = COMMON_METADATA_FILES;
+    Strings preferred_order = getCommonMetadataFiles();
 
     /// Files for partition key columns MinMax indices
     preferred_order.append_range(getMinMaxIndex()->getProbablyWrittenFiles(*this));
@@ -236,7 +236,8 @@ void MergeTreeDataPartCompact::loadMarksToCache(const Names & column_names, Mark
         context->getReadSettings(),
         /*load_marks_threadpool_=*/ nullptr,
         index_granularity_info.mark_type.with_substreams ? getColumnsSubstreams().getTotalSubstreams() : getColumns().size(),
-        context->getSettingsRef()[Setting::use_streaming_marks_compression]);
+        context->getSettingsRef()[Setting::use_streaming_marks_compression],
+        /*decode_all_marks=*/ true);
 
     loader.loadMarks();
 }
