@@ -250,6 +250,9 @@ enum class RemoveUnusedColumnsMode : uint8_t
 /// Returns the number of layers below `root` that changed, counting `root` as the first, or 0 when nothing did.
 size_t removeUnusedColumns(QueryPlan::Node & root, RemoveUnusedColumnsMode mode);
 
+/// reads t.a instead of t when the plan only uses t.a of a subquery's t, returns true if the plan changed
+bool removeUnusedSubcolumns(QueryPlan::Node & root);
+
 /// The local mode as a local optimization. Not in `getOptimizations`: it runs only after the global mode, which
 /// finds the unused columns of the whole plan at once.
 size_t tryRemoveUnusedColumns(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -368,11 +371,16 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 /// Compiling the expressions of a step cannot pay off when its input has at most one row.
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
 void optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+
+/// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
+/// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
 /// the order if the read has several streams that would have to be merged into one.
-void optimizeUniqExactInOrderLayers(QueryPlan::Node & node);
+/// Splits the read of a `GROUP BY` in order into layers by a sorting key prefix of its keys, so that its streams are not merged.
+void optimizeAggregationInOrderLayers(QueryPlan::Node & node);
 bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization);
 
 /// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
@@ -412,6 +420,8 @@ bool canOptimizeWindowPerPartition(QueryPlan::Node & node);
 /// `PARTITION BY` determines a prefix of the primary key reads the table by ranges of that prefix: every range
 /// holds whole window partitions, so the sorting and the window functions run for each range independently.
 void optimizeWindowByLayers(QueryPlan::Node & root);
+/// Finds the reading below `node` through steps that keep every row in its stream; `dag` maps its columns to the output of `node`.
+ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG> & dag);
 void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void updateQueryConditionCache(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
 void disableTopKQueryConditionCacheUnderNonDeterministicFilters(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
@@ -429,7 +439,11 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const 
 
 // Should be called once the query plan tree structure is finalized, i.e. no nodes addition, deletion or pushing down should happen after that call.
 // Since those hashes are used for join optimization, the calculation performed before join optimization.
-UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> calculateHashTableCacheKeys(const QueryPlan::Node & root);
+/// `for_autopr_plan_matching` is only for automatic parallel replicas matching their two plans of one query: a constant
+/// that the keys leave out for being large (see `ActionsDAG::updateHash`) is then identified by the column holding it,
+/// so the keys tell apart two plans that hold different values. The keys stored beyond the query do without.
+UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
+calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_matching = false);
 
 /// Stamp every AggregatingStep in the plan with a hash-table preallocation cache key derived from
 /// the query plan (the node's bottom-up hash from calculateHashTableCacheKeys), instead of from the
@@ -445,10 +459,12 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
 void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes);
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
+    bool for_autopr_plan_matching = false);
 
 /// Per-side join-step hash used to derive HashTablesStatistics cache keys after join reorder.
-UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side);
+UInt64 calculateJoinStepCacheKeyContribution(
+    const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching = false);
 
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,

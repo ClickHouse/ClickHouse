@@ -39,6 +39,13 @@ from ci.settings.settings import SECRET_CI_DB_CONNECTION
 
 GITHUB_API_URL = "https://api.github.com"
 
+# The targeted-selection pre-hook (`ci/jobs/scripts/job_hooks/select_tests_hook.py`)
+# runs the CIDB/GitHub-backed selection on the runner host — where the CIDB
+# connection secret is reachable — and writes its result here for the in-docker
+# job to read, so the job itself never resolves the secret. `ci/tmp` is
+# gitignored and bind-mounted into the job container.
+PREHOOK_SELECTION_MANIFEST = Path("ci/tmp/test_selection_prehook.json")
+
 # Query to fetch failed tests from CIDB for a given PR.
 # Pre-filters out commit/check_name combinations with >= 20 failures — these indicate
 # widespread failures (e.g. build broken, environment issue) where every test failed,
@@ -1155,6 +1162,36 @@ class Targeting:
             status=Result.Status.OK,
             info=details,
             results=results,
+        )
+
+    def load_prehook_selection(self):
+        """Return the `(tests, Result)` of `get_all_relevant_tests_with_info` as
+        computed host-side by the targeted-selection pre-hook, re-raising the
+        same exception types so the job's skip/rerun handling is unchanged.
+
+        The pre-hook (`job_hooks/select_tests_hook.py`) runs the selection where
+        the CIDB connection secret is reachable (the runner host); the in-docker
+        job reads only the resulting test list and diagnostics from
+        `PREHOOK_SELECTION_MANIFEST`, never the secret.
+        """
+        if not PREHOOK_SELECTION_MANIFEST.is_file():
+            raise RuntimeError(
+                f"Test selection pre-hook left no manifest at [{PREHOOK_SELECTION_MANIFEST}]"
+            )
+        payload = json.loads(PREHOOK_SELECTION_MANIFEST.read_text())
+        status = payload.get("status")
+        if status == "ok":
+            self.selection_diagnostics = payload["selection_diagnostics"]
+            return payload["tests"], Result.from_dict(payload["selection_result"])
+        message = payload.get("message", "")
+        if status == "cidb_timeout":
+            raise CIDBTimeoutError(message or "CIDB timed out during test selection")
+        if status == "github_unavailable":
+            raise GitHubUnavailableError(
+                message or "GitHub API failed during test selection"
+            )
+        raise RuntimeError(
+            message or f"Test selection pre-hook failed (status [{status}])"
         )
 
 
