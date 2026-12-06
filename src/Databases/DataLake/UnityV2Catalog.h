@@ -123,7 +123,7 @@ public:
         const String & ref_name,
         const String & type,
         Int64 snapshot_id,
-        std::optional<Int64> expected_main_snapshot_id = std::nullopt) const override;
+        std::optional<Int64> expected_main_snapshot_id) const override;
 
     Poco::JSON::Object::Ptr removeSnapshotRef(
         const String & namespace_name,

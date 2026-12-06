@@ -2,6 +2,7 @@
 #if USE_AVRO
 
 #include <chrono>
+#include <filesystem>
 
 #include <Poco/String.h>
 
@@ -19,12 +20,14 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotRefExecute.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
+#include <Common/isValidUTF8.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
@@ -36,6 +39,7 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int LIMIT_EXCEEDED;
 extern const int NOT_IMPLEMENTED;
+extern const int ICEBERG_COMMIT_REJECTED;
 }
 
 namespace DataLakeStorageSetting
@@ -58,6 +62,9 @@ void validateRefName(const String & name, std::string_view command)
 
     if (name == f_main)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} cannot target the reserved Iceberg reference 'main'", command);
+
+    if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(name.data()), name.size()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a valid UTF-8 snapshot reference name", command);
 
     /// Iceberg ref names are free-form. `create_snapshot_ref` accepts the same names that `iceberg_ref`
     /// can read and `drop_snapshot_ref` can remove, including names such as `feature/x`.
@@ -187,18 +194,25 @@ bool commitFileMetadata(
     const String & base_catalog_metadata_location,
     LoggerPtr log)
 {
-    /// Catalog tables (Glue) must keep `<N>-<uuid>.metadata.json`. Iceberg Java parses a `v<N>` name as version -1
-    /// and its next commit restarts at `00000`, so a later ref commit collides with the original metadata file.
+    /// Preserve the metadata filename scheme already used by this table. Catalog-backed tables use UUID names,
+    /// but standalone tables may also have been created by another Iceberg implementation with UUID names.
+    const auto metadata_filename = std::filesystem::path(metadata_path).filename().string();
+    const bool use_uuid_in_metadata = catalog != nullptr || !metadata_filename.starts_with('v');
     FileNamesGenerator filename_generator(
         persistent_table_components.path_resolver.getTableLocation(),
-        /* use_uuid_in_metadata */ catalog != nullptr,
+        use_uuid_in_metadata,
         CompressionMethod::None,
         write_format);
     filename_generator.setBaseMetadataFile(last_version, metadata_path);
     filename_generator.setCompressionMethod(compression_method);
 
-    std::string json_representation = stringifyJSON(metadata, 4);
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
+    const Int64 commit_timestamp = std::max<Int64>(
+        metadata->getValue<Int64>(f_last_updated_ms),
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    metadata->set(f_last_updated_ms, commit_timestamp);
+    appendToMetadataLog(metadata, metadata_path, commit_timestamp, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
+    std::string json_representation = stringifyJSON(metadata, 4);
     auto hint_path = filename_generator.generateVersionHint();
     if (!writeMetadataFileAndVersionHint(
             persistent_table_components.path_resolver,
@@ -217,8 +231,19 @@ bool commitFileMetadata(
     {
         auto catalog_filename = persistent_table_components.path_resolver.resolveForCatalog(metadata_info.path);
         const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-        if (!catalog->updateMetadata(
-                namespace_name, parsed_table_name, catalog_filename, base_catalog_metadata_location, nullptr, metadata))
+        bool committed = false;
+        try
+        {
+            committed = catalog->updateMetadata(
+                namespace_name, parsed_table_name, catalog_filename, base_catalog_metadata_location, nullptr, metadata);
+        }
+        catch (...)
+        {
+            if (getCurrentExceptionCode() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
+            throw;
+        }
+        if (!committed)
         {
             removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
             LOG_WARNING(log, "Catalog commit conflict while updating snapshot references, retrying");
@@ -321,16 +346,6 @@ Pipe executeCreateSnapshotRef(
             compression_method,
             persistent_table_components.table_uuid));
 
-        /// Evaluate the current snapshot only when `snapshot_id` was omitted.
-        /// `optional::value_or` would call it even for an explicit id, and a table can have
-        /// snapshots with no current snapshot.
-        const bool snapshot_id_is_current = !options.snapshot_id.has_value();
-        const Int64 snapshot_id = snapshot_id_is_current
-            ? currentSnapshotIdOrThrow(metadata, "create_snapshot_ref")
-            : *options.snapshot_id;
-        if (!snapshotIdExists(metadata, snapshot_id))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
-
         auto refs = refsObject(metadata);
         if (refs && refs->has(options.name))
         {
@@ -342,6 +357,16 @@ Pipe executeCreateSnapshotRef(
 
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' already exists", options.name);
         }
+
+        /// Evaluate the current snapshot only when `snapshot_id` was omitted.
+        /// `optional::value_or` would call it even for an explicit id, and a table can have
+        /// snapshots with no current snapshot.
+        const bool snapshot_id_is_current = !options.snapshot_id.has_value();
+        const Int64 snapshot_id = snapshot_id_is_current
+            ? currentSnapshotIdOrThrow(metadata, "create_snapshot_ref")
+            : *options.snapshot_id;
+        if (!snapshotIdExists(metadata, snapshot_id))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
 
         if (catalog_commits_metadata)
         {

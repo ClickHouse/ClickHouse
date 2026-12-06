@@ -1047,7 +1047,7 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     auto base_metadata = Poco::JSON::Parser()
         .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555"})")
         .extract<Poco::JSON::Object::Ptr>();
-    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", base_metadata, "probe", "branch", 42));
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", base_metadata, "probe", "branch", 42, std::nullopt));
 
     std::string body;
     {
@@ -1113,7 +1113,7 @@ TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
 
     /// An explicit snapshot id stays a pin of that snapshot, even when `main` has moved.
     ASSERT_FALSE(catalog->setSnapshotRef(
-        "namespace", "commit_table", base_metadata, "pinned", "tag", /* snapshot_id */ 10).isNull());
+        "namespace", "commit_table", base_metadata, "pinned", "tag", /* snapshot_id */ 10, /* expected_main_snapshot_id */ std::nullopt).isNull());
 
     std::vector<std::string> bodies;
     {

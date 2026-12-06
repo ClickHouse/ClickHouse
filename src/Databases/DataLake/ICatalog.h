@@ -354,7 +354,7 @@ public:
         const String & ref_name,
         const String & type,
         Int64 snapshot_id,
-        std::optional<Int64> expected_main_snapshot_id = std::nullopt) const;
+        std::optional<Int64> expected_main_snapshot_id) const;
 
     /// Commit `remove-snapshot-ref` on a transactional catalog.
     /// Returns the committed table metadata, or `nullptr` on a recoverable conflict so the caller can retry.

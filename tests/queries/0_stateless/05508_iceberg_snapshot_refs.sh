@@ -172,6 +172,8 @@ echo "create_without_current"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id})" | cut -f1,2,4
 echo "if_not_exists_without_current"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id}, if_not_exists = 1)" | cut -f1,2,4
+echo "if_not_exists_ignores_expired_snapshot_id"
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = 0, if_not_exists = 1)" | cut -f1,2,4
 echo "create_requires_current"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'needs_current')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 
