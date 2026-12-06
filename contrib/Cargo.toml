@@ -36,23 +36,26 @@ panic = "unwind"
 # The C Data Interface structs of arrow-rs are encoded by their C names in Clang CFI type ids (see ENABLE_CFI). Every
 # arrow-rs crate comes from the fork: they depend on each other through the fork's workspace.
 [patch.crates-io]
-arrow        = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-arith  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-array  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-buffer = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-cast   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-csv    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-data   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-ipc    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-json   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-ord    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-row    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-schema = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-select = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-arrow-string = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
-parquet      = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
+arrow        = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-arith  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-array  = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-buffer = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-cast   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-csv    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-data   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-ipc    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-json   = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-ord    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-row    = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-schema = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-select = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+arrow-string = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
+parquet      = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/60.2.0" }
 # Avoids calling an `Fn` closure through `dyn FnMut`, which fails CFI: https://github.com/rust-lang/rust/issues/166062
 ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHouse/2.12.2" }
+# Builds only the `rlib`. Cargo builds every crate type of a dependency, and the unused shared library fails to link in
+# cross builds, see https://github.com/rust-lang/cargo/issues/11232
+crc-fast     = { git = "https://github.com/ClickHouse/crc-fast-rust", branch = "ClickHouse/1.10.0" }
 
 # Debug builds use Cargo's default `dev` profile (`opt-level = 0`); keep the DWARF parser and its
 # parsing dependencies at `opt-level = 2` so Debug stateless tests (`02896`, `03641`) do not time out.
