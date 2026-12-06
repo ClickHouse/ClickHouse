@@ -11,6 +11,7 @@
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/sliceEqualElements.h>
 #include <Functions/GatherUtils/sliceHasImplAnyAll.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace DB::ErrorCodes
@@ -447,7 +448,7 @@ void NO_INLINE sliceFromRightDynamicLength(Source && src, Sink && sink, const IC
 
 
 template <typename SourceA, typename SourceB, typename Sink>
-void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, const PaddedPODArray<UInt8> & condition)
+void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, PaddedSpan<const UInt8> condition)
 {
     sink.reserve(std::max(src_a.getSizeForReserve(), src_b.getSizeForReserve()));
 
