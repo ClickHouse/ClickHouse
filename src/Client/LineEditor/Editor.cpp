@@ -109,7 +109,11 @@ void Editor::Prompt::write(Terminal & terminal_) const
 void Editor::SearchPrompt::update(const Terminal & terminal_)
 {
     std::u32string new_text(direction > 0 ? forward_search_prompt : reverse_search_prompt);
-    new_text += search_text;
+    /// The text to search for is not only what was typed here: a seeded search begins with the edited text,
+    /// which can have anything in it, such as a pasted control sequence. A prompt is written to the terminal
+    /// as it is, so this part of it is shown the way the edited text is: with nothing for the terminal to act on.
+    for (char32_t c : search_text)
+        appendRendered(new_text, c);
     new_text += end_of_search_prompt;
     /// The prompt on the screen is still the previous one, and the row of the cursor tells where it begins:
     /// it is needed to erase that prompt before this one is drawn.
