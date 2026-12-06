@@ -650,6 +650,16 @@ Names getAllNestedColumnsForTable(const Block & block, const std::string & table
     return names;
 }
 
+Names getStoredArraysOfNested(const ColumnsDescription & columns, const std::string & nested_name)
+{
+    Names names;
+    for (const auto & column : columns)
+        if (column.name != nested_name && extractTableName(column.name) == nested_name && isArray(column.type)
+            && column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.kind != ColumnDefaultKind::Ephemeral)
+            names.push_back(column.name);
+    return names;
+}
+
 bool isSubcolumnOfNested(const String & column_name, const ColumnsDescription & columns)
 {
     auto nested_subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);

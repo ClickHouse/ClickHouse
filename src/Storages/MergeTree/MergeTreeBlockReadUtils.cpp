@@ -166,6 +166,22 @@ bool injectRequiredColumnsRecursively(
     if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
         column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
+    /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`. Expanded once: a member's default may name `n`.
+    if (!column_in_storage && !column_default && required_columns.emplace(column_name).second)
+    {
+        bool result = false;
+        for (const auto & member : Nested::getStoredArraysOfNested(storage_snapshot->metadata->getColumns(), column_name))
+        {
+            result |= injectRequiredColumnsRecursively(
+                member, storage_snapshot, alter_conversions, data_part_info_for_reader,
+                options, columns, required_columns, injected_columns);
+            /// A member the part lacks is filled with the sizes of its siblings, unless its own default calculates it.
+            if (!storage_snapshot->getDefault(member))
+                add_column(member);
+        }
+        return result;
+    }
+
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
         return false;
