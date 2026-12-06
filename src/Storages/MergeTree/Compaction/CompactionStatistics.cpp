@@ -2586,7 +2586,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         = std::min<UInt64>(settings[MergeTreeSetting::marks_compress_block_size], MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
     const auto marks_eager_buffers = [&](bool adaptive_stream)
     {
-        const UInt64 adaptive_initial_buffer_size = settings[MergeTreeSetting::adaptive_write_buffer_initial_size];
+        const UInt64 adaptive_initial_buffer_size = std::min<UInt64>(
+            settings[MergeTreeSetting::adaptive_write_buffer_initial_size], MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
         const UInt64 marks_block = adaptive_stream
             ? std::min<UInt64>(adaptive_initial_buffer_size, marks_compress_block_size)
             : marks_compress_block_size;
@@ -2608,7 +2609,11 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// the excess of its own wide-valued streams (adaptive_wide_value_surcharge). Taking one size for all the
     /// streams - the largest value of any column or projection of the table - would charge a wide value of
     /// one column (or of a projection this merge does not even write) to every adaptive stream of the merge.
-    const UInt64 adaptive_initial_buffer_setting = settings[MergeTreeSetting::adaptive_write_buffer_initial_size];
+    /// The writer never starts a buffer above its own block size (`BufferWithOwnMemory::adaptiveBufferInitialSize`,
+    /// the compressors of `MergeTreeWriterStream`), and a block size is clamped to `MAX_COMPRESS_BLOCK_SIZE`, so a
+    /// larger setting (up to `INT64_MAX` is accepted) is priced at that bound instead of overflowing the products below.
+    const UInt64 adaptive_initial_buffer_setting = std::min<UInt64>(
+        settings[MergeTreeSetting::adaptive_write_buffer_initial_size], MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
     const UInt64 adaptive_eager_buffers_per_stream
         = eager_stream_buffers(adaptive_initial_buffer_setting) + marks_eager_buffers(/*adaptive_stream=*/ true);
     /// The extra eager buffers of the adaptive streams of a writer that writes `written_columns` whose values
@@ -2689,11 +2694,12 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                                          UInt64 min_compress_block_size) -> UInt64
     {
         const size_t non_adaptive = non_adaptive_stream_count(counts, min_compress_block_size);
+        const UInt64 non_adaptive_buffers
+            = saturatingStreamsTimesBuffer(non_adaptive, eager_stream_buffers_with_marks(non_adaptive_compress_block_size));
         if (counts.total == non_adaptive)
-            return non_adaptive * eager_stream_buffers_with_marks(non_adaptive_compress_block_size);
+            return non_adaptive_buffers;
         return saturatingAdd(
-            non_adaptive * eager_stream_buffers_with_marks(non_adaptive_compress_block_size)
-                + (counts.total - non_adaptive) * adaptive_eager_buffers_per_stream,
+            saturatingAdd(non_adaptive_buffers, saturatingStreamsTimesBuffer(counts.total - non_adaptive, adaptive_eager_buffers_per_stream)),
             adaptive_wide_value_surcharge(written_columns));
     };
 
