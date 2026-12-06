@@ -1987,11 +1987,20 @@ void AlterCommands::apply(
     {
         try
         {
-            /// Do not break an index accepted before the check of its expanded expression existed.
+            /// Do not break an index accepted before the check of its expanded expression existed, as long as
+            /// the `ALTER` keeps that expression as it was. An `ALTER` that changes it (e.g. modifies an ALIAS
+            /// column the index uses) defines a new expression, which is checked as any new definition.
+            auto expanded_expression_hash = [&index]() -> std::optional<IASTHash>
+            {
+                if (!index.expression_list_ast)
+                    return std::nullopt;
+                return index.expression_list_ast->getTreeHash(/*ignore_aliases=*/ false);
+            };
             const bool had_subqueries = index.expandedExpressionContainsSubqueries();
+            const auto old_expression_hash = expanded_expression_hash();
             index = IndexDescription::getIndexFromAST(
                 index.definition_ast, columns_with_virtuals, index.isImplicitlyCreated(), index.escape_filenames, index_context);
-            if (!had_subqueries)
+            if (!had_subqueries || old_expression_hash != expanded_expression_hash())
                 index.checkExpandedExpressionDoesntContainSubqueries();
         }
         catch (const Exception & exception)

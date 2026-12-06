@@ -1327,6 +1327,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 if (index.isImplicitlyCreated())
                     continue;
                 check_text_index_allowed(index);
+                /// The source may have an index accepted before the check of the expanded expression existed
+                /// (it is grandfathered there). A new table must not get one, the same as with an inline `INDEX`.
+                if (mode == LoadingStrictnessLevel::CREATE)
+                    index.checkExpandedExpressionDoesntContainSubqueries();
                 properties.indices.push_back(index);
             }
 
