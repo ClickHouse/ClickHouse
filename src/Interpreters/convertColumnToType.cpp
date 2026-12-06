@@ -479,8 +479,10 @@ ColumnPtr convertColumnToTypeOrNull(
 
     /// A `Dynamic` or a `Variant` in the elements of an `Array`, a `Tuple` or a `Map` hides the type of its values, and a `Field` has none:
     /// a value that holds a `FixedString(N, 'representation')` would be read from its bytes as a text. `CAST` knows the type of every value.
+    /// The other values of the column keep the policy of the caller: a float is rounded to the nearest one when the caller asks for it.
     if (hasDynamicOrVariant(*from) && columnHoldsRepresentedFixedString(unwrapped, from))
-        return castColumnAccurate(ColumnWithTypeAndName{full, from, ""}, to);
+        return convert_inexact_floats ? castColumn(ColumnWithTypeAndName{full, from, ""}, to)
+                                      : castColumnAccurate(ColumnWithTypeAndName{full, from, ""}, to);
 
     if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
         return std::move(*native);

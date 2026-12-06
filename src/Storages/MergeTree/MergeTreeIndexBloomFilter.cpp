@@ -9,6 +9,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -1306,7 +1307,15 @@ static bool isRepresentedConstantUnsafeForIndex(const DataTypePtr & value_type, 
         return true;
 
     const WhichDataType which_value(removeLowCardinalityAndNullable(value_type));
-    return (which_value.isVariant() || which_value.isDynamic()) && hasFixedStringWithTextRepresentation(*actual_type);
+    if (!which_value.isVariant() && !which_value.isDynamic())
+        return false;
+
+    if (hasFixedStringWithTextRepresentation(*actual_type))
+        return true;
+
+    /// The lookup of the search functions reads the `String` values of the index as the active represented type of the constant.
+    const bool may_hold_represented = which_value.isDynamic() || hasFixedStringWithTextRepresentation(*removeLowCardinalityAndNullable(value_type));
+    return may_hold_represented && anyInTypeTree(*actual_type, [](const IDataType & type) { return WhichDataType(type).isStringOrFixedString(); });
 }
 
 /// True for the element/constant types whose comparison `coerceStringFieldLikeSearchFunction`

@@ -185,9 +185,7 @@ bool needCastFromString(const DataTypePtr & type)
     if (type->getCustomSerialization())
         return true;
 
-    /// A `String` is parsed as the text representation of `FixedString(N, 'representation')`, and not as its bytes.
-    return hasFixedStringWithTextRepresentation(*type)
-        || anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
+    return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
 }
 
 /// Return true if the text of a `Field` of this type is not cast back from `String` to the same value:
@@ -279,6 +277,12 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
         WriteBufferFromOwnString value_buf;
         serialization->serializeText(temp_column, 0, value_buf, format_settings);
         literal = value_buf.str();
+    }
+    else if (hasFixedStringWithTextRepresentation(*data_type))
+    {
+        /// A `String` is parsed as the text representation of `FixedString(N, 'representation')`, and not as its bytes. The other values keep
+        /// their number: the local text of a `DateTime` in a DST overlap is shared with another instant.
+        literal = getFieldFromColumnForFunctionParameter(std::move(temp_column_ptr), 0, data_type);
     }
     else
     {

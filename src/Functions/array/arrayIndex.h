@@ -713,6 +713,15 @@ public:
         if (auto res = executeDynamicNeedleByActiveType(arguments, result_type, input_rows_count))
             return res;
 
+        if (auto res = executeDynamicElementsAsNeedleType(arguments, result_type))
+            return res;
+
+        return executeWithoutCarriers(arguments, result_type);
+    }
+
+private:
+    [[nodiscard]] ColumnPtr executeWithoutCarriers(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
         /// The dictionary of LowCardinality holds the text of a value, and several texts decode to the same bytes of a
         /// FixedString(N, 'representation'), so the elements are cast to the common type below instead.
         if (!hasFixedStringWithTextRepresentation(*arguments[0].type) && !hasFixedStringWithTextRepresentation(*arguments[1].type))
@@ -733,7 +742,6 @@ public:
         return executeArrayImpl(new_arguments, result_type);
     }
 
-private:
     using ResultType = typename ConcreteAction::ResultType;
     using ResultColumnType = ColumnVector<ResultType>;
     using ResultColumnPtr = decltype(ResultColumnType::create());
@@ -747,8 +755,17 @@ private:
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         const auto & needle = arguments[1];
-        if (!isDynamic(needle.type) || !checkAndGetDataType<DataTypeArray>(arguments[0].type.get())
-            || !columnHoldsRepresentedFixedString(*needle.column, needle.type))
+        if (!isDynamic(needle.type) || !checkAndGetDataType<DataTypeArray>(arguments[0].type.get()) || input_rows_count == 0)
+            return nullptr;
+
+        std::vector<DataTypePtr> active_types(input_rows_count);
+        bool has_represented = false;
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            active_types[row] = getActiveValueType(*needle.column, row, needle.type);
+            has_represented |= hasFixedStringWithTextRepresentation(*active_types[row]);
+        }
+        if (!has_represented)
             return nullptr;
 
         auto result = ResultColumnType::create();
@@ -758,18 +775,46 @@ private:
             ColumnsWithTypeAndName row_arguments = arguments;
             row_arguments[0].column = arguments[0].column->cut(row, 1);
             row_arguments[1].column = needle.column->cut(row, 1);
-
-            const DataTypePtr active_type = getActiveValueType(*row_arguments[1].column, 0, needle.type);
-            if (hasFixedStringWithTextRepresentation(*active_type))
+            if (hasFixedStringWithTextRepresentation(*active_types[row]))
             {
-                row_arguments[1].column = castColumn(row_arguments[1], active_type);
-                row_arguments[1].type = active_type;
+                row_arguments[1].column = castColumn(row_arguments[1], active_types[row]);
+                row_arguments[1].type = active_types[row];
             }
 
-            const ColumnPtr row_result = executeImpl(row_arguments, result_type, 1);
+            /// The rows that hold no such value are searched as they were: the carrier must not be looked at again.
+            const ColumnPtr row_result = executeWithoutCarriers(row_arguments, result_type);
             result->getData().push_back(static_cast<ResultType>(row_result->getUInt(0)));
         }
         return result;
+    }
+
+    /// The elements of the array can be a `Dynamic` that holds a `String`, which is the text of the needle of a `FixedString(N, 'representation')`.
+    /// The elements are read as the type of the needle, and the ones that cannot be are NULL, which matches nothing.
+    [[nodiscard]] ColumnPtr executeDynamicElementsAsNeedleType(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!array_type || !isDynamic(array_type->getNestedType()))
+            return nullptr;
+        const DataTypePtr needle_type = removeLowCardinalityAndNullable(arguments[1].type);
+        if (!hasFixedStringWithTextRepresentation(*needle_type))
+            return nullptr;
+
+        const DataTypePtr elements_type = makeNullable(needle_type);
+        const auto convert = [&](const ColumnArray & array)
+        {
+            ColumnPtr elements = castColumnAccurateOrNull(ColumnWithTypeAndName{array.getDataPtr(), array_type->getNestedType(), ""}, elements_type);
+            return ColumnArray::create(std::move(elements), array.getOffsetsPtr());
+        };
+
+        ColumnsWithTypeAndName new_arguments = arguments;
+        new_arguments[0].type = std::make_shared<DataTypeArray>(elements_type);
+        if (const auto * const_array = checkAndGetColumnConst<ColumnArray>(arguments[0].column.get()))
+            new_arguments[0].column = ColumnConst::create(convert(assert_cast<const ColumnArray &>(const_array->getDataColumn())), arguments[0].column->size());
+        else if (const auto * array = checkAndGetColumn<ColumnArray>(arguments[0].column.get()))
+            new_arguments[0].column = convert(*array);
+        else
+            return nullptr;
+        return executeWithoutCarriers(new_arguments, result_type);
     }
 
     /// FixedString(N, 'representation') stores raw bytes, while String values are its text representation.

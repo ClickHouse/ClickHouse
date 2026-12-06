@@ -5,6 +5,9 @@
 #include <Parsers/parseQuery.h>
 
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/convertFieldToType.h>
+#include <Analyzer/Utils.h>
+#include <Core/ConstantValue.h>
 
 
 namespace DB
@@ -30,6 +33,16 @@ Array getAggregateFunctionParametersArray(const ASTPtr & expression_list, const 
         ASTPtr literal;
         try
         {
+            /// A `Field` has no type, so the value of a `FixedString(N, 'representation')` is given as its text, which the function parameter parses.
+            if (!parameters[i]->as<ASTLiteral>())
+            {
+                const auto value = evaluateConstantExpressionAsColumn(parameters[i], context);
+                if (columnHoldsRepresentedFixedString(*value.getColumn(), value.getType()))
+                {
+                    params_row[i] = getFieldFromColumnForFunctionParameter(value.getColumn(), 0, value.getType());
+                    continue;
+                }
+            }
             literal = evaluateConstantExpressionAsLiteral(parameters[i], context);
         }
         catch (Exception & e)

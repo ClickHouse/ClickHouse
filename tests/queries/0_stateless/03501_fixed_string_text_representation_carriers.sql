@@ -295,3 +295,33 @@ SELECT 'ABCD' = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), has(['AB
 SELECT arrayExists(x -> x = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), ['ABCD']) SETTINGS optimize_rewrite_array_exists_to_has = 0;
 SELECT arrayExists(x -> x = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), ['ABCD']) SETTINGS optimize_rewrite_array_exists_to_has = 1;
 SELECT has(['ABCD', '0102'], d), indexOf(['0102', 'ABCD'], d), countEqual(['ABCD', 'abcd', '0102'], d) FROM (SELECT arrayJoin([CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), CAST('ABCD' AS Dynamic), CAST(1 AS Dynamic), NULL::Dynamic]) AS d) ORDER BY 1 DESC, 2 DESC, 3 DESC;
+
+SELECT '-- An Array of Tuple of Variant in the probe: the subquery elements are read like the literal';
+SELECT k IN (SELECT [tuple('6162')]), k IN ([tuple('6162')]) FROM (SELECT [tuple(CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)))] AS k) ORDER BY 1 DESC, 2 DESC;
+
+SELECT '-- An Array of Dynamic that holds a represented FixedString is searched by the bytes of the needle';
+SELECT CAST('ABCD' AS Dynamic) = CAST('abcd' AS FixedString(2, 'Hex')), has([CAST('ABCD' AS Dynamic)], CAST('abcd' AS FixedString(2, 'Hex'))), indexOf([CAST('ABCD' AS Dynamic)], CAST('abcd' AS FixedString(2, 'Hex'))), countEqual([CAST('ABCD' AS Dynamic)], CAST('abcd' AS FixedString(2, 'Hex')));
+SELECT has([CAST(1 AS Dynamic), CAST('6162' AS Dynamic)], CAST('6162' AS FixedString(2, 'Hex'))), has([CAST(1 AS Dynamic)], CAST('6162' AS FixedString(2, 'Hex')));
+
+SELECT '-- A nested Dynamic needle without a represented FixedString is searched as before';
+SELECT has([[CAST(1 AS Dynamic)]], CAST([CAST(1 AS Dynamic)] AS Dynamic));
+
+SELECT '-- The index of a String column is not used for a Dynamic constant that holds a represented FixedString';
+DROP TABLE IF EXISTS t_fs_repr_dynamic_bloom;
+CREATE TABLE t_fs_repr_dynamic_bloom (s Array(String), v UInt64, INDEX idx s TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_repr_dynamic_bloom VALUES (['ABCD'], 1), (['6364'], 2);
+SELECT v FROM t_fs_repr_dynamic_bloom WHERE has(s, CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)) ORDER BY v;
+SELECT v FROM t_fs_repr_dynamic_bloom WHERE has(s, CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)) ORDER BY v SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_repr_dynamic_bloom;
+
+SELECT '-- A typed default of arrayReduce is not parsed a second time';
+SELECT arrayReduce($$groupArrayInsertAt(CAST('AKb' AS FixedString(2, 'Base58')), 2)$$, [CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+
+SELECT '-- A query parameter keeps the instant of a date-time next to a represented FixedString';
+SET param_p = '(\'6162\',1636266600)';
+SELECT toUInt32(tupleElement({p:Tuple(FixedString(2, 'Hex'), DateTime('America/New_York'))}, 2));
+SET param_p = '(\'6162\',1636266600.123)';
+SELECT toUnixTimestamp64Milli(tupleElement({p:Tuple(FixedString(2, 'Hex'), DateTime64(3, 'America/New_York'))}, 2));
+
+SELECT '-- values converts a float next to a Dynamic that holds a represented FixedString';
+SELECT * FROM values('v Tuple(String, Float32)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toFloat64(0.1)));

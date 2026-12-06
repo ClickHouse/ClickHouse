@@ -235,3 +235,21 @@ AKb	7A7A
 1	2	1
 0	0	0
 0	0	0
+-- An Array of Tuple of Variant in the probe: the subquery elements are read like the literal
+1	1
+0	0
+-- An Array of Dynamic that holds a represented FixedString is searched by the bytes of the needle
+1	1	1	1
+1	0
+-- A nested Dynamic needle without a represented FixedString is searched as before
+1
+-- The index of a String column is not used for a Dynamic constant that holds a represented FixedString
+1
+1
+-- A typed default of arrayReduce is not parsed a second time
+['AKb','4k8']
+-- A query parameter keeps the instant of a date-time next to a represented FixedString
+1636266600
+1636266600123
+-- values converts a float next to a Dynamic that holds a represented FixedString
+('6162',0.1)

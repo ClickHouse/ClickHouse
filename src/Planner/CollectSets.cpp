@@ -97,6 +97,53 @@ bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, con
     return false;
 }
 
+/// The value `node` of the subquery, of type `stored_type`, read as `target` like a literal is: a `String` read as a `Variant` is the first alternative
+/// that faces a represented `FixedString`, if its text is valid for it, also as an element of a `Tuple`. It gives one value, and no expansion.
+QueryTreeNodePtr convertSubqueryElementLikeLiteral(
+    const QueryTreeNodePtr & node, const DataTypePtr & stored_type, const DataTypePtr & target, const ContextPtr & query_context)
+{
+    if (target->equals(*removeLowCardinality(stored_type)))
+        return node;
+
+    const auto make_cast = [&](QueryTreeNodePtr value)
+    {
+        return createResolvedFunction(query_context, "accurateCast", {std::move(value), std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>())});
+    };
+
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get());
+        variant && isString(removeNullable(removeLowCardinality(stored_type))))
+    {
+        for (const auto & alternative : variant->getVariants())
+        {
+            if (!alternative->canBeInsideNullable() || !storedStringFacesRepresentedFixedString(alternative, stored_type))
+                continue;
+            QueryTreeNodePtr or_null = createResolvedFunction(
+                query_context, "accurateCastOrNull",
+                {node->clone(), std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>())});
+            QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {or_null->clone()});
+            return createResolvedFunction(query_context, "if", {std::move(is_null), make_cast(node->clone()), make_cast(std::move(or_null))});
+        }
+        return make_cast(node);
+    }
+
+    const auto * target_tuple = typeid_cast<const DataTypeTuple *>(target.get());
+    const DataTypePtr stored_nested = removeLowCardinality(stored_type);
+    const auto * stored_tuple = typeid_cast<const DataTypeTuple *>(stored_nested.get());
+    if (target_tuple && stored_tuple && hasDynamicOrVariant(*target) && target_tuple->getElements().size() == stored_tuple->getElements().size())
+    {
+        QueryTreeNodes elements;
+        for (size_t j = 0; j < stored_tuple->getElements().size(); ++j)
+        {
+            auto index_node = std::make_shared<ConstantNode>(static_cast<UInt64>(j + 1), std::make_shared<DataTypeUInt64>());
+            QueryTreeNodePtr element = createResolvedFunction(query_context, "tupleElement", {node->clone(), std::move(index_node)});
+            elements.push_back(convertSubqueryElementLikeLiteral(element, stored_tuple->getElements()[j], target_tuple->getElements()[j], query_context));
+        }
+        return make_cast(createResolvedFunction(query_context, "tuple", std::move(elements)));
+    }
+
+    return make_cast(node);
+}
+
 /// The value `node` of the subquery, of type `stored_type`, read as `target`. A `Variant` is expanded to the value read as each of its alternatives,
 /// also as an element of a `Tuple`. `expansion_count` counts the expansions of the subquery, to give each of them its own expression.
 QueryTreeNodePtr convertSubqueryValueToTarget(
@@ -222,6 +269,18 @@ QueryTreeNodePtr convertSubqueryValueToTarget(
         }
         values.push_back(strict_value());
         return join_values(std::move(values));
+    }
+
+    /// An `Array` of elements that hold a `Variant` deeper, such as a `Tuple`: each element is read like a literal, with one value.
+    if (target_array && stored_array && !element_variant && hasDynamicOrVariant(*target_array->getNestedType()))
+    {
+        auto lambda_arguments = std::make_shared<LambdaArgumentsNode>(Names{"x"});
+        lambda_arguments->resolve(DataTypes{stored_array->getNestedType()});
+        auto lambda_element = std::make_shared<ColumnNode>(NameAndTypePair{"x", stored_array->getNestedType()}, lambda_arguments);
+        QueryTreeNodePtr body = convertSubqueryElementLikeLiteral(lambda_element, stored_array->getNestedType(), target_array->getNestedType(), query_context);
+        auto lambda_type = std::make_shared<DataTypeFunction>(DataTypes{stored_array->getNestedType()}, body->getResultType());
+        auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(body), false, std::move(lambda_type));
+        return createResolvedFunction(query_context, "arrayMap", {std::move(lambda), node->clone()});
     }
 
     /// A `Tuple` with a `Variant` in an element: each element is read in its own way, and the tuple is rebuilt.
