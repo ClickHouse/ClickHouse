@@ -36,6 +36,10 @@ public:
     /// Create an AI client based on configuration
     static AIClientResult createClient(const AIConfiguration & config);
 
+    /// Whether the environment has a credential that `createClient` uses when no provider is
+    /// configured. Nothing is created and nothing is contacted.
+    static bool hasCredentialInEnvironment();
+
     /// Load AI configuration from Poco configuration
     static AIConfiguration loadConfiguration(const Poco::Util::AbstractConfiguration & config);
 
