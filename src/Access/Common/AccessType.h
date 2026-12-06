@@ -48,6 +48,7 @@ enum class Source : uint8_t
     M(ELASTICSEARCH, "Elasticsearch") \
     M(SFTP, "") \
     M(DISK, "Disk") \
+    M(MSSQL, "") \
 
 #define DECLARE_ACCESS_TYPE_OBJECTS_ENUM_CONST(name, aliases) name,
 
@@ -463,6 +464,7 @@ enum class AccessType : uint16_t
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(SFTP, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
+    M(MSSQL, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \
