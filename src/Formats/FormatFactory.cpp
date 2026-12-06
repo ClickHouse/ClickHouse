@@ -1,6 +1,7 @@
 #include <Formats/FormatFactory.h>
 
 #include <unistd.h>
+#include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
@@ -59,6 +60,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
     extern const SettingsBool allow_special_serialization_kinds_in_output_formats;
     extern const SettingsBool enable_nullable_tuple_type;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -118,6 +120,12 @@ FormatSettings::ArrowUnsupportedTypes getArrowUnsupportedTypesMode(const Setting
 FormatSettings getFormatSettings(const ContextPtr & context, const Settings & settings)
 {
     FormatSettings format_settings;
+
+    /// From the supplied settings rather than the ambient context, because storage engines build
+    /// persistent format settings from a copied `Settings`. An empty value means the server's zone.
+    const String & session_timezone = settings[Setting::session_timezone].value;
+    format_settings.session_time_zone
+        = session_timezone.empty() ? &DateLUT::serverTimezoneInstance() : &DateLUT::instance(session_timezone);
 
     format_settings.avro.allow_missing_fields = settings[Setting::input_format_avro_allow_missing_fields];
     format_settings.avro.output_codec = settings[Setting::output_format_avro_codec];
@@ -249,6 +257,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.case_insensitive_column_matching = settings[Setting::input_format_parquet_case_insensitive_column_matching];
     format_settings.parquet.preserve_order = settings[Setting::input_format_parquet_preserve_order];
     format_settings.parquet.filter_push_down = settings[Setting::input_format_parquet_filter_push_down];
+    format_settings.parquet.skip_prewhere_for_matching_row_groups = settings[Setting::input_format_parquet_skip_prewhere_for_matching_row_groups];
     format_settings.parquet.bloom_filter_push_down = settings[Setting::input_format_parquet_bloom_filter_push_down];
     format_settings.parquet.dictionary_filter_push_down = settings[Setting::input_format_parquet_dictionary_filter_push_down];
     format_settings.parquet.footer_read_size = settings[Setting::input_format_parquet_footer_read_size];
@@ -271,6 +280,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.output_enum_as_byte_array = settings[Setting::output_format_parquet_enum_as_byte_array];
     format_settings.parquet.write_checksums = settings[Setting::output_format_parquet_write_checksums];
     format_settings.parquet.use_alp_encoding = settings[Setting::output_format_parquet_use_alp_encoding];
+    format_settings.parquet.use_data_page_v2 = settings[Setting::output_format_parquet_use_data_page_v2];
     format_settings.parquet.max_block_size = settings[Setting::input_format_parquet_max_block_size];
     format_settings.parquet.prefer_block_bytes = settings[Setting::input_format_parquet_prefer_block_bytes];
     format_settings.parquet.output_compression_method = settings[Setting::output_format_parquet_compression_method];
@@ -351,6 +361,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.schema.format_schema_path = context->getFormatSchemaPath();
     format_settings.schema.is_server = context->hasGlobalContext() && (context->getGlobalContext()->getApplicationType() == Context::ApplicationType::SERVER);
     format_settings.schema.output_format_schema = settings[Setting::output_format_schema];
+    format_settings.skip_duplicated_fields = settings[Setting::input_format_skip_duplicated_fields];
     format_settings.skip_unknown_fields = settings[Setting::input_format_skip_unknown_fields];
     format_settings.template_settings.resultset_format = settings[Setting::format_template_resultset];
     format_settings.template_settings.row_between_delimiter = settings[Setting::format_template_rows_between_delimiter];
@@ -407,6 +418,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.orc.writer_time_zone_name = settings[Setting::output_format_orc_writer_time_zone_name];
     format_settings.vortex.filter_push_down = settings[Setting::input_format_vortex_filter_push_down];
     format_settings.vortex.preserve_order = settings[Setting::input_format_vortex_preserve_order];
+    format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];
@@ -633,11 +645,16 @@ InputFormatPtr FormatFactory::getInputImpl(
         && creators.file_segmentation_engine_creator && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
         && !need_only_count;
 
-    if (settings[Setting::max_memory_usage]
-        && settings[Setting::min_chunk_bytes_for_parallel_parsing] * max_parsing_threads * 2 > settings[Setting::max_memory_usage])
+    /// Whether `min_chunk_bytes_for_parallel_parsing * max_parsing_threads * 2` exceeds the memory limit, without overflowing.
+    auto exceeds_memory_limit = [&](UInt64 memory_limit)
+    {
+        const UInt64 min_chunk_bytes = settings[Setting::min_chunk_bytes_for_parallel_parsing];
+        return memory_limit && min_chunk_bytes && max_parsing_threads > memory_limit / min_chunk_bytes / 2;
+    };
+
+    if (exceeds_memory_limit(settings[Setting::max_memory_usage]))
         parallel_parsing = false;
-    if (settings[Setting::max_memory_usage_for_user]
-        && settings[Setting::min_chunk_bytes_for_parallel_parsing] * max_parsing_threads * 2 > settings[Setting::max_memory_usage_for_user])
+    if (exceeds_memory_limit(settings[Setting::max_memory_usage_for_user]))
         parallel_parsing = false;
 
     if (format_settings.connection_handling)
@@ -799,7 +816,7 @@ std::unique_ptr<ReadBuffer> FormatFactory::wrapReadBufferIfNeeded(
         try
         {
             file_size = getFileSizeFromReadBuffer(buf);
-            parallel_read = file_size >= 2 * settings[Setting::max_download_buffer_size];
+            parallel_read = file_size / 2 >= settings[Setting::max_download_buffer_size];
         }
         catch (const Poco::Exception & e)
         {
@@ -1093,7 +1110,7 @@ void FormatFactory::registerFormatAlias(const String & alias, const String & for
     format_alias_groups[lowercased_format_name].insert(lowercased_alias);
 }
 
-std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
+VectorWithMemoryTracking<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
 {
     const auto lowercased_format_name = boost::to_lower_copy(format_name);
 
@@ -1108,13 +1125,13 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
         if (const auto it = format_aliases.find(name); it != format_aliases.end())
             canonical = it->second;
 
-        std::vector<String> spellings{canonical};
+        VectorWithMemoryTracking<String> spellings{canonical};
         if (const auto it = format_alias_groups.find(canonical); it != format_alias_groups.end())
             spellings.insert(spellings.end(), it->second.begin(), it->second.end());
         return spellings;
     };
 
-    std::vector<String> format_names = spellings_of(lowercased_format_name);
+    VectorWithMemoryTracking<String> format_names = spellings_of(lowercased_format_name);
 
     /// A format registered via registerWithNamesAndTypes reads the files of its base format:
     /// e.g. a lake of `.csv` files with a header row is read with the `CSVWithNames` format.
@@ -1135,7 +1152,7 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
 
     /// The format name itself is registered as a file extension for every input and output
     /// format, so the lowercased format name always ends up in the result.
-    std::set<String> extensions{lowercased_format_name};
+    SetWithMemoryTracking<String> extensions{lowercased_format_name};
     for (const auto & name : format_names)
     {
         if (const auto it = format_file_extensions.find(name); it != format_file_extensions.end())
@@ -1275,6 +1292,14 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
+void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
+{
+    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1395,6 +1420,12 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
     return target.is_tty_friendly;
 }
 
+bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.sanitizes_data_for_terminal;
+}
+
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
 {
     const auto & target = getCreators(name);
@@ -1403,20 +1434,26 @@ bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, c
     return target.may_produce_raw_bytes_checker && target.may_produce_raw_bytes_checker(settings, header);
 }
 
-bool FormatFactory::checkParallelizeOutputAfterReading(const String & name, const ContextPtr & context) const
+bool FormatFactory::checkParallelizeOutputAfterReading(
+    const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
 {
     auto format_name = boost::to_lower_copy(name);
-    if (format_name == "parquet" && context->getSettingsRef()[Setting::input_format_parquet_preserve_order])
+    const auto & settings = context->getSettingsRef();
+    if (format_name == "parquet"
+        && (format_settings_ ? format_settings_->parquet.preserve_order : settings[Setting::input_format_parquet_preserve_order]))
         return false;
-    if (format_name == "vortex" && context->getSettingsRef()[Setting::input_format_vortex_preserve_order])
+    if (format_name == "vortex"
+        && (format_settings_ ? format_settings_->vortex.preserve_order : settings[Setting::input_format_vortex_preserve_order]))
         return false;
 
     return true;
 }
 
-bool FormatFactory::checkParallelizeOutputAfterReadingForAnyFormat(const ContextPtr & context) const
+bool FormatFactory::checkParallelizeOutputAfterReadingForAnyFormat(
+    const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
 {
-    return checkParallelizeOutputAfterReading("Parquet", context) && checkParallelizeOutputAfterReading("Vortex", context);
+    return checkParallelizeOutputAfterReading("Parquet", context, format_settings_)
+        && checkParallelizeOutputAfterReading("Vortex", context, format_settings_);
 }
 
 void FormatFactory::checkFormatName(const String & name) const
@@ -1426,9 +1463,9 @@ void FormatFactory::checkFormatName(const String & name) const
         throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown format {}", name);
 }
 
-std::vector<String> FormatFactory::getAllInputFormats() const
+VectorWithMemoryTracking<String> FormatFactory::getAllInputFormats() const
 {
-    std::vector<String> input_formats;
+    VectorWithMemoryTracking<String> input_formats;
     for (const auto & [format_name, creators] : dict)
     {
         if (creators.input_creator || creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)

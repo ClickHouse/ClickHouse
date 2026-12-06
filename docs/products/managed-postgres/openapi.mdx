@@ -127,10 +127,10 @@ including connection data:
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -211,7 +211,7 @@ The returned data should include the new tags:
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }
@@ -417,7 +417,7 @@ counter set documented under [per-execution counters].
 
 ### List blocking queries {#list-blocking-queries}
 
-The `blockingQueries` endpoint returns the same groups as the
+The [blocking queries API] returns the same groups as the
 [Blocking queries] table in the console: each result pairs one waiting query
 with one direct blocker, most frequently seen first. It has data only for
 periods when blocking query collection was on for the service. Pass
@@ -575,5 +575,7 @@ count; advance `offset` until a page returns fewer than `limit` entries.
   "List Postgres slow query patterns"
 [slow pattern API]: /products/cloud/api-reference/postgres/slow-query-pattern-get
   "Get a Postgres slow query pattern with recent executions"
+[blocking queries API]: /products/cloud/api-reference/postgres/postgres-blocking-queries-get-list
+  "List Postgres blocking queries"
 [logs API]: /products/cloud/api-reference/postgres/postgres-logs-get-list
   "List Postgres server logs"
