@@ -68,6 +68,7 @@ namespace DB::ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
@@ -1311,7 +1312,8 @@ void validateSnapshotForMutation(
     Int32 current_schema_id,
     bool allow_deletion_vectors,
     const Poco::JSON::Object::Ptr & partition_spec,
-    RecordedTruncateValues & recorded_truncate_values)
+    RecordedTruncateValues & recorded_truncate_values,
+    Int64 default_spec_id)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1352,8 +1354,19 @@ void validateSnapshotForMutation(
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest_list_entry, current_schema_id);
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        /// Position deletes carry the default spec id, and readers apply them only to data files of the
+        /// same spec id, even when another spec id has an identical layout. Deletion vectors are written
+        /// under the spec id of their data file, so they are not affected.
+        if (!allow_deletion_vectors && manifest_list_entry.partition_spec_id != default_spec_id && !data_files.empty())
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot mutate an Iceberg table whose data was written under a partition spec other "
+                "than the current default-spec-id {}: partition-spec evolution is not supported for mutations",
+                default_spec_id);
+
+        for (const auto & file_entry : data_files)
         {
             const String & file_format = file_entry->parsed_entry->file_format;
             if (Poco::toLower(file_format) != "parquet")
@@ -1490,9 +1503,22 @@ void mutate(
             }
         }
 
+        /// Reject a malformed table for every mutation kind before dereferencing current_schema.
+        if (!current_schema)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no schema matching current-schema-id {}",
+                current_schema_id);
+
+        /// partititon_spec is dereferenced below for every mutation kind (UPDATE and DELETE).
+        if (!partititon_spec)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no partition spec matching default-spec-id {}",
+                partition_spec_id);
+
         /// The validation resolves source types in this schema, which a concurrent commit may have just added.
-        if (current_schema)
-            persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
+        persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
 
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
@@ -1507,7 +1533,8 @@ void mutate(
             static_cast<Int32>(current_schema_id),
             /* allow_deletion_vectors */ format_version >= 3,
             partititon_spec,
-            recorded_truncate_values);
+            recorded_truncate_values,
+            partition_spec_id);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
@@ -1523,6 +1550,17 @@ void mutate(
         fresh_storage_metadata->setDataLakeTableState(DataLakeTableStateSnapshot{current_iceberg_snapshot});
 
         const auto sample_block = std::make_shared<const Block>(fresh_storage_metadata->getSampleBlock());
+
+        /// UPDATE writes data files through the positional INSERT-sink mapping, and both UPDATE and
+        /// DELETE build ChunkPartitioner from the current schema against this (possibly stale) header,
+        /// so guard every mutation against stale-schema drift.
+        validateInputSchemaMatchesCurrentIcebergSchema(
+            persistent_table_components.schema_processor,
+            current_schema,
+            static_cast<Int32>(current_schema_id),
+            sample_block->getNamesAndTypesList(),
+            /*allow_missing_fields=*/false);
+
         std::optional<ChunkPartitioner> chunk_partitioner;
         if (partititon_spec->has(Iceberg::f_fields) && partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
             chunk_partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
