@@ -685,9 +685,9 @@ void StorageNATS::readStream(
 
     auto source = std::make_shared<NATSStreamSource>(
         std::move(params), storage_snapshot, modified_context, column_names, stream_settings, log);
-    source->setStorageLimits(query_info.storage_limits);
-
-    auto step = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
+    /// `ReadFromStorageStep` keeps the query info with the `STREAM` modifiers, so that the planner recognizes
+    /// an unbounded read (`hasUnboundedStream`) and builds a streaming plan for it. It also sets the storage limits.
+    auto step = std::make_unique<ReadFromStorageStep>(Pipe(std::move(source)), shared_from_this(), modified_context, query_info);
     step->setStepDescription("Read from NATS STREAM");
     query_plan.addStep(std::move(step));
     query_plan.addInterpreterContext(modified_context);

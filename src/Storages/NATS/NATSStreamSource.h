@@ -60,6 +60,10 @@ public:
 
     String getName() const override { return "NATSStreamSource"; }
 
+    /// An unbounded read waits for new messages and never finishes on its own. The pipeline must know this,
+    /// so that it does not choose operators that wait for the end of their input (e.g. external `DISTINCT`).
+    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
+
     Status prepare() override;
     Chunk generate() override;
     std::optional<Chunk> tryGenerate() override;
