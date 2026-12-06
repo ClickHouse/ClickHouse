@@ -97,6 +97,15 @@ UInt32 getSupportedArchs()
         result |= static_cast<UInt32>(TargetArch::x86_64_vaes);
     }
 
+    // SHA-NI: v3 + SHA. Kept separate from the levels above for the same reason as VAES:
+    // AMD Zen 1-3 and Intel hybrid client CPUs (Alder/Raptor/Arrow Lake) have SHA-NI without AVX-512,
+    // while Skylake-X and Cascade Lake have AVX-512 without SHA-NI.
+    if ((result & static_cast<UInt32>(TargetArch::x86_64_v3)) == static_cast<UInt32>(TargetArch::x86_64_v3)
+        && CPU::haveSHA())
+    {
+        result |= static_cast<UInt32>(TargetArch::x86_64_sha);
+    }
+
     // CPU vendor detection
     if (CPU::haveGenuineIntel())
         result |= static_cast<UInt32>(TargetArch::GenuineIntel);
@@ -120,6 +129,7 @@ String toString(TargetArch arch)
         case TargetArch::x86_64_sapphirerapids: return "x86-64-sapphirerapids";
         case TargetArch::GenuineIntel:          return "GenuineIntel";
         case TargetArch::x86_64_vaes:           return "x86-64-vaes";
+        case TargetArch::x86_64_sha:            return "x86-64-sha";
         case TargetArch::ARM_SVE:               return "arm-sve";
     }
 

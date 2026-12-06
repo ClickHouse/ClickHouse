@@ -114,16 +114,7 @@ struct SHA224Impl
 
 };
 
-struct SHA256Impl
-{
-    static constexpr auto name = "SHA256";
-    static constexpr const EVP_MD * (*provider)() = &EVP_sha256;
-    static constexpr bool available_in_fips_mode = true;
-    enum
-    {
-        length = SHA256_DIGEST_LENGTH
-    };
-};
+/// SHA256Impl moved to FunctionSHA256.cpp (multi-buffer implementation).
 
 struct SHA384Impl
 {
@@ -332,8 +323,8 @@ REGISTER_FUNCTION(HashFixedStrings)
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
+    /// SHA256 is registered separately in FunctionSHA256.cpp (multi-buffer implementation).
     using FunctionSHA224 = FunctionStringHashFixedString<OpenSSLProvider<SHA224Impl>>;
-    using FunctionSHA256 = FunctionStringHashFixedString<OpenSSLProvider<SHA256Impl>>;
     using FunctionSHA384 = FunctionStringHashFixedString<OpenSSLProvider<SHA384Impl>>;
     using FunctionSHA512 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl>>;
     using FunctionSHA512_256 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl256>>;
@@ -425,34 +416,7 @@ SELECT HEX(SHA224('abc'));
 
     factory.registerFunction<FunctionSHA224>(documentation_SHA224);
 
-    FunctionDocumentation::Description description_SHA256 = R"(
-Calculates the SHA256 hash of the given string.
-    )";
-    FunctionDocumentation::Syntax syntax_SHA256 = "SHA256(s)";
-    FunctionDocumentation::Arguments arguments_SHA256 = {
-        {"s", "The input string to hash.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_SHA256 = {
-        "Returns the SHA256 hash of the given input string as a fixed-length string.", {"FixedString(32)"}
-    };
-    FunctionDocumentation::Examples example_SHA256 = {
-    {
-        "Usage example",
-        R"(
-SELECT HEX(SHA256('abc'));
-        )",
-        R"(
-┌─HEX(SHA256('abc'))───────────────────────────────────────────────┐
-│ BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD │
-└──────────────────────────────────────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_SHA256 = {1, 1};
-    FunctionDocumentation::Category category_SHA256 = FunctionDocumentation::Category::Hash;
-    FunctionDocumentation documentation_SHA256 = {description_SHA256, syntax_SHA256, arguments_SHA256, {}, returned_value_SHA256, example_SHA256, introduced_in_SHA256, category_SHA256};
-
-    factory.registerFunction<FunctionSHA256>(documentation_SHA256);
+    /// SHA256 registration moved to FunctionSHA256.cpp (multi-buffer implementation).
 
     FunctionDocumentation::Description description_SHA384 = R"(
 Calculates the SHA384 hash of the given string.

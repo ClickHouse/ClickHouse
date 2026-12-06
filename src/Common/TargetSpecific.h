@@ -117,6 +117,10 @@ enum class TargetArch : UInt32
 
     /// ARM instruction set extensions
     ARM_SVE = (1 << 7),
+
+    /// v3 + SHA-NI. Not a microarchitecture level: SHA-NI appears on AMD Zen 1-5 and Intel 10th-15th gen /
+    /// Arrow Lake (including hybrid client CPUs without AVX-512), while Skylake-X / Cascade Lake have AVX-512 without SHA-NI.
+    x86_64_sha = (1 << 8),
 };
 
 /// Runtime detection.
@@ -171,6 +175,8 @@ String toString(TargetArch arch);
 #define X86_64_VAES_FUNCTION_SPECIFIC_ATTRIBUTE __attribute__((target("arch=x86-64-v3,vaes")))
 /// VAES on 512-bit registers. arch=x86-64-v4 supplies the avx512f that the _mm512_aes* intrinsics require.
 #define X86_64_VAES512_FUNCTION_SPECIFIC_ATTRIBUTE __attribute__((target("arch=x86-64-v4,vaes")))
+/// SHA-NI on top of the v3 baseline, for the reason given on TargetArch::x86_64_sha.
+#define X86_64_SHA_FUNCTION_SPECIFIC_ATTRIBUTE __attribute__((target("arch=x86-64-v3,sha")))
 
 #define DEFAULT_FUNCTION_SPECIFIC_ATTRIBUTE
 
@@ -183,6 +189,8 @@ String toString(TargetArch arch);
     _Pragma("clang attribute push(__attribute__((target(\"arch=icelake-server,no-prefer-256-bit\"))),apply_to=function)")
 #define BEGIN_X86_64_SAPPHIRE_SPECIFIC_CODE \
     _Pragma("clang attribute push(__attribute__((target(\"arch=sapphirerapids,no-prefer-256-bit\"))),apply_to=function)")
+#define BEGIN_X86_64_SHA_SPECIFIC_CODE \
+    _Pragma("clang attribute push(__attribute__((target(\"arch=x86-64-v3,sha\"))),apply_to=function)")
 
 #define END_TARGET_SPECIFIC_CODE \
     _Pragma("clang attribute pop")
@@ -232,6 +240,15 @@ namespace TargetSpecific::x86_64_sapphirerapids { \
 } \
 END_TARGET_SPECIFIC_CODE
 
+#define DECLARE_X86_64_SHA_SPECIFIC_CODE(...) \
+BEGIN_X86_64_SHA_SPECIFIC_CODE \
+namespace TargetSpecific::x86_64_sha { \
+    DUMMY_FUNCTION_DEFINITION \
+    using namespace DB::TargetSpecific::x86_64_sha; \
+    __VA_ARGS__ \
+} \
+END_TARGET_SPECIFIC_CODE
+
 /* Delete AArch64-specific code.
  */
 #define DECLARE_ARM_SVE_SPECIFIC_CODE(...)
@@ -268,6 +285,7 @@ END_TARGET_SPECIFIC_CODE
 #define DECLARE_X86_64_V4_SPECIFIC_CODE(...)
 #define DECLARE_X86_ICELAKE_SPECIFIC_CODE(...)
 #define DECLARE_X86_SAPPHIRE_SPECIFIC_CODE(...)
+#define DECLARE_X86_64_SHA_SPECIFIC_CODE(...)
 
 #else
 
@@ -280,6 +298,7 @@ END_TARGET_SPECIFIC_CODE
 #define DECLARE_X86_64_V4_SPECIFIC_CODE(...)
 #define DECLARE_X86_ICELAKE_SPECIFIC_CODE(...)
 #define DECLARE_X86_SAPPHIRE_SPECIFIC_CODE(...)
+#define DECLARE_X86_64_SHA_SPECIFIC_CODE(...)
 #define DECLARE_ARM_SVE_SPECIFIC_CODE(...)
 
 #endif
@@ -317,6 +336,10 @@ DECLARE_X86_ICELAKE_SPECIFIC_CODE(
 
 DECLARE_X86_SAPPHIRE_SPECIFIC_CODE(
     constexpr auto BuildArch = TargetArch::x86_64_sapphirerapids;
+)
+
+DECLARE_X86_64_SHA_SPECIFIC_CODE(
+    constexpr auto BuildArch = TargetArch::x86_64_sha;
 )
 
 DECLARE_ARM_SVE_SPECIFIC_CODE(
