@@ -24,7 +24,7 @@
 /** Compile-time approximation of "self-contained": a type owns every byte of heap it references and can
   * be deep-copied, with no shared or borrowed indirection. System-log elements must be self-contained so
   * that all of their memory is allocated when the element is built (under the memory blocker in
-  * SystemLogBase::add) and freed when the element is destroyed (by the flush thread). A shared_ptr,
+  * SystemLog::add) and freed when the element is destroyed (by the flush thread). A shared_ptr,
   * weak_ptr, raw pointer or std::exception_ptr breaks this: its pointee is allocated by whoever produced
   * it and freed by whoever drops the last reference, leaking memory onto the wrong tracker.
   *
@@ -133,14 +133,14 @@ template <typename T> constexpr bool is_self_contained_v = selfContainedStatus<T
         ::DB::selfContainedStatus<ELEMENT>() != ::DB::SelfContainedStatus::SharedIndirection, \
         #ELEMENT " is not self-contained: it (transitively) holds a shared_ptr, weak_ptr, raw pointer or " \
         "std::exception_ptr. System-log elements must own all their memory (it is allocated under the " \
-        "memory blocker in SystemLogBase::add and freed with the element by the flush thread). Replace the " \
+        "memory blocker in SystemLog::add and freed with the element by the flush thread). Replace the " \
         "shared/borrowed member with a self-contained value (e.g. a Snapshot by value instead of a " \
         "shared_ptr, an error message string instead of an exception_ptr)."); \
     static_assert( \
         ::DB::selfContainedStatus<ELEMENT>() != ::DB::SelfContainedStatus::Unverifiable, \
         #ELEMENT " cannot be verified as self-contained. boost::pfr can only reflect aggregates, so either " \
         "make the type an aggregate (remove its user-declared constructors - the fill callback of " \
-        "SystemLogBase::add builds it in place, so constructors are unnecessary), or, if it is a " \
+        "SystemLog::add builds it in place, so constructors are unnecessary), or, if it is a " \
         "heap-owning value type with no shared ownership, register it via SelfContainedLeaf<>.")
 
 }
