@@ -75,6 +75,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageQueryRunner.h>
 #include <Storages/StorageProxy.h>
@@ -331,6 +332,31 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
 
 constexpr std::string_view table_is_not_replicated = "Table {} is not replicated";
 
+/// Loads the table that `getActionLock` of `table` takes the lock from, if a database with `lazy_load_tables`
+/// has not loaded it yet. That is the table itself, or the table a wrapper forwards the lock to: the inner
+/// table of a materialized view or the target of an `Alias`, which are deferred while the wrapper is not.
+/// A deferred table has no lock to give until it is loaded, so without this an explicit `SYSTEM STOP` would
+/// do nothing and the background work would start once the table is first accessed.
+void loadActionLockProvider(StoragePtr table)
+{
+    /// A chain of aliases can be of any length, so only a cycle ends the walk, not a depth bound.
+    std::unordered_set<const IStorage *> visited;
+    while (table && visited.insert(table.get()).second)
+    {
+        table = resolveStorageProxyLoading(table);
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get()))
+        {
+            if (!materialized_view->hasInnerTable())
+                return;
+            table = materialized_view->tryGetTargetTable();
+        }
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+            table = alias->tryGetTargetTable();
+        else
+            return;
+    }
+}
+
 }
 
 /// Implements SYSTEM [START|STOP] <something action from ActionLocks>
@@ -353,13 +379,29 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// An `Alias` forwards the lock to its target, so the command controls every table of its chain,
+            /// loaded or not, and requires the right on each of them.
+            if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+                for (const auto & [database_name, table_name] : alias->getTargetChain())
+                    access->checkAccess(required_access_type, database_name, table_name);
+
             if (start)
             {
                 manager->remove(table, action_type);
                 table->onActionLockRemove(action_type);
             }
             else
+            {
+                /// A deferred table has no lock to take until it is loaded, so the command would do nothing and
+                /// the background work would start once the table is first accessed. Naming the table pays the
+                /// load cost, like the other `SYSTEM` commands addressed to a table. This includes the table
+                /// behind a materialized view or an `Alias`, which forward the lock to it. The lock is still
+                /// kept for the catalog object that was named, so that `SYSTEM START` on the same table finds it.
+                /// Loading the target of an `Alias` requires the right on every table of its chain, as elsewhere.
+                checkAccessBeforeLoadingLazyTable(table, table_id, getContext(), {required_access_type});
+                loadActionLockProvider(table);
                 manager->add(table, action_type);
+            }
         }
     }
     else
@@ -389,6 +431,25 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
         {
             LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
+        }
+
+        /// An `Alias` forwards the lock to its target, loaded or not, so the sweep controls every table of its chain.
+        /// As with the command addressed to the alias, this requires the right on each of them; otherwise the alias is skipped.
+        if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+        {
+            bool granted_on_chain = true;
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+            {
+                if (!access->isGranted(required_access_type, target_database, target_table))
+                {
+                    LOG_INFO(log, "Access {} denied on {}.{}, the target of the alias {}.{}, skipping it",
+                        toString(required_access_type), target_database, target_table, database_name, iterator->name());
+                    granted_on_chain = false;
+                    break;
+                }
+            }
+            if (!granted_on_chain)
+                continue;
         }
 
         if (start)
@@ -2943,7 +3004,32 @@ void InterpreterSystemQuery::controlBackgroundActivity(const ASTSystemQuery & qu
     const bool can_views = access->isGranted(AccessType::SYSTEM_VIEWS, table_id.database_name, table_id.table_name);
     const bool can_streaming = access->isGranted(AccessType::SYSTEM_STREAMING_ENGINES, table_id.database_name, table_id.table_name);
 
-    auto storage = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    auto throw_not_authorized = [&]
+    {
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant "
+            "SYSTEM VIEWS (for refreshable materialized views) or SYSTEM STREAMING ENGINES (for "
+            "streaming engines) on {}", table_id.getNameForLogs());
+    };
+
+    auto storage = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
+    /// Loading a lazily loaded table constructs and starts it, so it is not done for a user who does not hold
+    /// the grant the table requires. A table that is not loaded yet is never a view, and its engine, known
+    /// from the `CREATE` query, tells whether it is a streaming one, so this is the same decision as below.
+    if (storage && !isStorageLoaded(storage))
+    {
+        const auto * features = StorageFactory::instance().tryGetStorageFeatures(storage->getName());
+        const bool is_streaming_engine = features && features->is_streaming;
+        if (!(is_streaming_engine ? can_streaming : (can_views || can_streaming)))
+            throw_not_authorized();
+        /// Nothing to control, and this is known without loading the table. Loading it only to reject the query
+        /// would start it, which may connect to an external system or throw an exception of the engine instead.
+        if (!is_streaming_engine)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Table {} has no controllable background activity", table_id.getNameForLogs());
+        storage = resolveStorageProxyLoading(storage);
+        chassert(storage->isStreamingStorage());
+    }
     const bool is_streaming = storage && storage->isStreamingStorage();
     const auto * mv = storage ? dynamic_cast<const StorageMaterializedView *>(storage.get()) : nullptr;
     const bool is_refreshable_view = mv && mv->isRefreshable();
@@ -2953,10 +3039,7 @@ void InterpreterSystemQuery::controlBackgroundActivity(const ASTSystemQuery & qu
         : storage ? (can_views || can_streaming)
         : (can_views && can_streaming);
     if (!authorized)
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Not enough privileges. To execute this query, it's necessary to have the grant "
-            "SYSTEM VIEWS (for refreshable materialized views) or SYSTEM STREAMING ENGINES (for "
-            "streaming engines) on {}", table_id.getNameForLogs());
+        throw_not_authorized();
 
     if (!storage)
         storage = DatabaseCatalog::instance().getTable(table_id, getContext()); /// throws UNKNOWN_TABLE

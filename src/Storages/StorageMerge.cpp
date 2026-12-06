@@ -118,12 +118,18 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+    extern const SettingsInt64 delta_lake_snapshot_version;
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsInt64 iceberg_snapshot_id;
+    extern const SettingsInt64 iceberg_timestamp_ms;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsInt64 paimon_target_snapshot_id;
 }
 
 namespace MergeTreeSetting
@@ -322,6 +328,24 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const Con
     return res;
 }
 
+StorageMerge::DataLakeStateSettings StorageMerge::getDataLakeStateSettings(const ContextPtr & query_context)
+{
+    const auto & settings = query_context->getSettingsRef();
+    DataLakeStateSettings res;
+    for (const auto * setting : {
+             &Setting::iceberg_snapshot_id,
+             &Setting::iceberg_timestamp_ms,
+             &Setting::delta_lake_snapshot_version,
+             &Setting::delta_lake_snapshot_start_version,
+             &Setting::delta_lake_snapshot_end_version,
+             &Setting::paimon_target_snapshot_id})
+    {
+        const auto & value = settings[*setting];
+        res.push_back(value.changed ? std::optional<Int64>(value.value) : std::nullopt);
+    }
+    return res;
+}
+
 ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     const ContextPtr & query_context,
     const DatabaseNameOrRegexp & database_name_or_regexp,
@@ -358,7 +382,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         resolveStorageProxyLoading(t)->updateExternalDynamicMetadataIfExists(query_context);
         auto table_metadata = t->getInMemoryMetadataPtr(query_context, false);
         if (source_metadata && table_metadata->datalake_table_state)
-            source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata});
+            source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata, getDataLakeStateSettings(query_context)});
         const auto & structure = table_metadata->getColumns();
         String prev_column_name;
         for (const ColumnDescription & column : structure)
@@ -499,6 +523,20 @@ bool StorageMerge::canMoveConditionsToPrewhere() const
 
 std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 {
+    return supportedPrewhereColumnsImpl(nullptr);
+}
+
+std::optional<NameSet> StorageMerge::supportedPrewhereColumnsForSnapshot(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr query_context) const
+{
+    return supportedPrewhereColumnsImpl(query_context);
+}
+
+/// With `query_context`, every child is checked with the metadata that this query reads it with, see
+/// `getChildMetadataSnapshot`: a data lake child selects its table state (e.g. by `iceberg_snapshot_id`) for
+/// the query, the schema belongs to that state, and another `SELECT` of the query may have left the current
+/// metadata of the child at another state.
+std::optional<NameSet> StorageMerge::supportedPrewhereColumnsImpl(const ContextPtr & query_context) const
+{
     bool supports_prewhere = true;
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
@@ -518,7 +556,17 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 
     forEachTable([&](const StoragePtr & table)
     {
-        const auto table_metadata_ptr = table->getInMemoryMetadataPtr(getContext(), false);
+        StorageMetadataPtr table_metadata_ptr;
+        if (query_context)
+        {
+            table_metadata_ptr = getChildMetadataSnapshot(table, query_context);
+        }
+        else
+        {
+            /// The handle itself cannot be converted as an rvalue, which `StorageMetadataHandle` forbids.
+            const auto metadata_handle = table->getInMemoryMetadataPtr(getContext(), false);
+            table_metadata_ptr = metadata_handle;
+        }
         if (!table_metadata_ptr)
             supports_prewhere = false;
         if (!supports_prewhere)
@@ -548,7 +596,10 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
         /// disagrees with the node it stored and throws `Unexpected return type from ...`.
         /// Intersect with what the child itself allows, so the constraint holds transitively.
         /// `supportsPrewhere` above is already transitive - it recurses through virtual dispatch.
-        if (const auto nested_supported_columns = table->supportedPrewhereColumns())
+        const auto nested_supported_columns = query_context
+            ? table->supportedPrewhereColumnsForSnapshot(table->getStorageSnapshot(table_metadata_ptr, query_context), query_context)
+            : table->supportedPrewhereColumns();
+        if (nested_supported_columns)
             std::erase_if(supported_columns, [&](const auto & name) { return !nested_supported_columns->contains(name); });
     });
 
@@ -2430,7 +2481,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
 
         if (row_policy_data_opt)
         {
-            if (auto row_level_filter = row_policy_data_opt->makeRowLevelFilter(*storage, modified_query_info.row_level_filter, modified_context))
+            if (auto row_level_filter = row_policy_data_opt->makeRowLevelFilter(*storage, storage_snapshot_, modified_query_info.row_level_filter, modified_context))
             {
                 modified_query_info.row_level_filter = std::move(row_level_filter);
                 applies_row_policy = true;
@@ -2670,9 +2721,19 @@ void ReadFromMerge::RowPolicyData::addCreatingSetsStep(QueryPlan & plan, Context
 
 StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
 {
-    const auto & inferred_source_metadata = assert_cast<const StorageMerge &>(*storage_merge).inferred_source_metadata;
+    return assert_cast<const StorageMerge &>(*storage_merge).getChildMetadataSnapshot(storage, query_context);
+}
+
+StorageMetadataPtr StorageMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
+{
+    /// `inferred_source_metadata` is filled only when the constructor infers the columns, which is the query-local
+    /// `merge` table function. A table stored by `CREATE TABLE ... AS merge(...)` and the `Merge` engine get their
+    /// columns from the definition, so they keep nothing here and refresh every child for the query below.
+    /// A context that selects another data lake state (a `SELECT` of a view over `merge` with its own
+    /// `iceberg_snapshot_id`) refreshes the child for that state as well.
     if (auto it = inferred_source_metadata.find(storage->getStorageID());
-        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
+        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage)
+        && it->second.state_settings == getDataLakeStateSettings(query_context))
     {
         return it->second.metadata;
     }
@@ -2686,11 +2747,13 @@ StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & st
 }
 
 FilterDAGInfoPtr ReadFromMerge::RowPolicyData::makeRowLevelFilter(
-    const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr local_context) const
+    const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const FilterDAGInfoPtr & forwarded, ContextPtr local_context) const
 {
     const auto & columns = storage_metadata_snapshot->getColumns();
     const auto required_columns = filter_actions->getRequiredColumns();
-    if (!canPushDownRowPolicyFilter(storage, columns, required_columns))
+    /// Decided for `storage_snapshot`, the one the child is read with: a data lake child pins the table state of
+    /// this `SELECT` in it, and another `SELECT` of the query may have moved the current metadata to another state.
+    if (!canPushDownRowPolicyFilter(storage, storage_snapshot, local_context, columns, required_columns))
         return nullptr;
 
     /// The policy DAG does not compute `ALIAS` or `EPHEMERAL` columns, and the read cannot produce them.
@@ -3724,6 +3787,19 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
 std::optional<UInt64> StorageMerge::totalRows(ContextPtr query_context) const
 {
     return totalRowsOrBytes(query_context, [&](const auto & table) { return table->totalRows(query_context); });
+}
+
+std::optional<UInt64> StorageMerge::totalRowsInSnapshot(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr query_context) const
+{
+    /// A data lake child pins its table state for the query (e.g. by `iceberg_snapshot_id`) in the metadata it is read
+    /// with, so it is counted in the snapshot of that metadata. `totalRows` would count its current state instead.
+    return totalRowsOrBytes(query_context, [&](const StoragePtr & table) -> std::optional<UInt64>
+    {
+        auto child_metadata = getChildMetadataSnapshot(table, query_context);
+        if (!child_metadata || !child_metadata->datalake_table_state)
+            return table->totalRows(query_context);
+        return table->totalRowsInSnapshot(table->getStorageSnapshot(child_metadata, query_context), query_context);
+    });
 }
 
 std::optional<UInt64> StorageMerge::totalBytes(ContextPtr query_context) const

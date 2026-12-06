@@ -440,6 +440,11 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
                 throw;
             StorageID name_only_id(storage_id.database_name, storage_id.table_name);
             std::tie(storage, storage_lock) = refresh_task->getAndLockTargetTable(name_only_id, context);
+            /// As in the fallback below, adopt the identity of the replacement: `storage_id` still carries the UUID
+            /// of the dropped table, and a `TableNode` that pairs it with the new storage is not found by
+            /// the code that matches tables by their exact `StorageID`.
+            if (storage)
+                storage_id = storage->getStorageID();
         }
     }
     else
@@ -459,6 +464,12 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     if (!storage)
         return {};
 
+    /// The refresh below loads a lazily loaded table, which constructs and starts the storage. A user who can neither
+    /// read the table nor see its columns must not be able to trigger that. `SHOW_COLUMNS` is enough for an analysis
+    /// that only reveals metadata, like `EXPLAIN QUERY TREE` (see `checkAccessToTableMetadata`), and the planner
+    /// checks the read columns precisely later. This is checked before `lockForShare`, because `StorageAlias::lockForShare`
+    /// resolves the target, which reports an error about a missing target to a user who may not access it.
+    checkAccessBeforeLoadingLazyTable(storage, storage_id, context, {AccessType::SELECT, AccessType::SHOW_COLUMNS});
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     storage->updateExternalDynamicMetadataIfExists(context);
