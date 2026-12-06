@@ -420,6 +420,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// does not exist when the projection is calculated. The context may be the global one (with the settings of the
     /// default profile) when the storage is created or attached, so a session setting cannot prevent it.
     mut_context->setSetting("enable_parallel_replicas", Field(0));
+    /// The same as in `ProjectionPlanner`, which calculates the projection: the meaning of an aggregate function
+    /// in the stored query does not depend on the settings.
+    mut_context->setSetting("implicit_merge_of_aggregate_function_states", false);
     /// A projection is stored SQL: read table names in it as written.
     mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();

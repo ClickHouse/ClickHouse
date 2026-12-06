@@ -265,7 +265,7 @@ AnalyzeStepsStats::AnalyzeStepsStats(
 
     collectIOStats(processors);
     collectSpillStats(processors);
-    const auto elapsed_per_step_group = collectTimingStats(step_profiler, processors);
+    const auto elapsed_per_step_group = collectTimingStats(step_profiler, processors, pipeline.getRemovedProcessorProfiles());
     computeDistribution(elapsed_per_step_group);
     computeJoinBranchCosts();
 
@@ -363,32 +363,32 @@ void AnalyzeStepsStats::collectSpillStats(const Processors & processors)
         spilled_bytes_by_step[step_id] += scope->getSpilledBytes();
 }
 
-AnalyzeStepsStats::ElapsedTimesPerStepGroup AnalyzeStepsStats::collectTimingStats(const StepProfiler & step_profiler, const Processors & processors)
+AnalyzeStepsStats::ElapsedTimesPerStepGroup AnalyzeStepsStats::collectTimingStats(
+    const StepProfiler & step_profiler, const Processors & processors, const RemovedProcessorProfiles & removed_profiles)
 {
     ElapsedTimesPerStepGroup elapsed_per_step_group;
 
-    for (const auto & proc : processors)
+    auto add_processor = [&](UInt64 step_id, size_t group, UInt64 elapsed_ns)
     {
-        const UInt64 step_id = proc->getQueryPlanStepIndex();
-
-        if (step_id == PlanStepIndex::NONE)
-            continue;
-
-        const size_t group = proc->getQueryPlanStepGroup();
-        const UInt64 group_elapsed = proc->getElapsedNs();
-        if (group_elapsed == 0)
-            continue;
+        if (step_id == PlanStepIndex::NONE || elapsed_ns == 0)
+            return;
 
         const auto step_group_key = std::make_pair(step_id, group);
         auto & group_stats = stats_by_step_group[step_group_key];
-        group_stats.sum_elapsed_ns += group_elapsed;
+        group_stats.sum_elapsed_ns += elapsed_ns;
         ++group_stats.total_num_processors;
-        elapsed_per_step_group[step_group_key].insert(group_elapsed);
+        elapsed_per_step_group[step_group_key].insert(elapsed_ns);
 
         if (group_stats.wall_clock_time_ns == 0)
             if (const auto * clock = step_profiler.findClockForStep(step_id, group))
                 group_stats.wall_clock_time_ns = clock->getStepWallTime();
-    }
+    };
+
+    for (const auto & proc : processors)
+        add_processor(proc->getQueryPlanStepIndex(), proc->getQueryPlanStepGroup(), proc->getElapsedNs());
+
+    for (const auto & profile : removed_profiles)
+        add_processor(profile.plan_step_index, profile.plan_group, profile.elapsed_ns);
 
     return elapsed_per_step_group;
 }

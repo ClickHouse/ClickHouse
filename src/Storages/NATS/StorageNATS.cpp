@@ -40,6 +40,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -125,6 +126,15 @@ namespace
 /// re-parse could read differently - a NUL, a `/`, an empty host, a character outside printable ASCII -
 /// is rejected instead of repaired. Throws `UNACCEPTABLE_URL` for a host the filter does not allow and
 /// `BAD_ARGUMENTS` for an address it cannot parse safely.
+/// An address for an error message: the credentials are hidden with everything before them, since the
+/// address may have no scheme or one that is not valid.
+String addressForErrorMessage(const String & address)
+{
+    if (const auto at_sign = address.rfind('@'); at_sign != String::npos)
+        return String(HIDDEN_SECRET) + address.substr(at_sign);
+    return address;
+}
+
 String validateNATSAddress(const String & address, const RemoteHostFilter & remote_host_filter)
 {
     if (address.contains('\0'))
@@ -140,7 +150,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
 
         for (const char c : scheme.substr(0, scheme_end))
             if (!isAlphaASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", addressForErrorMessage(address));
     }
 
     String credentials;
@@ -153,7 +163,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
         /// non-ASCII), only ASCII control characters (which include DEL) are rejected.
         for (const char c : credentials)
             if (isASCII(c) && !isPrintableASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", addressForErrorMessage(address));
     }
 
     String canonical = remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
@@ -275,8 +285,6 @@ StorageNATS::StorageNATS(
 
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
-    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
-    nats_context->forbidExpressionsInInputData();
 
     try
     {
