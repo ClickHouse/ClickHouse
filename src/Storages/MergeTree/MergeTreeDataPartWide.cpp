@@ -468,7 +468,8 @@ void MergeTreeDataPartWide::loadMarksToCache(const Names & column_names, MarkCac
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                context->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                context->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         });
@@ -596,9 +597,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                 for (const auto & name_type : getColumns())
                 {
                     auto serialization = getSerialization(name_type.name);
-                    auto data = ISerialization::SubstreamData(serialization)
-                        .withType(name_type.type)
-                        .withColumn(getColumnSample(name_type));
+                    auto data = ISerialization::SubstreamData(serialization).withType(name_type.type);
                     serialization->enumerateStreams(settings, [&](const ISerialization::SubstreamPath & substream_path)
                     {
                         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
