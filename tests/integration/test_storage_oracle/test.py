@@ -67,6 +67,8 @@ INSERT INTO iot_table VALUES (2, 'b');
 
 CREATE TABLE insert_table (id NUMBER(10), i64 NUMBER(19), dec NUMBER(20, 5), f BINARY_DOUBLE, s VARCHAR2(200), d DATE, ts TIMESTAMP(6), big CLOB);
 
+CREATE TABLE privilege_table (id NUMBER(10), s VARCHAR2(200));
+
 CREATE TABLE vector_table (id NUMBER(10) NOT NULL, v VECTOR(2, FLOAT32), w VECTOR);
 INSERT INTO vector_table VALUES (1, TO_VECTOR('[1.5, 2]', 2, FLOAT32), TO_VECTOR('[1, 2, 3]', 3, INT8));
 INSERT INTO vector_table VALUES (2, TO_VECTOR('[-0.25, 1e10]', 2, FLOAT32), TO_VECTOR('[0.5]', 1, FLOAT64));
@@ -479,6 +481,38 @@ def test_11g_verifier(started_cluster):
         )
     finally:
         cluster.run_oracle_sql(f"{in_pluggable_database}\nDROP USER IF EXISTS only_11g CASCADE;", as_sysdba=True)
+
+
+def test_insert_needs_select_privilege(started_cluster):
+    # The types of the columns are asked from Oracle before the first row is sent,
+    # so the user of an INSERT needs the SELECT privilege on the table along with the INSERT privilege.
+    password = "Passw0rd_of_writer"
+    privilege_table = (
+        f"oracle('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'privilege_table', "
+        f"'writer', '{password}', '{cluster.oracle_user}')"
+    )
+    in_pluggable_database = f"ALTER SESSION SET CONTAINER = {cluster.oracle_service_name};"
+
+    try:
+        cluster.run_oracle_sql(
+            f"{in_pluggable_database}\n"
+            f'CREATE USER writer IDENTIFIED BY "{password}";\n'
+            "GRANT CREATE SESSION TO writer;\n"
+            f"GRANT INSERT ON {cluster.oracle_user}.privilege_table TO writer;",
+            as_sysdba=True,
+        )
+        error = node.query_and_get_error(f"INSERT INTO FUNCTION {privilege_table} VALUES (1, 'refused')")
+        assert "while describing a query" in error
+        assert "ORA-41900" in error  # Missing READ privilege.
+
+        cluster.run_oracle_sql(
+            f"{in_pluggable_database}\nGRANT SELECT ON {cluster.oracle_user}.privilege_table TO writer;", as_sysdba=True
+        )
+        node.query(f"INSERT INTO FUNCTION {privilege_table} VALUES (2, 'inserted')")
+        # The refused INSERT has left nothing.
+        assert cluster.run_oracle_sql("SELECT id || ' ' || s FROM privilege_table;").strip() == "2 inserted"
+    finally:
+        cluster.run_oracle_sql(f"{in_pluggable_database}\nDROP USER IF EXISTS writer CASCADE;", as_sysdba=True)
 
 
 def test_redirect(started_cluster):
