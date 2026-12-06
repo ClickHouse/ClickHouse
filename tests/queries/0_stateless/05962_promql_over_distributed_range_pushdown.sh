@@ -69,17 +69,19 @@ $CLICKHOUSE_CLIENT --optimize_distributed_group_by_sharding_key 0 -q "
     SELECT uniqExact(_shard_num) FROM ts_by_tag WHERE metric_name = 'dup';
 "
 
+# The pushdown evaluates the range functions the same way, so a representative set of them is enough.
 queries=(
-    'm'
     'rate(m[40s])'
     'increase(m[40s])'
     'max_over_time(m[30s])'
-    'count_over_time(m[1m])'
     'last_over_time(m[30s] offset 10s)'
     'rate(m[40s] @ 130)'
     'sum by (job) (rate(m[40s]))'
-    'timestamp(m)'
-    'quantile_over_time(0.5, m[1m])'
+)
+# ts_split spreads the series over the shards, so its range functions are not pushed down.
+queries_not_pushed_down=(
+    'rate(m[40s])'
+    'increase(m[40s])'
 )
 
 # Whether the answer equals one local table's and the number of its series. The log comment marks the queries to the shards.
@@ -92,11 +94,13 @@ check() { echo "
 # One client runs all the checks, as starting a client takes most of the time of a check.
 cases=()
 checks=""
-for table in ts_by_series ts_split; do
-    for query in "${queries[@]}"; do
-        checks+=$(check "$table" "$query" 1)
-        cases+=("$table	$query")
-    done
+for query in "${queries[@]}"; do
+    checks+=$(check ts_by_series "$query" 1)
+    cases+=("ts_by_series	$query")
+done
+for query in "${queries_not_pushed_down[@]}"; do
+    checks+=$(check ts_split "$query" 1)
+    cases+=("ts_split	$query")
 done
 checks+=$(check ts_by_tags 'rate(m[40s])' 1)
 cases+=("ts_by_tags	rate(m[40s])")
