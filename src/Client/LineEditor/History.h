@@ -13,7 +13,7 @@ namespace DB::LineEditor
 /// of the line that is being recalled.
 ///
 /// While a line is edited, the last entry is that line. A recalled entry can be edited too, and the changes
-/// are kept (in its `scratch`) until the line is entered, so that going up and down does not lose them.
+/// are kept (in its `scratch`) until the editing of the line is over, so that going up and down does not lose them.
 ///
 /// The format of the file is the one of `replxx`, so that the history is shared with the older versions:
 ///
@@ -67,6 +67,7 @@ public:
     [[nodiscard]] bool isLast() const;
     void setCurrentScratch(const std::u32string & line);
     void resetCurrentScratch();
+    /// Forgets the changes of all the recalled entries.
     void resetScratches();
     /// Replaces the last entry: the line that is edited.
     void updateLast(const std::u32string & line);
@@ -112,6 +113,8 @@ private:
     Iterator previous_entry = entries.begin();
     Entries::const_iterator yank_entry = entries.end();
     bool recall_most_recent = false;
+    /// Whether a `scratch` can differ from its `text`: most of the lines are entered without it.
+    bool scratches_modified = false;
 };
 
 }

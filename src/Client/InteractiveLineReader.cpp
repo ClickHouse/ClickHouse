@@ -1179,11 +1179,21 @@ void InteractiveLineReader::appendHistoryEntry(const String & entry, bool is_sql
 {
     /// Several clients can use the same history file: saving the history merges the entries of the file
     /// with the new ones and writes the file anew, and loading reads it, so both are done under a lock.
+    /// Without the lock the file is neither read nor written: another client can be writing it at the same moment.
     bool locked = false;
-    if (history_file_fd >= 0 && flock(history_file_fd, LOCK_EX))
-        line_editor.print(fmt::format("Lock of history file failed: {}\n", errnoToString()));
-    else
-        locked = true;
+    if (history_file_fd >= 0)
+    {
+        int res = 0;
+        do
+        {
+            res = flock(history_file_fd, LOCK_EX);
+        } while (res == -1 && errno == EINTR);
+
+        if (res == 0)
+            locked = true;
+        else
+            line_editor.print(fmt::format("Lock of history file failed: {}. The history file is not updated.\n", errnoToString()));
+    }
 
     line_editor.historyAdd(entry);
 
@@ -1194,7 +1204,7 @@ void InteractiveLineReader::appendHistoryEntry(const String & entry, bool is_sql
         suggest.addUsedWords(extractIdentifiers(entry));
 
     /// Flush changes to the disk. A query that is not saved into the history is not a reason to stop.
-    if (history_file_fd >= 0)
+    if (locked)
     {
         try
         {
@@ -1206,7 +1216,7 @@ void InteractiveLineReader::appendHistoryEntry(const String & entry, bool is_sql
         }
     }
 
-    if (history_file_fd >= 0 && locked && 0 != flock(history_file_fd, LOCK_UN))
+    if (locked && 0 != flock(history_file_fd, LOCK_UN))
         line_editor.print(fmt::format("Unlock of history file failed: {}\n", errnoToString()));
 }
 

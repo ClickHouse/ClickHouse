@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <exception>
 #include <iterator>
 
 #include <poll.h>
@@ -235,7 +236,7 @@ void Terminal::write(std::u32string_view text)
 }
 
 Terminal::Frame::Frame(Terminal & terminal_)
-    : terminal(terminal_)
+    : terminal(terminal_), uncaught_exceptions(std::uncaught_exceptions())
 {
     ++terminal.frame_depth;
 }
@@ -245,6 +246,14 @@ Terminal::Frame::~Frame()
     --terminal.frame_depth;
     if (terminal.frame_depth > 0)
         return;
+
+    /// A frame that an exception has not let to be drawn to its end is not shown at all: a part of it
+    /// would leave the terminal in the middle of something, such as with a hidden cursor.
+    if (std::uncaught_exceptions() > uncaught_exceptions)
+    {
+        terminal.frame.clear();
+        return;
+    }
 
     try
     {
@@ -315,7 +324,9 @@ void Terminal::clearToEndOfScreen()
 
 void Terminal::clearScreen()
 {
-    write(std::string_view("\033c\033[H\033[2J\033[0m"));
+    /// The screen and what has scrolled out of it. It is not a reset of the terminal (`ESC c`): that one also
+    /// turns off the modes that are in use, such as the bracketed paste, and changes the shape of the cursor back.
+    write(std::string_view("\033[0m\033[H\033[2J\033[3J"));
 }
 
 void Terminal::enableBracketedPaste()
@@ -612,7 +623,12 @@ void Terminal::installWindowChangeHandler()
     struct sigaction action {};
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_RESTART;
+    /// Some C libraries (the one of Emscripten, for example) define `sa_handler` as a macro
+    /// that has its own name inside, which triggers `-Wdisabled-macro-expansion`.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
     action.sa_handler = &windowChangeHandler;
+#pragma clang diagnostic pop
     if (sigaction(SIGWINCH, &action, &original_window_change_action) == -1)
         throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the handler of the signal SIGWINCH");
 

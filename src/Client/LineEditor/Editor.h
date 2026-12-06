@@ -220,11 +220,16 @@ public:
 private:
     using Handler = ActionResult (Editor::*)(char32_t);
 
+    /// What a redraw of the line does with the hints.
     enum class HintAction
     {
+        /// The hints of the text as it is now, none of them selected.
         Regenerate,
+        /// The same hints, with the one that is selected.
         Repaint,
+        /// The text without the hints.
         Trim,
+        /// What was drawn before, as it is.
         Skip,
     };
 
@@ -264,7 +269,8 @@ private:
 
     InputResult readFromStream(std::string & line);
     InputResult editLine();
-    std::optional<char32_t> readKey();
+    /// `line_on_screen`: the prompt and the line are what is on the screen, so they can be redrawn while waiting for a key.
+    std::optional<char32_t> readKey(bool line_on_screen = true);
     void dropTemporaryHistoryEntry();
     void clear();
     void callModifyCallback();
@@ -286,6 +292,7 @@ private:
     ActionResult yank(char32_t);
     ActionResult yankCycle(char32_t);
     ActionResult yankLastArgument(char32_t);
+    bool removeLastYank();
     template <bool subword> ActionResult capitalizeWord(char32_t);
     template <bool subword> ActionResult lowercaseWord(char32_t);
     template <bool subword> ActionResult uppercaseWord(char32_t);
@@ -361,7 +368,8 @@ private:
     /// While a line is edited, the last entry of the history is that line.
     bool temporary_history_entry = false;
     KillRing kill_ring;
-    int last_yank_size = 0;
+    /// The text that the previous yank has put before the cursor: the next one replaces it.
+    std::u32string last_yank;
 
     /// When keys come faster than the terminal can redraw the line (a text is pasted, a key is held),
     /// the redraws are skipped, and the line is drawn once after the last key.

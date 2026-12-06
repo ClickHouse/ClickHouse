@@ -111,7 +111,11 @@ void Editor::SearchPrompt::update(const Terminal & terminal_)
     std::u32string new_text(direction > 0 ? forward_search_prompt : reverse_search_prompt);
     new_text += search_text;
     new_text += end_of_search_prompt;
+    /// The prompt on the screen is still the previous one, and the row of the cursor tells where it begins:
+    /// it is needed to erase that prompt before this one is drawn.
+    const int row_on_screen = cursor_row_offset;
     setText(std::move(new_text), terminal_);
+    cursor_row_offset = row_on_screen;
 }
 
 Editor::Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd)
@@ -203,8 +207,8 @@ Editor::~Editor()
 
 void Editor::enableBracketedPaste()
 {
-    if (bracketed_paste)
-        return;
+    /// It is told to the terminal again even if it is enabled already: a program that has used the terminal
+    /// in the meantime, such as an editor of the text, could have turned it off.
     terminal.enableBracketedPaste();
     bracketed_paste = true;
 }
@@ -532,9 +536,12 @@ void Editor::dropTemporaryHistoryEntry()
         return;
     temporary_history_entry = false;
     history.dropLast();
+    /// The changes of the recalled lines live as long as the line is edited: after that, an entry of the history
+    /// is again what was entered, and not what it was changed to and never entered.
+    history.resetScratches();
 }
 
-std::optional<char32_t> Editor::readKey()
+std::optional<char32_t> Editor::readKey(bool line_on_screen)
 {
     if (pending_key)
     {
@@ -543,19 +550,21 @@ std::optional<char32_t> Editor::readKey()
         return key;
     }
 
-    /// A redraw that was skipped is done as soon as the keys stop coming.
-    int timeout_ms = refresh_skipped ? static_cast<int>(RAPID_REFRESH_MS * 2) : 0;
     while (true)
     {
+        /// A redraw that was skipped is done as soon as the keys stop coming. It can be skipped here as well.
+        const int timeout_ms = (line_on_screen && refresh_skipped) ? static_cast<int>(RAPID_REFRESH_MS * 2) : 0;
         const Terminal::Event event = terminal.waitForInput(timeout_ms);
         if (event == Terminal::Event::Input)
             break;
 
+        /// Something else is on the screen. The line is drawn when that is over.
+        if (!line_on_screen)
+            continue;
+
         if (event == Terminal::Event::Timeout)
         {
-            refreshLine(refresh_skipped ? HintAction::Regenerate : HintAction::Repaint);
-            timeout_ms = 0;
-            refresh_skipped = false;
+            refreshLine(HintAction::Regenerate);
             continue;
         }
 
@@ -577,6 +586,7 @@ void Editor::clear()
     hint_selection = -1;
     display.clear();
     display_input_size = 0;
+    has_newlines = false;
 }
 
 void Editor::callModifyCallback()
@@ -606,14 +616,14 @@ void Editor::appendColor(Color color)
 
 void Editor::render(HintAction hint_action)
 {
-    if (hint_action == HintAction::Trim)
-    {
-        display.resize(display_input_size);
-        modified_state = false;
-        return;
-    }
     if (hint_action == HintAction::Skip)
         return;
+    /// What was drawn is taken without the hints, if it is the text as it is now.
+    if (hint_action == HintAction::Trim && !modified_state)
+    {
+        display.resize(display_input_size);
+        return;
+    }
 
     has_newlines = false;
     display.clear();
@@ -650,13 +660,15 @@ void Editor::render(HintAction hint_action)
 
 void Editor::handleHints(HintAction hint_action)
 {
-    if (!hint_callback)
-        return;
     if (hint_action == HintAction::Skip || hint_action == HintAction::Trim)
         return;
     /// The hints continue the text: they are shown only when the cursor is at its end.
-    if (pos != length())
+    if (!hint_callback || pos != length())
+    {
+        /// Nothing is selected in a list that is not shown.
+        hint_selection = -1;
         return;
+    }
 
     if (hint_action == HintAction::Regenerate)
         hint_selection = -1;
@@ -664,20 +676,24 @@ void Editor::handleHints(HintAction hint_action)
     std::string seed = encodeUTF8(data);
     if (seed != hint_seed || hint_context_length < 0)
     {
-        hint_seed = std::move(seed);
-        hint_context_length = contextLength();
-        hint_color = Color::Gray;
-        const Hints hints = hint_callback(hint_seed, hint_context_length, hint_color);
-        hint_context_length = std::clamp(hint_context_length, 0, pos);
+        /// The state changes only after the callback has returned: it can throw.
+        int context_length = contextLength();
+        Color color = Color::Gray;
+        const Hints hints = hint_callback(seed, context_length, color);
 
-        hints_cache.clear();
-        hints_cache.reserve(hints.size());
+        decltype(hints_cache) new_hints;
+        new_hints.reserve(hints.size());
         for (const auto & hint : hints)
         {
             std::u32string printable;
             appendPrintable(printable, decodeUTF8(hint));
-            hints_cache.push_back(std::move(printable));
+            new_hints.push_back(std::move(printable));
         }
+
+        hints_cache = std::move(new_hints);
+        hint_seed = std::move(seed);
+        hint_context_length = std::clamp(context_length, 0, pos);
+        hint_color = color;
     }
 
     const int hint_count = static_cast<int>(hints_cache.size());
@@ -732,8 +748,10 @@ void Editor::handleHints(HintAction hint_action)
             int hint_number = hint_row + hint_selection + 1;
             if (hint_number == hint_count)
             {
-                for (int i = pos - hint_context_length; i < pos && column < max_column; ++i, ++column)
-                    display.push_back(data[i]);
+                std::u32string typed;
+                appendPrintable(typed, std::u32string_view(data).substr(pos - hint_context_length, hint_context_length));
+                for (size_t i = 0; i < typed.size() && column < max_column; ++i, ++column)
+                    display.push_back(typed[i]);
                 continue;
             }
             if (hint_number > hint_count)
@@ -926,6 +944,7 @@ void Editor::dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, std:
 
 ActionResult Editor::action(UInt64 traits, Handler handler, char32_t key)
 {
+    const size_t kills_before = kill_ring.getKillCount();
     const ActionResult res = (this->*handler)(key);
     callModifyCallback();
 
@@ -933,8 +952,9 @@ ActionResult Editor::action(UInt64 traits, Handler handler, char32_t key)
         history.resetRecallMostRecent();
     if (traits & RESET_KILL_ACTION)
         kill_ring.last_action = KillRing::Action::Other;
+    /// A kill that had nothing to delete does not continue the previous kill, and the next one does not continue it.
     if (traits & SET_KILL_ACTION)
-        kill_ring.last_action = KillRing::Action::Kill;
+        kill_ring.last_action = kill_ring.getKillCount() != kills_before ? KillRing::Action::Kill : KillRing::Action::Other;
     if (!(traits & DONT_RESET_PREFIX))
         prefix = pos;
     if (!(traits & DONT_RESET_COMPLETIONS))
@@ -989,6 +1009,7 @@ ActionResult Editor::insertCharacter(char32_t c)
         display += rendered;
         display_input_size = display.size();
         terminal.write(std::u32string_view(rendered));
+        old_pos = pos;
     }
     else
     {
@@ -1008,9 +1029,10 @@ ActionResult Editor::goToBeginningOfLine(char32_t key)
 {
     if (has_newlines)
     {
-        const bool on_newline = pos > 0 && pos < length() && data[pos] == U'\n';
+        /// A cursor on a line feed is at the end of the line that the line feed ends.
+        const bool on_newline = pos < length() && data[pos] == U'\n';
         const int start_position = on_newline ? pos - 1 : pos;
-        const int new_position = previousNewlinePosition(start_position) + 1;
+        const int new_position = start_position >= 0 ? previousNewlinePosition(start_position) + 1 : 0;
         pos = (new_position == pos && key == Key::control('A')) ? 0 : new_position;
     }
     else
@@ -1161,7 +1183,7 @@ ActionResult Editor::yank(char32_t)
         pos += static_cast<int>(text->size());
         refreshLine();
         kill_ring.last_action = KillRing::Action::Yank;
-        last_yank_size = static_cast<int>(text->size());
+        last_yank = *text;
     }
     else
     {
@@ -1170,25 +1192,31 @@ ActionResult Editor::yank(char32_t)
     return ActionResult::Continue;
 }
 
+/// Removes the text that the previous yank has put before the cursor. It is not there anymore if the text
+/// was changed by something that is not an action of the editor, such as a function of a key.
+bool Editor::removeLastYank()
+{
+    const int size = static_cast<int>(last_yank.size());
+    if (pos < size || 0 != data.compare(pos - size, size, last_yank))
+        return false;
+    pos -= size;
+    data.erase(pos, size);
+    return true;
+}
+
 /// Replaces the text that was just yanked with the one that was killed before it.
 ActionResult Editor::yankCycle(char32_t)
 {
-    if (kill_ring.last_action != KillRing::Action::Yank)
+    if (kill_ring.last_action != KillRing::Action::Yank || !removeLastYank())
     {
         terminal.beep();
         return ActionResult::Continue;
     }
-    const std::u32string * text = kill_ring.yankPop();
-    if (!text)
-    {
-        terminal.beep();
-        return ActionResult::Continue;
-    }
-    pos -= last_yank_size;
-    data.erase(pos, last_yank_size);
-    data.insert(pos, *text);
-    pos += static_cast<int>(text->size());
-    last_yank_size = static_cast<int>(text->size());
+    /// There is a text: there was a yank.
+    if (const std::u32string * text = kill_ring.yankPop())
+        last_yank = *text;
+    data.insert(pos, last_yank);
+    pos += static_cast<int>(last_yank.size());
     refreshLine();
     return ActionResult::Continue;
 }
@@ -1199,8 +1227,9 @@ ActionResult Editor::yankLastArgument(char32_t)
 {
     if (history.size() < 2)
         return ActionResult::Continue;
+    /// The first one in a row inserts a word, the next ones replace it.
     if (history.nextYankPosition())
-        last_yank_size = 0;
+        last_yank.clear();
 
     const std::u32string & history_line = history.yankLine();
     int end_position = static_cast<int>(history_line.size());
@@ -1210,11 +1239,11 @@ ActionResult Editor::yankLastArgument(char32_t)
     while (start_position > 0 && !isWhitespace(history_line[start_position - 1]))
         --start_position;
 
-    pos -= last_yank_size;
-    data.erase(pos, last_yank_size);
-    last_yank_size = end_position - start_position;
-    data.insert(pos, history_line, start_position, last_yank_size);
-    pos += last_yank_size;
+    /// If the previous word is not before the cursor anymore, the new one is just inserted.
+    removeLastYank();
+    last_yank.assign(history_line, start_position, end_position - start_position);
+    data.insert(pos, last_yank);
+    pos += static_cast<int>(last_yank.size());
     refreshLine();
     return ActionResult::Continue;
 }
@@ -1338,8 +1367,11 @@ ActionResult Editor::commitLine(char32_t)
 {
     /// The last redraw is with the cursor at the end of the text, and without the hints.
     pos = length();
+    /// What is on the screen is not the text as it is now, if its redraw was skipped.
+    if (refresh_skipped)
+        modified_state = true;
     last_refresh_time_us = 0;
-    refreshLine(refresh_skipped ? HintAction::Regenerate : HintAction::Trim);
+    refreshLine(HintAction::Trim);
     history.commitIndex();
     dropTemporaryHistoryEntry();
     return ActionResult::Return;
@@ -1584,6 +1616,26 @@ ActionResult Editor::completePrevious(char32_t)
 /// Goes over the completions, putting each one into the text in turn.
 ActionResult Editor::complete(bool previous)
 {
+    if (completion_selection != -1)
+    {
+        /// The completion that was put into the text is taken out of it.
+        const std::u32string & selected = completions[completion_selection].text;
+        const int old_size = std::max(static_cast<int>(selected.size()) - completion_context_length, 0);
+        const bool in_place = old_size == 0
+            || (pos >= old_size && 0 == data.compare(pos - old_size, old_size, selected, completion_context_length, old_size));
+        if (in_place)
+        {
+            pos -= old_size;
+            data.erase(pos, old_size);
+        }
+        else
+        {
+            /// It is not there: the text was changed by something that is not an action of the editor,
+            /// such as a function of a key, and the completions are not the ones of this text.
+            completions.clear();
+            completion_selection = -1;
+        }
+    }
     if (completions.empty())
         completeLine(0);
 
@@ -1594,12 +1646,6 @@ ActionResult Editor::complete(bool previous)
     else if (new_selection == -2)
         new_selection = count - 1;
 
-    if (completion_selection != -1)
-    {
-        const int old_size = std::max(static_cast<int>(completions[completion_selection].text.size()) - completion_context_length, 0);
-        pos -= old_size;
-        data.erase(pos, old_size);
-    }
     if (new_selection != -1)
     {
         const int new_size = std::max(static_cast<int>(completions[new_selection].text.size()) - completion_context_length, 0);
@@ -1732,7 +1778,7 @@ void Editor::showCompletions(int longest_common_prefix)
         on_new_line = true;
         while (c != U'y' && c != U'Y' && c != U'n' && c != U'N' && c != Key::control('C'))
         {
-            const auto key = readKey();
+            const auto key = readKey(false);
             c = key ? *key : U'n';
         }
         if (c == U'n' || c == U'N')
@@ -1787,7 +1833,7 @@ void Editor::showCompletions(int longest_common_prefix)
                     if (do_beep)
                         terminal.beep();
                     do_beep = true;
-                    const auto key = readKey();
+                    const auto key = readKey(false);
                     c = key ? *key : U'q';
                 }
 
@@ -1893,7 +1939,6 @@ ActionResult Editor::incrementalHistorySearch(char32_t start_key)
         history.setCurrentScratch(data);
     history.savePosition();
     int history_line_position = pos;
-    clearSelfToEndOfScreen(prompt);
 
     bool seeded = start_key == Key::meta('r');
     SearchPrompt search_prompt;
@@ -1917,7 +1962,7 @@ ActionResult Editor::incrementalHistorySearch(char32_t start_key)
         char32_t c = 0;
         if (!seeded)
         {
-            const auto key = readKey();
+            const auto key = readKey(false);
             if (!key)
             {
                 /// The end of the input: the loop that reads the keys finds it out as well.
@@ -2131,6 +2176,8 @@ ActionResult Editor::incrementalHistorySearch(char32_t start_key)
     dynamicRefresh(search_prompt, prompt, data, pos);
     previous_search_text = search_prompt.search_text;
     pending_key = last_key;
+    /// The text can be another one: what was yanked into the previous one is not to be replaced in it.
+    kill_ring.last_action = KillRing::Action::Other;
     /// What is on the screen now has neither colors nor hints.
     modified_state = true;
     return ActionResult::Continue;

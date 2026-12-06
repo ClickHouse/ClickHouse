@@ -62,6 +62,7 @@ public:
 
     private:
         Terminal & terminal;
+        const int uncaught_exceptions;
     };
 
     [[nodiscard]] int getScreenColumns() const;

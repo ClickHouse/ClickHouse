@@ -33,7 +33,9 @@ set DELETE "\033\[3~"
 set BACKSPACE "\177"
 
 exec bash -c "rm -f $history_file"
-spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --progress no --highlight 0 --history_file=$history_file"
+# The progress table is turned off: with it every query prints several kilobytes, and when a read of `expect` takes
+# everything that a full pty holds and it ends inside a multi-byte character, `expect` does not get what comes next.
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --progress-table off --progress no --highlight 0 --history_file=$history_file"
 # Non-ASCII text is written as UTF-8 bytes, independent of the encoding of Tcl.
 fconfigure $spawn_id -encoding binary
 expect ":) "

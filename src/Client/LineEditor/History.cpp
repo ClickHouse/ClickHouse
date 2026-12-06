@@ -75,8 +75,9 @@ void readRecords(const std::string & path, Records & records)
 
         std::string_view line(content.data() + pos, end - pos);
         pos = end + 1;
-        if (const size_t carriage_return = line.find('\r'); carriage_return != std::string_view::npos)
-            line = line.substr(0, carriage_return);
+        /// A file with the line ends of Windows. A carriage return inside a line is a part of the text.
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
 
         if (isTimestampLine(line))
         {
@@ -154,8 +155,11 @@ void History::add(const std::u32string & line)
     trimToMaxSize();
     entries.emplace_back(currentTimestamp(), line);
     locations.emplace(entries.back().text, last());
+    /// Without entries there was nothing for the positions to refer to.
     if (current_entry == entries.end())
         current_entry = last();
+    if (previous_entry == entries.end())
+        previous_entry = last();
     yank_entry = entries.end();
 }
 
@@ -218,6 +222,7 @@ void History::clear()
     locations.clear();
     entries.clear();
     recall_most_recent = false;
+    scratches_modified = false;
     resetPositions();
 }
 
@@ -234,8 +239,10 @@ bool History::isLast() const
 
 void History::setCurrentScratch(const std::u32string & line)
 {
-    if (current_entry != entries.end())
-        current_entry->scratch = line;
+    if (current_entry == entries.end())
+        return;
+    current_entry->scratch = line;
+    scratches_modified = true;
 }
 
 void History::resetCurrentScratch()
@@ -246,8 +253,11 @@ void History::resetCurrentScratch()
 
 void History::resetScratches()
 {
+    if (!scratches_modified)
+        return;
     for (Entry & entry : entries)
         entry.scratch = entry.text;
+    scratches_modified = false;
 }
 
 void History::updateLast(const std::u32string & line)
