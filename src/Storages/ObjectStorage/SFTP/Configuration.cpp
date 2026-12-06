@@ -259,9 +259,9 @@ void SFTPStorageParsedArguments::fromNamedCollection(const NamedCollection & col
     if (collection.has("user"))
         user = collection.get<String>("user");
     if (collection.has("password"))
-        password = collection.get<String>("password");
-    private_key = collection.getOrDefault<String>("private_key", "");
-    private_key_passphrase = collection.getOrDefault<String>("private_key_passphrase", "");
+        password = collection.get<SecretString>("password");
+    private_key = collection.getOrDefault<SecretString>("private_key", {});
+    private_key_passphrase = collection.getOrDefault<SecretString>("private_key_passphrase", {});
     host_key = collection.getOrDefault<String>("host_key", "");
 }
 

@@ -4,6 +4,7 @@
 
 #if USE_SSH
 
+#include <Common/SecretString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/SecretArgumentsSpec.h>
 #include <Parsers/IAST_fwd.h>
@@ -20,7 +21,7 @@ struct SFTPURL
     String host;
     UInt16 port = 22;
     String user;
-    String password;
+    SecretString password;
     /// It starts with `/`. A path that starts with `/~/` is relative to the home directory of the user.
     String path;
     /// The URL without the password and the path, the way the server is named in messages and system tables.
@@ -69,9 +70,9 @@ struct SFTPStorageParsedArguments : private StorageParsedArguments
 
     String url;
     std::optional<String> user;
-    std::optional<String> password;
-    String private_key;
-    String private_key_passphrase;
+    std::optional<SecretString> password;
+    SecretString private_key;
+    SecretString private_key_passphrase;
     String host_key;
 };
 
@@ -128,9 +129,10 @@ private:
     String host;
     UInt16 port = 22;
     String user;
-    String password;
-    String private_key;
-    String private_key_passphrase;
+    /// The credentials are kept in memory that is excluded from core dumps.
+    SecretString password;
+    SecretString private_key;
+    SecretString private_key_passphrase;
     String host_key;
 };
 

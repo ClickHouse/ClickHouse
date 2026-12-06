@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 #include <Common/LibSSHInitializer.h>
+#include <Common/NoDumpAllocator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/clibssh.h>
 #include <Common/logger_useful.h>
@@ -61,6 +62,19 @@ constexpr UInt64 GRACEFUL_CLOSE_TIMEOUT_MS = 1000;
 constexpr UInt64 BROKEN_CONNECTION_CLOSE_TIMEOUT_MS = 1;
 
 constexpr std::string_view SHA256_FINGERPRINT_PREFIX = "SHA256:";
+
+/// libssh takes C strings, and a `SecretString` is not terminated with zero.
+/// The terminated copy is excluded from core dumps as well.
+using SecretCString = std::vector<char, NoDumpAllocator<char>>;
+
+SecretCString toCString(const SecretString & secret)
+{
+    SecretCString result;
+    result.reserve(secret.size() + 1);
+    result.assign(secret.data(), secret.data() + secret.size());
+    result.push_back('\0');
+    return result;
+}
 
 String joinPath(const String & directory, std::string_view name)
 {
@@ -757,8 +771,11 @@ private:
         if (!parameters.private_key.empty())
         {
             ssh_key private_key = nullptr;
-            const char * passphrase = parameters.private_key_passphrase.empty() ? nullptr : parameters.private_key_passphrase.c_str();
-            if (ssh_pki_import_privkey_base64(parameters.private_key.c_str(), passphrase, nullptr, nullptr, &private_key) != SSH_OK || !private_key)
+            const SecretCString key_content = toCString(parameters.private_key);
+            const SecretCString passphrase = toCString(parameters.private_key_passphrase);
+            if (ssh_pki_import_privkey_base64(
+                    key_content.data(), parameters.private_key_passphrase.empty() ? nullptr : passphrase.data(),
+                    nullptr, nullptr, &private_key) != SSH_OK || !private_key)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Cannot read the private key for SFTP server {}: it must be the content of a private key file "
                     "in the OpenSSH or the PEM format, and if the key is encrypted, the passphrase must be correct",
@@ -771,8 +788,9 @@ private:
         }
         else if (parameters.use_local_identities && parameters.password.empty())
         {
-            const char * passphrase = parameters.private_key_passphrase.empty() ? nullptr : parameters.private_key_passphrase.c_str();
-            result = ssh_userauth_publickey_auto(session, nullptr, passphrase);
+            const SecretCString passphrase = toCString(parameters.private_key_passphrase);
+            result = ssh_userauth_publickey_auto(
+                session, nullptr, parameters.private_key_passphrase.empty() ? nullptr : passphrase.data());
             if (check("publickey (the keys of ssh-agent and of the ~/.ssh directory)"))
                 return;
         }
@@ -780,9 +798,11 @@ private:
         /// The password is also what comes after a key if the server requires both.
         if (!parameters.password.empty())
         {
+            const SecretCString password = toCString(parameters.password);
+
             if (ssh_userauth_list(session, nullptr) & SSH_AUTH_METHOD_PASSWORD)
             {
-                result = ssh_userauth_password(session, nullptr, parameters.password.c_str());
+                result = ssh_userauth_password(session, nullptr, password.data());
                 if (check("password"))
                     return;
             }
@@ -795,7 +815,7 @@ private:
                 {
                     const int num_prompts = ssh_userauth_kbdint_getnprompts(session);
                     for (int i = 0; i < num_prompts; ++i)
-                        if (ssh_userauth_kbdint_setanswer(session, static_cast<unsigned int>(i), parameters.password.c_str()) < 0)
+                        if (ssh_userauth_kbdint_setanswer(session, static_cast<unsigned int>(i), password.data()) < 0)
                             throw Exception(ErrorCodes::SFTP_ERROR,
                                 "Cannot answer the authentication request of SFTP server {}: {}",
                                 parameters.getDescription(), ssh_get_error(session));

@@ -5,6 +5,7 @@
 #if USE_SSH
 
 #include <Common/Logger.h>
+#include <Common/SecretString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <base/types.h>
@@ -30,9 +31,10 @@ struct SFTPConnectionParameters
     String user;
 
     /// Credentials. A private key is the content of the key file (in the OpenSSH or the PEM format), not a path.
-    String password;
-    String private_key;
-    String private_key_passphrase;
+    /// They are kept in memory that is excluded from core dumps.
+    SecretString password;
+    SecretString private_key;
+    SecretString private_key_passphrase;
 
     /// The expected host key of the server: either its fingerprint (`SHA256:...`) or the public key
     /// in the format of the `known_hosts` and `.pub` files (`ssh-ed25519 AAAA...`).
