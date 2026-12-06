@@ -1,6 +1,7 @@
 #include <Parsers/Mongo/Utils.h>
 
 #include <charconv>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -690,6 +691,44 @@ ASTPtr withoutFractionalElements(const ASTPtr & ast)
     return result;
 }
 
+/** A copy of a checkable constant whose integers are converted to `Int64` when the elements of the
+  * column - the type `type` folds to, flattened through its arrays - are `Dynamic`. A literal has the
+  * narrowest type that holds its value, so `7` would go into a `Dynamic` as a `UInt8`, while an
+  * insert through the wire protocol stores any integer that fits as an `Int64` and a double as a
+  * `Float64`: a `$push` or `$addToSet` of `7` to `[NULL, 7]` would append a value that `has` does
+  * not find equal to the existing one, and `$addToSet` would add it again. For a column of any
+  * other type the conversion is to the type of the literal itself and changes nothing. An integer
+  * beyond the range of `Int64` is kept as it is.
+  */
+ASTPtr withIntegersAsInt64ForDynamic(const ASTPtr & ast, const ASTPtr & type)
+{
+    if (const auto * literal = ast->as<ASTLiteral>())
+    {
+        const auto & value = literal->value;
+        const bool fits_int64 = value.getType() == Field::Types::Int64
+            || (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()));
+        if (!fits_int64)
+            return ast->clone();
+        auto has_dynamic_elements = makeASTFunction(
+            "match", type->clone(), make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)"))));
+        return makeASTFunction(
+            "CAST",
+            ast->clone(),
+            makeASTFunction(
+                "if",
+                std::move(has_dynamic_elements),
+                make_intrusive<ASTLiteral>(Field(String("Int64"))),
+                makeASTFunction("toTypeName", ast->clone())));
+    }
+    const auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments || function->name != "array")
+        return ast->clone();
+    auto result = makeASTFunction("array");
+    for (const auto & argument : function->arguments->children)
+        result->arguments->children.push_back(withIntegersAsInt64ForDynamic(argument, type));
+    return result;
+}
+
 /// The check of `withFoldedCheck` alone, to be evaluated along with a value.
 ASTPtr makeFoldedGuard(ASTPtr failed, const String & message)
 {
@@ -772,7 +811,7 @@ ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & messa
             std::move(type),
             make_intrusive<ASTLiteral>(Field(String("\\b(BFloat16|Float32)\\b"))),
             make_intrusive<ASTLiteral>(Field(String("Float64"))));
-    auto converted = makeASTFunction("accurateCast", value->clone(), type->clone());
+    auto converted = makeASTFunction("accurateCast", withIntegersAsInt64ForDynamic(value, type), type->clone());
     elements.push_back(converted);
     if (string_check)
         elements.push_back(std::move(string_check));

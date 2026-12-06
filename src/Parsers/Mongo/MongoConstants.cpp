@@ -366,6 +366,18 @@ ASTPtr makeFieldOfAnotherCategory(const std::string & field, ConstantCategory ca
     return matches;
 }
 
+/** Whether the elements of `field`, flattened through all levels of its arrays, are `Dynamic`: a
+  * `Dynamic` field and an `Array(Dynamic)` one, which a wire insert infers for an array that starts
+  * with a `null`, e.g. `[null, 7]`. A constant.
+  */
+static ASTPtr makeHasDynamicElements(const std::string & field)
+{
+    return makeASTFunction(
+        "match",
+        makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
+        make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)"))));
+}
+
 std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & field, const ASTPtr & constant)
 {
     std::array<ASTPtr, 3> result{constant, nullptr, nullptr};
@@ -407,10 +419,7 @@ std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & fie
     {
         auto type = makeASTFunction(
             "if",
-            makeASTFunction(
-                "startsWith",
-                makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
-                make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+            makeHasDynamicElements(field),
             make_intrusive<ASTLiteral>(Field(String(dynamic_type))),
             makeASTFunction("toTypeName", constant->clone()));
         return makeASTFunction("CAST", constant->clone(), std::move(type));
@@ -472,10 +481,7 @@ ASTPtr makeNumericArrayRepresentation(const std::string & field, ASTs constants,
 
     auto type = makeASTFunction(
         "if",
-        makeASTFunction(
-            "startsWith",
-            makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
-            make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+        makeHasDynamicElements(field),
         make_intrusive<ASTLiteral>(Field(fmt::format("Array({})", dynamic_type))),
         makeASTFunction("toTypeName", std::move(sample)));
 
