@@ -541,6 +541,9 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
+      * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
+      * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
+      * that the JOIN key has in the two maps above, which go by name.
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
       */
     ActionsForJOINFilterPushDown splitActionsForJOINFilterPushDown(
@@ -554,6 +557,7 @@ public:
         const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
+        const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool filter_is_always_false);
 
     /** Build filter dag from multiple filter dags.
@@ -598,8 +602,13 @@ public:
      *   - dag: the new actions
      *   - filter_pos: position of filter column in outputs
      *   - remove_filter: whether the filter column should be removed from original DAG after evaluation
+     *
+     * If cloned_nodes_mapping is given, it is filled with a map from every node of the conjunction to its copy in the new actions.
      */
-    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(NodeRawConstPtrs conjunction, const ColumnsWithTypeAndName & all_inputs);
+    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
+        NodeRawConstPtrs conjunction,
+        const ColumnsWithTypeAndName & all_inputs,
+        std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;
