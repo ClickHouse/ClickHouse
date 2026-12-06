@@ -842,7 +842,7 @@ For example, Decimal32(4) can contain numbers from -99999.9999 to 99999.9999 wit
 
 Internally data is represented as normal signed integers with respective bit width. Real value ranges that can be stored in memory are a bit larger than specified above, which are checked only on conversion from a string.
 
-Because modern CPUs do not support 128-bit, 256-bit and 512-bit integers natively, operations on Decimal128, Decimal256 and Decimal512 are emulated. Thus, Decimal128, Decimal256 and Decimal512 work significantly slower than Decimal32/Decimal64.
+Modern CPUs have no arithmetic on 256-bit and 512-bit integers, so the operations on `Decimal256` and `Decimal512` are emulated, and these types work significantly slower than `Decimal32` and `Decimal64`. 128-bit arithmetic is often supported in part (addition with carry, multiplication of 64-bit numbers with a 128-bit result), so `Decimal128` is slower than `Decimal64`, but not by as much.
 
 ## Operations and Result Type {#operations-and-result-type}
 
