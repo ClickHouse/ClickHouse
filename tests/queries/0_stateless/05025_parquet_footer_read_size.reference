@@ -7,11 +7,16 @@
 100000
 05025_tail_default	65536
 05025_tail_explicit	65536
-1	1	1	1
+1	1	1	1	1
 0
 0
 501
 05025_idx_bloom	1	1
 05025_idx_bloom_whole_file	1	0
 05025_idx_page_index	2	0
+1	1	1	1	1	1	1
+0
+0
+05025_stop_outside_read	2	1
+05025_stop_whole_file_window	1	1
 65536
