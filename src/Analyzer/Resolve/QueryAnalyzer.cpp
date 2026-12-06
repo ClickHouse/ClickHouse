@@ -51,6 +51,7 @@
 
 #include <Core/Settings.h>
 
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -76,6 +77,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -266,6 +268,49 @@ SettingsChanges getSettingsChangesOfMaterializedCTEReference(const ContextPtr & 
     return settings_changes;
 }
 
+/// Whether a query with `WITH TOTALS` is in the query of a view, or of a view that it reads, as the totals of such a query
+/// can be propagated to the result of the view. The query of a view is not a part of the query tree.
+bool viewQueryHasTotals(const IStorage & storage, const ContextPtr & context, size_t depth = 0)
+{
+    const auto * view = typeid_cast<const StorageView *>(&storage);
+    if (!view)
+        return false;
+
+    const auto metadata_snapshot = view->getInMemoryMetadataPtr(context, false);
+    const auto inner_query = metadata_snapshot->getSelectQuery().inner_query;
+    if (!inner_query)
+        return false;
+
+    /// A view cannot read itself, so the depth is bounded by the nesting of views; the limit only protects the stack.
+    constexpr size_t max_depth = 64;
+    if (depth >= max_depth)
+        return true;
+
+    std::vector<const IAST *> asts_to_visit{inner_query.get()};
+    while (!asts_to_visit.empty())
+    {
+        const auto * ast = asts_to_visit.back();
+        asts_to_visit.pop_back();
+
+        if (const auto * select = ast->as<ASTSelectQuery>(); select && select->group_by_with_totals)
+            return true;
+
+        if (const auto * table_identifier = ast->as<ASTTableIdentifier>())
+        {
+            auto storage_id = context->tryResolveStorageID(table_identifier->getTableId());
+            if (storage_id)
+                if (auto nested_storage = DatabaseCatalog::instance().tryGetTable(storage_id, context))
+                    if (viewQueryHasTotals(*nested_storage, context, depth + 1))
+                        return true;
+        }
+
+        for (const auto & child : ast->children)
+            asts_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
 /// Called once the subquery of a reference to a materialized CTE is resolved: binds the reference
 /// to the temporary table of the CTE, creating the table at the first reference.
 /// Returns false if the CTE is materialized automatically, but this reference must be replaced by its resolved subquery.
@@ -299,8 +344,16 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
         bool has_totals = false;
         traverseQueryTree(subquery, Everything{}, [&](const QueryTreeNodePtr & node)
         {
-            const auto * query_node = node->as<QueryNode>();
-            has_totals |= query_node && query_node->isGroupByWithTotals();
+            if (has_totals)
+                return;
+
+            if (const auto * query_node = node->as<QueryNode>())
+                has_totals = query_node->isGroupByWithTotals();
+            /// The query of a view (also of the table function `view`) is not a part of the query tree.
+            else if (const auto * nested_table_node = node->as<TableNode>())
+                has_totals = viewQueryHasTotals(*nested_table_node->getStorage(), scope.context);
+            else if (const auto * table_function_node = node->as<TableFunctionNode>(); table_function_node && table_function_node->getStorage())
+                has_totals = viewQueryHasTotals(*table_function_node->getStorage(), scope.context);
         });
         if (has_totals)
             return false;
@@ -1899,6 +1952,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
         auto table_node = std::make_shared<TableNode>(full_name, cte_node, scope.context);
         table_node->setAlias(full_name);
         table_node->getMaterializedCTE()->is_automatic = materialize_automatically;
+        if (materialize_automatically)
+            table_node->getMaterializedCTE()->declaration = cte_node;
 
         cte_node = table_node;
     }

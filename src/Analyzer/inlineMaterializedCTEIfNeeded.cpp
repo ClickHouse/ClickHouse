@@ -49,6 +49,24 @@ struct MergeKeyHash
 
 using MaterializedCTEUseCount = std::unordered_map<MaterializedCTEPtr, size_t>;
 
+/// Whether the result of the subquery can be different each time it is calculated in one query, e.g. it uses `rand`.
+bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery)
+{
+    bool result = false;
+    traverseQueryTree(subquery, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        if (result)
+            return;
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            auto function = function_node->getFunction();
+            result = function && !function->isDeterministicInScopeOfQuery();
+        }
+    });
+    return result;
+}
+
 /// A `MATERIALIZED` CTE referenced from multiple `UNION` branches is duplicated: `ApplyWithGlobalVisitor`
 /// clones `WITH` definitions into each branch's AST, so the analyzer creates one `TableNode` +
 /// one `MaterializedCTE` (fresh random `temporary_table_name`) per branch. This pass merges such
@@ -91,6 +109,13 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
             return;
 
         const auto & subquery = table_node->getMaterializedCTESubquery();
+
+        /// Equal automatically materialized CTEs can come from different definitions, e.g. a CTE shadowed by a CTE
+        /// with the same name and body in a subquery. Each of them is calculated separately when inlined, so a CTE
+        /// with a non-deterministic result is merged only with the references to the same definition.
+        const auto & declaration = table_node->getMaterializedCTE()->declaration;
+        const bool is_non_deterministic = hasNonDeterministicFunctions(subquery);
+
         MergeKey key{table_node->getMaterializedCTE()->cte_name, subquery->getTreeHash(compare_options)};
 
         auto & candidates = canonical_ctes[key];
@@ -104,6 +129,11 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
             /// The tree of a subquery does not include the settings inherited from the context, while its result
             /// can depend on them (e.g. `additional_table_filters` is applied while planning), so only the CTEs
             /// created in contexts with the same settings are merged.
+            if (is_non_deterministic
+                && (table_node->getMaterializedCTE()->is_automatic || candidate->getMaterializedCTE()->is_automatic)
+                && candidate->getMaterializedCTE()->declaration != declaration)
+                continue;
+
             if (subquery->isEqual(*candidate->getMaterializedCTESubquery(), compare_options)
                 && table_node->getMaterializedCTE()->settings_changes == candidate->getMaterializedCTE()->settings_changes
                 && verifyMaterializedCTESubqueryMatchesStorage(
@@ -225,7 +255,8 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
 ///   is calculated for all keys;
 /// - a column of the CTE is not used by any reference: it is not calculated in an inlined subquery,
 ///   while a materialized CTE calculates all of its columns;
-/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), including its subqueries:
+/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly or from a subquery in `FROM`,
+///   including its subqueries:
 ///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
 ///   from the tables of each shard, while a materialized CTE is calculated once on the initiator and sent to the shards.
 void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, const MaterializedCTEUseCount & use_count)
@@ -313,7 +344,11 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
                 check_filter(query_node->getPrewhere());
             if (query_node->hasWhere())
                 check_filter(query_node->getWhere());
-            if (std::ranges::any_of(extractTableExpressions(query_node->getJoinTreeNodeTyped()), is_remote_table_expression))
+            /// Also through the subqueries in `FROM`, e.g. `SELECT ... FROM (SELECT * FROM remote(...)) WHERE x IN (...)`:
+            /// the filter of the outer query is pushed down into the query sent to the shards.
+            if (std::ranges::any_of(
+                    extractTableExpressions(query_node->getJoinTreeNodeTyped(), /*add_array_join=*/ false, /*recursive=*/ true),
+                    is_remote_table_expression))
                 inline_references_inside(current_node);
         }
     });
