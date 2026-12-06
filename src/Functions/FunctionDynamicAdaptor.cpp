@@ -4,7 +4,12 @@
 #include <Functions/castNestedResult.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -547,6 +552,43 @@ FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
         return_type = makeNullableSafe(type);
     else
         return_type = std::make_shared<DataTypeDynamic>(result_max_dynamic_type);
+}
+
+
+FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithTypeAndName & arguments_) const
+{
+    /// Empty arguments stand for any arguments.
+    if (arguments_.size() != arguments.size())
+        return function_overload_resolver->getStability({});
+
+    /// As in `FunctionBaseVariantAdaptor::getStability`: if another argument is a `Variant` or a `Dynamic` too,
+    /// the function is adapted for it again, so take the least stable case.
+    for (size_t i = 0; i < arguments_.size(); ++i)
+        if (i != dynamic_argument_index && (isVariant(arguments_[i].type) || isDynamic(arguments_[i].type)))
+            return function_overload_resolver->getStability({});
+
+    /// The types for which the functions depend on a time zone the most: the points in time without a time zone,
+    /// which take the default one, the dates, which some functions turn into points in time, and the text, which is
+    /// parsed in a time zone. The `Dynamic` type itself is not a type of a known kind, so it is the least stable case
+    /// for the functions that recognize the types where they are stable.
+    const DataTypes types_of_value =
+    {
+        arguments_[dynamic_argument_index].type,
+        std::make_shared<DataTypeDateTime>(),
+        std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale),
+        std::make_shared<DataTypeDate>(),
+        std::make_shared<DataTypeDate32>(),
+        std::make_shared<DataTypeString>(),
+    };
+
+    ColumnsWithTypeAndName arguments_for_type = arguments_;
+    FunctionStability res = FunctionStability::Stable;
+    for (const auto & type : types_of_value)
+    {
+        arguments_for_type[dynamic_argument_index] = {nullptr, type, arguments_[dynamic_argument_index].name};
+        res = std::max(res, function_overload_resolver->getStability(arguments_for_type));
+    }
+    return res;
 }
 
 }
