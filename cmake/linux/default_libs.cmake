@@ -138,4 +138,15 @@ if (NOT OS_ANDROID)
         enable_dummy_launchers_if_needed()
     endif ()
     add_subdirectory(base/harmful)
+    if (USE_MUSL)
+        # Our musl does not have the functions that base/harmful traps, so the traps are their only
+        # definitions and every executable gets them. All of them are loaded ahead of the objects and
+        # archives (linker flags precede them on the link line) instead of on demand: a sanitizer
+        # runtime defines the names it intercepts as weak symbols, and the linker does not load an
+        # archive member to replace a weak definition, so a call would reach the interceptor and its
+        # null REAL() pointer instead of the trap.
+        set (HARMFUL_LIBRARY "${CMAKE_BINARY_DIR}/base/harmful/libharmful.a")
+        target_link_libraries(global-libs INTERFACE harmful)
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--whole-archive ${HARMFUL_LIBRARY} -Wl,--no-whole-archive")
+    endif ()
 endif ()

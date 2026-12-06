@@ -107,6 +107,12 @@ target_include_directories(_c-ares SYSTEM PUBLIC
 if (OS_LINUX)
     target_include_directories(_c-ares SYSTEM PUBLIC "${ClickHouse_SOURCE_DIR}/contrib/c-ares-cmake/linux")
     target_compile_definitions(_c-ares PRIVATE -D_GNU_SOURCE -D_POSIX_C_SOURCE=199309L -D_XOPEN_SOURCE=600)
+    if (USE_MUSL)
+        # Take random bytes from `getrandom`. Without it c-ares opens /dev/urandom for every channel,
+        # and when that fails (no free file descriptors) it seeds an RC4 generator with `rand`,
+        # which base/harmful traps. (Not for every Linux build: the sysroot of ppc64le has no <sys/random.h>.)
+        target_compile_definitions(_c-ares PRIVATE HAVE_GETRANDOM HAVE_SYS_RANDOM_H)
+    endif ()
 elseif (OS_DARWIN)
     target_include_directories(_c-ares SYSTEM PUBLIC "${ClickHouse_SOURCE_DIR}/contrib/c-ares-cmake/darwin")
     target_compile_definitions(_c-ares PRIVATE -D_DARWIN_C_SOURCE)

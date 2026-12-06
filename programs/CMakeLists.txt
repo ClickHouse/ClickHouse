@@ -136,8 +136,9 @@ endif ()
 
 clickhouse_add_executable (clickhouse main.cpp)
 
-# A library that prevent usage of several functions from libc.
-if (ARCH_AMD64 AND OS_LINUX AND NOT OS_ANDROID)
+# A library that prevents usage of several functions from libc.
+# With musl, every executable already has it: see cmake/linux/default_libs.cmake.
+if (ARCH_AMD64 AND OS_LINUX AND NOT OS_ANDROID AND NOT USE_MUSL)
     set (HARMFUL_LIB harmful)
 endif ()
 

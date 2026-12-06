@@ -10,6 +10,7 @@
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIProviderSetup.h>
 #include <Common/Exception.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
@@ -52,7 +53,7 @@ private:
         if (value)
             setenv(name.c_str(), value->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name.c_str()); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name.c_str());
     }
 
     std::string name;

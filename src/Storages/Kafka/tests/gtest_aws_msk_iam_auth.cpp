@@ -6,6 +6,7 @@
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <base/scope_guard.h>
 #include <IO/S3Defines.h>
 #include <Poco/Util/MapConfiguration.h>
@@ -243,7 +244,7 @@ public:
         had_value_ = current != nullptr;
         saved_value_ = had_value_ ? std::string(current) : std::string();
         if (hide)
-            ::unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
     ~AwsEnvironmentVariableScope()
@@ -251,7 +252,7 @@ public:
         if (had_value_)
             ::setenv(name_, saved_value_.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            ::unsetenv(name_); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name_);
     }
 
 private:
