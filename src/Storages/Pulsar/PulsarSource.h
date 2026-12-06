@@ -34,7 +34,7 @@ public:
     /// Acknowledge all messages polled by this source. Must be called only after
     /// the blocks built from them have been durably written.
     void commit();
-    /// Request redelivery of all polled but unacknowledged messages.
+    /// Give up all polled but unacknowledged messages, so that they are delivered again.
     void rollback();
 
     bool isStalled() const { return !consumer || consumer->isStalled(); }
@@ -53,7 +53,7 @@ private:
     bool commit_in_suffix;
     const bool direct_reader;
     /// SYSTEM STOP/CANCEL STREAMING advances the epoch; the source snapshots it at creation
-    /// and stops polling (requesting redelivery) once it moves.
+    /// and stops polling (giving up its messages) once it moves.
     const UInt64 cancel_epoch;
     /// Set by a streaming cycle: whether the views that the cycle inserts into have changed since it was
     /// prepared. The source then stops reading and returns the block it has, so the cycle ends and stops
@@ -61,8 +61,6 @@ private:
     const std::function<bool()> views_changed;
 
     bool is_finished = false;
-    /// Whether `generate` returned the end of the stream, i.e. the read was not aborted.
-    bool reached_end = false;
     PulsarConsumerPtr consumer{nullptr};
 
     const Block non_virtual_header;
