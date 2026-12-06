@@ -47,6 +47,11 @@ namespace DataLakeStorageSetting
 extern const DataLakeStorageSettingsBool iceberg_use_version_hint;
 }
 
+namespace Setting
+{
+extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
+}
+
 namespace Iceberg
 {
 
