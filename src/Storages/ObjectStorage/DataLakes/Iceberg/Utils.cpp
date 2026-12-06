@@ -2106,10 +2106,9 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                         attempt + 1,
                         MAX_LIST_RETRIES);
             }
-            if (need_all_metadata_files_parsing)
-                for (const auto & entry : listing.entries)
-                    if (entry->metadata && entry->metadata->isEtagUsableAsCacheKey())
-                        etag_by_path[entry->relative_path] = entry->metadata->etag;
+            for (const auto & entry : listing.entries)
+                if (entry->metadata && entry->metadata->isEtagUsableAsCacheKey())
+                    etag_by_path[entry->relative_path] = entry->metadata->etag;
             metadata_files = std::move(listing.matched);
             listed_prefix = std::move(listing.listed_prefix);
             if (metadata_files.empty())
@@ -2214,6 +2213,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
         }
 
         std::vector<ShortMetadataFileInfo> metadata_files_with_versions;
+        /// The listed `etag` of each candidate by the path the chosen file is returned with.
+        std::unordered_map<String, String> etag_by_metadata_file_path;
         metadata_files_with_versions.reserve(metadata_files.size());
         size_t temporary_candidates = 0;
         String unversioned_metadata_file;
@@ -2247,14 +2248,16 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             }
             else
                 has_versioned_candidate = true;
-            auto [version, metadata_file_path, compression_method, _] = getMetadataFileAndVersion(path);
+            auto [version, metadata_file_path, compression_method, catalog_metadata_location, no_etag] = getMetadataFileAndVersion(path);
+            auto etag_it = etag_by_path.find(path);
+            if (etag_it != etag_by_path.end())
+                etag_by_metadata_file_path[metadata_file_path] = etag_it->second;
 
             if (need_all_metadata_files_parsing)
             {
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 /// A table recreated at the same path reuses the names of the files cached for the previous
                 /// one, so a cached file is used only while it keeps the `etag` it was read with.
-                auto etag_it = etag_by_path.find(path);
                 auto metadata_file_object = getMetadataJSONObjectImpl(
                     metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid,
                     /* validate = */ false, etag_it == etag_by_path.end() ? String{} : etag_it->second);
@@ -2416,10 +2419,12 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                         latest_metadata_file_info.path,
                         candidate.path);
 
+        const auto latest_etag_it = etag_by_metadata_file_path.find(latest_metadata_file_info.path);
         return MetadataFileWithInfo{
-            latest_metadata_file_info.version,
-            latest_metadata_file_info.path,
-            getCompressionMethodFromMetadataFile(latest_metadata_file_info.path)};
+            .version = latest_metadata_file_info.version,
+            .path = latest_metadata_file_info.path,
+            .compression_method = getCompressionMethodFromMetadataFile(latest_metadata_file_info.path),
+            .etag = latest_etag_it == etag_by_metadata_file_path.end() ? String{} : latest_etag_it->second};
     };
 
     return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);

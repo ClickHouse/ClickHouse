@@ -267,7 +267,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
 {
     const auto latest_metadata
         = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
-    const auto & [metadata_version, metadata_file_path, compression_method, _] = latest_metadata;
+    const auto & [metadata_version, metadata_file_path, compression_method, catalog_metadata_location, metadata_file_etag] = latest_metadata;
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
     auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
     auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
@@ -283,6 +283,8 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
             [&]()
             {
                 auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(metadata_object, metadata_json_str.size());
+                /// So that `update` keeps using this content while the file keeps the `etag` it was listed with.
+                cell->etag = metadata_file_etag;
                 /// The checks of getMetadataJSONObject; validateTableMetadata ran above.
                 std::call_once(cell->table_metadata_validated, [&] { IcebergSchemaProcessor::checkTableSchemas(*metadata_object); });
                 return cell;
@@ -325,9 +327,17 @@ bool IcebergMetadata::update(const ContextPtr & context)
     /// table dropped and recreated at the same path restarts the numbering of its metadata files. So the
     /// cached content of the latest file is used only while the file keeps the strong `etag` it was read
     /// with. A storage without strong etags cannot tell a rewritten file apart, so there the latest file
-    /// is read again on every update. No lock is held while the storage is accessed.
+    /// is read again on every update. The `etag` comes from the listing that found the latest file; only a file found
+    /// otherwise (an explicit path, a version hint, a catalog) costs a HEAD request. No lock is held while the storage is
+    /// accessed.
     const auto latest_metadata = fetchLatestMetadata(context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
-    const auto object_metadata = object_storage->getObjectMetadata(latest_metadata.path, /* with_tags */ false);
+    String current_etag = latest_metadata.etag;
+    if (current_etag.empty())
+    {
+        const auto object_metadata = object_storage->getObjectMetadata(latest_metadata.path, /* with_tags */ false);
+        if (object_metadata.isEtagUsableAsCacheKey())
+            current_etag = object_metadata.etag;
+    }
     const auto metadata_object = getMetadataJSONObject(
         latest_metadata.path,
         object_storage,
@@ -336,7 +346,7 @@ bool IcebergMetadata::update(const ContextPtr & context)
         log,
         latest_metadata.compression_method,
         persistent_components.table_uuid,
-        object_metadata.isEtagUsableAsCacheKey() ? object_metadata.etag : String{});
+        current_etag);
 
     std::optional<String> file_table_uuid;
     if (metadata_object->has(Iceberg::f_table_uuid))
@@ -912,7 +922,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
     constexpr size_t max_transaction_retries = 100;
     for (size_t attempt = 0; attempt < max_transaction_retries; ++attempt)
     {
-        const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location]
+        const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location, listed_etag]
             = getLatestMetadataFileAndVersionWithCatalog(
                 object_storage,
                 catalog,
@@ -1460,7 +1470,7 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
 IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_context) const
 {
-    const auto [metadata_version, metadata_file_path, compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, compression_method, _, listed_etag] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
         getMetadataLookupSettings(),
@@ -1577,7 +1587,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
 
 IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntries(ContextPtr local_context) const
 {
-    const auto [metadata_version, metadata_file_path, compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, compression_method, _, listed_etag] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
         getMetadataLookupSettings(),

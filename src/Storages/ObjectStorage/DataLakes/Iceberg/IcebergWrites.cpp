@@ -326,7 +326,7 @@ void IcebergWriteSession::readLatestMetadata()
     /// table never committed. The same holds for a table created with `iceberg_metadata_file_path` (e.g. for time-travel
     /// reads): a commit advances past the newest committed version, not past the specified one, otherwise the retries
     /// would keep regenerating the same target version and fail.
-    auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+    auto [last_version, metadata_path, compression_method, catalog_metadata_location, listed_etag] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_id.getTableName(),

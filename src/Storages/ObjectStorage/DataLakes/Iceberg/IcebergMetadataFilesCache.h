@@ -43,6 +43,9 @@ struct MetadataFileWithInfo
     CompressionMethod compression_method{};
     /// The catalog pointer `path` was resolved from, exactly as the catalog returned it. Empty without a catalog.
     String catalog_metadata_location{};
+    /// The strong `etag` the listing reported for `path`. Empty if the file was not found by listing, or the storage has no
+    /// strong etags.
+    String etag{};
 };
 }
 
