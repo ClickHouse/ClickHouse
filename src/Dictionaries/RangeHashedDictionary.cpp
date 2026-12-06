@@ -62,11 +62,17 @@ void callOnRangeType(const DataTypePtr & range_type, F && func)
 /// `DateTime64`, `Time64` and `Decimal*` range columns), so it would value-initialize to zero.
 /// That turns an open-ended (NULL bound) interval into an empty one, so a lookup falling into it
 /// returns nothing. Use the limits of the underlying native type for decimal types.
+///
+/// `std::numeric_limits::min` of a floating point type is its least positive value, and `max` is its greatest
+/// finite value. An open-ended interval with these bounds has no zero, no negative values and no infinity,
+/// so the bounds of such an interval of floating point numbers are the infinities.
 template <typename RangeType>
 constexpr RangeType rangeTypeMin()
 {
     if constexpr (is_decimal<RangeType>)
         return RangeType{std::numeric_limits<typename RangeType::NativeType>::min()};
+    else if constexpr (std::is_floating_point_v<RangeType>)
+        return -std::numeric_limits<RangeType>::infinity();
     else
         return std::numeric_limits<RangeType>::min();
 }
@@ -76,6 +82,8 @@ constexpr RangeType rangeTypeMax()
 {
     if constexpr (is_decimal<RangeType>)
         return RangeType{std::numeric_limits<typename RangeType::NativeType>::max()};
+    else if constexpr (std::is_floating_point_v<RangeType>)
+        return std::numeric_limits<RangeType>::infinity();
     else
         return std::numeric_limits<RangeType>::max();
 }
