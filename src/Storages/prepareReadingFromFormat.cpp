@@ -461,19 +461,14 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     for (const auto & requested_virtual_column : new_info.requested_virtual_columns)
         new_info.source_header.insert({requested_virtual_column.type->createColumn(), requested_virtual_column.type, requested_virtual_column.name});
 
+    /// Columns read from the file keep the order of `info.columns_description`, the table's.
+    for (const auto & column : info.columns_description)
+        if (info.format_header.has(column.name) && new_info.format_header.has(column.name))
+            new_info.columns_description.add(column);
+    /// Columns produced by the prewhere expression.
     for (const auto & col : new_info.format_header)
-    {
-        if (info.format_header.has(col.name))
-        {
-            /// Column read from file.
-            new_info.columns_description.add(info.columns_description.get(col.name));
-        }
-        else
-        {
-            /// Column produced by prewhere expression.
+        if (!info.format_header.has(col.name))
             new_info.columns_description.add(ColumnDescription(col.name, col.type));
-        }
-    }
 
     /// `PREWHERE` reads the whole map.
     auto copy_maps_not_read_by_prewhere = [&](const NameSet & maps, NameSet & result)
