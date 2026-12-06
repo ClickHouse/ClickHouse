@@ -4,7 +4,7 @@
 
 #include <Core/Oracle/Protocol.h>
 #include <Common/Logger_fwd.h>
-#include <Common/PipeFDs.h>
+#include <Common/WakeupFd.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -218,7 +218,7 @@ private:
     StringWithMemoryTracking packet_payload;
 
     /// Wakes up the thread waiting for a response when a cancel is requested.
-    PipeFDs wakeup_pipe;
+    WakeupFd wakeup;
     std::atomic<bool> cancel_requested{false};
     bool cancel_sent = false;
 };

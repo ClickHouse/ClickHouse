@@ -88,7 +88,9 @@ namespace MessageType
     constexpr UInt8 PROTOCOL = 1;
     constexpr UInt8 DATA_TYPES = 2;
     constexpr UInt8 FUNCTION = 3;
-    constexpr UInt8 ERROR = 4;
+    /// The result of a call: the number of the error (zero if there is none), the number of rows and so on.
+    /// It is not named `ERROR`, which is a macro of the headers of Windows.
+    constexpr UInt8 SERVER_ERROR = 4;
     constexpr UInt8 ROW_HEADER = 6;
     constexpr UInt8 ROW_DATA = 7;
     constexpr UInt8 PARAMETER = 8;
@@ -184,16 +186,18 @@ constexpr UInt32 CHUNK_SIZE = 32767;
 constexpr UInt32 MAX_LONG_LENGTH = 0x7fffffff;
 constexpr UInt32 MAX_UROWID_LENGTH = 5267;
 
-/// Server error numbers that the client interprets.
-constexpr UInt32 ERROR_NO_DATA_FOUND = 1403;
-constexpr UInt32 ERROR_USER_REQUESTED_CANCEL = 1013;
-constexpr UInt32 ERROR_INVALID_SERVICE_NAME = 12514;
-constexpr UInt32 ERROR_INVALID_SID = 12505;
-constexpr UInt32 ERROR_INVALID_CREDENTIALS = 1017;
-constexpr UInt32 ERROR_ACCOUNT_LOCKED = 28000;
-constexpr UInt32 ERROR_PASSWORD_EXPIRED = 28001;
-constexpr UInt32 ERROR_SESSION_SHUTDOWN = 12572;
-constexpr UInt32 ERROR_INBAND_MESSAGE = 12573;
+/// Server error numbers that the client interprets: `ORA_NO_DATA_FOUND` is the error `ORA-01403`.
+/// The names do not start with `ERROR_`: the headers of Windows define macros with such names
+/// (`ERROR_INVALID_SID`, `ERROR_PASSWORD_EXPIRED`), and a macro would replace the number here by another one.
+constexpr UInt32 ORA_NO_DATA_FOUND = 1403;
+constexpr UInt32 ORA_USER_REQUESTED_CANCEL = 1013;
+constexpr UInt32 ORA_INVALID_SERVICE_NAME = 12514;
+constexpr UInt32 ORA_INVALID_SID = 12505;
+constexpr UInt32 ORA_INVALID_CREDENTIALS = 1017;
+constexpr UInt32 ORA_ACCOUNT_LOCKED = 28000;
+constexpr UInt32 ORA_PASSWORD_EXPIRED = 28001;
+constexpr UInt32 ORA_SESSION_SHUTDOWN = 12572;
+constexpr UInt32 ORA_INBAND_MESSAGE = 12573;
 
 /// Compile-time capabilities: indexes into the capability vector and the values the client sets.
 namespace CompileCap

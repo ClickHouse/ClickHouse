@@ -25,6 +25,9 @@ SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', '', 'password'); -- { se
 
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS no_such_setting = 1); -- { serverError UNKNOWN_SETTING }
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS connect_timeout = 0); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS read_write_timeout = 0); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS connect_timeout = 9223372036855); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password', SETTINGS read_write_timeout = 18446744073709551615); -- { serverError BAD_ARGUMENTS }
 
 SELECT * FROM oracle('127.0.0.1:1', 'service', 'table', 'user', 'password'); -- { serverError ALL_CONNECTION_TRIES_FAILED }
 

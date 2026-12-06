@@ -37,7 +37,13 @@
 #include <openssl/ssl.h>
 #endif
 
+#if defined(OS_WINDOWS)
+/// Declares `WSAPOLLFD`, the `POLL*` flags and `WSAPoll`. There is no <poll.h>.
+#include <Poco/UnWindows.h>
+#include <winsock2.h>
+#else
 #include <poll.h>
+#endif
 #include <unistd.h>
 
 namespace DB
@@ -293,7 +299,6 @@ void prepareTLSContext(ConnectionSettings & settings)
 Transport::Transport(const ConnectionSettings & settings_, LoggerPtr log_)
     : settings(settings_), log(std::move(log_))
 {
-    wakeup_pipe.setNonBlockingReadWrite();
 }
 
 Transport::~Transport()
@@ -450,7 +455,13 @@ void Transport::startTLS()
 
 void Transport::renegotiateTLS()
 {
-#if USE_SSL
+#if USE_SSL && defined(OS_WINDOWS)
+    /// The new TLS session needs a copy of the descriptor of the socket (see below),
+    /// and the way to copy a socket on Windows is not implemented here.
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "The Oracle server {} asked for a TLS handshake on an established connection, which is not supported on Windows",
+        peer_description);
+#elif USE_SSL
     if (!secure)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
             "The Oracle server {} asked for a TLS handshake on a connection without TLS", peer_description);
@@ -550,9 +561,16 @@ void Transport::requestCancel()
     if (cancel_requested.exchange(true))
         return;
 
-    /// The pipe is not blocking, and one byte always fits: it is written only once.
-    const char byte = 0;
-    [[maybe_unused]] ssize_t written = ::write(wakeup_pipe.fds_rw[1], &byte, 1);
+    /// The request is made by a thread that must not throw. If the waiting thread cannot be woken up,
+    /// it notices the request when its wait ends.
+    try
+    {
+        wakeup.notify();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot wake up the thread that waits for a response of the Oracle server");
+    }
 }
 
 void Transport::waitForData()
@@ -590,17 +608,35 @@ void Transport::waitForData()
             return;
 #endif
 
-        pollfd fds[2];
-        fds[0] = {.fd = socket->impl()->sockfd(), .events = POLLIN, .revents = 0};
-        fds[1] = {.fd = wakeup_pipe.fds_rw[0], .events = POLLIN, .revents = 0};
+        const int timeout_ms = static_cast<int>(std::min<Int64>(remaining_ms, std::numeric_limits<int>::max()));
+        const size_t num_fds = can_cancel ? 2 : 1;
 
-        const int res = ::poll(fds, can_cancel ? 2 : 1, static_cast<int>(std::min<Int64>(remaining_ms, std::numeric_limits<int>::max())));
+#if defined(OS_WINDOWS)
+        /// On Windows a `WakeupFd` is a loopback socket pair (see `WakeupFd.h`), so both are sockets and `WSAPoll`
+        /// can wait on them together. The `int` it hands out is `Socket::toDescriptor` of the handle, undone here.
+        WSAPOLLFD fds[] = {
+            {.fd = socket->impl()->sockfd(), .events = POLLIN, .revents = 0},
+            {.fd = static_cast<SOCKET>(static_cast<unsigned int>(wakeup.fd())), .events = POLLIN, .revents = 0},
+        };
+
+        const int res = WSAPoll(fds, static_cast<ULONG>(num_fds), timeout_ms);
+        if (res == SOCKET_ERROR)
+            throw Exception(ErrorCodes::CANNOT_POLL,
+                "Cannot poll the socket of the Oracle server {} (WSAPoll), error code: {}", peer_description, WSAGetLastError());
+#else
+        pollfd fds[] = {
+            {.fd = socket->impl()->sockfd(), .events = POLLIN, .revents = 0},
+            {.fd = wakeup.fd(), .events = POLLIN, .revents = 0},
+        };
+
+        const int res = ::poll(fds, num_fds, timeout_ms);
         if (res < 0)
         {
             if (errno == EINTR)
                 continue;
             throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the socket of the Oracle server {}", peer_description);
         }
+#endif
 
         /// Data, an error or the end of the stream: the read reports which one.
         if (res > 0 && fds[0].revents)
@@ -675,7 +711,7 @@ Transport::Packet Transport::receivePacket()
             && packet.payload.size() >= 10)
         {
             const UInt32 error = unalignedLoadBigEndian<UInt32>(packet.payload.data() + 6);
-            if (error != 0 && error != ERROR_INBAND_MESSAGE && error != ERROR_SESSION_SHUTDOWN)
+            if (error != 0 && error != ORA_INBAND_MESSAGE && error != ORA_SESSION_SHUTDOWN)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
                     "The Oracle server {} is closing the session: ORA-{:05}", peer_description, error);
         }
@@ -839,7 +875,7 @@ public:
                         throwUnexpected(message_type);
                     readDataTypes();
                     return;
-                case MessageType::ERROR:
+                case MessageType::SERVER_ERROR:
                     readError();
                     return;
                 case MessageType::STATUS:
@@ -1575,7 +1611,7 @@ void Connection::connect()
             if (auto value = findDescriptorValue(message, "ERR"))
                 tryParse(code, *value);
 
-            if (code == ERROR_INVALID_SERVICE_NAME)
+            if (code == ORA_INVALID_SERVICE_NAME)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
                     "The service `{}` is not registered with the listener of the Oracle server {} (ORA-12514)",
                     settings.service_name, transport.getPeerDescription());
@@ -1751,7 +1787,7 @@ void Connection::authenticate()
     {
         if (!error.code)
             return;
-        if (error.code == ERROR_INVALID_CREDENTIALS || error.code == ERROR_ACCOUNT_LOCKED || error.code == ERROR_PASSWORD_EXPIRED)
+        if (error.code == ORA_INVALID_CREDENTIALS || error.code == ORA_ACCOUNT_LOCKED || error.code == ORA_PASSWORD_EXPIRED)
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                 "Authentication of the user `{}` on the Oracle server {} failed: {}", settings.user, transport.getPeerDescription(), error.message);
         throwServerError(error, "while authenticating");
@@ -1951,7 +1987,7 @@ void Connection::resetAfterMarker()
 
 void Connection::throwServerError(const ServerError & error, std::string_view context) const
 {
-    if (error.code == ERROR_USER_REQUESTED_CANCEL && transport.isCancelRequested())
+    if (error.code == ORA_USER_REQUESTED_CANCEL && transport.isCancelRequested())
         throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The query on the Oracle server {} was cancelled", transport.getPeerDescription());
 
     throw Exception(ErrorCodes::ORACLE_ERROR, "Oracle server {} returned an error {}: {}",
@@ -2307,7 +2343,7 @@ bool Connection::fetch(IRowReceiver & receiver, UInt32 max_rows)
     open_cursor.reset();
     open_columns.clear();
 
-    if (parser.error.code != ERROR_NO_DATA_FOUND)
+    if (parser.error.code != ORA_NO_DATA_FOUND)
         throwServerError(parser.error, "while fetching the rows");
     return false;
 }

@@ -14,6 +14,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <Common/timespanFromSeconds.h>
 #include <Core/Oracle/TypeConversion.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
@@ -1186,11 +1187,17 @@ Oracle::ConnectionPoolPtr StorageOracle::createPool(const Configuration & config
     connection_settings.secure = storage_settings[OracleSetting::secure];
     connection_settings.verify_certificate = storage_settings[OracleSetting::verify_certificate];
     connection_settings.ca_certificates_pem = storage_settings[OracleSetting::ssl_ca_pem];
-    connection_settings.connect_timeout = Poco::Timespan(static_cast<Int64>(storage_settings[OracleSetting::connect_timeout].value), 0);
-    connection_settings.read_write_timeout = Poco::Timespan(static_cast<Int64>(storage_settings[OracleSetting::read_write_timeout].value), 0);
 
-    if (connection_settings.connect_timeout.totalSeconds() <= 0 || connection_settings.read_write_timeout.totalSeconds() <= 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The timeouts of a connection to Oracle must be positive");
+    /// A timeout is kept as a number of microseconds in 64 bits.
+    static constexpr UInt64 max_timeout_seconds = std::numeric_limits<Int64>::max() / 1'000'000;
+    const UInt64 connect_timeout = storage_settings[OracleSetting::connect_timeout].value;
+    const UInt64 read_write_timeout = storage_settings[OracleSetting::read_write_timeout].value;
+    if (connect_timeout == 0 || read_write_timeout == 0 || connect_timeout > max_timeout_seconds || read_write_timeout > max_timeout_seconds)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The timeouts of a connection to Oracle must be positive and not greater than {} seconds", max_timeout_seconds);
+
+    connection_settings.connect_timeout = timespanFromSeconds(connect_timeout);
+    connection_settings.read_write_timeout = timespanFromSeconds(read_write_timeout);
 
     /// The listener of Oracle may redirect a client to another address. It is checked like the configured one.
     connection_settings.check_address = [global_context = context->getGlobalContext()](const String & host, UInt16 port)
