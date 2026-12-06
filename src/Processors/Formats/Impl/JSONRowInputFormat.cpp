@@ -27,8 +27,21 @@ static bool tryReadJSONDataPrefix(ReadBuffer & in, NamesAndTypesList & metadata,
         && JSONUtils::checkAndSkipArrayStart(in);
 }
 
-bool JSONRowInputFormat::canParseAsJSONEachRowInParallel(PeekableReadBuffer & buf, const FormatSettings & settings)
+bool JSONRowInputFormat::prepareParallelParsing(ReadBuffer & input, ReadBufferUniquePtr & owned_input, const FormatSettings & settings)
 {
+    /// Destroy the `PeekableReadBuffer` before releasing its source.
+    struct JSONReadBuffer final : private ReadBufferUniquePtr, PeekableReadBuffer
+    {
+        JSONReadBuffer(ReadBuffer & source, ReadBufferUniquePtr owner)
+            : ReadBufferUniquePtr(std::move(owner)), PeekableReadBuffer(get() ? *get() : source)
+        {
+        }
+    };
+
+    auto probe = std::make_unique<JSONReadBuffer>(input, std::move(owned_input));
+    auto & buf = *probe;
+    owned_input = std::move(probe);
+
     PeekableReadBufferCheckpoint checkpoint(buf, true);
     skipBOMIfExists(buf);
 
