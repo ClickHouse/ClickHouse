@@ -168,7 +168,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
     filename = StorageURL::resolveURLBase(filename, url_base);
     configuration.url = filename;
 
-    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, ...).
+    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, sftp://, ...).
     /// http(s) and unrecognized schemes keep the plain StorageURL behavior below.
     if (const auto target = classifyURLScheme(filename); target != URLSchemeTarget::URL)
     {
@@ -238,7 +238,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
         const String source = (target == URLSchemeTarget::File) ? getLocalPathFromFileURL(filename) : filename;
         args_list->children.push_back(make_intrusive<ASTLiteral>(source));
 
-        /// `file`, `s3` and `hdfs` share the (source, format, structure, compression) positional order.
+        /// `file`, `s3`, `hdfs` and `sftp` share the (source, format, structure, compression) positional order.
         const bool need_compression = compression_method != "auto";
         const bool need_structure = structure != "auto" || need_compression;
         const bool need_format = format != "auto" || need_structure;
@@ -547,7 +547,7 @@ url(URL [,format] [,structure] [,headers])
 
 | Parameter   | Description                                                                                                                                            |
 |-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
+| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
 | `format`    | [Format](/reference/formats/index) of the data. Type: [String](/reference/data-types/string).                                                  |
 | `structure` | Table structure in `'UserID UInt64, Name String'` format. Determines column names and types. Type: [String](/reference/data-types/string).     |
 | `headers`   | Headers in `'headers('key1'='value1', 'key2'='value2')'` format. You can set headers for HTTP call.                                                  |
@@ -583,6 +583,7 @@ The `url` function acts as a unified wrapper on top of the other file- and objec
 | `s3`, `gs`, `gcs`, `oss`                            | the [`s3`](/reference/functions/table-functions/s3) function                                 |
 | `az`, `azure`, `abfss`, `abfs`                      | the [`azureBlobStorage`](/reference/functions/table-functions/azureBlobStorage) function     |
 | `hdfs`                                              | the [`hdfs`](/reference/functions/table-functions/hdfs) function                             |
+| `sftp`                                              | the [`sftp`](/reference/functions/table-functions/sftp) function                             |
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so a `cos://…` URL is treated as an unrecognized scheme and reported as an error; use the [`s3`](/reference/functions/table-functions/s3) function directly (with `url_scheme_mappers` configured) for those backends.
 

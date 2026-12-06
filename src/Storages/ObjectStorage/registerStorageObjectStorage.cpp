@@ -16,6 +16,7 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #endif
@@ -58,7 +59,7 @@ namespace
 {
 
 // LocalObjectStorage is only supported for Iceberg Datalake operations where Avro format is required. For regular file access, use FileStorage instead.
-#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO
+#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO || USE_SSH
 
 bool hasClusterVariant(std::string_view engine_name)
 {
@@ -66,6 +67,7 @@ bool hasClusterVariant(std::string_view engine_name)
         AzureClusterDefinition::non_clustered_storage_engine_name,
         S3ClusterDefinition::non_clustered_storage_engine_name,
         HDFSClusterDefinition::non_clustered_storage_engine_name,
+        SFTPClusterDefinition::non_clustered_storage_engine_name,
         IcebergClusterDefinition::non_clustered_storage_engine_name,
         IcebergS3ClusterDefinition::non_clustered_storage_engine_name,
         IcebergAzureClusterDefinition::non_clustered_storage_engine_name,
@@ -1141,6 +1143,88 @@ up to `dfs_client_failover_max_attempts` times.
 }
 #endif
 
+#if USE_SSH
+static void registerStorageSFTP(StorageFactory & factory)
+{
+    factory.registerStorage(SFTPDefinition::storage_engine_name, [=](const StorageFactory::Arguments & args)
+    {
+        checkStorageSettingNames(args);
+        auto configuration = std::make_shared<StorageSFTPConfiguration>();
+        return createStorageObjectStorage(args, configuration);
+    },
+    sftpSecretArguments(0),
+    {
+        .supports_settings = true,
+        .supports_sort_order = true, // for partition by
+        .supports_schema_inference = true,
+        .source_access_type = AccessTypeObjects::Source::SFTP,
+        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+    },
+    Documentation{
+        .description = R"DOCS_MD(
+# SFTP table engine
+
+This engine reads files from a server over SFTP, the file transfer protocol that works on top of SSH. It is similar to the [File](/reference/engines/table-engines/special/file) and [URL](/reference/engines/table-engines/special/url) engines. The files can be read, but not written.
+
+## Usage {#usage}
+
+```sql
+CREATE TABLE sftp_table (name String, value UInt32)
+    ENGINE = SFTP(url [, format [, compression_method]] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])
+```
+
+**Engine parameters**
+
+- `url` — The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`.
+- `format` — The [format](/reference/formats/index) of the files. By default, it is determined by the file name.
+- `compression_method` — The compression of the files. By default, it is determined by the file name.
+- `user` — The user name, if it is not in the URL.
+- `password` — The password, if it is not in the URL.
+- `private_key` — The private key for the `publickey` authentication method: the content of a key file in the OpenSSH or the PEM format, not a path to the file.
+- `private_key_passphrase` — The passphrase of the private key, if the key is encrypted.
+- `host_key` — The host key that the server must have: either its fingerprint (`SHA256:...`) or the public key as it is written in the `known_hosts` file (`ssh-ed25519 AAAA...`).
+
+The parameters can also be passed using [named collections](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `filename`, `format`, `structure`, `compression_method`, `user`, `password`, `private_key`, `private_key_passphrase` and `host_key`.
+
+If the columns are not specified, the structure of the table is inferred from the data.
+
+**Example**
+
+```sql
+CREATE TABLE exports
+    ENGINE = SFTP('sftp://reader@sftp.example.com/exports/2026/*.csv.gz', 'CSVWithNames',
+        password = 'secret',
+        host_key = 'SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE');
+
+SELECT count() FROM exports;
+```
+
+## Implementation details {#implementation-details}
+
+- Reads can be parallel: a table opens up to `sftp_max_connections` connections to the server, and the files, as well as the parts of a file in a columnar format such as Parquet, are read through different connections. A connection that is not used for 30 seconds is closed.
+- Writing is not supported.
+- A table connects to the server when it is read, so creating it with a specified structure does not require the server to be available.
+
+The verification of the host key of the server, the authentication, the globs in the path and the settings are described in the documentation of the [sftp](/reference/functions/table-functions/sftp) table function.
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
+- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. Type: `LowCardinality(String)`.
+
+**See Also**
+
+- [sftp table function](/reference/functions/table-functions/sftp)
+- [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
+)DOCS_MD",
+        .syntax = "ENGINE = SFTP(url [, format] [, compression] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])",
+        .related = {"URL", "File"}});
+}
+#endif
+
 void registerStorageObjectStorage(StorageFactory & factory);
 void registerStorageObjectStorage(StorageFactory & factory)
 {
@@ -1155,6 +1239,9 @@ void registerStorageObjectStorage(StorageFactory & factory)
 #endif
 #if USE_HDFS
     registerStorageHDFS(factory);
+#endif
+#if USE_SSH
+    registerStorageSFTP(factory);
 #endif
     UNUSED(factory);
 }

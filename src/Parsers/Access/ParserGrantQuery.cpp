@@ -494,6 +494,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `REDIS`
     - `REMOTE`
     - `S3`
+    - `SFTP`
     - `SQLITE`
     - `URL`
   - [`SYSTEM`](#system)
@@ -900,6 +901,7 @@ Possible parameters:
 - `REDIS`
 - `REMOTE`
 - `S3`
+- `SFTP`
 - `SQLITE`
 - `URL`
 

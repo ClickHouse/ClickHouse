@@ -1,0 +1,1038 @@
+#include <Storages/ObjectStorage/SFTP/SFTPClient.h>
+
+#if USE_SSH
+
+#include <Common/Exception.h>
+#include <Common/LibSSHInitializer.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/clibssh.h>
+#include <Common/logger_useful.h>
+#include <Core/BackgroundSchedulePool.h>
+#include <Interpreters/StorageID.h>
+#include <base/scope_guard.h>
+
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/replace.hpp>
+#include <boost/algorithm/string/split.hpp>
+#include <boost/algorithm/string/trim.hpp>
+
+#include <array>
+#include <chrono>
+#include <fcntl.h>
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-macro-identifier"
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+#pragma clang diagnostic ignored "-Wdocumentation"
+#include <libssh/sftp.h>
+#pragma clang diagnostic pop
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int FILE_DOESNT_EXIST;
+    extern const int LOGICAL_ERROR;
+    extern const int NETWORK_ERROR;
+    extern const int PATH_ACCESS_DENIED;
+    extern const int SFTP_ERROR;
+    extern const int UNEXPECTED_END_OF_FILE;
+}
+
+namespace
+{
+
+/// The bit mask of connections is 64 bits wide.
+constexpr size_t MAX_CONNECTIONS = 64;
+
+/// How many read requests are sent before the answer to the first one is awaited.
+/// Without it, every block of at most a few hundred kilobytes would cost a network round trip.
+constexpr size_t MAX_READ_REQUESTS_IN_FLIGHT = 64;
+
+/// libssh caps the length of a read request by the limit of the server anyway, see `sftp_aio_begin_read`.
+constexpr size_t MAX_READ_REQUEST_SIZE = 4 * 1024 * 1024;
+constexpr size_t MIN_READ_REQUEST_SIZE = 512;
+
+/// The requests that close handles and channels are a courtesy to the server, their answers are not waited for long.
+constexpr UInt64 GRACEFUL_CLOSE_TIMEOUT_MS = 1000;
+constexpr UInt64 BROKEN_CONNECTION_CLOSE_TIMEOUT_MS = 1;
+
+constexpr std::string_view SHA256_FINGERPRINT_PREFIX = "SHA256:";
+
+String joinPath(const String & directory, std::string_view name)
+{
+    String result = directory;
+    if (!result.ends_with('/'))
+        result += '/';
+    result += name;
+    return result;
+}
+
+String authenticationMethodsToString(int methods)
+{
+    String result;
+    auto add = [&](int method, std::string_view name)
+    {
+        if (!(methods & method))
+            return;
+        if (!result.empty())
+            result += ", ";
+        result += name;
+    };
+    add(SSH_AUTH_METHOD_NONE, "none");
+    add(SSH_AUTH_METHOD_PUBLICKEY, "publickey");
+    add(SSH_AUTH_METHOD_PASSWORD, "password");
+    add(SSH_AUTH_METHOD_INTERACTIVE, "keyboard-interactive");
+    add(SSH_AUTH_METHOD_HOSTBASED, "hostbased");
+    add(SSH_AUTH_METHOD_GSSAPI_MIC, "gssapi-with-mic");
+    return result.empty() ? "nothing" : result;
+}
+
+SFTPFileAttributes convertAttributes(const sftp_attributes_struct & attributes)
+{
+    SFTPFileAttributes result;
+    switch (attributes.type)
+    {
+        case SSH_FILEXFER_TYPE_REGULAR:
+            result.type = SFTPFileAttributes::Type::File;
+            break;
+        case SSH_FILEXFER_TYPE_DIRECTORY:
+            result.type = SFTPFileAttributes::Type::Directory;
+            break;
+        default:
+            result.type = SFTPFileAttributes::Type::Other;
+            break;
+    }
+    result.size = attributes.size;
+    /// The 64-bit time is filled only by the versions of the protocol that have it.
+    result.modification_time = attributes.mtime64 ? static_cast<Int64>(attributes.mtime64) : static_cast<Int64>(attributes.mtime);
+    return result;
+}
+
+}
+
+
+String SFTPConnectionParameters::getDescription() const
+{
+    String result;
+    if (!user.empty())
+        result += user + "@";
+    result += host.contains(':') ? "[" + host + "]" : host;
+    result += ":" + std::to_string(port);
+    return result;
+}
+
+
+/// One SSH connection with an SFTP channel in it.
+/// Everything except the atomic fields and the list of files to close is protected by `mutex`,
+/// which is taken by `SFTPClient` for the duration of an operation.
+class SFTPClient::Connection
+{
+public:
+    Connection(SFTPClient & client_, size_t index_)
+        : client(client_)
+        , parameters(client_.parameters)
+        , log(client_.log)
+        , index(index_)
+    {
+    }
+
+    ~Connection()
+    {
+        disconnect(/* graceful = */ true);
+    }
+
+    std::mutex mutex;
+
+    /// The number of operations that use the connection or wait for it.
+    std::atomic<size_t> operations{0};
+    std::atomic<bool> connected{false};
+    std::chrono::steady_clock::time_point last_used;
+
+    UInt64 getMask() const { return UInt64(1) << index; }
+    bool isBroken() const { return broken; }
+
+    /// Returns true if a new connection has been opened.
+    bool ensureConnected()
+    {
+        if (sftp && !broken)
+            return false;
+        disconnect(/* graceful = */ false);
+        connect();
+        return true;
+    }
+
+    void disconnect(bool graceful) noexcept
+    {
+        connected = false;
+        {
+            std::lock_guard lock(files_to_close_mutex);
+            files_to_close.clear();
+        }
+
+        if (!session)
+            return;
+
+        if (sftp)
+        {
+            setTimeout(graceful && !broken ? std::min(parameters.request_timeout_ms, GRACEFUL_CLOSE_TIMEOUT_MS) : BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
+
+            /// The handles belong to the SFTP session, they have to be freed before it.
+            for (const auto & [_, file] : open_files)
+                sftp_close(file);
+            open_files.clear();
+
+            /// The channel is freed along with the SFTP session, and `ssh_disconnect` frees the channels
+            /// of the session as well, so the order matters here.
+            sftp_free(sftp);
+            sftp = nullptr;
+        }
+
+        ssh_disconnect(session);
+        ssh_free(session);
+        session = nullptr;
+        broken = false;
+    }
+
+    SFTPFileAttributes stat(const String & path)
+    {
+        auto attributes = tryStat(path);
+        if (!attributes)
+            throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "There is no '{}' on SFTP server {}", path, parameters.getDescription());
+        return *attributes;
+    }
+
+    std::optional<SFTPFileAttributes> tryStat(const String & path)
+    {
+        sftp_attributes attributes = sftp_stat(sftp, path.c_str());
+        if (!attributes)
+        {
+            if (hasServerStatus() && isNotFound(sftp_get_error(sftp)))
+                return std::nullopt;
+            throwRequestFailed("get the attributes of", path);
+        }
+        SCOPE_EXIT({ sftp_attributes_free(attributes); });
+        return convertAttributes(*attributes);
+    }
+
+    SFTPDirectoryEntries listDirectory(const String & path)
+    {
+        sftp_dir directory = sftp_opendir(sftp, path.c_str());
+        if (!directory)
+            throwRequestFailed("list the directory", path);
+        SCOPE_EXIT({ sftp_closedir(directory); });
+
+        SFTPDirectoryEntries entries;
+        while (sftp_attributes attributes = sftp_readdir(sftp, directory))
+        {
+            SCOPE_EXIT({ sftp_attributes_free(attributes); });
+
+            if (!attributes->name)
+                continue;
+            const std::string_view name = attributes->name;
+            if (name.empty() || name == "." || name == "..")
+                continue;
+
+            SFTPFileAttributes entry = convertAttributes(*attributes);
+            entry.name = name;
+
+            if (attributes->type == SSH_FILEXFER_TYPE_SYMLINK)
+            {
+                /// The listing describes the link itself. What matters is what it points to.
+                const String link_path = joinPath(path, name);
+                sftp_attributes target = sftp_stat(sftp, link_path.c_str());
+                if (target)
+                {
+                    SCOPE_EXIT({ sftp_attributes_free(target); });
+                    SFTPFileAttributes target_attributes = convertAttributes(*target);
+                    if (target_attributes.type == SFTPFileAttributes::Type::File)
+                    {
+                        entry.type = SFTPFileAttributes::Type::File;
+                        entry.size = target_attributes.size;
+                        entry.modification_time = target_attributes.modification_time;
+                    }
+                }
+                else if (!hasServerStatus())
+                {
+                    throwRequestFailed("get the attributes of", link_path);
+                }
+                /// Otherwise it is a link that leads nowhere, or somewhere the user has no access to. It stays `Other`.
+            }
+
+            entries.push_back(std::move(entry));
+        }
+
+        if (!sftp_dir_eof(directory))
+            throwRequestFailed("list the directory", path);
+
+        return entries;
+    }
+
+    /// Reads a contiguous range of the file that starts at `offset` into `to` and returns its length,
+    /// which is less than `size` if the request is too large to be made at once (the caller repeats it for the rest),
+    /// or if the file has ended, in which case `end_of_file` is set.
+    size_t read(UInt64 file_id, const String & path, char * to, size_t size, UInt64 offset, bool & end_of_file)
+    {
+        sftp_file file = getFile(file_id, path);
+
+        struct Request
+        {
+            sftp_aio handle = nullptr;
+            size_t position = 0;
+            size_t length = 0;
+        };
+        std::array<Request, MAX_READ_REQUESTS_IN_FLIGHT> requests;
+        size_t num_requests = 0;
+        size_t num_answers = 0;
+
+        /// Only if something goes wrong: libssh frees the handle of a request when it returns the answer.
+        SCOPE_EXIT({
+            for (size_t i = num_answers; i < num_requests; ++i)
+                sftp_aio_free(requests[i].handle);
+        });
+
+        /// Send the requests one after another without waiting for the answers. The server answers them in the same way,
+        /// so the data flows continuously, and the SSH flow control limits how much of it is buffered here.
+        size_t requested = 0;
+        while (requested < size && num_requests < requests.size())
+        {
+            /// libssh keeps the offset of the next request in the handle and adjusts it by guesswork
+            /// when a previous one is answered, so it is set explicitly. It does not involve the server.
+            if (sftp_seek64(file, offset + requested) != SSH_OK)
+                throwReadFailed(path);
+
+            Request & request = requests[num_requests];
+            const ssize_t length = sftp_aio_begin_read(file, std::min(size - requested, read_request_size), &request.handle);
+            if (length <= 0)
+                throwReadFailed(path);
+            ++num_requests;
+
+            request.position = requested;
+            request.length = static_cast<size_t>(length);
+            requested += request.length;
+        }
+
+        size_t bytes_read = 0;
+        bool is_contiguous = true;
+        while (num_answers < num_requests)
+        {
+            Request & request = requests[num_answers];
+            const ssize_t length = sftp_aio_wait_read(&request.handle, to + request.position, request.length);
+            ++num_answers;
+            if (length < 0)
+                throwReadFailed(path);
+
+            /// After a short answer the rest of the answers are only taken off the connection:
+            /// their data does not continue what has been read. The caller will ask for that range again.
+            if (!is_contiguous)
+                continue;
+
+            if (length == 0)
+            {
+                end_of_file = true;
+                is_contiguous = false;
+                continue;
+            }
+
+            bytes_read += static_cast<size_t>(length);
+
+            if (static_cast<size_t>(length) < request.length)
+            {
+                /// The server returns less than it is asked for: its limit is lower than libssh thinks.
+                /// Ask for as much as it gives from now on, the same as the `sftp` program of OpenSSH does.
+                read_request_size = std::max(static_cast<size_t>(length), MIN_READ_REQUEST_SIZE);
+                is_contiguous = false;
+            }
+        }
+
+        return bytes_read;
+    }
+
+    void scheduleFileClose(UInt64 file_id)
+    {
+        std::lock_guard lock(files_to_close_mutex);
+        files_to_close.push_back(file_id);
+    }
+
+    void closeScheduledFiles() noexcept
+    {
+        std::vector<UInt64> file_ids;
+        {
+            std::lock_guard lock(files_to_close_mutex);
+            file_ids.swap(files_to_close);
+        }
+
+        for (UInt64 file_id : file_ids)
+        {
+            auto it = open_files.find(file_id);
+            if (it == open_files.end())
+                continue;
+
+            sftp_file file = it->second;
+            open_files.erase(it);
+            if (sftp_close(file) != SSH_NO_ERROR && !hasServerStatus())
+                markBroken();
+        }
+    }
+
+private:
+    SFTPClient & client;
+    const SFTPConnectionParameters & parameters;
+    const LoggerPtr log;
+    const size_t index;
+
+    ssh_session session = nullptr;
+    sftp_session sftp = nullptr;
+
+    /// The connection cannot be used anymore: an answer did not arrive in time, or it was not what the protocol allows.
+    /// Whatever is the reason, the stream of answers is not in a known state.
+    bool broken = false;
+
+    /// The handles of the files that are being read through this connection, by the identifier of `SFTPFile`.
+    UnorderedMapWithMemoryTracking<UInt64, sftp_file> open_files;
+    size_t read_request_size = MAX_READ_REQUEST_SIZE;
+
+    /// A reader that is destroyed leaves the identifier of its file here if the connection is busy at that moment.
+    std::mutex files_to_close_mutex;
+    std::vector<UInt64> files_to_close;
+
+    static bool isNotFound(int status)
+    {
+        return status == SSH_FX_NO_SUCH_FILE || status == SSH_FX_NO_SUCH_PATH;
+    }
+
+    /// A request has failed. Returns true if it is the server that has answered it with an error,
+    /// which means that the connection itself is in order.
+    bool hasServerStatus() const
+    {
+        if (ssh_get_error_code(session) != SSH_REQUEST_DENIED || !ssh_is_connected(session))
+            return false;
+
+        switch (sftp_get_error(sftp))
+        {
+            case SSH_FX_OK:
+            case SSH_FX_EOF:    /// The channel was closed in the middle of an answer.
+            case SSH_FX_NO_CONNECTION:
+            case SSH_FX_CONNECTION_LOST:
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    void markBroken() noexcept
+    {
+        broken = true;
+        /// Nothing waits for this connection anymore, and what is still sent to it is only the cleanup.
+        setTimeout(BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
+    }
+
+    [[noreturn]] void throwRequestFailed(std::string_view action, const String & path)
+    {
+        const int status = sftp_get_error(sftp);
+        const String message = ssh_get_error(session);
+
+        if (!hasServerStatus())
+        {
+            markBroken();
+            throw Exception(ErrorCodes::NETWORK_ERROR,
+                "Cannot {} '{}' on SFTP server {}: the connection has failed: {}",
+                action, path, parameters.getDescription(), message);
+        }
+
+        if (isNotFound(status))
+            throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
+                "Cannot {} '{}' on SFTP server {}: no such file or directory",
+                action, path, parameters.getDescription());
+
+        if (status == SSH_FX_PERMISSION_DENIED)
+            throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
+                "Cannot {} '{}' on SFTP server {}: permission denied",
+                action, path, parameters.getDescription());
+
+        throw Exception(ErrorCodes::SFTP_ERROR,
+            "Cannot {} '{}' on SFTP server {}: {}",
+            action, path, parameters.getDescription(), message);
+    }
+
+    /// The other read requests that were sent along with the failed one will be answered too,
+    /// and there is no telling these answers from the answers to later requests but by reading them all.
+    /// A new connection is simpler than that, and a read error is rare enough.
+    [[noreturn]] void throwReadFailed(const String & path)
+    {
+        const bool has_server_status = hasServerStatus();
+        const String message = ssh_get_error(session);
+        markBroken();
+
+        throw Exception(has_server_status ? ErrorCodes::SFTP_ERROR : ErrorCodes::NETWORK_ERROR,
+            "Cannot read '{}' from SFTP server {}: {}{}",
+            path, parameters.getDescription(), has_server_status ? "" : "the connection has failed: ", message);
+    }
+
+    sftp_file getFile(UInt64 file_id, const String & path)
+    {
+        if (auto it = open_files.find(file_id); it != open_files.end())
+            return it->second;
+
+        sftp_file file = sftp_open(sftp, path.c_str(), O_RDONLY, 0);
+        if (!file)
+            throwRequestFailed("open", path);
+
+        try
+        {
+            open_files.emplace(file_id, file);
+        }
+        catch (...)
+        {
+            sftp_close(file);
+            throw;
+        }
+        return file;
+    }
+
+    void setTimeout(UInt64 milliseconds) noexcept
+    {
+        /// Zero would mean "no timeout" to some parts of libssh and "ten seconds" to the others.
+        milliseconds = std::max<UInt64>(milliseconds, 1);
+        long seconds = static_cast<long>(milliseconds / 1000); /// NOLINT(google-runtime-int)
+        long microseconds = static_cast<long>(milliseconds % 1000 * 1000); /// NOLINT(google-runtime-int)
+        ssh_options_set(session, SSH_OPTIONS_TIMEOUT, &seconds);
+        ssh_options_set(session, SSH_OPTIONS_TIMEOUT_USEC, &microseconds);
+    }
+
+    void setOption(ssh_options_e option, const void * value, std::string_view name)
+    {
+        if (ssh_options_set(session, option, value) != SSH_OK)
+            throw Exception(ErrorCodes::SFTP_ERROR,
+                "Cannot set the {} of the connection to SFTP server {}: {}",
+                name, parameters.getDescription(), ssh_get_error(session));
+    }
+
+    void connect()
+    {
+        const UInt64 failed_handshakes_before = client.failed_handshakes.load();
+        std::lock_guard handshake_lock(client.handshake_mutex);
+
+        /// The server has just refused a connection with the same parameters, or has not answered in time.
+        if (client.failed_handshakes.load() != failed_handshakes_before)
+            throw Exception(client.last_handshake_error_code, "{}", client.last_handshake_error_message);
+
+        ssh::LibSSHInitializer::instance();
+
+        session = ssh_new();
+        if (!session)
+            throw Exception(ErrorCodes::SFTP_ERROR, "Cannot allocate an SSH session");
+
+        try
+        {
+            setOptions();
+
+            if (ssh_connect(session) != SSH_OK)
+                throw Exception(ErrorCodes::NETWORK_ERROR,
+                    "Cannot connect to SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+
+            verifyHostKey();
+            authenticate();
+
+            sftp = sftp_new(session);
+            if (!sftp)
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "Cannot open a channel to SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+
+            if (sftp_init(sftp) != SSH_OK)
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "Cannot start an SFTP session on {}: {}. The server may not provide SFTP access to this user",
+                    parameters.getDescription(), ssh_get_error(session));
+
+            setTimeout(parameters.request_timeout_ms);
+        }
+        catch (const Exception & e)
+        {
+            disconnect(/* graceful = */ false);
+            client.last_handshake_error_code = e.code();
+            client.last_handshake_error_message = e.message();
+            ++client.failed_handshakes;
+            throw;
+        }
+        catch (...)
+        {
+            disconnect(/* graceful = */ false);
+            throw;
+        }
+
+        read_request_size = MAX_READ_REQUEST_SIZE;
+        last_used = std::chrono::steady_clock::now();
+        connected = true;
+
+        LOG_DEBUG(log, "Opened connection {} to SFTP server {}", index, parameters.getDescription());
+    }
+
+    void setOptions()
+    {
+        /// libssh reads `~/.ssh/config` and `/etc/ssh/ssh_config` by default. These files can redirect the connection
+        /// to another host and make libssh run programs (`ProxyCommand`, `Match exec`), which is not what a query may do.
+        bool process_config = false;
+        setOption(SSH_OPTIONS_PROCESS_CONFIG, &process_config, "configuration processing");
+
+        setOption(SSH_OPTIONS_HOST, parameters.host.c_str(), "host");
+        unsigned int port = parameters.port;
+        setOption(SSH_OPTIONS_PORT, &port, "port");
+        if (!parameters.user.empty())
+            setOption(SSH_OPTIONS_USER, parameters.user.c_str(), "user name");
+
+        int no_delay = 1;
+        setOption(SSH_OPTIONS_NODELAY, &no_delay, "TCP_NODELAY option");
+
+        setTimeout(parameters.connect_timeout_ms);
+
+        /// Never let libssh look into the files that were not asked for:
+        /// the default ones are the files of the OS user that runs the process.
+        if (!parameters.known_hosts_file.empty())
+        {
+            setOption(SSH_OPTIONS_KNOWNHOSTS, escapeFormatString(parameters.known_hosts_file).c_str(), "known hosts file");
+            setOption(SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null", "global known hosts file");
+        }
+        else if (!parameters.use_local_identities)
+        {
+            setOption(SSH_OPTIONS_KNOWNHOSTS, "/dev/null", "known hosts file");
+            setOption(SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null", "global known hosts file");
+        }
+
+        /// A server usually has host keys of several types, and it presents the one whose type the client prefers.
+        /// If the expected key is given along with its type, this is the type to ask for.
+        if (auto expected = parseExpectedPublicKey())
+        {
+            const String & type = expected->first;
+            const String algorithms = type == "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : type;
+            setOption(SSH_OPTIONS_HOSTKEYS, algorithms.c_str(), "host key algorithms");
+        }
+    }
+
+    /// The file names are format strings for libssh, with `%`-sequences that expand to various directories.
+    static String escapeFormatString(const String & value)
+    {
+        return boost::replace_all_copy(value, "%", "%%");
+    }
+
+    /// If `host_key` is a public key rather than a fingerprint, returns its type and its base64 representation.
+    std::optional<std::pair<String, String>> parseExpectedPublicKey() const
+    {
+        const String host_key = boost::trim_copy(parameters.host_key);
+        if (host_key.empty() || host_key.starts_with(SHA256_FINGERPRINT_PREFIX))
+            return std::nullopt;
+
+        /// The format of the `.pub` files is `type key [comment]`, and the one of the known hosts files is `hosts type key [comment]`.
+        std::vector<String> tokens;
+        boost::split(tokens, host_key, boost::is_any_of(" \t"), boost::token_compress_on);
+        for (size_t i = 0; i + 1 < tokens.size(); ++i)
+            if (ssh_key_type_from_name(tokens[i].c_str()) != SSH_KEYTYPE_UNKNOWN)
+                return std::pair{tokens[i], tokens[i + 1]};
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The host key of an SFTP server must be either a fingerprint in the form of 'SHA256:...' "
+            "or a public key in the form of 'ssh-ed25519 AAAA...', as in the known hosts file");
+    }
+
+    void verifyHostKey()
+    {
+        ssh_key server_key = nullptr;
+        if (ssh_get_server_publickey(session, &server_key) != SSH_OK || !server_key)
+            throw Exception(ErrorCodes::SFTP_ERROR,
+                "Cannot get the host key of SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+        SCOPE_EXIT({ ssh_key_free(server_key); });
+
+        const String type = ssh_key_type_to_char(ssh_key_type(server_key));
+
+        String fingerprint;
+        {
+            unsigned char * hash = nullptr;
+            size_t hash_size = 0;
+            if (ssh_get_publickey_hash(server_key, SSH_PUBLICKEY_HASH_SHA256, &hash, &hash_size) != SSH_OK)
+                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", parameters.getDescription());
+            SCOPE_EXIT({ ssh_clean_pubkey_hash(&hash); });
+
+            char * printable = ssh_get_fingerprint_hash(SSH_PUBLICKEY_HASH_SHA256, hash, hash_size);
+            if (!printable)
+                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", parameters.getDescription());
+            SCOPE_EXIT({ ssh_string_free_char(printable); });
+            fingerprint = printable;
+        }
+
+        if (!parameters.host_key.empty())
+        {
+            bool matches = false;
+            if (auto expected = parseExpectedPublicKey())
+            {
+                char * server_key_base64 = nullptr;
+                if (ssh_pki_export_pubkey_base64(server_key, &server_key_base64) != SSH_OK || !server_key_base64)
+                    throw Exception(ErrorCodes::SFTP_ERROR, "Cannot export the host key of SFTP server {}", parameters.getDescription());
+                SCOPE_EXIT({ ssh_string_free_char(server_key_base64); });
+                matches = expected->first == type && expected->second == server_key_base64;
+            }
+            else
+            {
+                /// The fingerprint is base64 without padding, but it is easy to have it with padding from another tool.
+                matches = boost::trim_right_copy_if(boost::trim_copy(parameters.host_key), boost::is_any_of("=")) == fingerprint;
+            }
+
+            if (!matches)
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "The host key of SFTP server {} is not the expected one: the server has presented the {} key with the fingerprint {}. "
+                    "Either it is not the server it is taken for, or its key has changed, or the server has keys of several types "
+                    "and the expected key is of another type",
+                    parameters.getDescription(), type, fingerprint);
+            return;
+        }
+
+        const bool has_known_hosts = !parameters.known_hosts_file.empty() || parameters.use_local_identities;
+        const String how_to_trust = fmt::format(
+            "To trust this key, check the fingerprint and pass `host_key = '{}'` to the `sftp` table function or to the `SFTP` table engine{}",
+            fingerprint,
+            has_known_hosts ? ", or put the key into the known hosts file" : ", or let the server administrator set up the known hosts file (`sftp_known_hosts_file`)");
+
+        /// A key that contradicts the known hosts file is refused even without the strict checking:
+        /// the setting is about the servers that are not known, and here the server is known to be another one.
+        if (has_known_hosts)
+        {
+            switch (ssh_session_is_known_server(session))
+            {
+                case SSH_KNOWN_HOSTS_OK:
+                    return;
+                case SSH_KNOWN_HOSTS_CHANGED:
+                    throw Exception(ErrorCodes::SFTP_ERROR,
+                        "The host key of SFTP server {} has changed: the known hosts file has another {} key for it, "
+                        "and the server has presented the one with the fingerprint {}. It can be an attack. {}",
+                        parameters.getDescription(), type, fingerprint, how_to_trust);
+                case SSH_KNOWN_HOSTS_OTHER:
+                    throw Exception(ErrorCodes::SFTP_ERROR,
+                        "The known hosts file has a key of another type for SFTP server {}, "
+                        "and the server has presented the {} key with the fingerprint {}. It can be an attack. {}",
+                        parameters.getDescription(), type, fingerprint, how_to_trust);
+                case SSH_KNOWN_HOSTS_ERROR:
+                    throw Exception(ErrorCodes::SFTP_ERROR,
+                        "Cannot check the host key of SFTP server {} against the known hosts file: {}",
+                        parameters.getDescription(), ssh_get_error(session));
+                case SSH_KNOWN_HOSTS_NOT_FOUND:
+                case SSH_KNOWN_HOSTS_UNKNOWN:
+                    break;
+            }
+        }
+
+        if (!parameters.strict_host_key_checking)
+        {
+            LOG_DEBUG(log, "The {} host key of SFTP server {} with the fingerprint {} is accepted without verification",
+                type, parameters.getDescription(), fingerprint);
+            return;
+        }
+
+        throw Exception(ErrorCodes::SFTP_ERROR,
+            "The host key of SFTP server {} is not known: the server has presented the {} key with the fingerprint {}. {}. "
+            "To connect without the verification, which lets anyone in the network path read and replace the data, "
+            "set `sftp_strict_host_key_checking` to 0",
+            parameters.getDescription(), type, fingerprint, how_to_trust);
+    }
+
+    void authenticate()
+    {
+        /// It is how the list of the methods that the server accepts is requested. And some servers let everyone in.
+        int result = ssh_userauth_none(session, nullptr);
+        String tried;
+        auto check = [&](std::string_view method)
+        {
+            if (result == SSH_AUTH_ERROR)
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "Cannot authenticate to SFTP server {} with the method '{}': {}",
+                    parameters.getDescription(), method, ssh_get_error(session));
+            if (!tried.empty())
+                tried += ", ";
+            tried += method;
+            return result == SSH_AUTH_SUCCESS;
+        };
+        if (check("none"))
+            return;
+
+        if (!parameters.private_key.empty())
+        {
+            ssh_key private_key = nullptr;
+            const char * passphrase = parameters.private_key_passphrase.empty() ? nullptr : parameters.private_key_passphrase.c_str();
+            if (ssh_pki_import_privkey_base64(parameters.private_key.c_str(), passphrase, nullptr, nullptr, &private_key) != SSH_OK || !private_key)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot read the private key for SFTP server {}: it must be the content of a private key file "
+                    "in the OpenSSH or the PEM format, and if the key is encrypted, the passphrase must be correct",
+                    parameters.getDescription());
+            SCOPE_EXIT({ ssh_key_free(private_key); });
+
+            result = ssh_userauth_publickey(session, nullptr, private_key);
+            if (check("publickey"))
+                return;
+        }
+        else if (parameters.use_local_identities && parameters.password.empty())
+        {
+            const char * passphrase = parameters.private_key_passphrase.empty() ? nullptr : parameters.private_key_passphrase.c_str();
+            result = ssh_userauth_publickey_auto(session, nullptr, passphrase);
+            if (check("publickey (the keys of ssh-agent and of the ~/.ssh directory)"))
+                return;
+        }
+
+        /// The password is also what comes after a key if the server requires both.
+        if (!parameters.password.empty())
+        {
+            if (ssh_userauth_list(session, nullptr) & SSH_AUTH_METHOD_PASSWORD)
+            {
+                result = ssh_userauth_password(session, nullptr, parameters.password.c_str());
+                if (check("password"))
+                    return;
+            }
+
+            /// Servers that authenticate with PAM often ask for the password this way only.
+            if (ssh_userauth_list(session, nullptr) & SSH_AUTH_METHOD_INTERACTIVE)
+            {
+                result = ssh_userauth_kbdint(session, nullptr, nullptr);
+                for (size_t round = 0; result == SSH_AUTH_INFO && round < 8; ++round)
+                {
+                    const int num_prompts = ssh_userauth_kbdint_getnprompts(session);
+                    for (int i = 0; i < num_prompts; ++i)
+                        if (ssh_userauth_kbdint_setanswer(session, static_cast<unsigned int>(i), parameters.password.c_str()) < 0)
+                            throw Exception(ErrorCodes::SFTP_ERROR,
+                                "Cannot answer the authentication request of SFTP server {}: {}",
+                                parameters.getDescription(), ssh_get_error(session));
+                    result = ssh_userauth_kbdint(session, nullptr, nullptr);
+                }
+                if (check("keyboard-interactive"))
+                    return;
+            }
+        }
+
+        throw Exception(ErrorCodes::SFTP_ERROR,
+            "SFTP server {} has rejected the authentication: tried {}, and the server accepts {}",
+            parameters.getDescription(), tried, authenticationMethodsToString(ssh_userauth_list(session, nullptr)));
+    }
+};
+
+
+SFTPClient::SFTPClient(SFTPConnectionParameters parameters_, BackgroundSchedulePoolPtr schedule_pool)
+    : parameters(std::move(parameters_))
+    , log(getLogger("SFTPClient"))
+{
+    const size_t num_connections = std::clamp<size_t>(parameters.max_connections, 1, MAX_CONNECTIONS);
+    connections.reserve(num_connections);
+    for (size_t i = 0; i < num_connections; ++i)
+        connections.push_back(std::make_unique<Connection>(*this, i));
+
+    idle_connections_task = schedule_pool->createTask(StorageID::createEmpty(), "SFTPIdleConnections", [this] { closeIdleConnections(); });
+    idle_connections_task->activate();
+}
+
+SFTPClient::~SFTPClient()
+{
+    idle_connections_task->deactivate();
+}
+
+SFTPClient::Connection & SFTPClient::chooseConnection(UInt64 preferred_connections)
+{
+    /// The least busy one. Among the equally busy: the preferred, then the connected, then the first.
+    /// It reads the state of the connections without locks, and the choice may not be the best. It is fine.
+    Connection * best = nullptr;
+    std::tuple<size_t, bool, bool> best_rank;
+    for (const auto & connection : connections)
+    {
+        std::tuple<size_t, bool, bool> rank{
+            connection->operations.load(std::memory_order_relaxed),
+            !(preferred_connections & connection->getMask()),
+            !connection->connected.load(std::memory_order_relaxed)};
+
+        if (!best || rank < best_rank)
+        {
+            best = connection.get();
+            best_rank = rank;
+        }
+    }
+
+    if (!best)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "There are no connections in the SFTP client");
+
+    ++best->operations;
+    return *best;
+}
+
+template <typename Operation>
+auto SFTPClient::execute(UInt64 preferred_connections, Operation && operation)
+{
+    Connection & connection = chooseConnection(preferred_connections);
+    SCOPE_EXIT({ --connection.operations; });
+
+    std::lock_guard lock(connection.mutex);
+    connection.closeScheduledFiles();
+
+    for (size_t attempt = 0;; ++attempt)
+    {
+        /// An error of connecting is not retried: the server was just asked and has answered.
+        if (connection.ensureConnected())
+            idle_connections_task->scheduleAfter(idle_connection_timeout_ms);
+
+        try
+        {
+            auto result = operation(connection);
+            connection.last_used = std::chrono::steady_clock::now();
+            return result;
+        }
+        catch (...)
+        {
+            /// A connection that was idle for a while may have been closed by the server or by something in between,
+            /// which becomes known only when it is used. All operations are idempotent, so the operation is repeated.
+            if (!connection.isBroken() || attempt > 0)
+                throw;
+
+            LOG_DEBUG(log, "A connection to SFTP server {} has failed, will reconnect and repeat the operation: {}",
+                parameters.getDescription(), getCurrentExceptionMessage(/* with_stacktrace = */ false));
+        }
+    }
+}
+
+void SFTPClient::closeIdleConnections()
+{
+    const auto now = std::chrono::steady_clock::now();
+    const auto timeout = std::chrono::milliseconds(idle_connection_timeout_ms);
+
+    /// When to look at the connections again: when the one that was used the longest time ago becomes idle.
+    std::optional<std::chrono::milliseconds> next_check;
+    auto check_after = [&](std::chrono::milliseconds delay)
+    {
+        if (!next_check || delay < *next_check)
+            next_check = delay;
+    };
+
+    for (const auto & connection : connections)
+    {
+        std::unique_lock lock(connection->mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+        {
+            /// It is being used right now.
+            check_after(timeout);
+            continue;
+        }
+
+        if (!connection->connected)
+            continue;
+
+        const auto unused_for = std::chrono::duration_cast<std::chrono::milliseconds>(now - connection->last_used);
+        if (connection->operations == 0 && unused_for >= timeout)
+        {
+            connection->disconnect(/* graceful = */ true);
+            LOG_DEBUG(log, "Closed an idle connection to SFTP server {}", parameters.getDescription());
+        }
+        else
+        {
+            check_after(unused_for < timeout ? timeout - unused_for : timeout);
+        }
+    }
+
+    if (next_check)
+        idle_connections_task->scheduleAfter(std::max<Int64>(next_check->count(), 1));
+}
+
+void SFTPClient::closeFile(UInt64 file_id, UInt64 opened_on) noexcept
+{
+    for (const auto & connection : connections)
+    {
+        if (!(opened_on & connection->getMask()))
+            continue;
+
+        try
+        {
+            connection->scheduleFileClose(file_id);
+        }
+        catch (...)
+        {
+            /// The handle stays open until the connection is closed.
+            tryLogCurrentException(log);
+            continue;
+        }
+
+        /// If the connection is busy, the file will be closed before its next operation.
+        std::unique_lock lock(connection->mutex, std::try_to_lock);
+        if (lock.owns_lock())
+            connection->closeScheduledFiles();
+    }
+}
+
+SFTPFileAttributes SFTPClient::stat(const String & path)
+{
+    return execute(0, [&](Connection & connection) { return connection.stat(path); });
+}
+
+std::optional<SFTPFileAttributes> SFTPClient::tryStat(const String & path)
+{
+    return execute(0, [&](Connection & connection) { return connection.tryStat(path); });
+}
+
+SFTPDirectoryEntries SFTPClient::listDirectory(const String & path)
+{
+    return execute(0, [&](Connection & connection) { return connection.listDirectory(path); });
+}
+
+std::unique_ptr<SFTPFile> SFTPClient::openFile(const String & path, std::optional<UInt64> size)
+{
+    return std::make_unique<SFTPFile>(shared_from_this(), path, size);
+}
+
+
+SFTPFile::SFTPFile(SFTPClientPtr client_, String path_, std::optional<UInt64> size_)
+    : client(std::move(client_))
+    , path(std::move(path_))
+    , file_id(++client->last_file_id)
+    , file_size(size_)
+{
+}
+
+SFTPFile::~SFTPFile()
+{
+    client->closeFile(file_id, opened_on.load());
+}
+
+UInt64 SFTPFile::getSize()
+{
+    std::lock_guard lock(size_mutex);
+    if (!file_size)
+        file_size = client->stat(path).size;
+    return *file_size;
+}
+
+size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset)
+{
+    const UInt64 total_size = getSize();
+    if (offset >= total_size)
+        return 0;
+    size = static_cast<size_t>(std::min<UInt64>(size, total_size - offset));
+
+    size_t bytes_read = 0;
+    while (bytes_read < size)
+    {
+        bool end_of_file = false;
+        const size_t bytes_read_at_once = client->execute(opened_on.load(), [&](SFTPClient::Connection & connection)
+        {
+            end_of_file = false;
+            /// Before the file is opened there, so that the handle is not left behind whatever happens next.
+            opened_on.fetch_or(connection.getMask());
+            return connection.read(file_id, path, to + bytes_read, size - bytes_read, offset + bytes_read, end_of_file);
+        });
+        bytes_read += bytes_read_at_once;
+
+        if (end_of_file)
+            throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE,
+                "File '{}' on SFTP server {} has become shorter while it was being read: it had {} bytes, and now it ends at {}",
+                path, client->getParameters().getDescription(), total_size, offset + bytes_read);
+
+        if (!bytes_read_at_once)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Nothing was read from '{}' at offset {} and it is not the end of the file", path, offset + bytes_read);
+    }
+
+    return bytes_read;
+}
+
+}
+
+#endif

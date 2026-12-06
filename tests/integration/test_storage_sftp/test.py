@@ -1,0 +1,324 @@
+import io
+import re
+import subprocess
+import urllib.parse
+from dataclasses import dataclass
+
+import paramiko
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from helpers.cluster import ClickHouseCluster
+
+cluster = ClickHouseCluster(__file__)
+node = cluster.add_instance("node", main_configs=["configs/config.xml"], with_sftp=True)
+
+KNOWN_HOSTS_FILE = "/tmp/sftp_known_hosts"
+PARQUET_ROWS = 200000
+
+
+@dataclass
+class Server:
+    # `sftp://user@host:port`
+    endpoint: str
+    # `host:port`
+    address: str
+    user: str
+    password: str
+    # The directory of the test files, as an absolute path on the server.
+    data: str
+    # The host key in the format of the known hosts file: `type base64`.
+    host_key: str
+    # The key pair of the client. The public key is in the `authorized_keys` of the user.
+    private_key: str
+    public_key: str
+
+
+@pytest.fixture(scope="module")
+def sftp(tmp_path_factory):
+    try:
+        cluster.start()
+
+        # The files are put on the server over SFTP by another implementation of the protocol.
+        transport = paramiko.Transport((cluster.sftp_ip, cluster.sftp_port))
+        transport.connect(username=cluster.sftp_user, password=cluster.sftp_password)
+        client = paramiko.SFTPClient.from_transport(transport)
+
+        server_key = transport.get_remote_server_key()
+        host_key = f"{server_key.get_name()} {server_key.get_base64()}"
+
+        key_path = tmp_path_factory.mktemp("sftp_keys") / "id_ed25519"
+        subprocess.check_call(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_path)]
+        )
+        private_key = key_path.read_text()
+        public_key = " ".join(
+            key_path.with_suffix(".pub").read_text().split()[:2]
+        )
+
+        def put(path, content):
+            if isinstance(content, str):
+                content = content.encode()
+            client.putfo(io.BytesIO(content), path)
+
+        home = cluster.sftp_home
+        put(f"{home}/.ssh/authorized_keys", public_key + "\n")
+
+        data = f"{home}/data"
+        for directory in ["", "/2025-12", "/2026-01", "/2026-02", "/2026-02/nested"]:
+            client.mkdir(data + directory)
+        put(f"{data}/a.csv", "id,name\n1,one\n2,two\n3,three\n")
+        put(f"{data}/2025-12/part-1.csv", "id,name\n10,x\n")
+        put(f"{data}/2026-01/part-1.csv", "id,name\n20,x\n21,y\n")
+        put(f"{data}/2026-02/part-1.csv", "id,name\n30,x\n")
+        put(f"{data}/2026-02/part-2.csv", "id,name\n31,x\n")
+        put(f"{data}/2026-02/other.csv", "id,name\n32,x\n")
+        put(f"{data}/2026-02/nested/part-1.csv", "id,name\n40,x\n")
+        client.symlink(f"{data}/a.csv", f"{data}/link.csv")
+
+        # Several megabytes in many row groups, so that the file is read in parallel and with many requests.
+        table = pa.table(
+            {
+                "id": pa.array(range(PARQUET_ROWS), type=pa.int64()),
+                "s": pa.array([f"value {i}" for i in range(PARQUET_ROWS)]),
+            }
+        )
+        parquet = io.BytesIO()
+        pq.write_table(table, parquet, row_group_size=10000, compression="NONE")
+        put(f"{data}/big.parquet", parquet.getvalue())
+
+        client.close()
+        transport.close()
+
+        address = f"{cluster.sftp_host}:{cluster.sftp_port}"
+        yield Server(
+            endpoint=f"sftp://{cluster.sftp_user}@{address}",
+            address=address,
+            user=cluster.sftp_user,
+            password=cluster.sftp_password,
+            data=data,
+            host_key=host_key,
+            private_key=private_key,
+            public_key=public_key,
+        )
+    finally:
+        cluster.shutdown()
+
+
+def set_known_hosts(content):
+    node.exec_in_container(
+        ["bash", "-c", f"printf '%s' '{content}' > {KNOWN_HOSTS_FILE}"]
+    )
+
+
+def test_host_key(sftp):
+    url = f"{sftp.endpoint}{sftp.data}/a.csv"
+    password = f"password = '{sftp.password}'"
+    known_host = f"[{cluster.sftp_host}]:{cluster.sftp_port}"
+    set_known_hosts("")
+
+    # The server is not known. The error tells the fingerprint of its key to check and to pass as `host_key`.
+    error = node.query_and_get_error(f"SELECT count() FROM sftp('{url}', {password})")
+    assert "is not known" in error
+    fingerprint = re.search(
+        r"with the fingerprint (SHA256:[A-Za-z0-9+/]{43})", error
+    ).group(1)
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{url}', {password}, host_key = '{fingerprint}')"
+        )
+        == "3\n"
+    )
+
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{url}', {password}, host_key = 'SHA256:{'A' * 43}')"
+    )
+    assert "is not the expected one" in error
+    assert fingerprint in error
+
+    # The key as it is written in the known hosts file.
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{url}', {password}, host_key = '{sftp.host_key}')"
+        )
+        == "3\n"
+    )
+    # Another key of the same type.
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{url}', {password}, host_key = '{sftp.public_key}')"
+    )
+    assert "is not the expected one" in error
+
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{url}', {password})",
+            settings={"sftp_strict_host_key_checking": 0},
+        )
+        == "3\n"
+    )
+
+    # The known hosts file is read on every connection.
+    try:
+        set_known_hosts(f"{known_host} {sftp.host_key}\n")
+        assert node.query(f"SELECT count() FROM sftp('{url}', {password})") == "3\n"
+
+        # The `url` table function reads the `sftp://` URLs with the credentials in the URL.
+        quoted_password = urllib.parse.quote(sftp.password, safe="")
+        assert (
+            node.query(
+                f"SELECT count() FROM url('sftp://{sftp.user}:{quoted_password}@{sftp.address}{sftp.data}/a.csv')"
+            )
+            == "3\n"
+        )
+
+        # A key that contradicts the known hosts file is refused even without the strict checking.
+        set_known_hosts(f"{known_host} {sftp.public_key}\n")
+        error = node.query_and_get_error(
+            f"SELECT count() FROM sftp('{url}', {password})",
+            settings={"sftp_strict_host_key_checking": 0},
+        )
+        assert "has changed" in error
+    finally:
+        set_known_hosts("")
+
+
+def test_authentication(sftp):
+    path = f"{sftp.data}/a.csv"
+    host_key = f"host_key = '{sftp.host_key}'"
+
+    # The password in the URL is percent-encoded.
+    quoted_password = urllib.parse.quote(sftp.password, safe="")
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('sftp://{sftp.user}:{quoted_password}@{sftp.address}{path}', {host_key})"
+        )
+        == "3\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('sftp://{sftp.address}{path}', user = '{sftp.user}', password = '{sftp.password}', {host_key})"
+        )
+        == "3\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{sftp.endpoint}{path}', private_key = '{sftp.private_key}', {host_key})"
+        )
+        == "3\n"
+    )
+
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{sftp.endpoint}{path}', password = 'wrong', {host_key})"
+    )
+    assert "has rejected the authentication" in error
+
+    # A server does not use the keys of its own OS account, and the user name is required.
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{sftp.endpoint}{path}', {host_key})"
+    )
+    assert "has rejected the authentication" in error
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('sftp://{sftp.address}{path}', password = '{sftp.password}', {host_key})"
+    )
+    assert "The user name" in error
+
+
+def test_globs(sftp):
+    auth = f"private_key = '{sftp.private_key}', host_key = '{sftp.host_key}'"
+
+    # Only the directories that can match are listed.
+    assert node.query(
+        f"SELECT _path, _file, _size, id FROM sftp('{sftp.endpoint}{sftp.data}/2026-*/part-*.csv', {auth}) ORDER BY ALL"
+    ) == (
+        f"{sftp.data}/2026-01/part-1.csv\tpart-1.csv\t18\t20\n"
+        f"{sftp.data}/2026-01/part-1.csv\tpart-1.csv\t18\t21\n"
+        f"{sftp.data}/2026-02/part-1.csv\tpart-1.csv\t13\t30\n"
+        f"{sftp.data}/2026-02/part-2.csv\tpart-2.csv\t13\t31\n"
+    )
+
+    assert (
+        node.query(
+            f"SELECT count(), uniqExact(_path) FROM sftp('{sftp.endpoint}{sftp.data}/**/part-{{1,2}}.csv', {auth})"
+        )
+        == "6\t5\n"
+    )
+
+    # A path that starts with `/~/` is relative to the home directory. A symbolic link to a file is a file.
+    assert (
+        node.query(
+            f"SELECT _file, count() FROM sftp('{sftp.endpoint}/~/data/*.csv', {auth}) GROUP BY _file ORDER BY _file"
+        )
+        == "a.csv\t3\nlink.csv\t3\n"
+    )
+
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/nothing-*.csv', 'CSV', 'id UInt64', {auth})"
+        )
+        == "0\n"
+    )
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/nothing.csv', 'CSV', 'id UInt64', {auth})"
+    )
+    assert "FILE_DOESNT_EXIST" in error
+
+
+def test_parquet(sftp):
+    auth = f"private_key = '{sftp.private_key}', host_key = '{sftp.host_key}'"
+    url = f"{sftp.endpoint}{sftp.data}/big.parquet"
+    expected = "{}\t{}\t{}\n".format(
+        PARQUET_ROWS,
+        sum(range(PARQUET_ROWS)),
+        sum(len(f"value {i}") for i in range(PARQUET_ROWS)),
+    )
+
+    query = "SELECT count(), sum(id), sum(length(s)) FROM {}"
+    assert node.query(query.format(f"sftp('{url}', {auth})")) == expected
+    assert (
+        node.query(
+            query.format(f"sftp('{url}', {auth})"),
+            settings={"sftp_max_connections": 1, "max_threads": 8},
+        )
+        == expected
+    )
+    assert (
+        node.query(query.format(f"sftpCluster('cluster_simple', '{url}', {auth})"))
+        == expected
+    )
+    assert (
+        node.query(
+            f"SELECT s FROM sftp('{url}', {auth}) WHERE id = {PARQUET_ROWS - 1}"
+        )
+        == f"value {PARQUET_ROWS - 1}\n"
+    )
+
+
+def test_table_engine(sftp):
+    node.query("DROP TABLE IF EXISTS sftp_table")
+    node.query(
+        f"CREATE TABLE sftp_table ENGINE = SFTP('{sftp.endpoint}{sftp.data}/a.csv', 'CSVWithNames', password = '{sftp.password}', host_key = '{sftp.host_key}')"
+    )
+    try:
+        expected = "1\tone\n2\ttwo\n3\tthree\n"
+        assert node.query("SELECT * FROM sftp_table ORDER BY id") == expected
+
+        # The structure was inferred from the file. It is cached, and the cache can be cleared.
+        cached = "SELECT count() FROM system.schema_inference_cache WHERE storage = 'SFTP'"
+        assert node.query(cached) != "0\n"
+        node.query("SYSTEM DROP SCHEMA CACHE FOR SFTP")
+        assert node.query(cached) == "0\n"
+
+        create_query = node.query("SHOW CREATE TABLE sftp_table")
+        assert "password = \\'[HIDDEN]\\'" in create_query
+        assert sftp.password not in create_query
+
+        # The table is loaded from its metadata, where the arguments are as they were written.
+        node.query("DETACH TABLE sftp_table")
+        node.query("ATTACH TABLE sftp_table")
+        assert node.query("SELECT * FROM sftp_table ORDER BY id") == expected
+
+        error = node.query_and_get_error("INSERT INTO sftp_table VALUES (4, 'four')")
+        assert "NOT_IMPLEMENTED" in error
+    finally:
+        node.query("DROP TABLE sftp_table")

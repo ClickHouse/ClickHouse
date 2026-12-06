@@ -1,0 +1,331 @@
+#include <Disks/DiskObjectStorage/ObjectStorages/SFTP/SFTPObjectStorage.h>
+
+#if USE_SSH
+
+#include <Common/Exception.h>
+#include <Common/ObjectStorageKeyGenerator.h>
+#include <Common/RemoteHostFilter.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <Storages/ObjectStorage/SFTP/ReadBufferFromSFTP.h>
+
+#include <mutex>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int FILE_DOESNT_EXIST;
+    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+constexpr std::string_view HOME_PREFIX = "/~";
+
+/// Walks a directory tree, one directory at a time: a batch is the files of one directory.
+class SFTPObjectStorageIterator final : public IObjectStorageIterator
+{
+public:
+    SFTPObjectStorageIterator(SFTPClientPtr client_, const String & path_prefix, std::function<bool(const std::string &)> should_descend_)
+        : client(std::move(client_))
+        , should_descend(std::move(should_descend_))
+    {
+        String directory = path_prefix;
+        if (!directory.ends_with('/'))
+            directory += '/';
+        directories.push_back(std::move(directory));
+    }
+
+    void next() override
+    {
+        std::lock_guard lock(mutex);
+        if (loadBatch())
+            ++position;
+    }
+
+    bool isValid() override
+    {
+        std::lock_guard lock(mutex);
+        return loadBatch();
+    }
+
+    RelativePathWithMetadataPtr current() override
+    {
+        std::lock_guard lock(mutex);
+        if (!loadBatch())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to access invalid iterator");
+        return batch[position];
+    }
+
+    std::optional<RelativePathsWithMetadata> getCurrentBatchAndScheduleNext() override
+    {
+        std::lock_guard lock(mutex);
+        if (!loadBatch())
+            return std::nullopt;
+        return takeBatch();
+    }
+
+    size_t getAccumulatedSize() const override
+    {
+        std::lock_guard lock(mutex);
+        return accumulated_size;
+    }
+
+private:
+    void nextBatch() override
+    {
+        std::lock_guard lock(mutex);
+        if (loadBatch())
+            takeBatch();
+    }
+
+    RelativePathsWithMetadata currentBatch() override
+    {
+        std::lock_guard lock(mutex);
+        if (!loadBatch())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to access invalid iterator");
+        return RelativePathsWithMetadata(batch.begin() + position, batch.end());
+    }
+
+    /// What is left of the current batch.
+    RelativePathsWithMetadata takeBatch()
+    {
+        RelativePathsWithMetadata result;
+        if (position == 0)
+            result = std::move(batch);
+        else
+            result.assign(std::make_move_iterator(batch.begin() + position), std::make_move_iterator(batch.end()));
+        batch.clear();
+        position = 0;
+        return result;
+    }
+
+    /// Lists directories until there is a file to return. Returns false if there is nothing more.
+    bool loadBatch()
+    {
+        while (position >= batch.size())
+        {
+            batch.clear();
+            position = 0;
+
+            if (directories.empty())
+                return false;
+
+            const String directory = std::move(directories.back());
+            directories.pop_back();
+            const bool is_root = !root_is_listed;
+            root_is_listed = true;
+
+            SFTPDirectoryEntries entries;
+            try
+            {
+                entries = client->listDirectory(SFTPObjectStorage::getServerPath(directory));
+            }
+            catch (const Exception & e)
+            {
+                /// A directory that does not exist has no files, the same as a prefix without objects in an object storage.
+                /// But only if it is the directory that was asked for: the others were just seen in the listing of their parents.
+                if (is_root && e.code() == ErrorCodes::FILE_DOESNT_EXIST)
+                    return false;
+                throw;
+            }
+
+            for (auto & entry : entries)
+            {
+                if (entry.type == SFTPFileAttributes::Type::Directory)
+                {
+                    String subdirectory = directory + entry.name + '/';
+                    if (!should_descend || should_descend(subdirectory))
+                        directories.push_back(std::move(subdirectory));
+                }
+                else if (entry.type == SFTPFileAttributes::Type::File)
+                {
+                    batch.push_back(std::make_shared<RelativePathWithMetadata>(
+                        directory + entry.name, SFTPObjectStorage::makeObjectMetadata(entry.modification_time, entry.size)));
+                }
+            }
+
+            accumulated_size += batch.size();
+        }
+        return true;
+    }
+
+    const SFTPClientPtr client;
+    const std::function<bool(const std::string &)> should_descend;
+
+    mutable std::mutex mutex;
+    /// The directories that are not listed yet.
+    std::vector<String> directories;
+    bool root_is_listed = false;
+    RelativePathsWithMetadata batch;
+    size_t position = 0;
+    size_t accumulated_size = 0;
+};
+
+}
+
+
+SFTPObjectStorage::SFTPObjectStorage(SFTPConnectionParameters parameters, const String & url_, BackgroundSchedulePoolPtr schedule_pool)
+    : client(std::make_shared<SFTPClient>(std::move(parameters), std::move(schedule_pool)))
+    , url(url_)
+{
+}
+
+String SFTPObjectStorage::getServerPath(const String & key)
+{
+    if (key == HOME_PREFIX)
+        return ".";
+
+    if (key.starts_with(HOME_PREFIX) && key[HOME_PREFIX.size()] == '/')
+    {
+        String relative_path = key.substr(HOME_PREFIX.size() + 1);
+        return relative_path.empty() ? "." : relative_path;
+    }
+
+    if (!key.starts_with('/'))
+        return "/" + key;
+
+    return key;
+}
+
+ObjectMetadata SFTPObjectStorage::makeObjectMetadata(Int64 modification_time, UInt64 size)
+{
+    ObjectMetadata metadata;
+    metadata.size_bytes = size;
+    metadata.last_modified = Poco::Timestamp::fromEpochTime(modification_time);
+    metadata.etag = fmt::format("{}_{}", modification_time, size);
+    metadata.etag_is_strong = false;
+    return metadata;
+}
+
+void SFTPObjectStorage::checkRemoteHostFilter(const RemoteHostFilter & filter) const
+{
+    const auto & parameters = client->getParameters();
+    filter.checkHostAndPort(parameters.host, std::to_string(parameters.port));
+}
+
+bool SFTPObjectStorage::exists(const StoredObject & object) const
+{
+    return client->tryStat(getServerPath(object.remote_path)).has_value();
+}
+
+std::unique_ptr<ReadBufferFromFileBase> SFTPObjectStorage::readObject( /// NOLINT
+    const StoredObject & object,
+    const ReadSettings & read_settings,
+    std::optional<size_t>,
+    bool use_external_buffer,
+    bool /* restrict_seek */) const
+{
+    return std::make_unique<ReadBufferFromSFTP>(
+        client,
+        getServerPath(object.remote_path),
+        object.remote_path,
+        patchSettings(read_settings),
+        use_external_buffer,
+        /// `bytes_size` is a sentinel when the size is not known. Then it is requested from the server.
+        (object.bytes_size && object.bytes_size != StoredObject::UnknownSize) ? std::optional<size_t>(object.bytes_size) : std::nullopt);
+}
+
+std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std::string & path, bool) const
+{
+    auto attributes = client->tryStat(getServerPath(path));
+    if (!attributes)
+        return {};
+
+    if (attributes->type == SFTPFileAttributes::Type::Directory)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'{}' on SFTP server {} is a directory, not a file. To read the files of a directory, use a path with wildcards, such as '{}*'",
+            path, client->getParameters().getDescription(), path.ends_with('/') ? path : path + '/');
+
+    return makeObjectMetadata(attributes->modification_time, attributes->size);
+}
+
+ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const
+{
+    auto metadata = tryGetObjectMetadata(path, with_tags);
+    if (!metadata)
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
+            "File '{}' does not exist on SFTP server {}", path, client->getParameters().getDescription());
+    return *metadata;
+}
+
+void SFTPObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const
+{
+    SFTPObjectStorageIterator iterator(client, path, {});
+    while (auto batch = iterator.getCurrentBatchAndScheduleNext())
+    {
+        for (auto & object : *batch)
+        {
+            children.push_back(std::move(object));
+            if (max_keys && children.size() >= max_keys)
+                return;
+        }
+    }
+}
+
+ObjectStorageIteratorPtr SFTPObjectStorage::iterate(
+    const std::string & path_prefix,
+    size_t /* max_keys */,
+    bool /* with_tags */,
+    const std::optional<std::string> & /* start_after */) const
+{
+    return std::make_shared<SFTPObjectStorageIterator>(client, path_prefix, std::function<bool(const std::string &)>{});
+}
+
+ObjectStorageIteratorPtr SFTPObjectStorage::iterateWithDirectoryFilter(
+    const std::string & path_prefix,
+    std::function<bool(const std::string & directory)> should_descend) const
+{
+    return std::make_shared<SFTPObjectStorageIterator>(client, path_prefix, std::move(should_descend));
+}
+
+void SFTPObjectStorage::throwReadOnly() const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "Writing to SFTP is not supported: the files of SFTP server {} can only be read", client->getParameters().getDescription());
+}
+
+std::unique_ptr<WriteBufferFromFileBase> SFTPObjectStorage::writeObject( /// NOLINT
+    const StoredObject &,
+    WriteMode,
+    std::optional<ObjectAttributes>,
+    size_t,
+    const WriteSettings &)
+{
+    throwReadOnly();
+}
+
+void SFTPObjectStorage::removeObjectIfExists(const StoredObject &)
+{
+    throwReadOnly();
+}
+
+void SFTPObjectStorage::removeObjectsIfExist(const StoredObjects &, StoredObjects *) /// NOLINT
+{
+    throwReadOnly();
+}
+
+void SFTPObjectStorage::copyObject( /// NOLINT
+    const StoredObject &,
+    const StoredObject &,
+    const ReadSettings &,
+    const WriteSettings &,
+    std::optional<ObjectAttributes>)
+{
+    throwReadOnly();
+}
+
+ObjectStorageKeyGeneratorPtr SFTPObjectStorage::createKeyGenerator() const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "createKeyGenerator is not supported for {}", getName());
+}
+
+}
+
+#endif

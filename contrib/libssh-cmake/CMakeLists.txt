@@ -90,6 +90,13 @@ set(libssh_SRCS
     ${LIB_SOURCE_DIR}/src/bind.c
     ${LIB_SOURCE_DIR}/src/bind_config.c
     ${LIB_SOURCE_DIR}/src/server.c
+
+    # SFTP (`WITH_SFTP` in config.h). The client is used by the `sftp` table function and the `SFTP` table engine.
+    # `sftpserver.c` is here only because `sftp.c` refers to it when `WITH_SERVER` is defined.
+    ${LIB_SOURCE_DIR}/src/sftp.c
+    ${LIB_SOURCE_DIR}/src/sftp_aio.c
+    ${LIB_SOURCE_DIR}/src/sftp_common.c
+    ${LIB_SOURCE_DIR}/src/sftpserver.c
 )
 
 configure_file(${LIB_SOURCE_DIR}/include/libssh/libssh_version.h.cmake ${LIB_BINARY_DIR}/include/libssh/libssh_version.h @ONLY)

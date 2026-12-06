@@ -1,0 +1,16 @@
+services:
+    # An OpenSSH server for the tests of SFTP. The user can log in with the password,
+    # and with a public key once it is put into the `.ssh/authorized_keys` file of the home directory, `/config`.
+    # The host keys are generated when the container starts.
+    sftp1:
+        image: linuxserver/openssh-server:10.3_p1-r2-ls245
+        hostname: sftp1
+        restart: always
+        environment:
+            PUID: 1000
+            PGID: 1000
+            USER_NAME: ${SFTP_USER:-clickhouse}
+            USER_PASSWORD: ${SFTP_PASSWORD:-clickhouse}
+            PASSWORD_ACCESS: "true"
+        expose:
+            - 2222

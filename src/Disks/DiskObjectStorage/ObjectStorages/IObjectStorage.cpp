@@ -45,6 +45,12 @@ void IObjectStorage::listObjects(const std::string &, RelativePathsWithMetadata 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "listObjects() is not supported");
 }
 
+ObjectStorageIteratorPtr IObjectStorage::iterateWithDirectoryFilter(
+    const std::string &, std::function<bool(const std::string &)>) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "iterateWithDirectoryFilter() is not supported");
+}
+
 ObjectStorageListResult IObjectStorage::listObjectsSingleLevel(
     const std::string &, const std::string &, size_t, bool, const std::string &, const std::string &) const
 {

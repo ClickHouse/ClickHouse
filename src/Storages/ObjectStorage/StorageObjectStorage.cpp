@@ -1399,6 +1399,12 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
             context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
+    if (storage_engine_name == "sftp")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
     if (storage_engine_name == "azure")
     {
         static SchemaCache schema_cache(

@@ -11,6 +11,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Common/CurrentThread.h>
 #include <Core/Settings.h>
@@ -367,6 +368,53 @@ If your listing of files contains number ranges with leading zeros, use the cons
 - [HDFS table function](/reference/functions/table-functions/hdfs)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         SecretArgumentsSpec{},
+        {.allow_readonly = false}
+    );
+#endif
+
+#if USE_SSH
+    factory.registerFunction<TableFunctionSFTPCluster>(
+        {.description = R"DOCS_MD(
+Allows processing files from an SFTP server in parallel from many nodes of a specified cluster. On the initiator it opens a connection to every node of the cluster, lists the files that match the globs in the path, and dispatches the files dynamically. A worker node asks the initiator for the next file to process and reads it from the SFTP server itself. This is repeated until all files are read.
+
+## Syntax {#syntax}
+
+```sql
+sftpCluster(cluster_name, url [, format [, structure [, compression_method]]] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])
+sftpCluster(cluster_name, named_collection [, option = value [, ...]])
+```
+
+## Arguments {#arguments}
+
+| Argument       | Description |
+|----------------|-------------|
+| `cluster_name` | The name of a cluster that is used to build a set of addresses and connection parameters to remote and local servers. |
+
+The other arguments are the same as the arguments of the [sftp](/reference/functions/table-functions/sftp) table function.
+
+## Returned value {#returned-value}
+
+A table with the specified structure for reading the data of the specified files.
+
+## Examples {#examples}
+
+```sql
+SELECT count()
+FROM sftpCluster(
+    'cluster_simple',
+    'sftp://reader@sftp.example.com/exports/2026/*.parquet',
+    password = 'secret',
+    host_key = 'SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE');
+```
+
+Every node of the cluster connects to the SFTP server, so the server must be reachable from all of them, and its host key must be known to all of them: either pass it in the `host_key` argument, or put it into the known hosts file of every node.
+
+## Related {#related}
+
+- [SFTP table engine](/reference/engines/table-engines/integrations/sftp)
+- [sftp table function](/reference/functions/table-functions/sftp)
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+        sftpSecretArguments(1),
         {.allow_readonly = false}
     );
 #endif

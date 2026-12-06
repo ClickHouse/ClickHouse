@@ -215,6 +215,7 @@ enum class URLSchemeTarget : uint8_t
     S3,     /// s3, gs, gcs, oss
     Azure,  /// az, azure, abfss, abfs
     HDFS,   /// hdfs
+    SFTP,   /// sftp
 };
 
 /// Classify a (already `url_base`-resolved) URL by its scheme to choose the dispatch target.

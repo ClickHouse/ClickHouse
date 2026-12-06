@@ -895,6 +895,14 @@ Possible values:
 - 0 — `SELECT` returns empty result.
 )", 0, \
         {"24.6", false, false, "Allow to throw an error when ListObjects request cannot match any files in HDFS engine instead of empty query result"}) \
+    DECLARE(Bool, sftp_throw_on_zero_files_match, false, R"(
+Throw an error if no files match the globs in the path of the [sftp](/reference/functions/table-functions/sftp) table function or of an [SFTP](/reference/engines/table-engines/integrations/sftp) table.
+
+Possible values:
+- 1 — `SELECT` throws an exception.
+- 0 — `SELECT` returns empty result.
+)", 0, \
+        {"26.12", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_throw_on_zero_files_match, false, R"(
 Throw an error if matched zero files according to glob expansion rules.
 
@@ -919,6 +927,14 @@ Possible values:
 - 0 — `SELECT` throws an exception.
 )", 0, \
         {"24.6", false, false, "Allow to return 0 rows when the requested files don't exist instead of throwing an exception in HDFS table engine"}) \
+    DECLARE(Bool, sftp_ignore_file_doesnt_exist, false, R"(
+Ignore the absence of a file when the [sftp](/reference/functions/table-functions/sftp) table function or an [SFTP](/reference/engines/table-engines/integrations/sftp) table reads a path without globs.
+
+Possible values:
+- 1 — `SELECT` returns empty result.
+- 0 — `SELECT` throws an exception.
+)", 0, \
+        {"26.12", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_ignore_file_doesnt_exist, false, R"(
 Ignore absence of file if it does not exist when reading certain keys.
 
@@ -1024,6 +1040,32 @@ Possible values:
 - 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
 - 1 — `SELECT` returns empty result for empty file.
 )", 0) \
+    DECLARE(Bool, sftp_skip_empty_files, false, R"(
+Enables or disables skipping empty files in the [sftp](/reference/functions/table-functions/sftp) table function and in [SFTP](/reference/engines/table-engines/integrations/sftp) tables.
+
+Possible values:
+- 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
+- 1 — `SELECT` returns empty result for empty file.
+)", 0, \
+        {"26.12", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Bool, sftp_strict_host_key_checking, true, R"(
+Refuse to connect to an SFTP server whose host key is not known. The host key is known if it is specified in the `host_key` argument of the [sftp](/reference/functions/table-functions/sftp) table function or of the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine, or if the server is in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting.
+
+If disabled, a server with an unknown host key is accepted. Then the server is not authenticated: anyone in the network path can read and replace the data and get the password. A host key that differs from the known one is refused regardless of this setting.
+)", 0, \
+        {"26.12", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(UInt64, sftp_max_connections, 8, R"(
+The maximum number of simultaneous connections to an SFTP server that are opened by one [sftp](/reference/functions/table-functions/sftp) table function or by one [SFTP](/reference/engines/table-engines/integrations/sftp) table. Parallel reads of several files, and of several parts of a file in a format such as Parquet, are distributed over these connections. The value is limited to the range from 1 to 64. SSH servers also limit the number of sessions that are being authenticated at the same time (`MaxStartups` in OpenSSH, 10 by default).
+)", 0, \
+        {"26.12", 8, 8, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_connect_timeout_ms, 10000, R"(
+The timeout in milliseconds for connecting to an SFTP server and for every step of the SSH handshake and of the authentication.
+)", 0, \
+        {"26.12", 10000, 10000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_request_timeout_ms, 30000, R"(
+The timeout in milliseconds for waiting for a response of an SFTP server to a request, such as a part of the data of a file or a part of the listing of a directory. When it is exceeded, the connection is closed, and the request is repeated once over a new connection.
+)", 0, \
+        {"26.12", 30000, 30000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, hdfs_skip_hidden_files, false, R"(
 Enables or disables skipping hidden paths when listing files by glob in [HDFS](/reference/engines/table-engines/integrations/hdfs) engine tables: files with a path segment starting with `_` or `.` below the non-glob prefix of the path. A segment containing `=` is a partition directory (such as `_p=1` for a partition column `_p`) and is not hidden. Hive-ecosystem writers (Hive, Spark, Trino) stage in-progress output and write marker files under such paths (`_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), and reading them races with the writer's commit. Segments within the non-glob prefix are not checked. Tables with `partition_strategy = 'hive'` always skip hidden paths regardless of this setting.
 
@@ -9425,6 +9467,10 @@ Use cache in schema inference while using azure table function
     DECLARE(Bool, schema_inference_use_cache_for_hdfs, true, R"(
 Use cache in schema inference while using hdfs table function
 )", 0) \
+    DECLARE(Bool, schema_inference_use_cache_for_sftp, true, R"(
+Use cache in schema inference while using the `sftp` table function
+)", 0, \
+        {"26.12", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, schema_inference_use_cache_for_url, true, R"(
 Use cache in schema inference while using url table function
 )", 0) \

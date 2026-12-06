@@ -915,6 +915,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     res->schema_cache_storage = toStringView(Keyword::AZURE);
                 else if (ParserKeyword{Keyword::GCS}.ignore(pos, expected))
                     res->schema_cache_storage = toStringView(Keyword::GCS);
+                else if (ParserKeyword{Keyword::SFTP}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::SFTP);
                 else
                     return false;
             }
@@ -1570,10 +1572,10 @@ If a tag is specified, only query cache entries with the specified tag are delet
 
 Introduced in: v22.8.0
 
-Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs` and `azureBlobStorage` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
+Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs`, `azureBlobStorage`, `gcs` and `sftp` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
 
 ```sql
-SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 ```
 
 Requires the `SYSTEM DROP SCHEMA CACHE` privilege.
@@ -2659,7 +2661,7 @@ SYSTEM RELOAD DELTA KERNEL TRACING level
 SYSTEM RELOAD [EMBEDDED] DICTIONARIES | DICTIONARY [db.]name
 SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
-SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
 SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]

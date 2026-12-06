@@ -3495,6 +3495,14 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// listing does not list that prefix.
                 /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
+        else if (object_storage->supportsIterationWithDirectoryFilter()
+            && !globPathHasRecursiveWildcard(key_with_globs.path)
+            && !globSelectorSpansPathComponents(key_with_globs.path))
+        {
+            /// A storage with real directories walks the directory tree, and it skips the directories
+            /// where nothing matches the glob. It is possible if the glob can be checked per path component.
+            object_storage_iterator = object_storage->iterateWithDirectoryFilter(key_prefix, makeShouldDescendPredicate(key_with_globs.path));
+        }
         else
         {
             object_storage_iterator = object_storage->iterate(key_prefix, list_object_keys_size, with_tags, std::nullopt);

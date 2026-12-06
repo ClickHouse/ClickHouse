@@ -880,6 +880,7 @@ class ClickHouseCluster:
         self.base_azurite_cmd = []
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
+        self.base_sftp_cmd = []
         self.base_hdfs_cmd = []
         self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
@@ -919,6 +920,7 @@ class ClickHouseCluster:
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
+        self.with_sftp = False
         self.with_hive = False
         self.with_coredns = False
         self.with_ytsaurus = False
@@ -1070,6 +1072,14 @@ class ClickHouseCluster:
         self.nginx_ip = None
         self._nginx_port = None
         self.nginx_id = self.get_instance_docker_id(self.nginx_host)
+
+        # available when with_sftp == True: an OpenSSH server, the files of `sftp_user` are in `sftp_home`
+        self.sftp_host = "sftp1"
+        self.sftp_port = 2222
+        self.sftp_user = "clickhouse"
+        self.sftp_password = "p@ss:w/rd"
+        self.sftp_home = "/config"
+        self.sftp_ip = None
 
         # available when with_redis == True
         self.redis_host = "redis1"
@@ -2297,6 +2307,21 @@ class ClickHouseCluster:
         )
         return self.base_hdfs3_cmd
 
+    def setup_sftp_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_sftp = True
+        env_variables["SFTP_USER"] = self.sftp_user
+        env_variables["SFTP_PASSWORD"] = self.sftp_password
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_sftp.yml")]
+        )
+        self.base_sftp_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_sftp.yml"),
+        )
+        return self.base_sftp_cmd
+
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2436,6 +2461,7 @@ class ClickHouseCluster:
         with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
+        with_sftp=False,
         with_redis=False,
         with_elasticsearch=False,
         with_minio=False,
@@ -2812,6 +2838,11 @@ class ClickHouseCluster:
         if with_nginx and not self.with_nginx:
             cmds.append(
                 self.setup_nginx_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_sftp and not self.with_sftp:
+            cmds.append(
+                self.setup_sftp_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_mongo and not self.with_mongo:
@@ -4092,6 +4123,25 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
+    def wait_sftp_to_start(self, timeout=120):
+        self.sftp_ip = self.get_instance_ip(self.sftp_host)
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # An SSH server introduces itself first.
+                with socket.create_connection(
+                    (self.sftp_ip, self.sftp_port), timeout=5
+                ) as sock:
+                    sock.settimeout(5)
+                    if sock.recv(4) == b"SSH-":
+                        logging.debug("SFTP server is up")
+                        return
+            except Exception as ex:
+                logging.debug("Can't connect to SFTP server: %s", str(ex))
+            time.sleep(0.5)
+
+        raise Exception("Can't wait SFTP server to start")
+
     def wait_ldap_to_start(self, timeout=180):
         self.ldap_container = self.get_docker_handle(self.ldap_id)
         start = time.time()
@@ -4630,6 +4680,12 @@ class ClickHouseCluster:
                 )
                 self.up_called = True
                 self.nginx_docker_id = self.get_instance_docker_id("nginx")
+
+            if self.with_sftp and self.base_sftp_cmd:
+                logging.debug("Setup SFTP")
+                subprocess_check_call(self.base_sftp_cmd + common_opts)
+                self.up_called = True
+                self.wait_sftp_to_start()
 
             if self.with_mongo and self.base_mongo_cmd:
                 logging.debug("Setup Mongo")

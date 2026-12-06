@@ -2987,6 +2987,9 @@ URLSchemeTarget classifyURLScheme(const String & url)
     if (scheme == "hdfs")
         return URLSchemeTarget::HDFS;
 
+    if (scheme == "sftp")
+        return URLSchemeTarget::SFTP;
+
     /// http, https, ftp, ... are read by StorageURL itself.
     return URLSchemeTarget::URL;
 }
@@ -3000,6 +3003,7 @@ const char * storageEngineNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "S3";
         case URLSchemeTarget::Azure: return "AzureBlobStorage";
         case URLSchemeTarget::HDFS:  return "HDFS";
+        case URLSchemeTarget::SFTP:  return "SFTP";
     }
 }
 
@@ -3012,6 +3016,7 @@ const char * tableFunctionNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "s3";
         case URLSchemeTarget::Azure: return "azureBlobStorage";
         case URLSchemeTarget::HDFS:  return "hdfs";
+        case URLSchemeTarget::SFTP:  return "sftp";
     }
 }
 
@@ -3479,7 +3484,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     }
     else
     {
-        /// `S3` and `HDFS` engines take (url, [format, compression]) — same shape as `URL`.
+        /// `S3`, `HDFS` and `SFTP` engines take (url, [format, compression]) — same shape as `URL`.
         delegate_args.push_back(make_intrusive<ASTLiteral>(configuration.url));
         if (!format.empty())
             delegate_args.push_back(make_intrusive<ASTLiteral>(format));
@@ -3538,7 +3543,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     if (resolved_format.empty() || resolved_format == "auto")
     {
         /// The classified schemes map to exactly two delegate storage types: `file://` -> `StorageFile`,
-        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure) and `hdfs` ->
+        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure), `hdfs` and `sftp` ->
         /// `StorageObjectStorage`. Throw if a future scheme is added to `classifyURLScheme` without
         /// teaching this format resolution about its delegate type, instead of silently persisting a
         /// `format = auto` that would force re-inference (and external I/O) on every `ATTACH`/restart.
@@ -3764,7 +3769,7 @@ The `URL` engine is also a unified wrapper that dispatches to the right backend 
 
 Syntax: `URL(URL [,Format] [,CompressionMethod])`
 
-- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
+- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
 
 - The `Format` must be one that ClickHouse can use in `SELECT` queries and, if necessary, in `INSERTs`. For the full list of supported formats, see [Formats](/reference/formats/index#formats-overview).
 
@@ -3792,7 +3797,7 @@ For example, for engine expression `URL('http://localhost/test.gzip')`, `gzip` c
 
 ## Dispatching by URL scheme {#scheme-dispatch}
 
-The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; and `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine.
+The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine; and `sftp://` by the [SFTP](/reference/engines/table-engines/integrations/sftp) engine.
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so passing such a URL to the `URL` engine is treated as an unrecognized scheme and reported as an error; use the [S3](/reference/engines/table-engines/integrations/s3) engine directly (with `url_scheme_mappers` configured) for those backends.
 
