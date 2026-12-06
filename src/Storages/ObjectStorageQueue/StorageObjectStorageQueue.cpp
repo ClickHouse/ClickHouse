@@ -1252,7 +1252,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 executor.setCancelCallback(
                     [this, cycle_epoch, &cancelled_mid_insert]
                     {
-                        if (stream_control.isCancelRequested(cycle_epoch) || restarting_streaming_tasks)
+                        if (stream_control.isCancelRequested(cycle_epoch))
                         {
                             cancelled_mid_insert = true;
                             return true;
@@ -2016,8 +2016,8 @@ void StorageObjectStorageQueue::alter(
         const bool restart_streaming = requires_detached_mv || recreate_streaming_tasks;
         if (restart_streaming)
         {
-            /// Otherwise the running tasks finish only once the whole backlog is processed.
-            /// Not `stream_control.requestCancel()`, since it aborts direct `SELECT` too.
+            /// Let each task commit its current insert, but do not start another batch from the backlog.
+            /// Cancelling mid-insert could replay rows already written to a non-deduplicating target.
             restarting_streaming_tasks = recreate_streaming_tasks;
             SCOPE_EXIT({ restarting_streaming_tasks = false; });
 
