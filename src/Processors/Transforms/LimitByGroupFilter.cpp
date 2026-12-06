@@ -741,21 +741,22 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
 
-        /// `consumeImpl` maps rows to groups and splits the chunk into runs.
+        /// `consumeImpl` maps rows to groups and splits the chunk into runs. The table is of the method that
+        /// `chooseMethod` returned and stays of it: single-level and not of `Aggregator::mergeBlocks`, so the row
+        /// loops are not compiled for the other variants.
         bool completed = true;
         switch (data->type)
         {
-#define M(NAME, IS_TWO_LEVEL) \
+#define M(NAME) \
             case AggregatedDataVariants::Type::NAME: \
                 completed = can_insert \
                     ? consumeImpl<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
                     : consumeImpl<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
                 break;
-            APPLY_FOR_AGGREGATED_VARIANTS(M)
+            APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
 
-            case AggregatedDataVariants::Type::EMPTY:
-            case AggregatedDataVariants::Type::without_key:
+            default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in LimitByGroupFilter");
         }
 
@@ -788,8 +789,10 @@ LimitByGroupFilter::FilterResult LimitByGroupFilter::filterWithInsertionCheck(Ch
 template <bool is_two_level, typename Method>
 std::unique_ptr<SeenGroupExtractor> LimitByGroupFilter::createGroupExtractor(Method & method)
 {
-    if constexpr (is_two_level || SetAggregationMethod<Method>)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "LIMIT BY uses only single-level hash methods that map keys to groups");
+    /// `chooseMethod` returns neither a two-level method, nor a key-only one, nor one of `Aggregator::mergeBlocks`.
+    if constexpr (is_two_level || SetAggregationMethod<Method> || MergeBlocksOnlyAggregationMethod<Method>)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "LIMIT BY uses only the single-level hash methods of `chooseMethod`, which map keys to groups");
     else
     {
         auto key_sizes = data->key_sizes;

@@ -238,7 +238,8 @@ void MergeTreeDataPartCompact::loadMarksToCache(const Names & column_names, Mark
         context->getReadSettings(),
         /*load_marks_threadpool_=*/ nullptr,
         index_granularity_info.mark_type.with_substreams ? getColumnsSubstreams().getTotalSubstreams() : getColumns().size(),
-        context->getSettingsRef()[Setting::use_streaming_marks_compression]);
+        context->getSettingsRef()[Setting::use_streaming_marks_compression],
+        /*decode_all_marks=*/ true);
 
     loader.loadMarks();
 }

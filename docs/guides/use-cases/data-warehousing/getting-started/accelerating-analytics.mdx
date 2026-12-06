@@ -133,8 +133,6 @@ We create a MergeTree table with some effort to optimize the schema. Notice a fe
 - **An `ORDER BY` key** of `(instance_type, thread_name, toStartOfMinute(event_time))` - aligns data on disk with common filter patterns so the [sparse primary index](/guides/clickhouse/data-modelling/sparse-primary-indexes) can skip irrelevant granules.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+In versions 25.12 to 26.1, enable the text index with `SET enable_full_text_index = 1;` before creating the table.
+</Note>
 
 ### Insert data from the catalog {#insert-data}
 
