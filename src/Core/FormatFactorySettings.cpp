@@ -32,7 +32,8 @@ namespace DB
     M(CLASS_NAME, String) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI)
+    M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression)
 
 /*
  * User-specified file format settings for File and URL engines.

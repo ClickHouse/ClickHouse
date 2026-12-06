@@ -49,7 +49,8 @@ class SettingsChanges;
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, UInt64Auto) \
     M(CLASS_NAME, URI) \
-    M(CLASS_NAME, DatabaseDataLakeCatalogType)
+    M(CLASS_NAME, DatabaseDataLakeCatalogType) \
+    M(CLASS_NAME, VortexCompression)
 
 // clang-format off
 

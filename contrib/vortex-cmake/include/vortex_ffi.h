@@ -222,6 +222,15 @@ struct FFI_VortexScanCallbacks
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
 
+/// Zero-initialize for the default compression.
+struct FFI_VortexWriterOptions
+{
+    /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
+    /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
+    /// and to decode.
+    bool compact;
+};
+
 extern "C" {
 
 /// Creates a runtime. A null `notify`, together with `context`, gives one that only advances
@@ -386,9 +395,13 @@ char *vortex_ffi_expr_display(const FFI_VortexExpression *expr);
 void vortex_ffi_expr_free(FFI_VortexExpression *expr);
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`. It drives a runtime of its own on the calling thread, so
-/// writing needs no threads from the caller. Returns null on failure.
-FFI_VortexWriter *vortex_ffi_writer_create(void *context, FFI_VortexWriteCallback write, ArrowSchema *schema, char **error);
+/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
+/// calling thread, so writing needs no threads from the caller. Returns null on failure.
+FFI_VortexWriter *vortex_ffi_writer_create(void *context,
+                                           FFI_VortexWriteCallback write,
+                                           ArrowSchema *schema,
+                                           const FFI_VortexWriterOptions *options,
+                                           char **error);
 
 /// Appends one record batch, which it consumes, in the schema the writer was created with.
 /// Returns zero on success.

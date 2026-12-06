@@ -137,9 +137,12 @@ void VortexBlockOutputFormat::initWriter()
     write_context = std::make_unique<VortexWriteContext>();
     write_context->out = &out;
 
+    FFI_VortexWriterOptions options{};
+    options.compact = format_settings.vortex.output_compression == FormatSettings::VortexCompression::COMPACT;
+
     char * error = nullptr;
     handed_over = true;
-    writer = vortex_ffi_writer_create(write_context.get(), vortexFFIWriteCallback, &c_schema, &error);
+    writer = vortex_ffi_writer_create(write_context.get(), vortexFFIWriteCallback, &c_schema, &options, &error);
     if (!writer)
         throwVortexError(error, write_context->exception);
 }

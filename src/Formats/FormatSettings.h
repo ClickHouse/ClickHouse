@@ -575,6 +575,7 @@ struct FormatSettings : FormatSettingsEnums
         bool preserve_order = false;
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
+        VortexCompression output_compression = VortexCompression::DEFAULT;
     } vortex{};
 
     struct CapnProto

@@ -42,6 +42,7 @@ use vortex::array::buffer::BufferHandle;
 use vortex::array::VortexSessionExecute;
 use vortex::arrow::ArrowSessionExt;
 use vortex::buffer::{Alignment, Buffer, ByteBufferMut};
+use vortex::compressor::BtrBlocksCompressorBuilder;
 use vortex::dtype::extension::{ExtDType, ExtVTable};
 use vortex::dtype::{DType, FieldName, Nullability};
 use vortex::error::{vortex_err, VortexResult};
@@ -49,7 +50,9 @@ use vortex::expr::{
     and, compare, get_item, is_null, lit, merge, not, or, pack, root, select, Expression,
 };
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
-use vortex::file::{OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt};
+use vortex::file::{
+    OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt, WriteStrategyBuilder,
+};
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle, Task};
 use vortex::io::session::RuntimeSessionExt;
 use vortex::io::{CoalesceConfig, IoBuf, VortexReadAt, VortexWrite};
@@ -1689,14 +1692,24 @@ pub unsafe extern "C" fn vortex_ffi_expr_free(expr: *mut FFI_VortexExpression) {
     }
 }
 
+/// Zero-initialize for the default compression.
+#[repr(C)]
+pub struct FFI_VortexWriterOptions {
+    /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
+    /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
+    /// and to decode.
+    pub compact: bool,
+}
+
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`. It drives a runtime of its own on the calling thread, so
-/// writing needs no threads from the caller. Returns null on failure.
+/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
+/// calling thread, so writing needs no threads from the caller. Returns null on failure.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_writer_create(
     context: *mut c_void,
     write: FFI_VortexWriteCallback,
     schema: *mut FFI_ArrowSchema,
+    options: *const FFI_VortexWriterOptions,
     error: *mut *mut c_char,
 ) -> *mut FFI_VortexWriter {
     unsafe {
@@ -1713,7 +1726,16 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
                 context: context as usize,
                 write,
             };
-            let writer = session.write_options().writer(sink, dtype);
+            let mut write_options = session.write_options();
+            if !options.is_null() && (*options).compact {
+                // The strategy the writer builds by default, with the compact preset.
+                let compressor = BtrBlocksCompressorBuilder::from_session(&session).with_compact();
+                let strategy = WriteStrategyBuilder::from_session(&session)
+                    .with_btrblocks_builder(compressor)
+                    .build();
+                write_options = write_options.with_strategy(strategy);
+            }
+            let writer = write_options.writer(sink, dtype);
             Ok(Box::into_raw(Box::new(FFI_VortexWriter {
                 session,
                 runtime,
@@ -2357,6 +2379,13 @@ mod tests {
     }
 
     unsafe fn write_file(batches: Vec<RecordBatch>) -> Vec<u8> {
+        unsafe { write_file_with_options(batches, ptr::null()) }
+    }
+
+    unsafe fn write_file_with_options(
+        batches: Vec<RecordBatch>,
+        options: *const FFI_VortexWriterOptions,
+    ) -> Vec<u8> {
         let mut file = Vec::<u8>::new();
         let mut error: *mut c_char = std::ptr::null_mut();
         unsafe {
@@ -2366,6 +2395,7 @@ mod tests {
                 &mut file as *mut Vec<u8> as *mut c_void,
                 write_to_vec,
                 &mut ffi_schema,
+                options,
                 &mut error,
             );
             std::mem::forget(ffi_schema);
@@ -2592,6 +2622,48 @@ mod tests {
     }
 
     #[test]
+    fn ffi_writer_compact() {
+        use arrow_array::Float64Array;
+        let values: Vec<f64> = (0..20000).map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+        let batch = RecordBatch::try_from_iter(vec![(
+            "f",
+            Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
+        )])
+        .unwrap();
+        let write = |compact| unsafe {
+            write_file_with_options(vec![batch.clone()], &FFI_VortexWriterOptions { compact })
+        };
+        let (default, compact) = (write(false), write(true));
+        assert!(
+            compact.len() < default.len(),
+            "compact: {} bytes, default: {} bytes",
+            compact.len(),
+            default.len()
+        );
+
+        let mut file = TestFile::new(compact);
+        let host = TestHost::new(2);
+        unsafe {
+            let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+            let consumer = run_scan(reader, &scan_options(), None, true);
+            vortex_ffi_reader_free(reader);
+            let mut chunks = consumer.chunks.lock().unwrap();
+            chunks.sort_by_key(|(offset, _)| *offset);
+            let data: Vec<u8> = chunks
+                .iter()
+                .flat_map(|(_, batch)| batch.columns[0].data.iter().copied())
+                .collect();
+            assert_eq!(
+                data,
+                values
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
     fn ffi_export_clickhouse_buffers() {
         use arrow_array::types::Int64Type;
         use arrow_array::{
@@ -2689,6 +2761,7 @@ mod tests {
             strings.into_array(),
             PrimitiveArray::from_iter([0u64, 1, 1, 3, 4, 5]).into_array(),
             Validity::NonNullable,
+            &mut ctx,
         );
         let batch = StructArray::from_fields(&[("strings", lists.into_array())])
             .unwrap()
@@ -2727,12 +2800,13 @@ mod tests {
         let elements = PrimitiveArray::from_iter(0i64..260).into_array();
         let session = VortexSession::default();
         let mut ctx = session.create_execution_ctx();
-        let lists = |offsets: [u8; 2], sizes: [u8; 2]| {
+        let mut lists = |offsets: [u8; 2], sizes: [u8; 2]| {
             ListViewArray::new(
                 elements.clone(),
                 PrimitiveArray::from_iter(offsets).into_array(),
                 PrimitiveArray::from_iter(sizes).into_array(),
                 Validity::NonNullable,
+                &mut ctx,
             )
         };
         let batch = StructArray::from_fields(&[

@@ -40,7 +40,8 @@ struct FileLogSettingsImpl;
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI)
+    M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression)
 
 FILELOG_SETTINGS_SUPPORTED_TYPES(FileLogSettings, DECLARE_SETTING_TRAIT)
 
