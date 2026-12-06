@@ -227,11 +227,10 @@ SourceSQLSecurity getSQLSecurityOfSource(
             "The dictionary has SQL SECURITY, which sets the user who runs the queries of its ClickHouse source "
             "on this server, but the source is another server ({}:{})", endpoint.host, endpoint.port);
 
-    /// Raw values: a user name is not a template for `${...}` substitutions.
-    const auto type = magic_enum::enum_cast<SQLSecurityType>(config.getRawString(type_key));
+    const auto type = magic_enum::enum_cast<SQLSecurityType>(config.getString(type_key));
     if (!type || *type == SQLSecurityType::INVOKER)
         throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION,
-            "Unsupported SQL SECURITY of a dictionary: {}", config.getRawString(type_key));
+            "Unsupported SQL SECURITY of a dictionary: {}", config.getString(type_key));
 
     if (*type == SQLSecurityType::NONE)
         return {.type = type, .definer = std::nullopt};
@@ -240,7 +239,7 @@ SourceSQLSecurity getSQLSecurityOfSource(
     if (!config.has(definer_key))
         throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "A dictionary with SQL SECURITY DEFINER has no definer");
 
-    return {.type = type, .definer = config.getRawString(definer_key)};
+    return {.type = type, .definer = config.getString(definer_key)};
 }
 
 }
