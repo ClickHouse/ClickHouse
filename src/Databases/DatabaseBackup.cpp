@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -45,6 +46,7 @@
 
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupInfo.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupMetadataFinder.h>
 #include <Core/SettingsFields.h>
 #include <IO/ReadBufferFromString.h>
@@ -200,7 +202,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        DatabaseCatalog::getDataDirPath(name_) / "",
+        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -284,16 +286,25 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
     for (const auto & root : roots)
     {
-        auto storage_policy_name = buildStoragePolicyName(getDatabaseName(), config, root.string());
+        auto storage_policy_name = buildStoragePolicyName(getDatabaseName(), config, root);
         getContext()->getOrCreateStoragePolicy(storage_policy_name, [&](const StoragePoliciesMap &)
         {
-            DiskBackup::PathPrefixReplacement replacement;
-            replacement.from = data_path;
-            replacement.to = root.relative_path() / DatabaseCatalog::getDataDirPath(config.database_name) / "";
-            DiskBackupConfiguration disk_config;
-            auto disk = std::make_shared<DiskBackup>(backup, std::move(replacement), disk_config, "");
+            /// The data of the root is under the same root, without its leading `/`.
+            std::string_view relative_root = root;
+            while (relative_root.starts_with('/'))
+                relative_root.remove_prefix(1);
+
+            DiskBackup::PathPrefixReplacement path_prefix_replacement;
+            path_prefix_replacement.from = data_path;
+            path_prefix_replacement.to = joinBackupPath(relative_root, pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / ""));
+
+            DiskBackupConfiguration disk_backup_config;
+
+            auto disk = std::make_shared<DiskBackup>(backup, std::move(path_prefix_replacement), disk_backup_config, "");
             auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
-            return std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, 0.0);
+
+            static constexpr double move_factor_for_single_disk_volume = 0.0;
+            return std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume);
         });
     }
 }
@@ -313,10 +324,10 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
     size_t prev_tables_count = metadata.parsed_tables.size();
     size_t prev_total_dictionaries = metadata.total_dictionaries;
 
-    std::map<String, std::filesystem::path> metadata_files;
+    std::map<String, String> metadata_files;
     for (const auto & root : roots)
     {
-        auto tables_files = backup->listFiles(root / "metadata" / escapeForFileName(config.database_name), false);
+        auto tables_files = backup->listFiles(joinBackupPath(root, "metadata", escapeForFileName(config.database_name)), false);
         for (const auto & file_name : tables_files)
         {
             /// For '.svn', '.gitignore' directory and similar.
@@ -363,19 +374,20 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
     auto process_metadata_file = [&metadata, &current_database_name, local_context, this](const auto & entry)
     {
         const auto & [file_name, root] = entry;
-        std::filesystem::path metadata_path = root / "metadata" / escapeForFileName(config.database_name);
-        std::filesystem::path metadata_file_path = metadata_path / file_name;
+        /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
+        /// `std::filesystem::path` would join it with `\` on Windows.
+        const String metadata_file_path = joinBackupPath(root, "metadata", escapeForFileName(config.database_name), file_name);
 
         try
         {
-            auto buffer = backup->readFile(metadata_file_path.string());
+            auto buffer = backup->readFile(metadata_file_path);
 
             String query;
             readStringUntilEOF(query, *buffer);
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path.string(), query);
+            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
             if (!ast)
                 return;
 
@@ -400,7 +412,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
                 return;
             }
 
-            updateCreateQueryWithDatabaseBackupStoragePolicy(create_query, current_database_name, config, root.string());
+            updateCreateQueryWithDatabaseBackupStoragePolicy(create_query, current_database_name, config, root);
 
             {
                 SelectIntersectExceptQueryVisitor::Data data{local_context->getSettingsRef()[Setting::intersect_default_mode], local_context->getSettingsRef()[Setting::except_default_mode]};
@@ -415,7 +427,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             {
                 std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path.string(), ast};
+                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
                 metadata.total_dictionaries += create_query->is_dictionary;
             }
 
@@ -426,7 +438,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         catch (Exception & e)
         {
-            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path.string());
+            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path);
             throw;
         }
     };

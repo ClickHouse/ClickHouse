@@ -1,4 +1,6 @@
 #include <Backups/BackupMetadataFinder.h>
+
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
@@ -19,10 +21,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
 
-#include <filesystem>
 #include <IO/ReadHelpers.h>
-
-namespace fs = std::filesystem;
 
 
 namespace DB
@@ -143,15 +142,15 @@ void BackupMetadataFinder::applyCustomStoragePolicy(ASTPtr)
     /// Default implementation does nothing. RestorerFromBackup overrides this.
 }
 
-std::vector<fs::path> BackupMetadataFinder::selectRootPaths(
+Strings BackupMetadataFinder::selectRootPaths(
     const IBackup & backup, UInt64 shard, UInt64 replica, SelectionPolicy policy, UInt64 default_shard, UInt64 default_replica)
 {
     /// Start with "/" as the root path and then we will add shard- and replica-related part to it.
-    fs::path root = "/";
-    std::vector<fs::path> roots{root};
+    String root = "/";
+    Strings roots{root};
     auto select = [&](const char * directory, const char * setting, const char * axis, UInt64 requested, UInt64 fallback)
     {
-        auto entries = backup.listFiles(root / directory, /*recursive*/ false);
+        auto entries = backup.listFiles(joinBackupPath(root, directory), /*recursive*/ false);
         if (entries.empty())
         {
             if (requested > 1)
@@ -176,8 +175,7 @@ std::vector<fs::path> BackupMetadataFinder::selectRootPaths(
         }
         if (std::find(entries.begin(), entries.end(), chosen) == entries.end())
             throw Exception(ErrorCodes::BACKUP_ENTRY_NOT_FOUND, "No {} #{} in backup", axis, chosen);
-        root /= directory;
-        root /= chosen;
+        root = joinBackupPath(root, directory, chosen);
         roots.push_back(root);
     };
     /// Add shard-related part to the root path.
@@ -212,8 +210,7 @@ void BackupMetadataFinder::findRootPathsInBackup()
         "Will use paths in backup: {}",
         boost::algorithm::join(
             root_paths_in_backup
-                | boost::adaptors::transformed(
-                    [](const std::filesystem::path & path) -> String { return doubleQuoteString(String{path}); }),
+                | boost::adaptors::transformed([](const String & path) -> String { return doubleQuoteString(path); }),
             ", "));
 }
 
@@ -231,20 +228,23 @@ void BackupMetadataFinder::findTableInBackupImpl(
 {
     bool is_temporary_table = (table_name_in_backup.database == DatabaseCatalog::TEMPORARY_DATABASE);
 
-    std::optional<fs::path> metadata_path;
-    std::optional<fs::path> root_path_in_use;
+    std::optional<String> metadata_path;
+    std::optional<String> root_path_in_use;
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        fs::path try_metadata_path;
+        String try_metadata_path;
         if (is_temporary_table)
         {
-            try_metadata_path
-                = root_path_in_backup / "temporary_tables" / "metadata" / (escapeForFileName(table_name_in_backup.table) + ".sql");
+            try_metadata_path = joinBackupPath(
+                root_path_in_backup, "temporary_tables", "metadata", escapeForFileName(table_name_in_backup.table) + ".sql");
         }
         else
         {
-            try_metadata_path = root_path_in_backup / "metadata" / escapeForFileName(table_name_in_backup.database)
-                / (escapeForFileName(table_name_in_backup.table) + ".sql");
+            try_metadata_path = joinBackupPath(
+                root_path_in_backup,
+                "metadata",
+                escapeForFileName(table_name_in_backup.database),
+                escapeForFileName(table_name_in_backup.table) + ".sql");
         }
 
         if (backup->fileExists(try_metadata_path))
@@ -261,15 +261,16 @@ void BackupMetadataFinder::findTableInBackupImpl(
             "{} not found in backup",
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, true));
 
-    fs::path data_path_in_backup;
+    String data_path_in_backup;
     if (is_temporary_table)
     {
-        data_path_in_backup = *root_path_in_use / "temporary_tables" / "data" / escapeForFileName(table_name_in_backup.table);
+        data_path_in_backup
+            = joinBackupPath(*root_path_in_use, "temporary_tables", "data", escapeForFileName(table_name_in_backup.table));
     }
     else
     {
-        data_path_in_backup
-            = *root_path_in_use / "data" / escapeForFileName(table_name_in_backup.database) / escapeForFileName(table_name_in_backup.table);
+        data_path_in_backup = joinBackupPath(
+            *root_path_in_use, "data", escapeForFileName(table_name_in_backup.database), escapeForFileName(table_name_in_backup.table));
     }
 
     QualifiedTableName table_name = renaming_map.getNewTableName(table_name_in_backup);
@@ -387,20 +388,21 @@ void BackupMetadataFinder::findDatabaseInBackup(
 void BackupMetadataFinder::findDatabaseInBackupImpl(
     const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
 {
-    std::optional<fs::path> metadata_path;
+    std::optional<String> metadata_path;
     std::unordered_set<String> table_names_in_backup;
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        fs::path try_metadata_path;
-        fs::path try_tables_metadata_path;
+        String try_metadata_path;
+        String try_tables_metadata_path;
         if (database_name_in_backup == DatabaseCatalog::TEMPORARY_DATABASE)
         {
-            try_tables_metadata_path = root_path_in_backup / "temporary_tables" / "metadata";
+            try_tables_metadata_path = joinBackupPath(root_path_in_backup, "temporary_tables", "metadata");
         }
         else
         {
-            try_metadata_path = root_path_in_backup / "metadata" / (escapeForFileName(database_name_in_backup) + ".sql");
-            try_tables_metadata_path = root_path_in_backup / "metadata" / escapeForFileName(database_name_in_backup);
+            try_metadata_path
+                = joinBackupPath(root_path_in_backup, "metadata", escapeForFileName(database_name_in_backup) + ".sql");
+            try_tables_metadata_path = joinBackupPath(root_path_in_backup, "metadata", escapeForFileName(database_name_in_backup));
         }
 
         if (!metadata_path && !try_metadata_path.empty() && backup->fileExists(try_metadata_path))
@@ -492,7 +494,7 @@ void BackupMetadataFinder::findEverythingInBackup(
 
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        Strings file_names = backup->listFiles(root_path_in_backup / "metadata", /*recursive*/ false);
+        Strings file_names = backup->listFiles(joinBackupPath(root_path_in_backup, "metadata"), /*recursive*/ false);
         for (String & file_name : file_names)
         {
             if (file_name.ends_with(".sql"))
@@ -500,7 +502,7 @@ void BackupMetadataFinder::findEverythingInBackup(
             database_names_in_backup.emplace(unescapeForFileName(file_name));
         }
 
-        if (backup->hasFiles(root_path_in_backup / "temporary_tables" / "metadata"))
+        if (backup->hasFiles(joinBackupPath(root_path_in_backup, "temporary_tables", "metadata")))
             database_names_in_backup.emplace(DatabaseCatalog::TEMPORARY_DATABASE);
     }
 

@@ -2,8 +2,6 @@
 
 #include <base/types.h>
 
-#include <filesystem>
-
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 
@@ -85,7 +83,7 @@ private:
     const Configuration config;
 
     std::shared_ptr<IBackup> backup;
-    std::vector<std::filesystem::path> roots;
+    Strings roots;
 
     mutable std::mutex table_name_to_create_query_mutex;
     std::unordered_map<String, ASTPtr> table_name_to_create_query TSA_GUARDED_BY(table_name_to_create_query_mutex);
