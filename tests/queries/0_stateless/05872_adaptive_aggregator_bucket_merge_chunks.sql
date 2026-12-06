@@ -1,8 +1,9 @@
 -- A claim of the adaptive bucket merge takes as many consecutive buckets as give it up to 16384 records and source
 -- cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per unit. 200000
 -- unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16 buckets with 8 threads: 16
--- chunks instead of one per bucket, also for a result of states. 40000 keys merge in 4 claims of 64 buckets. With 1 or
--- 4 threads 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
+-- chunks instead of one per bucket, also for a result of states. A claim of states takes at most 1 MiB of staged records,
+-- so 200000 states of 200-byte strings merge in 64 claims of 4 buckets. 40000 keys merge in 4 claims of 64 buckets. With
+-- 1 or 4 threads 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
 -- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its claims, never
 -- past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of about 3125 rows, squashed
 -- into 16 to 32 chunks; one thread squashes its 32 chunks into 4, and four threads (65409 / 4 = 16352 rows) into 9 to 16.
@@ -57,6 +58,17 @@ SELECT 'states', round(sum(1 / blockSize()))
 FROM (SELECT number AS k, sumState(number) AS s FROM numbers(200000) GROUP BY k)
 WHERE finalizeAggregation(s) >= 0
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'states';
+
+SELECT 'wide states', count(), sum(cityHash64(k, finalizeAggregation(s)))
+FROM (SELECT number AS k, groupArrayState(repeat('q', 200)) AS s FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'wide states', count(), sum(cityHash64(k, finalizeAggregation(s)))
+FROM (SELECT number AS k, groupArrayState(repeat('q', 200)) AS s FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1;
+SELECT 'wide states', round(sum(1 / blockSize()))
+FROM (SELECT number AS k, groupArrayState(repeat('q', 200)) AS s FROM numbers(200000) GROUP BY k)
+WHERE length(finalizeAggregation(s)) = 1
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide states';
 
 SELECT 'wide keys', count(), sum(cityHash64(*))
 FROM (SELECT concat(toString(number), repeat('x', 2000)) AS s FROM numbers(40000) GROUP BY s)
@@ -122,6 +134,6 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froze
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide keys', 'one thread', 'four threads',
-        'repeated keys')
+    AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'wide keys', 'one thread',
+        'four threads', 'repeated keys')
 ORDER BY log_comment;

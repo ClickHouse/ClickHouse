@@ -1354,8 +1354,12 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
     if (!final || collects_statistics || session.top_k_threshold || session.top_k_pruning)
         return 1;
     /// Few threads merge more records each, into a table that grows with the claim. A claim converts to one chunk.
-    const size_t claim_records
+    size_t claim_records
         = std::min<size_t>(params.max_block_size, merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
+    /// The states of a result point into the arena of their claim, which their reader visits in table order.
+    constexpr size_t claim_state_bytes = 1 << 20;
+    if (session.staged_bytes && std::ranges::any_of(aggregate_functions, &IAggregateFunction::isState))
+        claim_records = std::min(claim_records, std::max<size_t>(1, session.staged_records * claim_state_bytes / session.staged_bytes));
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
     return std::bit_floor(
         std::clamp<size_t>(ADAPTIVE_AGGREGATION_NUM_BUCKETS * claim_records / work, 1, ADAPTIVE_AGGREGATION_NUM_BUCKETS));
