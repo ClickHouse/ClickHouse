@@ -9,7 +9,7 @@ namespace DB
 /// Configuration for AI-based SQL generation
 struct AIConfiguration
 {
-    /// Provider type: "openai" or "anthropic"
+    /// Provider type: "openai", "anthropic" or "google" (the Gemini API)
     std::string provider;
 
     /// API key for the provider
@@ -29,7 +29,7 @@ struct AIConfiguration
     std::string auth_token_command;
 
     /// Custom API base URL (optional): an OpenAI-compatible service, or a gateway in front of
-    /// the Anthropic API
+    /// the Anthropic API or of the Gemini API
     std::string base_url;
 
     /// Which API of the `openai` provider is spoken: `responses` (the Responses API,
