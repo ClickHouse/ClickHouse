@@ -51,10 +51,10 @@ struct NullableKeys256CompatibleHash
             /// A key with a NULL keeps its bitmap byte in the last byte of the narrow form (see `NullableFixedKey`), and
             /// the 32-byte key keeps it in its first byte, before the values.
             const UInt64 bitmap = has_null ? hi >> 56 : 0;
-            hi = has_null ? hi & 0x00FFFFFFFFFFFFFFULL : hi;
             wide.items[0] = (lo << 32) | bitmap;
             wide.items[1] = (lo >> 32) | (hi << 32);
-            wide.items[2] = hi >> 32;
+            /// A 32-bit mask: a 64-bit one compiles to `bzhi`, whose index write waits for the previous probe.
+            wide.items[2] = (hi >> 32) & (has_null ? 0x00FFFFFFULL : 0xFFFFFFFFULL);
             wide.items[3] = 0;
         }
         else
