@@ -9,6 +9,9 @@
 #include <rmm/exec_policy.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
 
+#include <cudf/detail/utilities/device_atomics.cuh>
+#include <cudf/detail/utilities/device_operators.cuh>
+
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
 
@@ -18,6 +21,7 @@
 #include <cuda/atomic>
 #include <cuda/std/bit>
 #include <cuda/std/inplace_vector>
+#include <cuda/std/type_traits>
 #include <cuda/stream>
 
 #include <algorithm>
@@ -78,80 +82,57 @@ void checkLaunch(const char * what)
     checkCuda(cudaGetLastError(), what);
 }
 
-/// What the state of an aggregate is, over the bits of its values. A `count` has none: it is the count of the group.
-enum class Op : uint8_t
+/// The state of an aggregate of values of `T`, one word of a slot: of a sum, of the type of its result, and of `min` and `max`,
+/// the value widened to it. Not `cudf::detail::target_type_t`, which sums a `Float32` in a `float` and unsigned integers in
+/// an `int64_t`. A `count` has none: it is the count of the group.
+template <typename T>
+using StateOf = std::conditional_t<std::is_floating_point_v<T>, double, std::conditional_t<std::is_signed_v<T>, int64_t, uint64_t>>;
+
+/// `f(cuda::std::type_identity<T>{}, op)` of an aggregate other than `count`: of `T` of its values, of `type`, and `op` the
+/// operator of cuDF that its state takes, a sum for `avg`.
+template <typename F>
+__host__ __device__ decltype(auto) dispatch(GPUElementType type, GPUAggregationKind kind, F && f)
 {
-    Count,
-    SumSigned,
-    SumUnsigned,
-    SumFloat,
-    MinSigned,
-    MinUnsigned,
-    MaxSigned,
-    MaxUnsigned,
+    const auto with_operator = [&](auto values) -> decltype(auto)
+    {
+        switch (kind)
+        {
+            case GPUAggregationKind::Min: return f(values, cudf::DeviceMin{});
+            case GPUAggregationKind::Max: return f(values, cudf::DeviceMax{});
+            default: return f(values, cudf::DeviceSum{});
+        }
+    };
+    switch (type)
+    {
+        case GPUElementType::UInt8: return with_operator(cuda::std::type_identity<uint8_t>{});
+        case GPUElementType::UInt16: return with_operator(cuda::std::type_identity<uint16_t>{});
+        case GPUElementType::UInt32: return with_operator(cuda::std::type_identity<uint32_t>{});
+        case GPUElementType::UInt64: return with_operator(cuda::std::type_identity<uint64_t>{});
+        case GPUElementType::Int8: return with_operator(cuda::std::type_identity<int8_t>{});
+        case GPUElementType::Int16: return with_operator(cuda::std::type_identity<int16_t>{});
+        case GPUElementType::Int32: return with_operator(cuda::std::type_identity<int32_t>{});
+        case GPUElementType::Int64: return with_operator(cuda::std::type_identity<int64_t>{});
+        case GPUElementType::Float32: return with_operator(cuda::std::type_identity<float>{});
+        /// Not a `String`, which `canGroup` leaves out.
+        default: return with_operator(cuda::std::type_identity<double>{});
+    }
+}
+
+/// The bits of the identity of the state, which a slot starts with, for `dispatch`.
+struct IdentityOf
+{
+    template <typename T, typename Operator>
+    __host__ __device__ unsigned long long operator()(cuda::std::type_identity<T>, Operator) const
+    {
+        return cuda::std::bit_cast<unsigned long long>(Operator::template identity<StateOf<T>>());
+    }
 };
 
-Op opOf(const GPUGroupByAggregate & aggregate, const std::vector<GPUElementType> & value_types)
+unsigned long long identityOf(const GPUGroupByAggregate & aggregate, const std::vector<GPUElementType> & value_types)
 {
     if (aggregate.aggregation == GPUAggregationKind::Count)
-        return Op::Count;
-    const GPUElementType type = value_types[aggregate.column];
-    const bool is_unsigned = isUnsigned(type);
-    switch (aggregate.aggregation)
-    {
-        case GPUAggregationKind::Sum:
-        case GPUAggregationKind::Mean:
-            if (type == GPUElementType::Float32 || type == GPUElementType::Float64)
-                return Op::SumFloat;
-            return is_unsigned ? Op::SumUnsigned : Op::SumSigned;
-        case GPUAggregationKind::Min:
-            return is_unsigned ? Op::MinUnsigned : Op::MinSigned;
-        case GPUAggregationKind::Max:
-            return is_unsigned ? Op::MaxUnsigned : Op::MaxSigned;
-        case GPUAggregationKind::Count:
-            break;
-    }
-    return Op::Count;
-}
-
-__host__ __device__ unsigned long long identityOf(Op op)
-{
-    switch (op)
-    {
-        case Op::MinSigned: return static_cast<unsigned long long>(std::numeric_limits<long long>::max());
-        case Op::MinUnsigned: return std::numeric_limits<unsigned long long>::max();
-        case Op::MaxSigned: return static_cast<unsigned long long>(std::numeric_limits<long long>::min());
-        default: return 0;
-    }
-}
-
-__device__ unsigned long long combine(Op op, unsigned long long a, unsigned long long b)
-{
-    const auto sa = static_cast<long long>(a);
-    const auto sb = static_cast<long long>(b);
-    switch (op)
-    {
-        case Op::SumFloat: return cuda::std::bit_cast<unsigned long long>(cuda::std::bit_cast<double>(a) + cuda::std::bit_cast<double>(b));
-        case Op::MinSigned: return sa < sb ? a : b;
-        case Op::MinUnsigned: return a < b ? a : b;
-        case Op::MaxSigned: return sa > sb ? a : b;
-        case Op::MaxUnsigned: return a > b ? a : b;
-        default: return a + b;
-    }
-}
-
-__device__ void combineAtomically(Op op, unsigned long long * state, unsigned long long value)
-{
-    auto * signed_state = reinterpret_cast<long long *>(state);
-    switch (op)
-    {
-        case Op::SumFloat: atomicAdd(reinterpret_cast<double *>(state), cuda::std::bit_cast<double>(value)); return;
-        case Op::MinSigned: atomicMin(signed_state, static_cast<long long>(value)); return;
-        case Op::MinUnsigned: atomicMin(state, value); return;
-        case Op::MaxSigned: atomicMax(signed_state, static_cast<long long>(value)); return;
-        case Op::MaxUnsigned: atomicMax(state, value); return;
-        default: atomicAdd(state, value); return;
-    }
+        return 0;
+    return dispatch(value_types[aggregate.column], aggregate.aggregation, IdentityOf{});
 }
 
 struct Column
@@ -160,43 +141,23 @@ struct Column
     GPUElementType type = GPUElementType::UInt8;
 };
 
-template <typename Signed, typename Unsigned>
-__device__ unsigned long long load(const char * data, size_t row, bool sign_extend)
-{
-    if (sign_extend)
-        return static_cast<unsigned long long>(static_cast<long long>(reinterpret_cast<const Signed *>(data)[row]));
-    return reinterpret_cast<const Unsigned *>(data)[row];
-}
-
-/// The bits of an integer, sign-extended or not.
-__device__ unsigned long long load(const Column & column, size_t row, bool sign_extend)
+/// The bits of an integer of a key.
+__device__ unsigned long long bitsOf(const Column & column, size_t row)
 {
     switch (sizeOf(column.type))
     {
-        case 1: return load<int8_t, uint8_t>(column.data, row, sign_extend);
-        case 2: return load<int16_t, uint16_t>(column.data, row, sign_extend);
-        case 4: return load<int32_t, uint32_t>(column.data, row, sign_extend);
-        default: return load<int64_t, uint64_t>(column.data, row, sign_extend);
+        case 1: return reinterpret_cast<const uint8_t *>(column.data)[row];
+        case 2: return reinterpret_cast<const uint16_t *>(column.data)[row];
+        case 4: return reinterpret_cast<const uint32_t *>(column.data)[row];
+        default: return reinterpret_cast<const uint64_t *>(column.data)[row];
     }
-}
-
-/// The value of a row as a state takes it: a float as a double.
-__device__ unsigned long long valueOf(const Column & column, Op op, size_t row)
-{
-    if (op == Op::SumFloat)
-    {
-        const double value = column.type == GPUElementType::Float32 ? reinterpret_cast<const float *>(column.data)[row]
-                                                                    : reinterpret_cast<const double *>(column.data)[row];
-        return cuda::std::bit_cast<unsigned long long>(value);
-    }
-    return load(column, row, op == Op::SumSigned || op == Op::MinSigned || op == Op::MaxSigned);
 }
 
 struct Aggregate
 {
     /// None for a `count`.
     Column column;
-    Op op = Op::Count;
+    GPUAggregationKind kind = GPUAggregationKind::Count;
 };
 
 /// Kernels take these by value and index them: an iterator would be an address of the kernel parameters, for which the
@@ -220,7 +181,8 @@ struct Output
     cuda::std::inplace_vector<OutputColumn, max_keys> keys;
     cuda::std::inplace_vector<OutputColumn, max_aggregates> results;
     cuda::std::inplace_vector<GPUAggregationKind, max_aggregates> kinds;
-    cuda::std::inplace_vector<Op, max_aggregates> ops;
+    /// Of the values of each aggregate, but `count`.
+    cuda::std::inplace_vector<GPUElementType, max_aggregates> value_types;
 };
 
 /// The words of a slot before any key: the count, and the identity of each state.
@@ -246,7 +208,7 @@ __device__ Key keyOf(const Batch & batch, size_t row)
     uint32_t shift = 0;
     for (uint32_t k = 0; k < batch.keys.size(); ++k)
     {
-        key |= load(batch.keys[k], row, false) << shift;
+        key |= bitsOf(batch.keys[k], row) << shift;
         shift += 8 * static_cast<uint32_t>(sizeOf(batch.keys[k].type));
     }
     return key;
@@ -280,13 +242,6 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     return &*slot - slots;
 }
 
-/// The operation of the state of an aggregate, for `cg::reduce`.
-struct Combine
-{
-    Op op;
-    __device__ unsigned long long operator()(unsigned long long a, unsigned long long b) const { return combine(op, a, b); }
-};
-
 /// The rows of the lanes of `same_key`, which find no place in the table, after those kept aside before.
 __device__ void keepAside(const cg::coalesced_group & same_key, size_t row, uint32_t * kept_aside, unsigned long long * num_kept_aside)
 {
@@ -305,12 +260,16 @@ __device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & ba
     for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
     {
         const Aggregate & aggregate = batch.aggregates[a];
-        if (aggregate.op == Op::Count)
+        if (aggregate.kind == GPUAggregationKind::Count)
             continue;
-        const unsigned long long combined
-            = cg::reduce(same_key, valueOf(aggregate.column, aggregate.op, row), Combine{.op = aggregate.op});
-        if (leads)
-            combineAtomically(aggregate.op, slot_words + 1 + a, combined);
+        dispatch(aggregate.column.type, aggregate.kind, [&](auto values, auto op)
+        {
+            using T = typename decltype(values)::type;
+            using State = StateOf<T>;
+            const State combined = cg::reduce(same_key, State(reinterpret_cast<const T *>(aggregate.column.data)[row]), op);
+            if (leads)
+                cudf::detail::genericAtomicOperation(reinterpret_cast<State *>(slot_words + 1 + a), combined, op);
+        });
     }
 }
 
@@ -405,9 +364,10 @@ __global__ void gatherKernel(
                 result = count;
             else if (output.kinds[r] == GPUAggregationKind::Mean)
             {
-                const double sum = output.ops[r] == Op::SumFloat ? cuda::std::bit_cast<double>(state)
-                    : output.ops[r] == Op::SumSigned            ? static_cast<double>(static_cast<long long>(state))
-                                                                 : static_cast<double>(state);
+                const double sum = dispatch(output.value_types[r], GPUAggregationKind::Sum, [state](auto values, auto)
+                {
+                    return static_cast<double>(cuda::std::bit_cast<StateOf<typename decltype(values)::type>>(state));
+                });
                 result = cuda::std::bit_cast<unsigned long long>(sum / static_cast<double>(count));
             }
             store(output.results[r], row, result);
@@ -442,10 +402,7 @@ struct CucoGroupBy::Impl
     {
         initial_words.push_back(0);
         for (const GPUGroupByAggregate & aggregate : aggregates)
-        {
-            ops.push_back(opOf(aggregate, value_types));
-            initial_words.push_back(identityOf(ops.back()));
-        }
+            initial_words.push_back(identityOf(aggregate, value_types));
         size.set_value_to_zero_async(stream);
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
@@ -620,8 +577,8 @@ private:
             batch.keys.push_back(columnOf(keys[k], key_types[k], rows));
         for (size_t a = 0; a < aggregates.size(); ++a)
         {
-            Aggregate aggregate{.op = ops[a]};
-            if (ops[a] != Op::Count)
+            Aggregate aggregate{.kind = aggregates[a].aggregation};
+            if (aggregate.kind != GPUAggregationKind::Count)
                 aggregate.column = columnOf(values[aggregates[a].column], value_types[aggregates[a].column], rows);
             batch.aggregates.push_back(aggregate);
         }
@@ -681,7 +638,8 @@ private:
             outputs.emplace_back(num_groups * bytes, stream);
             output.results.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = static_cast<uint32_t>(bytes)});
             output.kinds.push_back(aggregates[a].aggregation);
-            output.ops.push_back(ops[a]);
+            output.value_types.push_back(
+                aggregates[a].aggregation == GPUAggregationKind::Count ? GPUElementType::UInt64 : value_types[aggregates[a].column]);
         }
 
         rmm::device_scalar<unsigned long long> num_gathered(stream);
@@ -708,7 +666,6 @@ private:
     const std::vector<GPUElementType> key_types;
     const std::vector<GPUElementType> value_types;
     const std::vector<GPUGroupByAggregate> aggregates;
-    std::vector<Op> ops;
     InitialWords initial_words;
     const size_t num_buckets;
     const cuda::stream_ref stream;
