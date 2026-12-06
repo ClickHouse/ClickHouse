@@ -325,9 +325,10 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 Over the [HTTP interface](/concepts/features/interfaces/http), the server does not write a file. The response is the file instead, so a query written for the command-line client can be pasted into a browser UI:
 
 - The response has the `Content-Disposition: attachment` header with the file name, without directories. A browser saves it as a download.
-- The format and the compression come from the file name, like in the command-line client. A `FORMAT` clause or the `output_format` setting wins over the file extension.
+- The format and the compression come from the file name, like in the command-line client. A `FORMAT` clause or the `format` or `output_format` setting wins over the file extension.
 - The response is never framed, even if [framing_output_format](/reference/settings/session-settings/other#framing_output_format) is set.
 - `AND STDOUT`, `APPEND` and `TRUNCATE` have no effect.
+- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
 
 **Example**
 

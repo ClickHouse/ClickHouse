@@ -399,7 +399,7 @@ The output stays in the standard `gzip` format and can be read by any decompress
 
 Possible values:
 
-- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine.
+- 0 or `auto` - the number of CPU cores (default). For `INTO OUTFILE`, which `clickhouse-client` and `clickhouse-local` compress themselves, it is the number of CPU cores of the client machine. Over HTTP, the server compresses the `INTO OUTFILE` file.
 - 1 - single-threaded compression.
 - Positive integer greater than 1 - compress on up to this many threads.
 

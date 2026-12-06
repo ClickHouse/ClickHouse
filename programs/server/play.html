@@ -12258,8 +12258,30 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// exposes a header value as a Latin-1 byte string, so the name is decoded as UTF-8.
             /// Only the message is kept in the result, so a history or tab restore never downloads again.
             is_raw = true;
-            const blob = await response.blob();
+            /// A query that fails after the body started breaks the transfer after an `__exception__`
+            /// marker (the server never writes the exception into the file): then nothing is saved.
+            const chunks = [];
+            let stream_exception = null;
+            const reader = response.body.getReader();
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    chunks.push(value);
+                }
+            } catch (e) {
+                if (!(e instanceof TypeError)) throw e;
+                const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);
+                if (marker === null) throw e;
+                stream_exception = marker.message;
+            }
             if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
+            if (stream_exception !== null) {
+                targetResultEl.renderError(stream_exception);
+                display_error = stream_exception;
+                return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true };
+            }
+            const blob = new Blob(chunks, { type: content_type });
             const disposition = /filename="([^"]*)"/.exec(response.headers.get('Content-Disposition') ?? '');
             const name = disposition && disposition[1] !== ''
                 ? new TextDecoder().decode(Uint8Array.from(disposition[1], c => c.charCodeAt(0)))

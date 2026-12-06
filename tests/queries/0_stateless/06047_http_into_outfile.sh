@@ -83,7 +83,16 @@ tr -d '\r' < "$HEADERS" | grep -i '^Access-Control-Expose-Headers:' | grep -c 'C
 echo "--- the framed Web UI request"
 run '&default_format=JSONCompactStringsEachRowWithNamesAndTypes&framing_output_format=EventStream&send_logs_level=trace' "SELECT number FROM numbers(3) INTO OUTFILE 'n.csv'"
 
+# The file never carries the exception, even if the query asks for it: the transfer breaks after the marker.
+echo "--- a file that fails after the first rows"
+for file in f.jsonl f.json; do
+    ${CLICKHOUSE_CURL} -sS -o "$BODY" "${CLICKHOUSE_URL}${PLAY_PARAMS}&http_wait_end_of_query=0&http_response_buffer_size=0" \
+        --data-binary "SELECT number, throwIf(number = 80000) FROM numbers(100000) INTO OUTFILE '${file}' SETTINGS max_threads = 1, max_block_size = 1000, output_format_parallel_formatting = 0, http_write_exception_in_output_format = 1" 2>/dev/null
+    echo "${file}: curl exit code $?, last line $(tail -n 1 "$BODY" | tr -d '\r')"
+done
+
 echo "--- the Web UI saves the file"
 page="$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/play")"
 [ "$(echo "$page" | grep -c -F 'await detectIntoOutfile(query)')" -ge 2 ] && echo 'INTO OUTFILE is detected on run and on download: OK'
 echo "$page" | grep -q -F 'downloadBlob(name, blob);' && echo 'the result is saved as a file: OK'
+echo "$page" | grep -q -F 'const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);' && echo 'a failed transfer is not saved: OK'

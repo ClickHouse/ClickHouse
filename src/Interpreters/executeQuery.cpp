@@ -4117,8 +4117,10 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
+    /// HTTP only: a native client writes its `INTO OUTFILE` itself, in a format it may still change (`\G`).
     /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
-    if (ast_query_with_output && ast_query_with_output->out_file)
+    if (ast_query_with_output && ast_query_with_output->out_file
+        && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
     {
         const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
         if (out_file != "stdin")
@@ -5406,7 +5408,8 @@ void executeQuery(
             out_file_forwarding_buf->cancel();
             out_file_buf->cancel();
         }
-        else if (handle_exception_in_output_format)
+        /// The `INTO OUTFILE` file never carries the exception: the HTTP response reports it.
+        else if (handle_exception_in_output_format && !result_details.out_file)
         {
             update_format_on_exception_if_needed();
             if (output_format)

@@ -109,6 +109,10 @@ X-ClickHouse-Format: CSV
 0
 1
 2
+--- a file that fails after the first rows
+f.jsonl: curl exit code 18, last line __exception__
+f.json: curl exit code 18, last line __exception__
 --- the Web UI saves the file
 INTO OUTFILE is detected on run and on download: OK
 the result is saved as a file: OK
+a failed transfer is not saved: OK

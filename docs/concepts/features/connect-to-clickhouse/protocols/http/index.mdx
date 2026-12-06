@@ -344,8 +344,9 @@ A query with [`INTO OUTFILE`](/reference/statements/select/into-outfile) returns
 
 - The response has a `Content-Disposition: attachment` header with the file name, without directories.
 - The format and the compression come from the file name, like in the command-line client.
-- The `FORMAT` clause and the format settings above win over the file extension.
+- The `FORMAT` clause and the `format` and `output_format` settings win over the file extension. `default_format` applies only to a file name without a known extension.
 - The response is never framed, even if `framing_output_format` is set.
+- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
 
 ```bash
 curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
