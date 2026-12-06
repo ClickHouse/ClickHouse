@@ -93,8 +93,14 @@ BlockIO InterpreterOptimizeQuery::execute()
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     /// A data lake table refreshes its external metadata only when asked to. Do it before the snapshot
     /// is captured, or the optimization would be planned from the state of the table this object last
-    /// saw rather than the one in storage now.
-    table->updateExternalDynamicMetadataIfExists(getContext());
+    /// saw rather than the one in storage now. The time travel settings are reset for the refresh: `OPTIMIZE` works
+    /// on the current state of the table, and the storage refuses these settings itself with its own error, while
+    /// a refresh to a snapshot that does not exist would fail before that check.
+    {
+        auto refresh_context = Context::createCopy(getContext());
+        refresh_context->resetSettingsToDefaultValue({"iceberg_snapshot_id", "iceberg_timestamp_ms"});
+        table->updateExternalDynamicMetadataIfExists(refresh_context);
+    }
     auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = table->getStorageSnapshotWithoutData(metadata_snapshot, getContext());
 
