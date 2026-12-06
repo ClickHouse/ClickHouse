@@ -451,6 +451,46 @@ struct MurmurHash2Impl64
         return MurmurHash64A(data, size, 0);
     }
 
+#if defined(__aarch64__)
+    /// AArch64 only: on x86-64 this is not faster than the inlined `MurmurHash64A` on every CPU.
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return murmurHash64APadded(data, size, 0);
+    }
+
+    /// The same as `MurmurHash64A`, for data that is followed by at least 7 readable bytes, such as a value of a padded
+    /// column: the last partial block is read with one load and a mask.
+    static UInt64 murmurHash64APadded(const char * data, const size_t size, const UInt64 seed)
+    {
+        constexpr UInt64 m = 0xc6a4a7935bd1e995ULL;
+        constexpr int r = 47;
+
+        UInt64 h = seed ^ (size * m);
+
+        const char * end = data + (size & ~static_cast<size_t>(7));
+        for (; data != end; data += 8)
+        {
+            UInt64 k = unalignedLoadLittleEndian<UInt64>(data);
+            k *= m;
+            k ^= k >> r;
+            k *= m;
+            h ^= k;
+            h *= m;
+        }
+
+        if (const size_t remaining = size & 7)
+        {
+            h ^= unalignedLoadLittleEndian<UInt64>(data) & ((1ULL << (remaining * 8)) - 1);
+            h *= m;
+        }
+
+        h ^= h >> r;
+        h *= m;
+        h ^= h >> r;
+        return h;
+    }
+#endif
+
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
         return IntHash64Impl::apply(h1) ^ h2;
@@ -470,6 +510,13 @@ struct GccMurmurHashImpl
     {
         return MurmurHash64A(data, size, 0xc70f6907UL);
     }
+
+#if defined(__aarch64__)
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return MurmurHash2Impl64::murmurHash64APadded(data, size, 0xc70f6907UL);
+    }
+#endif
 
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
