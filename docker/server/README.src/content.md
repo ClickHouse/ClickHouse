@@ -189,6 +189,10 @@ clickhouse client -n <<-EOSQL
     CREATE TABLE docker.docker (x Int32) ENGINE = Log;
 EOSQL
 ```
+
+## Kubernetes
+
+To run ClickHouse on Kubernetes, use the official [ClickHouse Operator](https://clickhouse.com/docs/clickhouse-operator/overview). It deploys and manages ClickHouse and ClickHouse Keeper clusters through the `ClickHouseCluster` and `KeeperCluster` custom resources, and can be installed with Helm, `kubectl`, or Operator Lifecycle Manager.
 <!-- docker-official-library:off -->
 <!-- This is not related to the docker official library, remove it before commit to https://github.com/docker-library/docs -->
 

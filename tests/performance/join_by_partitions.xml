@@ -1,0 +1,41 @@
+<test>
+    <settings>
+        <!-- A join which may spill to disk is not executed partition by partition. -->
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <max_bytes_before_external_join>0</max_bytes_before_external_join>
+        <!-- The tables are not ordered by the join keys, the other sharding does not apply to them anyway. -->
+        <query_plan_join_shard_by_pk_ranges>0</query_plan_join_shard_by_pk_ranges>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>by_partitions</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- Both tables are partitioned by month over 4 years: 48 partitions. Every row of the left table matches one row of the right table. -->
+    <create_query>CREATE TABLE join_by_partitions_l (d Date, k UInt64, v UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY v</create_query>
+    <create_query>CREATE TABLE join_by_partitions_r (d Date, k UInt64, w UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY w</create_query>
+    <!-- Only the last year: 12 partitions of 48. -->
+    <create_query>CREATE TABLE join_by_partitions_r_last_year (d Date, k UInt64, w UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY w</create_query>
+
+    <fill_query>INSERT INTO join_by_partitions_l SELECT toDate('2020-01-01') + number % 1461, intHash64(number) % 5000, number FROM numbers_mt(40000000)</fill_query>
+    <fill_query>INSERT INTO join_by_partitions_r SELECT toDate('2020-01-01') + number % 1461, intDiv(number, 1461), number FROM numbers_mt(7305000)</fill_query>
+    <fill_query>INSERT INTO join_by_partitions_r_last_year SELECT * FROM join_by_partitions_r WHERE d >= '2023-01-01'</fill_query>
+    <fill_query>OPTIMIZE TABLE join_by_partitions_l FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_by_partitions_r FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_by_partitions_r_last_year FINAL</fill_query>
+
+    <query>SELECT count(), sum(w) FROM join_by_partitions_l AS l INNER JOIN join_by_partitions_r AS r ON l.d = r.d AND l.k = r.k SETTINGS query_plan_join_shard_by_partitions = {by_partitions} FORMAT Null</query>
+    <query>SELECT count(), sum(w) FROM join_by_partitions_l AS l LEFT JOIN join_by_partitions_r AS r ON l.d = r.d AND l.k = r.k SETTINGS query_plan_join_shard_by_partitions = {by_partitions} FORMAT Null</query>
+    <!-- The partitions which only the left table has are not read. -->
+    <query>SELECT count(), sum(w) FROM join_by_partitions_l AS l INNER JOIN join_by_partitions_r_last_year AS r ON l.d = r.d AND l.k = r.k SETTINGS query_plan_join_shard_by_partitions = {by_partitions} FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS join_by_partitions_l</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_by_partitions_r</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_by_partitions_r_last_year</drop_query>
+</test>

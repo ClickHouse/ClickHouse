@@ -728,7 +728,7 @@ void optimizeTreeSecondPass(
                 optimizeLimitByInOrder(frame_node, nodes, optimization_settings);
 
             if (optimization_settings.push_limit_by_into_sort)
-                pushLimitByIntoSort(frame_node);
+                pushLimitByIntoSort(stack, optimization_settings.push_down_limit_below_limit_by);
         });
 
     /// After PREWHERE promotion, projection replacement and the read-in-order decision: each changes the
@@ -1066,6 +1066,9 @@ void optimizeTreeSecondPass(
     if (optimization_settings.query_plan_join_shard_by_pk_ranges)
         optimizeJoinByShards(root);
 
+    /// After `optimizeJoinByShards`, which claims its reads first.
+    if (optimization_settings.query_plan_join_shard_by_partitions)
+        optimizeJoinByPartitions(root);
     /// Runs after the filters were pushed down into the reading steps: the mark is detected
     /// from the `__applyFilter` conjunct of the reading step's own filter.
     if (optimization_settings.join_seal_gated_reading)

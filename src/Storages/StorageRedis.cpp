@@ -203,7 +203,7 @@ void RedisSink::consume(Chunk & chunk)
         size_t idx = 0;
         for (const auto & elem : block)
         {
-            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
+            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
             ++idx;
         }
         data.add(wb_key.str());
@@ -675,7 +675,7 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
             for (size_t i = 0; i < size; ++i)
             {
                 wb_key.restart();
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
                 keys.add(wb_key.str());
             }
             multiDelete(keys);

@@ -4,7 +4,6 @@
 
 #cmakedefine01 USE_ARROWFLIGHT
 #cmakedefine01 CLICKHOUSE_CLOUD
-#cmakedefine01 USE_CPUID
 #cmakedefine01 USE_SIMDUTF
 #cmakedefine01 USE_GPU
 #cmakedefine01 USE_SSL
@@ -89,13 +88,10 @@
 #cmakedefine01 USE_BUZZHOUSE
 #cmakedefine01 USE_DELTA_KERNEL_RS
 #cmakedefine01 USE_CHDIG
-#cmakedefine01 USE_SHA3IUF
 #cmakedefine01 USE_XRAY
 #cmakedefine01 USE_YTSAURUS
 #cmakedefine01 USE_CLIENT_AI
-#cmakedefine01 USE_LIBCOTP
 #cmakedefine01 USE_WASMTIME
-#cmakedefine01 USE_IPCRYPT
 #cmakedefine01 USE_OPENSSL_FIPS
 #cmakedefine01 USE_LIBRSEQ
 #cmakedefine01 WITH_COVERAGE

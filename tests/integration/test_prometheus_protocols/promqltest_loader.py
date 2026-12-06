@@ -42,9 +42,10 @@ _EXPAND_RE = re.compile(
     re.IGNORECASE,
 )
 _REPEAT_RE = re.compile(rf"^({_NUMBER_RE})x([0-9]+)$", re.IGNORECASE)
+_OMITTED_REPEAT_RE = re.compile(r"^_x([0-9]+)$")
 _DURATION_VALUE_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?)(?:ms|s|m|h|d|w|y)")
 _COMMAND_START = re.compile(
-    r"^(load(?:_with_nhcb)?|clear|eval_fail|eval)\b", re.IGNORECASE
+    r"^(load(?:_with_nhcb)?|clear|eval(?:_(?:fail|warn|info|ordered))?)\b", re.IGNORECASE
 )
 
 
@@ -361,6 +362,11 @@ def tokenize_samples(raw: str) -> list[str]:
 def expand_sample_token(token: str) -> list[Sample]:
     if token == "_":
         return [Sample(offset_index=0, value=None, missing=True, raw=token)]
+    m = _OMITTED_REPEAT_RE.match(token)
+    if m:
+        # Unlike `axN`, which expands to N+1 values, `_xN` expands to exactly N omitted samples.
+        count = int(m.group(1))
+        return [Sample(offset_index=i, value=None, missing=True, raw=token) for i in range(count)]
     if token.lower() == "stale":
         return [Sample(offset_index=0, value=float("nan"), stale=True, raw=token)]
     if token.startswith("{{") or "{{" in token:
@@ -532,13 +538,18 @@ def parse_test_file(path: Path) -> list[Scenario]:
                         break
                     try:
                         series = parse_series_line(nxt)
-                    except (PromqltestParseError, ValueError):
+                    except (PromqltestParseError, ValueError) as e:
+                        # Evals that query a metric with start timestamps are excluded, so only `@st`
+                        # lines may use syntax the loader can't parse; on any other line the lost
+                        # samples would change the input of a scored eval.
+                        if "@st" not in nxt:
+                            raise PromqltestParseError(f"{file_name}:{i + 1}: cannot parse series {nxt!r}") from e
                         series = SeriesSpec(
                             metric="",
                             labels={},
                             samples=[],
                             native_histogram="{{" in nxt,
-                            start_timestamp="@st" in nxt or _DURATION_VALUE_RE.search(nxt) is not None,
+                            start_timestamp=True,
                         )
                         name_m = _METRIC_NAME_RE.match(nxt)
                         if name_m:
@@ -558,7 +569,8 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 current.line = line_no
                 i += 1
                 continue
-            fail = name == "eval_fail"
+            # `eval_<modifier>` is the legacy spelling of `expect <modifier>` after a plain `eval`.
+            modifier = name.partition("_")[2]
             rest = stripped.split(None, 1)[1]
             kind, expr, times = _split_eval_header(rest)
             eval_index += 1
@@ -572,7 +584,9 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 start_s=times.get("start_s", 0.0),
                 end_s=times.get("end_s", 0.0),
                 step_s=times.get("step_s", 0.0),
-                expect_fail=fail,
+                expect_fail=modifier == "fail",
+                expect_ordered=modifier == "ordered",
+                annotation_asserts=[modifier] if modifier in ("warn", "info") else [],
             )
             i += 1
             continue
@@ -652,7 +666,7 @@ def assert_manifest_complete(scenarios: list[Scenario], snapshot_dir: Path = SNA
     ids = manifest_eval_ids(scenarios)
     if len(ids) != len(set(ids)):
         raise PromqltestParseError("duplicate eval ids in manifest")
-    eval_header = re.compile(r"^\s*eval(?:_fail)?\b")
+    eval_header = re.compile(r"^\s*eval\w*\b")
     expected = []
     for path in snapshot_test_files(snapshot_dir):
         for i, line in enumerate(path.read_text().splitlines(), 1):
@@ -741,14 +755,11 @@ def normalize_labels(metric: str, labels: dict[str, str]) -> dict[str, str]:
 
 
 def parse_sql_labels(cell: str) -> dict[str, str]:
-    pairs = re.findall(r"\('(?:\\'|[^'])*','(?:\\'|[^'])*'\)", cell.replace('"', "'"))
-    if not pairs:
-        pairs = re.findall(r"\('([^']*)','([^']*)'\)", cell)
-        return {k: v for k, v in pairs}
-    out = {}
-    for item in re.findall(r"\('((?:\\'|[^'])*)','((?:\\'|[^'])*)'\)", cell):
-        out[item[0]] = item[1]
-    return out
+    # The cell is a `Map(String, String)` in the text format: {'name':'value',...}
+    return {
+        name: value
+        for name, value in re.findall(r"'((?:\\'|[^'])*)':'((?:\\'|[^'])*)'", cell)
+    }
 
 
 def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
@@ -758,7 +769,7 @@ def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
             continue
         parts = line.split("\t")
         if len(parts) == 2:
-            if parts[0].lstrip().startswith("["):
+            if parts[0].lstrip().startswith("{"):
                 labels = parse_sql_labels(parts[0])
                 for ts, val in re.findall(
                     rf"\('([^']+)',({_NUMBER_RE})\)", parts[1], re.IGNORECASE

@@ -75,9 +75,12 @@ _final_job = Job.Config(
 
 
 # This marker is intentionally part of the aggregate merge-status description.
-# The review-thread reconciliation workflow can clear this exact failure after
-# the dedicated override label is added, while leaving every other post-hook
-# and job failure untouched.
+# It tells `retry_infra_failures.yml` that a red `Finish Workflow` is the
+# review-thread verdict and not an infrastructure failure to retry. The
+# review-thread reconciliation workflow re-runs `Finish Workflow` once the
+# threads are resolved or the dedicated override label is added; when it
+# cannot re-run the job any more, it clears this exact failure itself, while
+# leaving every other post-hook and job failure untouched.
 _REVIEW_THREADS_POST_HOOK = (
     "ci/jobs/scripts/workflow_hooks/can_be_merged.py --review-threads"
 )
@@ -88,8 +91,8 @@ _REVIEW_THREADS_ONLY_POST_HOOK_FAILURE = "Failed: review threads only"
 # only - keep the two in sync. The hook fails for infrastructure reasons too
 # (the thread/label queries and the commit-status write all raise), and such a
 # failure must not be rewritten into the marker below: the reconciliation
-# workflow clears that marker once the threads are resolved, which would hide
-# a hook failure that had nothing to do with review threads.
+# workflow can clear that marker once the threads are resolved, which would
+# hide a hook failure that had nothing to do with review threads.
 _REVIEW_THREADS_POLICY_FAILURE_MARKER = (
     "REVIEW_THREADS_GATE: blocked by unresolved review threads"
 )
@@ -830,26 +833,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             fail_fast=True,
         )
 
-    def _check_secrets(secrets):
-        print("Check Secrets")
-        stop_watch = Utils.Stopwatch()
-        infos = []
-        for secret_config in secrets:
-            value = secret_config.get_value()
-            if not value:
-                info = f"ERROR: Failed to read secret [{secret_config.name}]"
-                infos.append(info)
-                print(info)
-
-        info = "\n".join(infos)
-        return Result(
-            name="Check Secrets",
-            status=(Result.Status.FAIL if infos else Result.Status.OK),
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info=info,
-        )
-
     def _check_db(workflow):
         stop_watch = Utils.Stopwatch()
         try:
@@ -1019,14 +1002,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             results.append(result_)
         else:
             print("NOTE: Skipping yaml-up-to-date check (PRAKTIKA_TEST_ACTIVE=1)")
-
-    # TODO: commented out to decrease risk of throttling:
-    #       An error occurred (ThrottlingException) when calling the GetParameter operation (reached max retries: 2): Rate exceeded
-    # if results[-1].is_ok() and workflow.secrets:
-    #     result_ = _check_secrets(workflow.secrets)
-    #     if result_.status != Result.Status.OK:
-    #         print(f"ERROR: Invalid secrets in workflow [{workflow.name}]")
-    #     results.append(result_)
 
     if results[-1].is_ok() and workflow.enable_cidb and not Info().is_local_run:
         result_ = _check_db(workflow)

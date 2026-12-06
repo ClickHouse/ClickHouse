@@ -90,7 +90,7 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeString(R"({"status":"error","errorType":")", out);
     writeString(error_type, out);
     writeString(R"(","error":)", out);
-    writeJSONString(message, out, FormatSettings{});
+    writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
 
@@ -841,7 +841,7 @@ private:
         promql_tree.parse(query);
 
         writeString(R"({"status":"success","data":)", out);
-        writeJSONString(promql_tree.toString(), out, FormatSettings{});
+        writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
     }
 

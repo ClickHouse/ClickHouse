@@ -13,6 +13,7 @@
 #include <snappy.h>
 #include <zlib.h>
 #include <zstd.h>
+#include <zstd_errors.h>
 
 #include <fmt/format.h>
 
@@ -132,6 +133,9 @@ bool decompress(Int32 codec, std::string_view in, char * out, size_t size)
         case PulsarProto::ZSTD:
         {
             size_t res = ZSTD_decompress(out, size, in.data(), in.size());
+            /// Running out of memory says nothing about the payload: let the message be redelivered instead of discarded as corrupt.
+            if (ZSTD_isError(res) && ZSTD_getErrorCode(res) == ZSTD_error_memory_allocation)
+                throw std::bad_alloc();
             return !ZSTD_isError(res) && res == size;
         }
         case PulsarProto::ZLIB:
@@ -381,6 +385,13 @@ DecodedPayload decodePayload(
             return res;
         }
         rest.remove_prefix(4 + size + entry_metadata.payload_size());
+    }
+    /// The declared entries must make up the whole payload. If something is left, the batch holds more
+    /// than its metadata declares, and acknowledging the declared messages would lose the rest silently.
+    if (!rest.empty())
+    {
+        res.error = PulsarProto::CommandAck::BatchDeSerializeError;
+        return res;
     }
     res.batch.num_entries = declared;
     return res;

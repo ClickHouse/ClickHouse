@@ -1495,8 +1495,18 @@ struct ConvertThroughParsing
     {
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
-            while (!in.eof() && *in.position() == 0)
-                ++in.position();
+        {
+            while (!in.eof())
+            {
+                char * pos = in.position();
+                char * end = in.buffer().end();
+                while (pos < end && *pos == 0)
+                    ++pos;
+                in.position() = pos;
+                if (pos != end)
+                    break;
+            }
+        }
 
         if (in.eof())
             return true;
@@ -1649,6 +1659,31 @@ struct ConvertThroughParsing
                 /// including the zero padding of a `FixedString`. Every other parser stops at the padding,
                 /// and `isAllRead` skips it.
                 trimRight(text, '\0');
+            }
+            if constexpr (IsDataTypeNumber<ToDataType> && is_integer<typename ToDataType::FieldType>)
+            {
+                std::string_view digits = text;
+                if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
+                    trimRight(digits, '\0');
+                /// The generic path below reads a `FixedString` of only zero bytes as 0.
+                if (std::is_same_v<FromDataType, DataTypeString> || !digits.empty())
+                {
+                    /// Same verdict and value as the generic path, which a rejected row reaches only in `Throw` mode.
+                    constexpr auto check_overflow
+                        = (exception_mode != ConvertFromStringExceptionMode::Throw || std::is_same_v<Additions, AccurateConvertStrategyAdditions>)
+                        ? ReadIntTextCheckOverflow::CHECK_OVERFLOW
+                        : ReadIntTextCheckOverflow::DO_NOT_CHECK_OVERFLOW;
+                    const bool parsed = tryParseIntInBase<10, check_overflow>(vec_to[i], digits);
+                    if (parsed || exception_mode != ConvertFromStringExceptionMode::Throw)
+                    {
+                        if (!parsed)
+                            vec_to[i] = static_cast<typename ToDataType::FieldType>(0);
+                        if constexpr (exception_mode == ConvertFromStringExceptionMode::Null)
+                            (*vec_null_map_to)[i] = !parsed;
+                        current_offset = next_offset;
+                        continue;
+                    }
+                }
             }
             if constexpr (std::is_same_v<FromDataType, DataTypeString> && is_floating_point<typename ToDataType::FieldType>)
             {

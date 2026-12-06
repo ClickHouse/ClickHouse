@@ -647,7 +647,7 @@ Field parseIcebergDefaultValue(
         {
             auto column = nested_type->createColumn();
             ReadBufferFromString buf(text);
-            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, FormatSettings{}) || !buf.eof()
+            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, getDefaultFormatSettings()) || !buf.eof()
                 || column->size() != 1)
                 throwInvalidDefault(value, iceberg_type, field_name);
             return (*column)[0];

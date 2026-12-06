@@ -357,7 +357,7 @@ public:
                     }
                     else
                     {
-                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, FormatSettings{});
+                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, getDefaultFormatSettings());
                     }
 
                     row[j] = ostr.str();

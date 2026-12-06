@@ -3022,12 +3022,6 @@ private:
         return true;
     }
 
-    [[nodiscard]] const FormatSettings & getDefaultFormatSettings() const
-    {
-        static const FormatSettings settings;
-        return settings;
-    }
-
     [[nodiscard]] bool hasTypedPathWithPrefix(const String & prefix) const
     {
         for (const auto & [path, _] : typed_paths_types)
