@@ -31,14 +31,17 @@ bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int
 
 UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & columns)
 {
-    const auto column_sizes = part.getColumnSizes();
-    if (column_sizes->empty())
+    if (part.getType() == MergeTreeDataPartType::Compact)
         return part.getBytesUncompressedOnDisk();
 
+    NameSet stored_columns;
+    for (const auto & name : columns)
+        if (const auto column = part.tryGetColumn(name))
+            stored_columns.insert(column->getNameInStorage());
+
     UInt64 bytes = 0;
-    for (const auto & column : columns)
-        if (column_sizes->contains(column))
-            bytes += column_sizes->at(column).data_uncompressed;
+    for (const auto & name : stored_columns)
+        bytes += part.getColumnSize(name).data_uncompressed;
 
     return bytes;
 }

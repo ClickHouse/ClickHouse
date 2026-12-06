@@ -51,18 +51,24 @@ SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1,
 FORMAT Null; -- { serverError TIMEOUT_EXCEEDED }
 
 -- `max_bytes_to_read` counts only the columns that the query reads. The part is wide, so the size of every column is known.
-CREATE TABLE t_stream_limits_columns (k UInt64, payload String)
+CREATE TABLE t_stream_limits_columns (k UInt64, payload String, t Tuple(a String, b UInt64))
 ENGINE = MergeTree ORDER BY k
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0;
 
 -- The strings are random, so they do not compress and `payload` is the largest column on disk:
 -- a read that needs no stored column takes the smallest one, and that must not be `payload`.
-INSERT INTO t_stream_limits_columns SELECT number, randomPrintableASCII(10000) FROM numbers(10);
+INSERT INTO t_stream_limits_columns
+SELECT number, randomPrintableASCII(10000), (randomPrintableASCII(10000), number) FROM numbers(10);
 
 SELECT 'read columns', sum(k) FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw', log_comment = '06017_read_columns';
 
 SELECT payload FROM t_stream_limits_columns STREAM BOUNDED
+SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
+FORMAT Null; -- { serverError TOO_MANY_BYTES }
+
+-- A subcolumn is counted as its whole column.
+SELECT t.a FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
 FORMAT Null; -- { serverError TOO_MANY_BYTES }
 
