@@ -474,7 +474,18 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
     /// The block row held by row 0 of the `String` buffers: not 0 only for a sub-range read from a copy.
     size_t string_rows_begin = 0;
 
+    /// The null map of a `Nullable(String)` key whose strings under NULL a short sub-range reads in place, as empty strings.
+    const UInt8 * null_map_of_kept_strings = nullptr;
+
     bool has_null_flags = false;
+
+    /// For each fixed-width key column: its null map (null if not nullable), the first byte of its value in the packed key
+    /// and the bit of its null flag. Then the byte of the null flags, and the null flag of the string key (0 if not nullable).
+    std::array<const UInt8 *, 8> fixed_null_maps{};
+    std::array<UInt8, 8> value_offsets{};
+    std::array<UInt8, 8> null_bits{};
+    size_t null_flags_offset = 0;
+    UInt8 string_null_flag = 0;
 
     /// The content hashes of the dictionary entries that rows have asked for, so that the rows of one entry
     /// hash its string once. 0 marks an entry not hashed yet, so a string whose hash is 0 is hashed for each
@@ -494,7 +505,10 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         const size_t block_rows = key_columns[0]->size();
         const size_t rows_end = std::min(rows.end, block_rows);
         const bool sub_range = for_sub_range && (rows.begin != 0 || rows_end < block_rows);
+        const bool batch_packs_sub_range = rows_end > rows.begin && rows_end - rows.begin >= min_rows_to_batch_pack_sub_range;
 
+        fixed_columns.reserve(key_columns.size());
+        fixed_sizes.reserve(key_columns.size());
         bool has_low_cardinality_fixed_key = false;
         for (size_t i = 0; i < key_columns.size(); ++i)
         {
@@ -516,7 +530,11 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
                     string_null_map = nullable->getNullMapData().data();
                     column = &nullable->getNestedColumn();
                     const auto & strings = assert_cast<const ColumnString &>(*column);
-                    if (hasStringUnderNull(string_null_map, strings.getOffsets().data(), rows.begin, rows_end))
+                    if (sub_range && !batch_packs_sub_range)
+                    {
+                        null_map_of_kept_strings = string_null_map;
+                    }
+                    else if (hasStringUnderNull(string_null_map, strings.getOffsets().data(), rows.begin, rows_end))
                     {
                         string_rows_begin = sub_range ? rows.begin : 0;
                         materialized_columns.push_back(
@@ -538,6 +556,8 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         }
         chassert(fixed_columns.size() + 1 == key_columns.size());
         chassert(!has_null_flags || (key_columns.size() <= 8 && nullFlagsOffset() < sizeof(Keys)));
+        if (has_null_flags)
+            initNullFlags();
 
         if (has_low_cardinality_fixed_key && !sub_range)
             materializeLowCardinalityColumns();
@@ -548,10 +568,8 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
             return;
         }
 
-        std::vector<const UInt8 *> fixed_null_maps;
         if (has_null_flags)
         {
-            fixed_null_maps.resize(fixed_columns.size());
             for (size_t j = 0; j < fixed_columns.size(); ++j)
             {
                 if (const auto * nullable = typeid_cast<const ColumnNullable *>(fixed_columns[j]))
@@ -573,17 +591,17 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
             if (has_null_flags)
                 setNullFlags(fixed_null_maps, 0);
         }
-        else if (rows_end > rows.begin && (has_null_flags || rows_end - rows.begin >= min_rows_to_batch_pack_sub_range))
+        else if (batch_packs_sub_range)
         {
-            /// Only the batch packing sets null flags.
             prepared_keys_begin = rows.begin;
             packFixedBatchRange(fixed_columns.size(), fixed_columns, fixed_sizes, prepared_keys, rows.begin, rows_end);
             if (has_null_flags)
             {
-                for (const UInt8 *& null_map : fixed_null_maps)
+                std::array<const UInt8 *, 8> null_maps = fixed_null_maps;
+                for (const UInt8 *& null_map : null_maps)
                     if (null_map)
                         null_map += rows.begin;
-                setNullFlags(fixed_null_maps, rows.begin);
+                setNullFlags(null_maps, rows.begin);
             }
         }
     }
@@ -593,14 +611,14 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
     /// block and permits reads up to 15 bytes past its end.
     [[nodiscard]] ALWAYS_INLINE std::pair<Keys, std::string_view> getKeyParts(ssize_t row) const
     {
-        return {getFixedKeys(row), stringAt(stringPositionOf(row))};
+        return {getFixedKeys(row), stringOfRow(row, stringPositionOf(row))};
     }
 
     ALWAYS_INLINE ArenaKeysAndPackedStringHolder<Keys> getKeyHolder(ssize_t row, Arena & pool) const
     {
         const Keys keys = getFixedKeys(row);
         const ssize_t position = stringPositionOf(row);
-        const std::string_view str = stringAt(position);
+        const std::string_view str = stringOfRow(row, position);
         if (!entry_hashes.empty())
         {
             /// The content hash of the entry, computed for the first row with it, continues with the
@@ -665,6 +683,18 @@ private:
         return {data, string_offsets[i] - string_offsets[i - 1]};
     }
 
+    /// The string of the row, at `position` in the buffers that `stringAt` reads: an empty one at a NULL.
+    [[nodiscard]] ALWAYS_INLINE std::string_view stringOfRow(ssize_t row, ssize_t position) const
+    {
+        const std::string_view str = stringAt(position);
+        if constexpr (for_sub_range)
+        {
+            if (null_map_of_kept_strings && null_map_of_kept_strings[row])
+                return {str.data(), 0};
+        }
+        return str;
+    }
+
     /// Any non-zero byte of a null map is a NULL: `if(c, NULL, x)` with a `UInt8` condition takes `c` as the null map.
     static bool hasStringUnderNull(const UInt8 * null_map, const IColumn::Offset * offsets, ssize_t begin, ssize_t end)
     {
@@ -720,6 +750,28 @@ private:
         return flag;
     }
 
+    /// Bit `i` is the null flag of the `i`-th fixed-width key in the order of `packedFixedKeysOrder`, the next bit that
+    /// of the string key.
+    void initNullFlags()
+    {
+        size_t offset = 0;
+        size_t bit = 0;
+        for (const size_t size : {16, 8, 4, 2, 1})
+        {
+            for (size_t j = 0; j < fixed_sizes.size(); ++j)
+            {
+                if (fixed_sizes[j] != size)
+                    continue;
+                value_offsets[j] = static_cast<UInt8>(offset);
+                null_bits[j] = static_cast<UInt8>(bit++);
+                offset += size;
+            }
+        }
+        null_flags_offset = offset;
+        if (string_null_map || (low_cardinality_strings && low_cardinality_strings->getDictionary().nestedColumnIsNullable()))
+            string_null_flag = static_cast<UInt8>(1u << bit);
+    }
+
     /// Zeroes `value_mask` and sets `flag` in the keys whose element of `null_map` is not zero.
     static void NO_SANITIZE_UNSIGNED_OVERFLOW
     setNullFlag(Keys * __restrict keys, size_t size, const UInt8 * __restrict null_map, Keys value_mask, Keys flag)
@@ -743,21 +795,15 @@ private:
     }
 
     /// `null_maps[j]` (null when fixed-width column `j` is not nullable) and `prepared_keys` start at row `begin`.
-    void setNullFlags(const std::vector<const UInt8 *> & null_maps, size_t begin)
+    void setNullFlags(const std::array<const UInt8 *, 8> & null_maps, size_t begin)
     {
         Keys * keys = prepared_keys.data();
         const size_t size = prepared_keys.size();
-        const std::vector<size_t> order = packedFixedKeysOrder(fixed_sizes);
-        size_t offset = 0;
-        for (size_t bit = 0; bit < order.size(); ++bit)
-        {
-            const size_t j = order[bit];
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
             if (null_maps[j])
-                setNullFlag(keys, size, null_maps[j], bytesMask(offset, fixed_sizes[j]), nullFlag(bit));
-            offset += fixed_sizes[j];
-        }
+                setNullFlag(keys, size, null_maps[j], bytesMask(value_offsets[j], fixed_sizes[j]), nullFlag(null_bits[j]));
 
-        const Keys string_flag = nullFlag(order.size());
+        const Keys string_flag = nullFlag(fixed_columns.size());
         if (string_null_map)
         {
             setNullFlag(keys, size, string_null_map + begin, Keys{}, string_flag);
@@ -806,19 +852,17 @@ private:
     {
         Columns copies;
         ColumnRawPtrs copied_columns;
-        std::vector<const UInt8 *> copied_null_maps;
-        for (const IColumn * column : fixed_columns)
+        std::array<const UInt8 *, 8> copied_null_maps{};
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
         {
-            copies.push_back(column->cut(begin, end - begin)->convertToFullColumnIfLowCardinality());
+            copies.push_back(fixed_columns[j]->cut(begin, end - begin)->convertToFullColumnIfLowCardinality());
             const IColumn * copy = copies.back().get();
-            const UInt8 * null_map = nullptr;
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(copy))
             {
-                null_map = nullable->getNullMapData().data();
+                copied_null_maps[j] = nullable->getNullMapData().data();
                 copy = &nullable->getNestedColumn();
             }
             copied_columns.push_back(copy);
-            copied_null_maps.push_back(null_map);
         }
         prepared_keys_begin = begin;
         packFixedBatch(copied_columns.size(), copied_columns, fixed_sizes, prepared_keys);
@@ -841,11 +885,25 @@ private:
             return prepared_keys[row];
     }
 
-    /// Packs the fixed-width values of a row of a short sub-range, which has no prepared values. Out of line,
-    /// so the accessors stay small enough to inline into the per-row loops.
+    /// Packs the fixed-width values and the null flags of a row of a short sub-range, which has no prepared values. Out
+    /// of line, so the accessors stay small enough to inline into the per-row loops.
     [[nodiscard]] NO_INLINE Keys packFixedKeys(ssize_t row) const
     {
-        return packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
+        Keys keys = packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
+        if (!has_null_flags)
+            return keys;
+        auto * bytes = reinterpret_cast<UInt8 *>(&keys);
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            if (fixed_null_maps[j] && fixed_null_maps[j][row])
+            {
+                memset(bytes + value_offsets[j], 0, fixed_sizes[j]);
+                bytes[null_flags_offset] |= static_cast<UInt8>(1u << null_bits[j]);
+            }
+        }
+        if (string_null_flag && (string_null_map ? string_null_map[row] : low_cardinality_strings->getIndexAt(row) == 0))
+            bytes[null_flags_offset] |= string_null_flag;
+        return keys;
     }
 };
 
