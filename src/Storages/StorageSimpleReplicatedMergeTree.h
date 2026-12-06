@@ -207,6 +207,10 @@ public:
     /// every part is written to the backup by one of the replicas that have it, and the parts covered by the parts of another replica are not written.
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
+    /// The definition of the table in a backup is made of the metadata in Keeper: this replica can lag behind the other replicas
+    /// in applying `ALTER` queries, and the parts of the backup can be written by the other replicas.
+    void applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const override;
+
     /// If several replicas are restored by one query, the data is restored by one of them: the parts are added to the common set of parts.
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 

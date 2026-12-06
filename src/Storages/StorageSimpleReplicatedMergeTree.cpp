@@ -8,6 +8,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Databases/DatabasesCommon.h>
 #include <Disks/SingleDiskVolume.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadHelpers.h>
@@ -1083,6 +1084,45 @@ void StorageSimpleReplicatedMergeTree::backupData(
     };
 
     backup_entries_collector.addPostTask(post_collecting_task);
+}
+
+void StorageSimpleReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup");
+
+    /// The errors are not ignored: the backup would have a definition that does not correspond to the data.
+    auto zookeeper = getZooKeeper();
+    const String metadata_path = fs::path(zookeeper_path) / "metadata";
+    const String columns_path = fs::path(zookeeper_path) / "columns";
+
+    /// The metadata and the columns are changed in one transaction but they are read by two requests.
+    static constexpr size_t max_attempts = 10;
+    for (size_t attempt = 0;; ++attempt)
+    {
+        Coordination::Stat stat;
+        String metadata_str = zookeeper->get(metadata_path, &stat);
+        String columns_str = zookeeper->get(columns_path);
+
+        Coordination::Stat stat_after;
+        zookeeper->get(metadata_path, &stat_after);
+        if (stat_after.version != stat.version)
+        {
+            if (attempt + 1 >= max_attempts)
+                throw Exception(ErrorCodes::ABORTED,
+                    "Cannot read the metadata of table {} from Keeper for a backup: it is changed concurrently", getStorageID().getNameForLogs());
+            continue;
+        }
+
+        auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+
+        /// The settings and the comment of the table are not replicated, so they are taken from this replica.
+        if (stat.version > current_metadata->getMetadataVersion())
+        {
+            auto metadata_from_keeper = buildMetadataFromKeeper(metadata_str, columns_str, stat.version, current_metadata, getContext());
+            applyMetadataChangesToCreateQuery(create_query, metadata_from_keeper, getContext(), /*validate_new_create_query=*/ false);
+        }
+        return;
+    }
 }
 
 void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
