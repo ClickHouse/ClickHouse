@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Sources/LazyFinalSharedState.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -473,6 +474,10 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
     /// We need either a filter or prewhere/row_policy to make this worthwhile.
     if (!filter_step && !reading_step->getPrewhereInfo() && !reading_step->getRowLevelFilter())
+        return;
+
+    /// The key set built below would skip rows that a stateful function sees before the filter.
+    if ((filter_step && hasRowDependentFunctions(filter_step->getExpression())) || hasRowDependentFilters(*reading_step))
         return;
 
     const auto & metadata_snapshot = reading_step->getStorageMetadata();

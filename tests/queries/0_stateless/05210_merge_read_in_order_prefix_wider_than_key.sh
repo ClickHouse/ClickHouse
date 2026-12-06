@@ -111,12 +111,12 @@ $CLICKHOUSE_CLIENT --max_rows_to_read 0 --query "
     ORDER BY event_time_microseconds
 "
 
-# Each `ReadFromMergeTree` logs which way it spread its mark ranges. The alias child - whose
-# snapshot key is one column short of the prefix - must not read in order: the guard in
-# `ReadFromMergeTree::canReadInOrder` refuses it instead of resizing the expression list into null
-# `ASTPtr`s. `ReadFromMerge::requestReadingInOrder` is all-or-nothing (its `canReadInOrder`
-# preflight asks every child before switching any of them), so `z_plain` does not read in order
-# either: the `Merge` keeps its own sorting step, and both children use the default path.
+# Each `ReadFromMergeTree` logs which way it spread its mark ranges. The widened prefix is refused
+# for the whole `Merge`: `ReadFromMerge::requestReadingInOrder` asks every child read whether it can
+# honor the prefix before switching any of them, and the alias child - whose snapshot key is one
+# column short of the prefix - cannot. So neither child reads in order: `z_plain` is not left reading
+# in order for a `Merge` that falls back to `Sorting` anyway, and the alias child does not resize its
+# sorting-key expression list into null `ASTPtr`s.
 $CLICKHOUSE_CLIENT --max_rows_to_read 0 --query "
     SELECT 'spread with order: ' || toString(countIf(message = 'Spreading ranges among streams with order'))
     FROM system.text_log

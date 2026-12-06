@@ -433,6 +433,9 @@ public:
     /// enabled, would also flip `can_use_per_part_prefetching` back to `true` and produce a
     /// different pipeline shape than the original step it was rebuilt from.
     void copyReadInOrderContractFrom(const ReadFromMergeTree & source);
+
+    /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
+    bool canReadInOrderWithPrefix(size_t prefix_size) const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
     void copyVirtualRowConversions(const ReadFromMergeTree & other)
     {
@@ -699,6 +702,9 @@ public:
 
     bool canRemoveUnusedColumns() const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
+    ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter_info.has_value(); }
     const std::optional<TopKFilterInfo> & getTopKFilterInfo() const { return top_k_filter_info; }
