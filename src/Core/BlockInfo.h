@@ -33,11 +33,14 @@ struct BlockInfo
       */
 
     /** from_unbounded_stream:
-      * The block belongs to the result of a query whose stream may never end, see `QueryPipelineBuilder::isUnbounded`.
+      * A server sets it on the `Data` blocks with rows of a query result whose stream may never end, see
+      * `QueryPipeline::isUnbounded`.
       */
 
-/// The revision argument is expanded only in BlockInfo.cpp, so `ProtocolDefines.h` is not needed
-/// here (`Block.h` pulls this header into nearly every translation unit).
+/// The revision argument is expanded only in BlockInfo.cpp, so `ProtocolDefines.h` is not needed here
+/// (`Block.h` pulls this header into nearly every translation unit). A field of a revision from
+/// `DBMS_MIN_REVISION_WITH_UNBOUNDED_STREAM_IN_BLOCK_INFO` on is written only when it differs from its
+/// default (see `isFieldWritten` in BlockInfo.cpp).
 #define APPLY_FOR_BLOCK_INFO_FIELDS(M)                                                                                \
     M(bool,               is_overflows,         false, 1, 0)                                                          \
     M(Int32,              bucket_num,           -1,    2, 0)                                                          \
