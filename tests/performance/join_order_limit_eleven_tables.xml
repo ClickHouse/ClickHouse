@@ -1,0 +1,45 @@
+<test>
+    <!-- A cached hash table size from the previous run can change the join order between runs. -->
+    <settings>
+        <use_hash_table_stats_for_join_reordering>0</use_hash_table_stats_for_join_reordering>
+    </settings>
+
+    <create_query>CREATE TABLE jol_f1 (id UInt64, m UInt64, a1 UInt64, a2 UInt64, a3 UInt64, a4 UInt64, a5 UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_f2 (id UInt64, m UInt64, b1 UInt64, b2 UInt64, b3 UInt64, b4 UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d1 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d2 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d3 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d4 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d5 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d6 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d7 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d8 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE jol_d9 (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO jol_f1 SELECT number, number % 1000000, number % 1000, number % 100, number % 100, number % 100, number % 100 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO jol_f2 SELECT number, number % 1000000, number % 100, number % 100, number % 100, number % 100 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO jol_d1 SELECT number, number FROM numbers(1000)</fill_query>
+    <fill_query>INSERT INTO jol_d2 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d3 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d4 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d5 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d6 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d7 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d8 SELECT number, number FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO jol_d9 SELECT number, number FROM numbers(100)</fill_query>
+
+    <!-- Eleven tables in one join graph: reordered together unless the default query_plan_optimize_join_order_limit splits them. -->
+    <query>SELECT count() FROM jol_f1 JOIN jol_f2 ON jol_f1.m = jol_f2.m JOIN jol_d1 ON jol_f1.a1 = jol_d1.id JOIN jol_d2 ON jol_f1.a2 = jol_d2.id JOIN jol_d3 ON jol_f1.a3 = jol_d3.id JOIN jol_d4 ON jol_f1.a4 = jol_d4.id JOIN jol_d5 ON jol_f1.a5 = jol_d5.id JOIN jol_d6 ON jol_f2.b1 = jol_d6.id JOIN jol_d7 ON jol_f2.b2 = jol_d7.id JOIN jol_d8 ON jol_f2.b3 = jol_d8.id JOIN jol_d9 ON jol_f2.b4 = jol_d9.id WHERE jol_d1.x = 7</query>
+
+    <drop_query>DROP TABLE IF EXISTS jol_f1</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_f2</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d1</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d2</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d3</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d4</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d5</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d6</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d7</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d8</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jol_d9</drop_query>
+</test>
