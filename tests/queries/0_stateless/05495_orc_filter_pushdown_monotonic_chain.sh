@@ -98,6 +98,54 @@ SELECT 'dotted', count() FROM file(currentDatabase() || '_05495_dotted.orc', ORC
 SELECT 'dotted', count() FROM file(currentDatabase() || '_05495_dotted.orc', ORC, 't Tuple(`x.y` Int64, x Tuple(y Int64))')
     WHERE t.x.y = 7 SETTINGS optimize_functions_to_subcolumns = 1;
 
+-- DATE and TIMESTAMP columns: 1000 rows a day and 8 seconds a row.
+SET session_timezone = 'UTC';
+INSERT INTO FUNCTION file(currentDatabase() || '_05495_dt.orc', ORC)
+    SELECT number AS id, toDate32('2020-01-01') + intDiv(number, 1000) AS d,
+        toDateTime64('2020-01-01 00:00:00', 3, 'UTC') + toIntervalSecond(number * 8) AS ts
+    FROM numbers(200000);
+SELECT 'toStartOfMonth', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toStartOfMonth(d) = '2020-03-01');
+SELECT 'toYYYYMM', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toYYYYMM(d) = 202002);
+SELECT 'toMonday', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toMonday(d) = '2020-01-06');
+SELECT 'toDate', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toDate(ts) = '2020-01-10');
+SELECT 'toStartOfHour', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toStartOfHour(ts) = '2020-01-10 05:00:00');
+SELECT 'toDate reader time zone', count() FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE indexHint(toDate(ts) = '2020-01-10')
+    SETTINGS input_format_orc_reader_time_zone_name = 'Asia/Tokyo';
+SELECT 'toDate', count(), sum(id) FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE toDate(ts) = '2020-01-10';
+SELECT 'toDate', count(), sum(id) FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE toDate(ts) = '2020-01-10'
+    SETTINGS input_format_orc_filter_push_down = 0;
+SELECT 'toStartOfMonth', count(), sum(id) FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE toStartOfMonth(d) = '2020-03-01';
+SELECT 'toStartOfMonth', count(), sum(id) FROM file(currentDatabase() || '_05495_dt.orc', ORC) WHERE toStartOfMonth(d) = '2020-03-01'
+    SETTINGS input_format_orc_filter_push_down = 0;
+
+-- A NULL read as the default of a non-Nullable DATE or TIMESTAMP column.
+INSERT INTO FUNCTION file(currentDatabase() || '_05495_dt_null.orc', ORC)
+    SELECT if(number = 15000, NULL, toDate32('2020-01-01') + intDiv(number, 1000))::Nullable(Date32) AS d,
+        if(number = 15000, NULL, toDateTime64('2020-01-01 00:00:00', 9, 'UTC') + toIntervalSecond(number * 8))::Nullable(DateTime64(9, 'UTC')) AS ts
+    FROM numbers(40000);
+SELECT 'date default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9)') WHERE toYear(d) = 1970
+    SETTINGS input_format_null_as_default = 1;
+SELECT 'date default pruned', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9)') WHERE indexHint(toStartOfMonth(d) = '1970-01-01')
+    SETTINGS input_format_null_as_default = 1;
+SELECT 'timestamp default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9)') WHERE toDate(ts) = '1970-01-01'
+    SETTINGS input_format_null_as_default = 1;
+SELECT 'timestamp default pruned', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9)') WHERE indexHint(toDate(ts) = '1970-01-01')
+    SETTINGS input_format_null_as_default = 1;
+-- A NULL read as a column DEFAULT.
+SELECT 'date column default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32 DEFAULT ''2020-03-15'', ts DateTime64(9)')
+    WHERE toStartOfMonth(d) = '2020-03-01' SETTINGS input_format_null_as_default = 1;
+SELECT 'timestamp column default', count() FROM file(currentDatabase() || '_05495_dt_null.orc', ORC, 'd Date32, ts DateTime64(9) DEFAULT ''2020-03-15 00:00:00''')
+    WHERE toStartOfHour(ts) = '2020-03-15 00:00:00' SETTINGS input_format_null_as_default = 1;
+
+-- Timestamps around the epoch.
+INSERT INTO FUNCTION file(currentDatabase() || '_05495_epoch.orc', ORC)
+    SELECT toDateTime64('1969-12-31 23:59:58', 6, 'UTC') + toIntervalMicrosecond(number * 400) AS ts FROM numbers(20000)
+    SETTINGS output_format_orc_row_index_stride = 1000;
+SELECT 'epoch', count(), min(ts), max(ts) FROM file(currentDatabase() || '_05495_epoch.orc', ORC) WHERE toUnixTimestamp64Milli(ts) BETWEEN -1 AND 0;
+SELECT 'epoch', count(), min(ts), max(ts) FROM file(currentDatabase() || '_05495_epoch.orc', ORC) WHERE toUnixTimestamp64Milli(ts) BETWEEN -1 AND 0
+    SETTINGS input_format_orc_filter_push_down = 0;
+SELECT 'epoch read', count() FROM file(currentDatabase() || '_05495_epoch.orc', ORC) WHERE indexHint(toUnixTimestamp64Milli(ts) BETWEEN -1 AND 0);
+
 SYSTEM FLUSH LOGS query_log;
 SELECT 'tuple', read_rows FROM system.query_log
     WHERE current_database = currentDatabase() AND log_comment = '05495_tuple' AND type = 'QueryFinish';
