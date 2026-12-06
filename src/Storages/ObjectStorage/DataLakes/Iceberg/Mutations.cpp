@@ -1348,7 +1348,7 @@ namespace
 /// the `mutate` retry loop so validation is bound to the exact metadata version
 /// that will be written, closing the TOCTOU gap where a concurrent writer commits
 /// incompatible files after a pre-check. See issue #102508 and the PR #105893 review.
-/// Also collects the partition of each live data file, which its position deletes take.
+/// Also collects the partition of each live data file, which its position deletes take, unless `data_file_partitions` is null.
 void validateSnapshotForMutation(
     Poco::JSON::Object::Ptr metadata,
     ObjectStoragePtr object_storage,
@@ -1357,7 +1357,7 @@ void validateSnapshotForMutation(
     LoggerPtr log,
     Int32 current_schema_id,
     bool allow_deletion_vectors,
-    DataFilePartitions & data_file_partitions)
+    DataFilePartitions * data_file_partitions)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1429,9 +1429,10 @@ void validateSnapshotForMutation(
                         recorded_value);
             }
 
-            data_file_partitions.emplace(
-                file_entry->parsed_entry->file_path_key.serialize(),
-                DataFilePartition{manifest_list_entry.partition_spec_id, file_entry->resolved_schema_id, partition_value});
+            if (data_file_partitions)
+                data_file_partitions->emplace(
+                    file_entry->parsed_entry->file_path_key.serialize(),
+                    DataFilePartition{manifest_list_entry.partition_spec_id, file_entry->resolved_schema_id, partition_value});
         }
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
@@ -1536,7 +1537,7 @@ void mutate(
             log,
             static_cast<Int32>(current_schema_id),
             /* allow_deletion_vectors */ format_version >= 3,
-            data_file_partitions);
+            /* data_file_partitions */ format_version >= 3 ? nullptr : &data_file_partitions);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
