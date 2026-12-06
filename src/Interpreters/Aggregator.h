@@ -990,7 +990,24 @@ private:
 
     /// Process one data block, aggregate the data into a hash table.
     template <bool for_sub_range, typename Method>
+    requires (!MergeBlocksOnlyAggregationMethod<Method>)
     void executeImpl(
+        Method & method,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        LastElementCacheStats & consecutive_keys_cache_stats,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// A method that only `mergeBlocks` builds aggregates no source rows, so it gets no aggregation loops.
+    template <bool for_sub_range, typename Method>
+    requires MergeBlocksOnlyAggregationMethod<Method>
+    [[noreturn]] void executeImpl(
         Method & method,
         Arena * aggregates_pool,
         size_t row_begin,

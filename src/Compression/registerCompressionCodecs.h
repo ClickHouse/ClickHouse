@@ -27,6 +27,7 @@ void registerCodecSZ3(CompressionCodecFactory & factory);
 void registerCodecPco(CompressionCodecFactory & factory);
 void registerCodecFSST(CompressionCodecFactory & factory);
 void registerCodecWallaby(CompressionCodecFactory & factory);
+void registerCodecMinLZ(CompressionCodecFactory & factory);
 
 CompressionCodecPtr getCompressionCodecLZ4(int level);
 CompressionCodecPtr getCompressionCodecZSTD(int level);
