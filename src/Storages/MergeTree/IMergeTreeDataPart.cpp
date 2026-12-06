@@ -50,6 +50,9 @@
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/JSON.h>
@@ -114,6 +117,8 @@ namespace CurrentMetrics
 namespace ProfileEvents
 {
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event UniqueKeySSTReaderCacheHits;
+    extern const Event UniqueKeySSTReaderCacheMisses;
 }
 
 namespace DimensionalMetrics
@@ -145,6 +150,7 @@ namespace MergeTreeSetting
 namespace Setting
 {
     extern const SettingsBool merge_tree_use_prefixes_deserialization_thread_pool;
+    extern const SettingsUInt64 unique_key_sst_reader_cache_max_probe_rows;
     extern const SettingsBool use_streaming_marks_compression;
 }
 
@@ -1119,7 +1125,8 @@ void IMergeTreeDataPart::loadIndexMarksToCache(MarkCache * index_mark_cache) con
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         }
@@ -1172,6 +1179,22 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+#if USE_ROCKSDB
+namespace
+{
+/// Nullopt when the part has no SST checksum entry (non-UNIQUE KEY or legacy): never cached.
+std::optional<UniqueKeySSTReaderCacheKey> getSSTReaderCacheKey(const IMergeTreeDataPart & part)
+{
+    const auto it = part.checksums.files.find(SSTIndexWriter::FILE_NAME);
+    if (it == part.checksums.files.end())
+        return std::nullopt;
+    /// Same shape as `getPathForCacheKey` (private, so not reusable here).
+    return UniqueKeySSTReaderCacheKey{
+        part.getDataPartStorage().getDiskName() + ":" + part.getRelativePathOfActivePart(), it->second.file_hash};
+}
+}
+#endif
+
 void IMergeTreeDataPart::clearCaches()
 {
     if (cleared_data_in_caches.exchange(true) || is_duplicate)
@@ -1186,6 +1209,15 @@ void IMergeTreeDataPart::clearCaches()
 
     /// Remove from other caches of secondary indexes
     removeFromVectorIndexCache(storage.getContext()->getVectorSimilarityIndexCache().get());
+
+#if USE_ROCKSDB
+    /// A cached SST reader keeps the part's index + filter blocks resident.
+    if (auto key = getSSTReaderCacheKey(*this))
+    {
+        if (auto sst_reader_cache = storage.getContext()->getUniqueKeySSTReaderCache())
+            sst_reader_cache->remove(*key);
+    }
+#endif
 
     /// Remove deserialized columns from cache
     if (mayStoreColumnsInColumnsCache())
@@ -2293,6 +2325,44 @@ std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
         return getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart();
     return toString(uuid);
 }
+
+#if USE_ROCKSDB
+SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const
+{
+    const auto block_cache = storage.getContext()->getUniqueKeyIndexCache();
+    const auto direct_open = [&]
+    {
+        return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
+    };
+
+    /// A shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
+    if (rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
+        return direct_open();
+
+    auto cache = storage.getContext()->getUniqueKeySSTReaderCache();
+    if (!cache)
+        return direct_open();
+
+    /// A non-Active part is transient (its SST may still be rewritten under the same name);
+    /// after `clearCaches` the part must not re-populate the cache.
+    if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
+        return direct_open();
+    const auto key = getSSTReaderCacheKey(*this);
+    if (!key)
+        return direct_open();
+
+    /// An open failure propagates out of `getOrSet` and is never cached.
+    auto [reader, loaded] = cache->getOrSet(*key, [&]
+    {
+        return openCachedSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
+    });
+    /// `clearCaches` may have run while the reader was opening.
+    if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
+        cache->remove(*key);
+    ProfileEvents::increment(loaded ? ProfileEvents::UniqueKeySSTReaderCacheMisses : ProfileEvents::UniqueKeySSTReaderCacheHits);
+    return reader;
+}
+#endif
 
 void IMergeTreeDataPart::loadDefaultCompressionCodec()
 {
