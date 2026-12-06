@@ -788,64 +788,74 @@ Columns MergeJoinAlgorithm::getEmptyResultColumns(size_t pos) const
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState()
 {
-    if (all_join_state && all_join_state->finished())
+    if (!all_join_state)
+        return {};
+
+    chassert(cursors.size() == 2);
+    auto & state = *all_join_state;
+
+    for (size_t i = 0; i < 2; ++i)
     {
+        if (state.complete[i])
+            continue;
+
+        if (cursors[i].isValid() && state.keys[i].equals(cursors[i]))
+        {
+            size_t pos = cursors[i].getRow();
+            size_t num = nextDistinct(cursors[i]);
+            stat.matched_rows.side(i) += num;
+            state.addRange(i, cursors[i].getCurrent().clone(), pos, num);
+        }
+        state.complete[i] = cursors[i].isValid() || cursors[i].fullyCompleted();
+    }
+
+    if (!state.complete[0] && !state.complete[1])
+        return Status(state.numRows(0) <= state.numRows(1) ? 0 : 1);
+
+    /// Each left range is joined with every right row, so right ranges can be dropped only when there is one left range.
+    size_t other = state.complete[0] ? 1 : 0;
+    if (!state.complete[other] && (state.numRanges(other) == 0 || (other == 1 && state.numRanges(0) > 1)))
+        return Status(other);
+
+    stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, state.blocksStored());
+
+    if (state.output_rows == 0)
+        state.output = getEmptyResultColumns();
+
+    bool valid = !state.empty();
+    while (valid && (!max_block_size || state.output_rows < max_block_size))
+    {
+        const auto & left_range = state.getLeft();
+        const auto & right_range = state.getRight();
+
+        state.output_rows += left_range.length;
+
+        size_t i = 0;
+        /// Copy left block
+        for (const auto & col : left_range.chunk.getColumns())
+            state.output[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
+        /// And replicate current right column
+        for (const auto & col : right_range.chunk.getColumns())
+            state.output[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+        valid = state.next();
+    }
+
+    bool key_done = state.complete[0] && state.complete[1];
+    if (!valid && !key_done)
+    {
+        state.dropIncompleteSide();
+        if (!max_block_size || state.output_rows < max_block_size)
+            return Status(other);
+    }
+
+    Chunk result(std::move(state.output), state.output_rows);
+    state.output_rows = 0;
+    if (!valid && key_done)
         all_join_state.reset();
-    }
 
-    if (all_join_state)
-    {
-        chassert(cursors.size() == 2);
-        /// Accumulate blocks with same key in all_join_state
-        for (size_t i = 0; i < 2; ++i)
-        {
-            if (cursors[i].isValid() && all_join_state->keys[i].equals(cursors[i]))
-            {
-                size_t pos = cursors[i].getRow();
-                size_t num = nextDistinct(cursors[i]);
-                stat.matched_rows.side(i) += num;
-                all_join_state->addRange(i, cursors[i].getCurrent().clone(), pos, num);
-            }
-        }
-
-        for (size_t i = 0; i < cursors.size(); ++i)
-        {
-            if (!cursors[i].isValid() && !cursors[i].fullyCompleted())
-            {
-                return Status(i);
-            }
-        }
-        /// If current position is valid, then we've found new key, can join accumulated data
-
-        stat.max_blocks_loaded = std::max(stat.max_blocks_loaded, all_join_state->blocksStored());
-
-        /// join all rows with current key
-        MutableColumns result_cols = getEmptyResultColumns();
-
-        size_t total_rows = 0;
-        while (!max_block_size || total_rows < max_block_size)
-        {
-            const auto & left_range = all_join_state->getLeft();
-            const auto & right_range = all_join_state->getRight();
-
-            total_rows += left_range.length;
-
-            size_t i = 0;
-            /// Copy left block
-            for (const auto & col : left_range.chunk.getColumns())
-                result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
-            /// And replicate current right column
-            for (const auto & col : right_range.chunk.getColumns())
-                result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
-            bool valid = all_join_state->next();
-            if (!valid)
-                break;
-        }
-
-        if (total_rows)
-            return Status(Chunk(std::move(result_cols), total_rows));
-    }
-    return {};
+    if (!result.getNumRows())
+        return {};
+    return Status(std::move(result));
 }
 
 std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinState()
@@ -1392,14 +1402,15 @@ Chunk MergeJoinAlgorithm::createBlockWithDefaults(size_t source_num)
 
 IMergingAlgorithm::Status MergeJoinAlgorithm::merge()
 {
+    /// Before the refill below: an open `ALL` key group decides itself which side to read next.
+    if (auto result = handleAllJoinState())
+        return std::move(*result);
+
     if (!cursors[0].isValid() && !cursors[0].fullyCompleted())
         return Status(0);
 
     if (!cursors[1].isValid() && !cursors[1].fullyCompleted())
         return Status(1);
-
-    if (auto result = handleAllJoinState())
-        return std::move(*result);
 
     if (auto result = handleAsofJoinState())
         return std::move(*result);
