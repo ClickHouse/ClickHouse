@@ -131,7 +131,8 @@ pull request - the startup path and one pipeline - plus the focused checks in
 `utils/windows-selftest`. Everything past that is still unexecuted: the client against a real
 server, `clickhouse-local` over actual files, any of the test suites, and the binary on a real
 Windows machine rather than on Wine, which stubs enough of the platform that some behaviour
-cannot be checked there at all (see [CI](#ci)). Note for a development host that is
+cannot be checked there at all (see [CI](#ci)). The binary that CI publishes makes the last of
+these possible without a cross-build. Note for a development host that is
 not `x86_64`: an `x86_64` PE needs an `x86_64` host, or an emulator such as FEX, which Wine on
 ARM does not ship.
 
@@ -202,12 +203,19 @@ installs `mingw-w64`.
 
 The job publishes `clickhouse.exe` as an artifact, linked from its CI report. It is the file as
 it was linked, not compressed, so that it can be downloaded to a Windows machine and run there.
-Nothing else in CI uses it. This is the binary of an unfinished port (see
-[Remaining work](#remaining-work)): it is published so that the port can be tried without a
-cross-build, not as a supported build.
+Nothing else in CI uses it. The binary of the latest commit in `master` is also available at a
+fixed address, like the binaries of the other platforms:
 
-The job is part of the `PR` workflow only. The `BackportPR` workflow does not run it, so a
-cherry-pick to a release branch can break the Windows build without a CI signal.
+```text
+https://builds.clickhouse.com/master/windows/clickhouse.exe
+```
+
+This is the binary of an unfinished port (see [Remaining work](#remaining-work)): it is
+published so that the port can be tried without a cross-build, not as a supported build.
+
+The job is part of the `PR` and `MasterCI` workflows. The `BackportPR` and `ReleaseBranchCI`
+workflows do not run it, so a cherry-pick to a release branch can break the Windows build
+without a CI signal.
 
 The job then **runs** what it built, under Wine: `clickhouse.exe --version` and
 `clickhouse.exe local --query "SELECT 1"`. That is why this cross-build, alone among the ones
