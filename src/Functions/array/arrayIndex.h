@@ -762,7 +762,8 @@ private:
     {
         const auto & needle = arguments[1];
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        if (!isDynamic(needle.type) || !array_type || input_rows_count == 0)
+        /// A `Tuple` is read by the active type of its elements, and an `Array` or a `Map` stays as it is.
+        if (!hasDynamicOrVariant(*needle.type) || isVariant(needle.type) || !array_type || input_rows_count == 0)
             return nullptr;
 
         /// The elements that are a represented `FixedString` are compared with the `String` of the needle by their bytes as well.
@@ -773,8 +774,11 @@ private:
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             active_types[row] = getActiveValueType(*needle.column, row, needle.type);
-            unwrap[row] = hasFixedStringWithTextRepresentation(*active_types[row])
-                || (elements_represented && isStringOrFixedString(removeLowCardinalityAndNullable(active_types[row])));
+            const DataTypePtr & active = active_types[row];
+            unwrap[row] = !isNothing(active) && !active->equals(*needle.type)
+                && (hasFixedStringWithTextRepresentation(*active)
+                    || (elements_represented
+                        && (isStringOrFixedString(removeLowCardinalityAndNullable(active)) || WhichDataType(active).isTuple())));
             has_unwrapped |= unwrap[row];
         }
         if (!has_unwrapped)
@@ -819,8 +823,37 @@ private:
         const auto convert = [&](const ColumnArray & array)
         {
             const ColumnWithTypeAndName source{array.getDataPtr(), array_type->getNestedType(), ""};
-            ColumnPtr elements = nullable_elements ? castColumnAccurateOrNull(source, elements_type) : castColumnAccurate(source, elements_type);
-            return ColumnArray::create(elements, array.getOffsetsPtr());
+            if (!nullable_elements)
+                return ColumnArray::create(castColumnAccurate(source, elements_type), array.getOffsetsPtr());
+
+            /// An element that cannot be read is dropped: it matches nothing, and it is not the NULL that a NULL needle matches.
+            ColumnPtr elements = castColumnAccurateOrNull(source, elements_type);
+            const auto & converted_nulls = assert_cast<const ColumnNullable &>(*elements).getNullMapData();
+            IColumn::Filter keep(elements->size(), 1);
+            bool dropped = false;
+            for (size_t i = 0; i < elements->size(); ++i)
+            {
+                if (converted_nulls[i] && !source.column->isNullAt(i))
+                {
+                    keep[i] = 0;
+                    dropped = true;
+                }
+            }
+            if (!dropped)
+                return ColumnArray::create(elements, array.getOffsetsPtr());
+
+            const auto & offsets = array.getOffsets();
+            auto new_offsets = ColumnArray::ColumnOffsets::create();
+            auto & new_offsets_data = new_offsets->getData();
+            new_offsets_data.reserve(offsets.size());
+            size_t kept = 0;
+            for (size_t row = 0; row < offsets.size(); ++row)
+            {
+                for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
+                    kept += keep[i];
+                new_offsets_data.push_back(kept);
+            }
+            return ColumnArray::create(elements->filter(keep, -1), std::move(new_offsets));
         };
 
         ColumnsWithTypeAndName new_arguments = arguments;

@@ -270,3 +270,18 @@ AKb	7A7A
 6162
 1
 1
+-- A Parquet variant is read into a JSON typed path as the bytes of the identifier
+AKb	7A7A
+7A7A
+-- A Tuple of Dynamic that holds a represented FixedString is searched by its bytes
+1	1	1	1
+1
+1
+-- A represented key of a Map lookup does not use the text bloom index
+1
+1
+-- A raw FixedString next to a represented one keeps its bytes in a literal IN set
+1	1
+-- A nullable needle does not match the NULL of an element that cannot be read
+0	0	0
+0	1	1

@@ -718,7 +718,10 @@ void decodeValueIntoTypedPath(
     /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
+    /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+    /// The columns of the two types are the same.
+    const DataTypePtr cast_type = removeFixedStringTextRepresentation(typed_type);
+    auto & cast = context.typed_path_casts->try_emplace(cast_type->getName(), cast_type).first->second;
     const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
 }

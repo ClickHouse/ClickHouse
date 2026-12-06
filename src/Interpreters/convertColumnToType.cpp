@@ -3,6 +3,8 @@
 
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <Analyzer/Utils.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
@@ -509,6 +511,18 @@ ColumnPtr convertColumnToTypeOrNull(
     if (holds_represented)
     {
         field = getFieldFromColumnForFunctionParameter(full, 0, from);
+        /// The type of each leaf of the `Field`: a represented `FixedString` is given as its text, so it is a `String`, and a raw `FixedString`
+        /// holds bytes that must not be parsed as a text.
+        source = rewriteTypeTree(
+            getActiveValueType(unwrapped, 0, from),
+            [](const DataTypePtr & type) -> DataTypePtr
+            {
+                const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get());
+                if (fixed_string && fixed_string->hasCustomTextRepresentation())
+                    return std::make_shared<DataTypeString>();
+                return type;
+            },
+            CustomizationPolicy::Keep);
     }
     else
     {

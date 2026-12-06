@@ -353,3 +353,28 @@ SELECT s FROM t_fs_repr_text_index WHERE s IN ('6162');
 SELECT v FROM t_fs_repr_text_index WHERE t = CAST('abcd' AS FixedString(2, 'Hex'));
 SELECT v FROM t_fs_repr_text_index WHERE t IN (CAST('abcd' AS FixedString(2, 'Hex')));
 DROP TABLE t_fs_repr_text_index;
+
+SELECT '-- A Parquet variant is read into a JSON typed path as the bytes of the identifier';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr_json.parquet', Parquet) SELECT CAST(map('id', CAST('AKb' AS FixedString(2, 'Base58'))) AS Dynamic) AS j SETTINGS engine_file_truncate_on_insert = 1;
+SELECT j.id, hex(j.id) FROM file(currentDatabase() || '_03501_repr_json.parquet', Parquet, $$j JSON(id FixedString(2, 'Base58'))$$);
+SELECT hex(j.id) FROM file(currentDatabase() || '_03501_repr_json.parquet', Parquet, $$j JSON(id FixedString(2))$$);
+
+SELECT '-- A Tuple of Dynamic that holds a represented FixedString is searched by its bytes';
+WITH tuple(CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)) AS x SELECT tuple('ABCD') = x, has([tuple('ABCD')], x), indexOf([tuple('ABCD')], x), countEqual([tuple('ABCD')], x);
+WITH tuple(CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)) AS x SELECT arrayExists(t -> t = x, [tuple('ABCD')]) SETTINGS optimize_rewrite_array_exists_to_has = 0;
+WITH tuple(CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)) AS x SELECT arrayExists(t -> t = x, [tuple('ABCD')]) SETTINGS optimize_rewrite_array_exists_to_has = 1;
+
+SELECT '-- A represented key of a Map lookup does not use the text bloom index';
+DROP TABLE IF EXISTS t_fs_repr_map_text_index;
+CREATE TABLE t_fs_repr_map_text_index (m Map(String, String), v UInt8, INDEX ix mapKeys(m) TYPE ngrambf_v1(2, 1024, 3, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_repr_map_text_index VALUES (map('ABCD', 'hit'), 1), (map('6364', 'miss'), 2);
+SELECT v FROM t_fs_repr_map_text_index WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 'hit';
+SELECT v FROM t_fs_repr_map_text_index WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 'hit' SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_repr_map_text_index;
+
+SELECT '-- A raw FixedString next to a represented one keeps its bytes in a literal IN set';
+WITH CAST('AKb' AS FixedString(2, 'Base58')) AS x, tuple(x, x) AS a, tuple(CAST(x AS Dynamic), toFixedString('zz', 2)) AS b SELECT a = b, [a] IN ([b]);
+
+SELECT '-- A nullable needle does not match the NULL of an element that cannot be read';
+SELECT has([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), indexOf([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), countEqual([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex'))));
+SELECT has([CAST('zz' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), has([CAST('zz' AS Dynamic), NULL::Dynamic], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), has([CAST('zz' AS Dynamic), CAST('6162' AS Dynamic)], CAST('6162' AS Nullable(FixedString(2, 'Hex'))));
