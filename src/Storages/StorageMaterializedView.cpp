@@ -832,6 +832,10 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
 {
     ContextPtr table_context = getContext();
     ClientInfo client_info = table_context->getClientInfo();
+    /// The server initiates the refresh locally. A nested definer view uses both addresses
+    /// to verify the caller before forwarding its query to a shard.
+    client_info.current_address = Poco::Net::SocketAddress(Poco::Net::IPAddress("127.0.0.1"), 0);
+    client_info.initial_address = client_info.current_address;
     auto view_metadata = getInMemoryMetadataPtr(getContext(), false);
     auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
     /// The view query is stored SQL: read table names in it as written.
