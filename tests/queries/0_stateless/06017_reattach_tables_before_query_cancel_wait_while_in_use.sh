@@ -36,7 +36,9 @@ hook_pid=$!
 timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FP PAUSE"
 
 # A slow reader starts using `t` after the check, so the hook has to wait for it after `DETACH`.
-$CLICKHOUSE_CLIENT --query_id "$READER_QUERY_ID" -q "SELECT sum(x) FROM (SELECT x, sleepEachRow(0.5) FROM t) SETTINGS max_block_size = 1, max_threads = 1" >/dev/null 2>&1 &
+# `sleepEachRow` is inside the aggregate, so that the query is not answered from the column statistics without reading `t`.
+# The rows can be read in one block, so allow sleeping for all of them in one block.
+$CLICKHOUSE_CLIENT --query_id "$READER_QUERY_ID" -q "SELECT sum(x + sleepEachRow(0.5)) FROM t SETTINGS max_block_size = 1, max_threads = 1, function_sleep_max_microseconds_per_block = 30000000" >/dev/null 2>&1 &
 reader_pid=$!
 
 for _ in {1..600}
