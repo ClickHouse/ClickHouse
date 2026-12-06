@@ -2658,6 +2658,14 @@ catalog_type,
 [...]
 ```
 
+or, taking the connection parameters from a [named collection](/operations/named-collections):
+
+```sql
+CREATE DATABASE database_name
+ENGINE = DataLakeCatalog(named_collection[, key = value, ...])
+[SETTINGS ...]
+```
+
 The following settings are supported:
 
 | Setting                 | Description                                                                             |
@@ -2681,6 +2689,32 @@ The following settings are supported:
 | `dlf_access_key_secret` | Access key Secret for DLF access                                                        |
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
+
+## Using a named collection {#named-collection}
+
+Instead of the endpoint, the first argument can be the name of a [named collection](/operations/named-collections).
+The `url` key of the collection is the catalog endpoint, and every other key is the setting of the same name
+from the table above, for example `catalog_type`, `warehouse` or `catalog_credential`:
+
+```sql
+CREATE NAMED COLLECTION unity_catalog AS
+    url = 'https://<workspace>.cloud.databricks.com/api/2.1/unity-catalog',
+    catalog_type = 'unity',
+    warehouse = 'my_catalog',
+    catalog_credential = '<client_id>:<client_secret>' NOT OVERRIDABLE;
+
+CREATE DATABASE database_name ENGINE = DataLakeCatalog(unity_catalog);
+```
+
+The values are applied in this order, and a later one replaces an earlier one:
+
+1. The keys of the named collection.
+2. The `key = value` arguments after the collection name, for example `DataLakeCatalog(unity_catalog, vended_credentials = false)`.
+3. The `SETTINGS` clause of the query.
+
+Using the collection requires the `NAMED COLLECTION` privilege on it. Replacing a key the collection stores also
+requires the `SHOW NAMED COLLECTIONS SECRETS` privilege, and a key declared `NOT OVERRIDABLE` cannot be replaced at
+all, neither by an argument nor by `SETTINGS`. Adding a key the collection does not store needs no extra privilege.
 
 ## Table settings {#table-settings}
 
