@@ -1888,7 +1888,7 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
                 object_storage,
                 getName(),
                 storage_id,
-                files_metadata->getTableMetadata(),
+                after_processing,
                 after_processing_settings);
             postProcessor.process(successful_objects, post_processing_failed_paths);
 
