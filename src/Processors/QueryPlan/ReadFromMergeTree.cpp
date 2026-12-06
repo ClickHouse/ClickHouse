@@ -870,6 +870,18 @@ static size_t maxMinMarksPerTaskForParallelReplicas(size_t sum_marks, size_t thr
     return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
 }
 
+/// Applies that bound to the settings of a pool of such a read, in order or not.
+static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
+{
+    if (pool_settings.total_query_nodes <= 1 || !settings[Setting::parallel_replicas_bound_read_task_size])
+        return;
+
+    pool_settings.max_min_marks_per_task = maxMinMarksPerTaskForParallelReplicas(
+        pool_settings.sum_marks, pool_settings.threads, pool_settings.total_query_nodes, settings[Setting::merge_tree_min_read_task_size]);
+    pool_settings.min_marks_for_concurrent_read
+        = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
+}
+
 Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -896,16 +908,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             total_rows = query_info.trivial_limit;
     }
 
-    if (pool_settings.total_query_nodes > 1 && context->getSettingsRef()[Setting::parallel_replicas_bound_read_task_size])
-    {
-        pool_settings.max_min_marks_per_task = maxMinMarksPerTaskForParallelReplicas(
-            pool_settings.sum_marks,
-            pool_settings.threads,
-            pool_settings.total_query_nodes,
-            context->getSettingsRef()[Setting::merge_tree_min_read_task_size]);
-        pool_settings.min_marks_for_concurrent_read
-            = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
-    }
+    boundTaskSizeForParallelReplicas(pool_settings, context->getSettingsRef());
 
     auto pool = std::make_shared<MergeTreeReadPoolParallelReplicas>(
         extension,
@@ -1614,21 +1617,20 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
     if (replicas <= 1)
         return info.min_marks_for_concurrent_read;
 
-    if (query_info.input_order_info)
+    if (!settings[Setting::parallel_replicas_bound_read_task_size])
     {
-        /// A read in order is split between the streams, and each split is read through a pool of its own with one
-        /// thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a part on a
-        /// remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
+        /// Without the bound a read in order is split between the streams, and each split is read through a pool of
+        /// its own with one thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a
+        /// part on a remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
         /// `calculateMinMarksPerTask`), which can be more than a split holds. How far it goes depends on the columns the
         /// pool reads first (those of `PREWHERE`, of a row policy, of the mask of deleted rows), which are not known
         /// here: take it that it goes all the way.
-        if (std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+        if (query_info.input_order_info
+            && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
             return std::max(info.min_marks_for_concurrent_read, info.sum_marks / replicas / 2);
         return info.min_marks_for_concurrent_read;
     }
 
-    if (!settings[Setting::parallel_replicas_bound_read_task_size])
-        return info.min_marks_for_concurrent_read;
     return std::min(
         info.min_marks_for_concurrent_read,
         maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]));
@@ -2518,6 +2520,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         .total_query_nodes = total_query_nodes,
     };
 
+    if (is_parallel_reading_from_replicas)
+        boundTaskSizeForParallelReplicas(pool_settings, settings);
+
     const bool is_local_plan_initiator = isParallelReplicasLocalPlanForInitiator();
     /// Split-stream topology requires both sides to speak the announcement-response protocol so
     /// each `#split_i` pool can ask the initiator "which parts does this stream own?". An older
@@ -2732,6 +2737,10 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         PoolSettings per_split = pool_settings;
         const size_t divisor = std::max<size_t>(num_splits, 1);
         per_split.threads = (pool_settings.threads + divisor - 1) / divisor;
+        /// With the bounded task size the pool of a split also sizes its tasks by the marks of a split, as the pool of a
+        /// read out of order does by the marks and the threads of the whole read (see `calculateMinMarksPerTask`).
+        if (pool_settings.max_min_marks_per_task)
+            per_split.sum_marks = std::max<size_t>(pool_settings.sum_marks / divisor, 1);
         return per_split;
     };
 

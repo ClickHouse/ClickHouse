@@ -1,6 +1,8 @@
 log_comment	stats_collected	pr_used
 06046_ordered_remote_big_tasks_0	1	0
 06046_ordered_remote_big_tasks_1	0	0
+06046_ordered_remote_bounded_0	1	0
+06046_ordered_remote_bounded_1	0	1
 06046_ordered_remote_deleted_mask_0	1	0
 06046_ordered_remote_deleted_mask_1	0	0
 06046_ordered_remote_out_of_order_0	1	0
