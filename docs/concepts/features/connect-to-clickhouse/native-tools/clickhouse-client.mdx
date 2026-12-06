@@ -428,6 +428,31 @@ The conversation keeps its context between questions in the same session, so you
 
 A conversation belongs to one connection to the server. When the client connects again (after a network error, when the server closed an idle connection, or to use a renewed access token), the session is a new one, possibly on another server behind the same address, and what the assistant learned about the previous one does not apply to it. A reconnect that is due is made before the assistant starts answering a question. A reconnect while it is answering stops the answer: no more queries are run and the model is not called again, and no query of the assistant is sent on the new connection. The next question starts a new conversation.
 
+### Fixing a failed query {#ai-sql-generation-fix}
+
+When a query that you type at the SQL prompt fails, whether with a syntax error, an error of the server or an error of the client, the client adds a line about the assistant after the error message:
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Type `? fix` to do so. The assistant is given the failed query with its error, whatever it has seen of your queries before. It finds the cause, tells you what was wrong and runs the corrected query: on its own when the query is a safe read-only one, and after your confirmation otherwise (see [What the assistant can do](#ai-sql-generation-usage)). When the query itself is correct and the error has another cause, such as a missing privilege or a limit, the assistant explains what to do instead.
+
+If the assistant has no provider to use yet, the line names `? login` first:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+A provider counts as set up when it is set in the client configuration file, was chosen with `? login`, has its credential in the environment, or is already in use by the assistant in this session (see [Providers](#ai-sql-generation-providers)). The commands to type are printed in the intense color when the errors go to a terminal, and in backticks otherwise or when the `highlight` option is off.
+
+`? fix` is about the last query that you typed, when it has failed. When it has not, or when the client has connected to the server again since then, `fix` is passed to the assistant as an ordinary question.
+
 ### What the assistant can do {#ai-sql-generation-usage}
 
 To answer a question, the assistant uses a set of tools:
@@ -475,7 +500,7 @@ The assistant needs a model backend. It picks one in this order:
 
 1. An AI provider configured in the client configuration file (see below).
 2. The provider you chose with `? login` (see [Choosing a provider interactively](#ai-sql-generation-login)).
-3. An `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` environment variable.
+3. An `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY` environment variable.
 4. The [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to (or of `clickhouse-local`), used when no client-side provider is available and the server has default credentials configured for AI functions (the `ai_function_text_default_credentials` setting) and has not disabled them (the `allow_ai_functions` setting, enabled by default). This lets the assistant work without any client-side configuration when the server administrator has already set up AI functions.
 
 If none of these is available, the first question of the session offers to set a provider up, as `? login` does.
@@ -498,6 +523,7 @@ looks up in the schema to the provider you choose.
   Ollama at http://127.0.0.1:11434
   Anthropic: an API key
   OpenAI: an API key
+  Google: an API key
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
@@ -508,7 +534,7 @@ It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the sel
 
 - **The `ant` command-line tool of Anthropic**, when it is installed. It signs in to a Claude Console account in the browser, and the usage is billed to that account like usage with an API key. If nobody is signed in, the client offers to run `ant auth login` for you. The client keeps the command that prints a short-lived access token (`ant auth print-credentials --access-token`) and never a token: it runs the command when it needs one.
 - **A model server of your own**: [Ollama](https://ollama.com) (at the address of the `OLLAMA_HOST` environment variable, `127.0.0.1:11434` by default) or [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). A server on your machine is offered when it answers. If `OLLAMA_HOST` names another machine, Ollama there is offered without a request to it, and the client asks it only when you choose it. The client lists the models of the server for you to pick one. The assistant needs a model that supports tool calling.
-- **An API key** of Anthropic or OpenAI, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
+- **An API key** of Anthropic, of OpenAI or of the Gemini API of Google, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
 
 The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. The empty `ai.xml.lock` file beside it is a lock: several clients may run at once, and each of them holds it while it changes `ai.xml`. If you decline, the choice is used until the client exits.
 
@@ -567,7 +593,8 @@ If no AI provider is specified in the configuration file and none was chosen wit
 1. First checks for the `OPENAI_API_KEY` environment variable.
 2. If not found, checks for the `ANTHROPIC_API_KEY` environment variable.
 3. If not found, checks for the `ANTHROPIC_AUTH_TOKEN` environment variable: a bearer token for the Anthropic API or for a gateway in front of it, sent as `Authorization: Bearer` instead of the `x-api-key` header of an API key.
-4. If none is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
+4. If not found, checks for the `GOOGLE_API_KEY` and then for the `GEMINI_API_KEY` environment variable: a key of the Gemini API of Google. If both are set, `GOOGLE_API_KEY` is used, as in the SDKs of Google.
+5. If none is found, it tries the server-side `aiGenerate` function (available when the server has `ai_function_text_default_credentials` set and `allow_ai_functions` enabled, which is the default).
 
 This allows a quick setup without a configuration file:
 ```bash
@@ -578,7 +605,13 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+If the credentials of several providers are set, the first one in the order above is used, and the client names the other ones when it asks for confirmation. To use another one, set `provider` in the configuration file.
 
 When the credential comes from the environment, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable sets where the requests go, as it does for the SDKs of these providers:
 ```bash
@@ -587,6 +620,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+The `google` provider has no such variable: the address of a gateway in front of the Gemini API is set with `base_url` in the configuration file.
 
 #### Configuration file {#ai-sql-generation-configuration-file}
 
@@ -601,13 +636,13 @@ clickhouse-client
             <!-- Or a command that prints the key, to keep it in a password manager -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- Provider type (openai, anthropic) -->
+            <!-- Provider type (openai, anthropic, google) -->
             <provider>anthropic</provider>
 
             <!-- Model to use (defaults vary by provider) -->
             <model>claude-sonnet-5-5</model>
 
-            <!-- Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API -->
+            <!-- Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API or of the Gemini API -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- Let the assistant use schema tools and unconfirmed schema metadata queries (default: true) -->
@@ -637,13 +672,13 @@ clickhouse-client
       # Or a command that prints the key, to keep it in a password manager
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # Provider type (openai, anthropic)
+      # Provider type (openai, anthropic, google)
       provider: anthropic
 
       # Model to use
       model: claude-sonnet-5-5
 
-      # Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API
+      # Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API or of the Gemini API
       # base_url: https://openrouter.ai/api/v1
 
       # Let the assistant use schema tools and unconfirmed schema metadata queries
@@ -703,8 +738,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
-#  aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -715,15 +750,16 @@ ai:
 ### Parameters {#ai-sql-generation-parameters}
 
 <Accordion title="Provider and model">
-- `provider` - The AI provider: `openai` or `anthropic`. If omitted, uses the provider chosen with `? login`, then automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
-- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`); the config file takes precedence over the environment variable.
-- `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already.
+- `provider` - The AI provider: `openai`, `anthropic` or `google` (the Gemini API of Google). If omitted, uses the provider chosen with `? login`, then automatic fallback based on the available environment variables, and then the server-side `aiGenerate` function.
+- `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` and `GEMINI_API_KEY` for the `google` provider); the config file takes precedence over the environment variable.
+- `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already, and neither has the `google` provider, which takes an API key.
 - `api_key_command`, `auth_token_command` - A shell command that prints the API key or the bearer token, for a credential that is kept in a password manager (`op read ...`, `pass show ...`) or is short-lived (`ant auth print-credentials --access-token`). The client runs the command when the assistant first needs the credential, and again when the provider rejects it, so a token that has expired is renewed. Only one of `api_key`, `auth_token`, `api_key_command` and `auth_token_command` can be set, and the commands require `provider`.
 - `model` - The model to use. `? model` lists the models of the provider and sets one without editing the file (see [Choosing a model](#ai-sql-generation-model)). If omitted, the default model of the provider is used:
   - OpenAI: `gpt-6.2-sol`. Other models: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
   - Anthropic: `claude-sonnet-5-5`. Other models: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+  - Google: `gemini-4-hydrogen`. `? model` lists the other models that the key can use.
   - An OpenAI-compatible service has models of its own, so set the model: `anthropic/claude-3.5-sonnet` in the naming of OpenRouter, `qwen3` on a model server of your own.
-- `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, or a gateway in front of the Anthropic API with the `anthropic` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
+- `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, or a gateway in front of the Anthropic API with the `anthropic` provider or of the Gemini API with the `google` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. So is a trailing `/v1beta` with the `google` provider, whose API is under that path. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
 - `api` - Which API of the `openai` provider to use: `responses` (the Responses API, `/v1/responses`) or `chat_completions` (the Chat Completions API, `/v1/chat/completions`). By default, OpenAI itself is asked through the Responses API, where its current models support tool calling, and a custom `base_url` through Chat Completions, which is what OpenAI-compatible services implement. Set it for a gateway in front of OpenAI that serves the Responses API, or to keep Chat Completions with OpenAI. Requires `provider` set to `openai`. With either API every request carries the whole conversation, so the assistant keeps no conversation at the provider. It also asks OpenAI not to store the request and the answer (`store: false`). A service at a custom `base_url` is asked the same over the Responses API. Over Chat Completions it is told nothing about storing, because a compatible service may not accept the parameter: whether the requests are kept is up to that service.
 </Accordion>
 

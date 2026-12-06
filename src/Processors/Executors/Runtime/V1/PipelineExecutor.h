@@ -46,6 +46,7 @@ public:
     void cancelReading() override;
     void setReadProgressCallback(ReadProgressCallbackPtr callback) override;
     void setStepProfiler(StepProfilerPtr step_profiler_) override;
+    void setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles) override;
     void setExceptionCallback(std::function<void()> callback) override;
 
 private:
