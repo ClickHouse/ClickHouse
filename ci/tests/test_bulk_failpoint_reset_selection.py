@@ -6,10 +6,14 @@ from pathlib import Path
 
 import pytest
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "ci"))  # Job definitions import `praktika` from `ci/`.
+
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.check_style import check_failpoints_are_disabled
 
-TESTS = Path(__file__).resolve().parents[2] / "tests"
+TESTS = REPO_ROOT / "tests"
 RUNNER = TESTS / "clickhouse-test"
 EXCLUSIONS = TESTS / "server-bulk-failpoint-reset-tests.txt"
 STATELESS = TESTS / "queries" / "0_stateless"
@@ -54,22 +58,24 @@ def load_suite(monkeypatch, runner, queries, scratch, names, flags):
     [(), ("--stress-tests",), ("--stress-tests", "--upgrade-check")],
     ids=["ordinary", "stress", "pre-upgrade"],
 )
-def test_bulk_reset_selection(monkeypatch, tmp_path, flags):
+@pytest.mark.parametrize("explicit", [False, True], ids=["unfiltered", "explicit"])
+def test_bulk_reset_selection(monkeypatch, tmp_path, flags, explicit):
     names = (*RESET_TESTS, CONTROL)
+    # Stage the original files so unfiltered discovery can run without rendering unrelated templates.
+    checkout = "previous_release" if "--upgrade-check" in flags else "current"
+    queries = tmp_path / checkout / "tests" / "queries"
+    suite_dir = queries / "0_stateless"
+    suite_dir.mkdir(parents=True)
+    for name in names:
+        shutil.copyfile(STATELESS / name, suite_dir / name)
+
+    runner = RUNNER
     if "--upgrade-check" in flags:
-        # Model Upgrade's separate release checkout, with no exclusion list in it.
-        queries = tmp_path / "previous_release" / "tests" / "queries"
-        suite_dir = queries / "0_stateless"
-        suite_dir.mkdir(parents=True)
-        for name in names:
-            shutil.copyfile(STATELESS / name, suite_dir / name)
+        # Upgrade reads a separate release checkout with the current runner symlinked into the job directory.
         runner = tmp_path / "clickhouse-test"
         runner.symlink_to(RUNNER)
-    else:
-        queries = STATELESS.parent
-        runner = RUNNER
 
-    suite = load_suite(monkeypatch, runner, queries, tmp_path / "run", names, flags)
+    suite = load_suite(monkeypatch, runner, queries, tmp_path / "run", names if explicit else (), flags)
     assert set(suite.parallel_tests) == {CONTROL}
     assert set(suite.sequential_tests) == (set() if flags else set(RESET_TESTS))
 
@@ -106,12 +112,41 @@ def test_rename_requires_new_exclusion_and_keeps_old_name(monkeypatch, tmp_path,
     [
         ("sh", f"$CLICKHOUSE_CLIENT <<'SQL'\n{RESET};\nSQL\n", True),
         ("sh", f"${{CLICKHOUSE_CLIENT}} <<-EOF\n\t{RESET};\n\tEOF\n", True),
+        ("sh", f"$CLICKHOUSE_CLIENT -nq '{RESET}'", True),
+        ("sh", f"$CLICKHOUSE_CLIENT -n -q '{RESET}'", True),
+        ("sh", f"$CLICKHOUSE_CLIENT --multiquery 'SELECT 1; {RESET}'", True),
+        ("sh", f"$CLICKHOUSE_CLIENT -q \"-- comment\n{RESET}\"", True),
+        ("sh", f"$CLICKHOUSE_CLIENT --query='{RESET}'", True),
+        ("sh", f"clickhouse-client <<'SQL'\n# comment\n{RESET};\nSQL\n", True),
+        ("sh", f"$CLICKHOUSE_CLIENT <<< '{RESET}'", True),
         ("sh", f"$CLICKHOUSE_CLIENT -q 'SELECT 1'\n$CLICKHOUSE_LOCAL -q '{RESET}'", False),
         ("sh", f"$CLICKHOUSE_LOCAL <<'SQL'\n{RESET};\nSQL\n$CLICKHOUSE_CLIENT -q 'SELECT 1'", False),
+        ("sh", f"$CLICKHOUSE_CLIENT -q 'SELECT 1' && $CLICKHOUSE_LOCAL <<'SQL'\n{RESET};\nSQL\n", False),
+        ("sh", f"$CLICKHOUSE_CLIENT <<'SQL' && $CLICKHOUSE_LOCAL -q 'SELECT 1'\n{RESET};\nSQL\n", True),
+        ("sh", f"$CLICKHOUSE_CLIENT <<'SERVER' && $CLICKHOUSE_LOCAL <<'LOCAL'\nSELECT 1;\nSERVER\n{RESET};\nLOCAL\n", False),
+        ("sh", f"cat <<'SQL'\n$CLICKHOUSE_CLIENT -q '{RESET}'\nSQL\n# $CLICKHOUSE_CLIENT -q '{RESET}'", False),
         ("sql", f"SELECT formatQuerySingleLine('SELECT 1; {RESET}');\nEXPLAIN SYNTAX {RESET};", False),
-        ("sql", f"-- {RESET}\n/* {RESET} */ SELECT 1;", False),
+        ("sql", f"-- {RESET}\n# {RESET}\n/* {RESET} */ SELECT 1;", False),
     ],
-    ids=["quoted-heredoc", "indented-heredoc", "local-query", "local-heredoc", "syntax", "comments"],
+    ids=[
+        "quoted-heredoc",
+        "indented-heredoc",
+        "short-options",
+        "separate-short-options",
+        "positional-query",
+        "multiline-query",
+        "long-query-option",
+        "heredoc-sql-comment",
+        "here-string",
+        "local-query",
+        "local-heredoc",
+        "chained-local-heredoc",
+        "chained-server-heredoc",
+        "separate-heredoc-owners",
+        "inert-script-text",
+        "syntax",
+        "comments",
+    ],
 )
 def test_style_check_distinguishes_server_bulk_resets(monkeypatch, tmp_path, suffix, source, rejected):
     monkeypatch.chdir(TESTS.parent)
@@ -119,7 +154,11 @@ def test_style_check_distinguishes_server_bulk_resets(monkeypatch, tmp_path, suf
     suite.mkdir()
     fixture = suite / f"99999_fixture.{suffix}"
     fixture.write_text(source, encoding="utf-8")
-    assert bool(check_failpoints_are_disabled([str(fixture)])) == rejected
+    errors = check_failpoints_are_disabled([str(fixture)])
+    if rejected:
+        assert f"executes `{RESET}` on the shared server" in errors
+    else:
+        assert not errors
 
 
 def test_runner_and_exclusions_invalidate_stress_and_upgrade_cache():

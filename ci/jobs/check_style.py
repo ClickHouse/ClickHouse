@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 
 from praktika.info import Info
@@ -691,57 +692,109 @@ def server_statements_content(test_case, file_content):
     return strip_sql_comments(file_content)
 
 
-def executes_bulk_failpoint_reset(test_case, file_content):
-    def sql_resets_failpoints(sql):
-        # Ignore comments and quoted SQL, including arguments to `formatQuerySingleLine`.
-        sql = re.sub(
-            r"""'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|`[^`]*`|--[^\n]*|/\*.*?\*/""",
-            " ",
-            sql,
-            flags=re.DOTALL,
-        )
-        return bool(
-            re.search(
-                r"(?:^|;)\s*SYSTEM\s+DISABLE\s+ALL\s+FAILPOINTS\b", sql, re.IGNORECASE
-            )
-        )
+def sql_resets_failpoints(sql):
+    # Ignore comments and quoted SQL, including arguments to `formatQuerySingleLine`.
+    sql = re.sub(
+        r"""'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|`[^`]*`|--[^\n]*|#[ !][^\n]*|/\*.*?\*/""",
+        " ",
+        sql,
+        flags=re.DOTALL,
+    )
+    return bool(
+        re.search(r"(?:^|;)\s*SYSTEM\s+DISABLE\s+ALL\s+FAILPOINTS\b", sql, re.IGNORECASE)
+    )
 
+
+SHELL_QUERY_TOKEN_RE = re.compile(
+    r"""(?P<comment>#[^\n]*)|(?P<end>[\n;|&()`])"""
+    r"""|(?P<redirect><<<|<<-|<<|<&|>&|<>|>>|>\||[<>])"""
+    r"""|(?P<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[^\n]|[^\s;|&()<>'"`\\])+)"""
+)
+SERVER_CLIENT_VARIABLE = r"CLICKHOUSE_(?:CLIENT(?:_BINARY|_SECURE)?|CURL|BENCHMARK(?:_BINARY)?)"
+DIRECT_SERVER_CLIENT_RE = re.compile(
+    rf"\$(?:\{{{SERVER_CLIENT_VARIABLE}\}}|{SERVER_CLIENT_VARIABLE})|(?:.*/)?clickhouse-(?:client|benchmark)"
+)
+
+
+def literal_client_queries(source):
+    """Yield literal SQL arguments and inline input associated with each server command."""
+    source = source.replace("\\\n", "")
+    pos = 0
+    words = []
+    redirects = []
+    heredocs = []
+    redirect = None
+    while token := SHELL_QUERY_TOKEN_RE.search(source, pos):
+        pos = token.end()
+        if token["comment"]:
+            continue
+        if token["redirect"]:
+            redirect = token["redirect"]
+            continue
+        if token["word"]:
+            word = shlex.split(token["word"])[0]
+            if redirect is None:
+                words.append(word)
+            else:
+                redirects.append((redirect, word))
+                redirect = None
+            continue
+
+        yield from literal_simple_client_queries(words, redirects, heredocs)
+        words.clear()
+        redirects.clear()
+        redirect = None
+        if token["end"] == "\n":
+            # The shell reads heredoc bodies in redirection order after the whole line.
+            for operator, delimiter, is_server in heredocs:
+                indent = r"\t*" if operator == "<<-" else ""
+                closing = re.compile(
+                    rf"^{indent}{re.escape(delimiter)}(?:\n|$)", re.MULTILINE
+                ).search(source, pos)
+                if closing is None:
+                    return
+                if is_server:
+                    yield source[pos : closing.start()]
+                pos = closing.end()
+            heredocs.clear()
+
+    yield from literal_simple_client_queries(words, redirects, heredocs)
+
+
+def literal_simple_client_queries(words, redirects, heredocs):
+    # Skip shell prefixes so a client name appearing as an argument to another command
+    # does not make that command's input server-side.
+    command = iter(words)
+    first = next(command, "")
+    while first in {"if", "then", "elif", "else", "do", "!", "exec", "command", "env"} or re.match(r"^\w+=", first):
+        first = next(command, "")
+    if first == "timeout":
+        next(command, "")  # Duration.
+        first = next(command, "")
+    is_server = bool(DIRECT_SERVER_CLIENT_RE.fullmatch(first))
+    if first.rsplit("/", 1)[-1] == "clickhouse":
+        is_server = next(command, "") in {"client", "benchmark"}
+
+    for operator, word in redirects:
+        if operator in {"<<", "<<-"}:
+            heredocs.append((operator, word, is_server))
+        elif operator == "<<<" and is_server:
+            yield word
+
+    if is_server:
+        for arg, value in pairwise([*command, ""]):
+            if arg in {"-q", "-nq", "--query", "-n", "--multiquery"}:
+                yield value
+            elif arg.startswith("--query="):
+                yield arg.removeprefix("--query=")
+
+
+def executes_bulk_failpoint_reset(test_case, file_content):
     if test_case.endswith((".sql", ".sql.j2")):
         return sql_resets_failpoints(file_content)
-    if not test_case.endswith(".sh"):
-        return False
-
-    # Check literal queries passed to a client as arguments or in a direct heredoc.
-    lines = iter(file_content.replace("\\\n", "").splitlines())
-    commands = []
-    for line in lines:
-        command = strip_shell_comment(line)
-        heredoc = re.search(
-            r"""(?<!<)<<(-)?\s*(?P<quote>["']?)(?P<end>\w+)(?P=quote)""", command
-        )
-        if not heredoc:
-            commands.append(command)
-            continue
-        body = []
-        for body_line in lines:
-            closing_line = body_line.lstrip("\t") if heredoc[1] else body_line
-            if closing_line == heredoc["end"]:
-                break
-            body.append(body_line)
-        command = command[:heredoc.start()] + command[heredoc.end():]
-        commands.append(command)
-        if SERVER_CLIENT_RE.search(
-            executable_shell_content([command])
-        ) and sql_resets_failpoints("\n".join(body)):
-            return True
-
-    content = executable_shell_content(commands)
-    if not SERVER_CLIENT_RE.search(content):
-        return False
-    queries = re.finditer(
-        r"""(?:\s-q\s+|\s--query[=\s]+)(?:"((?:\\.|[^"\\])*)"|'([^']*)')""", content
-    )
-    return any(sql_resets_failpoints(query[1] or query[2] or "") for query in queries)
+    if test_case.endswith(".sh"):
+        return any(sql_resets_failpoints(query) for query in literal_client_queries(file_content))
+    return False
 
 
 # The first `Tags:` comment line, parsed the same way as in `tests/clickhouse-test`.
