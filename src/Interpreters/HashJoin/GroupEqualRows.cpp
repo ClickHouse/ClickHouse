@@ -1,5 +1,9 @@
 #include <Interpreters/HashJoin/GroupEqualRows.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -7,6 +11,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/SipHash.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/RowRefs.h>
 
@@ -23,16 +28,161 @@ bool canCompareRowsByBytes(const DataTypePtr & type)
     return value_type->isValueRepresentedByNumber() || isStringOrFixedString(value_type);
 }
 
-void appendColumnsToCompare(const ColumnPtr & column, Columns & columns)
+RowsToCompare::RowsToCompare(const ColumnRawPtrs & columns)
+    : block_rows(columns.empty() ? 0 : columns.front()->size())
 {
-    ColumnPtr full_column = removeSpecialRepresentations(column->convertToFullColumnIfConst())->convertToFullColumnIfLowCardinality();
-    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(full_column.get()))
+    for (const IColumn * column : columns)
+        add(*column, nullptr);
+    value_hashes.resize(values.size());
+}
+
+namespace
+{
+
+/// The rows of the values for each row of the block, when `rows` maps the rows of the block to the rows of a column and
+/// `inner_rows` maps the rows of that column to the rows of its values. Nullptr means that the rows are the same.
+ColumnPtr composeRows(const ColumnPtr & rows, const ColumnPtr & inner_rows)
+{
+    if (!rows)
+        return inner_rows;
+    if (!inner_rows)
+        return rows;
+    return inner_rows->index(*rows, 0);
+}
+
+}
+
+void RowsToCompare::add(const IColumn & column, ColumnPtr rows)
+{
+    if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
     {
-        columns.push_back(nullable_column->getNullMapColumnPtr());
-        columns.push_back(nullable_column->getNestedColumnPtr());
-        return;
+        add(const_column->getDataColumn(), composeRows(rows, ColumnUInt8::create(const_column->size(), static_cast<UInt8>(0))));
     }
-    columns.push_back(std::move(full_column));
+    else if (const auto * replicated = typeid_cast<const ColumnReplicated *>(&column))
+    {
+        add(*replicated->getNestedColumn(), composeRows(rows, replicated->getIndexesColumn()));
+    }
+    else if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        add(*low_cardinality->getDictionary().getNestedColumn(), composeRows(rows, low_cardinality->getIndexesPtr()));
+    }
+    else if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        auto value_rows = ColumnUInt64::create(sparse->size());
+        auto & data = value_rows->getData();
+        for (size_t row = 0; row < data.size(); ++row)
+            data[row] = sparse->getValueIndex(row);
+        add(sparse->getValuesColumn(), composeRows(rows, std::move(value_rows)));
+    }
+    else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        add(nullable->getNullMapColumn(), rows);
+        add(nullable->getNestedColumn(), rows);
+    }
+    else
+    {
+        values.push_back({.column = &column, .rows = std::move(rows)});
+    }
+}
+
+std::optional<std::pair<Sizes, size_t>> RowsToCompare::fixedSizes() const
+{
+    Sizes sizes;
+    size_t total = 0;
+    for (const auto & value : values)
+    {
+        if (!value.column->isFixedAndContiguous())
+            return {};
+        const size_t size = value.column->sizeOfValueIfFixed();
+        if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
+            return {};
+        sizes.push_back(size);
+        total += size;
+    }
+    return std::pair{std::move(sizes), total};
+}
+
+const ColumnRawPtrs & RowsToCompare::fixedColumns()
+{
+    if (fixed_columns.empty())
+    {
+        for (const auto & value : values)
+        {
+            if (!value.rows)
+            {
+                fixed_columns.push_back(value.column);
+                continue;
+            }
+            own_columns.push_back(value.column->index(*value.rows, 0));
+            fixed_columns.push_back(own_columns.back().get());
+        }
+    }
+    return fixed_columns;
+}
+
+UInt128 RowsToCompare::hash(size_t row)
+{
+    /// The hash of each value first, so that a value has the same hash in every representation of its column.
+    SipHash hash;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        const IColumn & column = *values[i].column;
+        if (!values[i].rows)
+        {
+            SipHash value_hash;
+            column.updateHashWithValue(row, value_hash);
+            hash.update(value_hash.get128());
+            continue;
+        }
+        auto & hashes = value_hashes[i];
+        if (hashes.empty())
+        {
+            hashes.resize(column.size());
+            for (size_t value_row = 0; value_row < hashes.size(); ++value_row)
+            {
+                SipHash value_hash;
+                column.updateHashWithValue(value_row, value_hash);
+                hashes[value_row] = value_hash.get128();
+            }
+        }
+        hash.update(hashes[values[i].rows->getUInt(row)]);
+    }
+    return hash.get128();
+}
+
+size_t RowsToCompare::serializeInto(size_t row, Arena & arena, const char *& begin) const
+{
+    size_t size = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+        size += values[i].column->serializeValueIntoArena(valueRow(i, row), arena, begin, /*settings=*/nullptr).size();
+    return size;
+}
+
+std::string_view RowsToCompare::serialize(size_t row, Arena & arena) const
+{
+    const char * begin = nullptr;
+    const size_t size = serializeInto(row, arena, begin);
+    return {begin, size};
+}
+
+bool RowsToCompare::equal(size_t row, size_t other_row)
+{
+    /// One range, which `Arena::rollback` can free: the arena can move a range to a new chunk while it grows.
+    const char * begin = nullptr;
+    const size_t size = serializeInto(row, compare_arena, begin);
+    const size_t other_size = serializeInto(other_row, compare_arena, begin);
+    const bool result = std::string_view(begin, size) == std::string_view(begin + size, other_size);
+    compare_arena.rollback(size + other_size);
+    return result;
+}
+
+bool RowsToCompare::equal(size_t row, std::string_view other_bytes)
+{
+    const char * begin = nullptr;
+    const size_t size = serializeInto(row, compare_arena, begin);
+    const bool result = std::string_view(begin, size) == other_bytes;
+    compare_arena.rollback(size);
+    return result;
 }
 
 namespace
@@ -41,24 +191,6 @@ namespace
 /// Grouping costs about as much as inserting the rows into the hash table, so a large block is grouped only when a sample of
 /// this many rows finds equal rows.
 constexpr size_t sample_rows = 1024;
-
-/// The value sizes of `columns` when all of them have a size that the packed key layout supports, and their sum.
-std::optional<std::pair<Sizes, size_t>> fixedKeySizes(const ColumnRawPtrs & columns)
-{
-    Sizes sizes;
-    size_t total = 0;
-    for (const IColumn * column : columns)
-    {
-        if (!column->isFixedAndContiguous())
-            return {};
-        const size_t size = column->sizeOfValueIfFixed();
-        if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
-            return {};
-        sizes.push_back(size);
-        total += size;
-    }
-    return std::pair{std::move(sizes), total};
-}
 
 /// The rows of `selector` that go into the hash table, in ascending order.
 PODArray<UInt32> keptRows(const ScatteredBlock::Selector & selector, ConstNullMapPtr null_map, const JoinCommon::JoinMask & join_mask)
@@ -87,12 +219,12 @@ PODArray<UInt32> keptRows(const ScatteredBlock::Selector & selector, ConstNullMa
 }
 
 /// Packed keys, laid out as `packFixedBatch` lays them out, so a key of one row equals the key of the same values from a
-/// whole block.
+/// whole block. A packed key holds all the bytes of its values, so rows with equal keys are equal.
 template <typename Key>
-class EqualRowGroups::BlockKeys
+class EqualRowGroups::PackedKeys
 {
 public:
-    BlockKeys(const ColumnRawPtrs & columns_, Sizes sizes_) : columns(columns_), sizes(std::move(sizes_)) {}
+    PackedKeys(const ColumnRawPtrs & columns_, Sizes sizes_) : columns(columns_), sizes(std::move(sizes_)) {}
 
     [[nodiscard]] Key key(size_t row) const { return packFixedLongestFirst<Key>(row, columns.size(), columns, sizes); }
 
@@ -109,6 +241,9 @@ public:
         return row_keys;
     }
 
+    static void remember(Group &, size_t, Arena &) { }
+    static bool isRowOf(const Group &, size_t) { return true; }
+
 private:
     const ColumnRawPtrs & columns;
     Sizes sizes;
@@ -116,34 +251,30 @@ private:
     PaddedPODArray<Key> row_keys;
 };
 
-template <>
-class EqualRowGroups::BlockKeys<std::string_view>
+/// 128-bit hashes of the values. A group keeps the bytes of its first row, and a row with an equal hash joins the group only
+/// when it has the same bytes.
+class EqualRowGroups::HashedKeys
 {
 public:
-    explicit BlockKeys(const ColumnRawPtrs & columns_) : columns(columns_) {}
+    explicit HashedKeys(RowsToCompare & rows_) : rows(rows_) {}
 
-    /// Points into an arena of the block. A group copies the bytes of its first row to its own arena.
-    std::string_view key(size_t row)
-    {
-        const char * begin = nullptr;
-        size_t size = 0;
-        for (const IColumn * column : columns)
-            size += column->serializeValueIntoArena(row, arena, begin, /*settings=*/nullptr).size();
-        return {begin, size};
-    }
+    [[nodiscard]] UInt128 key(size_t row) const { return rows.hash(row); }
 
-    std::span<const std::string_view> keys(std::span<const UInt32> rows)
+    std::span<const UInt128> keys(std::span<const UInt32> block_rows)
     {
-        row_keys.resize(rows.size());
-        for (size_t i = 0; i < rows.size(); ++i)
-            row_keys[i] = key(rows[i]);
+        row_keys.resize(block_rows.size());
+        for (size_t i = 0; i < block_rows.size(); ++i)
+            row_keys[i] = rows.hash(block_rows[i]);
         return row_keys;
     }
 
+    /// Keeps the bytes of `row`, the first row of `group`, in the arena of the groups.
+    void remember(Group & group, size_t row, Arena & arena) const { group.bytes = rows.serialize(row, arena); }
+    bool isRowOf(const Group & group, size_t row) const { return rows.equal(row, group.bytes); }
+
 private:
-    const ColumnRawPtrs & columns;
-    Arena arena;
-    PaddedPODArray<std::string_view> row_keys;
+    RowsToCompare & rows;
+    PaddedPODArray<UInt128> row_keys;
 };
 
 EqualRowGroups::AddedBlock EqualRowGroups::addBlock(
@@ -155,28 +286,29 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlock(
     const JoinCommon::JoinMask & join_mask,
     PODArray<UInt64> & next_member)
 {
-    auto fixed = fixedKeySizes(columns);
+    RowsToCompare rows(columns);
+    auto fixed = rows.fixedSizes();
     if (fixed && fixed->second <= sizeof(UInt64))
     {
         std::call_once(packed64_once, [this] { packed64_groups = std::make_unique<Groups<UInt64>>(); });
-        BlockKeys<UInt64> keys(columns, std::move(fixed->first));
+        PackedKeys<UInt64> keys(rows.fixedColumns(), std::move(fixed->first));
         return addBlockImpl(*packed64_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
     }
     if (fixed && fixed->second <= sizeof(UInt128))
     {
         std::call_once(packed128_once, [this] { packed128_groups = std::make_unique<Groups<UInt128>>(); });
-        BlockKeys<UInt128> keys(columns, std::move(fixed->first));
+        PackedKeys<UInt128> keys(rows.fixedColumns(), std::move(fixed->first));
         return addBlockImpl(*packed128_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
     }
-    std::call_once(serialized_once, [this] { serialized_groups = std::make_unique<Groups<std::string_view>>(); });
-    BlockKeys<std::string_view> keys(columns);
-    return addBlockImpl(*serialized_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+    std::call_once(hashed_once, [this] { hashed_groups = std::make_unique<Groups<UInt128>>(); });
+    HashedKeys keys(rows);
+    return addBlockImpl(*hashed_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
 }
 
-template <typename Key>
+template <typename Key, typename Keys>
 EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
     Groups<Key> & groups,
-    BlockKeys<Key> & keys,
+    Keys & keys,
     const ScatteredBlock::Selector & selector,
     size_t block_rows,
     UInt32 block_no,
@@ -202,7 +334,7 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
             sample.push_back(static_cast<UInt32>(row));
             sample_keys.push_back(keys.key(row));
         }
-        if (!hasEqualRows(groups, std::span<const UInt32>(sample), std::span<const Key>(sample_keys), block_no, result.shared_bytes))
+        if (!hasEqualRows(groups, keys, std::span<const UInt32>(sample), std::span<const Key>(sample_keys), block_no, result.shared_bytes))
             return result;
     }
 
@@ -213,20 +345,25 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
     next_member.assign(block_rows, NO_MEMBER);
     result.block_bytes = next_member.allocated_bytes();
     auto insert_mask = ColumnUInt8::create(block_rows, static_cast<UInt8>(0));
-    if (addRows(groups, rows, row_keys, block_no, next_member, insert_mask->getData(), result.shared_bytes) != 0)
+    if (addRows(groups, keys, rows, row_keys, block_no, next_member, insert_mask->getData(), result.shared_bytes) != 0)
         result.insert_mask = std::move(insert_mask);
     return result;
 }
 
-template <typename Key>
+template <typename Key, typename Keys>
 bool EqualRowGroups::hasEqualRows(
-    Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & shared_bytes)
+    Groups<Key> & groups,
+    Keys & block_keys,
+    std::span<const UInt32> rows,
+    std::span<const Key> keys,
+    UInt32 block_no,
+    size_t & shared_bytes)
 {
-    /// The sample can take a row twice.
-    HashMapWithSavedHash<Key, UInt32> sampled_rows;
+    /// The sample can take a row twice. Equal keys are enough here: the sample only decides whether to group the block.
+    HashMapWithSavedHash<Key, UInt32, typename Groups<Key>::Hash> sampled_rows;
     for (size_t i = 0; i < rows.size(); ++i)
     {
-        typename HashMapWithSavedHash<Key, UInt32>::LookupResult sampled = nullptr;
+        typename HashMapWithSavedHash<Key, UInt32, typename Groups<Key>::Hash>::LookupResult sampled = nullptr;
         bool inserted = false;
         sampled_rows.emplace(keys[i], sampled, inserted);
         if (inserted)
@@ -242,18 +379,24 @@ bool EqualRowGroups::hasEqualRows(
     {
         typename Groups<Key>::Map::LookupResult group = nullptr;
         bool inserted = false;
-        emplace(shard, keys[i], hash, group, inserted);
+        shard.groups.emplace(keys[i], group, inserted, hash);
+        Group & mapped = group->getMapped();
         if (inserted)
-            group->getMapped() = {.first_row = RowRef(block_no, rows[i]).encode(), .next = nullptr};
+        {
+            mapped.first_row = RowRef(block_no, rows[i]).encode();
+            mapped.next = nullptr;
+            block_keys.remember(mapped, rows[i], shard.arena);
+        }
         else
-            found |= refWordBlockNo(group->getMapped().first_row) != block_no;
+            found |= refWordBlockNo(mapped.first_row) != block_no;
     }, groups, shared_bytes);
     return found;
 }
 
-template <typename Key>
+template <typename Key, typename Keys>
 size_t EqualRowGroups::addRows(
     Groups<Key> & groups,
+    Keys & block_keys,
     std::span<const UInt32> rows,
     std::span<const Key> keys,
     UInt32 block_no,
@@ -268,12 +411,23 @@ size_t EqualRowGroups::addRows(
         const UInt64 ref = RowRef(block_no, row).encode();
         typename Groups<Key>::Map::LookupResult group = nullptr;
         bool inserted = false;
-        emplace(shard, keys[i], hash, group, inserted);
+        shard.groups.emplace(keys[i], group, inserted, hash);
         Group & mapped = group->getMapped();
+        if (inserted)
+        {
+            block_keys.remember(mapped, row, shard.arena);
+        }
+        else if (!block_keys.isRowOf(mapped, row))
+        {
+            /// Other values with an equal hash: the row goes into the hash table alone.
+            insert_flags[row] = 1;
+            return;
+        }
         /// A row of a sample has no place in `next_member`, so an equal row of a grouped block starts the group instead.
         if (inserted || !mapped.next)
         {
-            mapped = {.first_row = ref, .next = &next_member[row]};
+            mapped.first_row = ref;
+            mapped.next = &next_member[row];
             insert_flags[row] = 1;
             return;
         }
@@ -322,18 +476,16 @@ void EqualRowGroups::forEachShard(std::span<const Key> keys, Func && func, Group
     }
 }
 
-template <typename Key>
-void EqualRowGroups::emplace(
-    typename Groups<Key>::Shard & shard,
-    const Key & key,
-    size_t hash,
-    typename Groups<Key>::Map::LookupResult & group,
-    bool & inserted)
+FirstEqualRows::FirstEqualRows(Columns columns_)
+    : columns(std::move(columns_))
+    , rows([this]
+        {
+            ColumnRawPtrs raw_columns;
+            for (const auto & column : columns)
+                raw_columns.push_back(column.get());
+            return raw_columns;
+        }())
 {
-    if constexpr (!Groups<Key>::packed)
-        shard.groups.emplace(ArenaKeyHolder{key, shard.arena}, group, inserted, hash);
-    else
-        shard.groups.emplace(key, group, inserted, hash);
 }
 
 bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)
@@ -341,22 +493,23 @@ bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)
     if (!found_equal_rows && checks >= checks_without_equal_rows)
         return true;
     ++checks;
-    const char * begin = nullptr;
-    char * word_place = arena.allocContinue(sizeof(match_word), begin);
-    memcpy(word_place, &match_word, sizeof(match_word));
-    size_t size = sizeof(match_word);
-    for (const auto & column : columns)
-        size += column->serializeValueIntoArena(row, arena, begin, /*settings=*/nullptr).size();
+    SipHash hash;
+    hash.update(match_word);
+    hash.update(rows.hash(row));
 
-    HashSetWithSavedHash<std::string_view>::LookupResult found = nullptr;
+    HashMap<UInt128, SeenRow, UInt128TrivialHash>::LookupResult seen = nullptr;
     bool inserted = false;
-    seen_rows.emplace(std::string_view(begin, size), found, inserted);
-    if (!inserted)
+    seen_rows.emplace(hash.get128(), seen, inserted);
+    if (inserted)
     {
-        arena.rollback(size);
-        found_equal_rows = true;
+        seen->getMapped() = {.match_word = match_word, .row = static_cast<UInt32>(row)};
+        return true;
     }
-    return inserted;
+    /// Other values with an equal hash: the row is not skipped.
+    if (seen->getMapped().match_word != match_word || !rows.equal(row, seen->getMapped().row))
+        return true;
+    found_equal_rows = true;
+    return false;
 }
 
 }

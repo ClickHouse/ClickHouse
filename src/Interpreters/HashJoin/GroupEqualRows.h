@@ -9,7 +9,11 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
+
+#include <optional>
+#include <vector>
 
 #include <array>
 #include <span>
@@ -19,13 +23,56 @@
 namespace DB
 {
 
-/// Whether two values of `type` with equal bytes in the columns of `appendColumnsToCompare` give equal results in every
-/// deterministic function. Types with a nested structure are excluded: they may hold values that their bytes do not show.
+using Sizes = std::vector<size_t>;
+
+/// Whether two values of `type` with equal bytes in `RowsToCompare` give equal results in every deterministic function. Types
+/// with a nested structure are excluded: they may hold values that their bytes do not show.
 bool canCompareRowsByBytes(const DataTypePtr & type);
 
-/// Appends the columns whose bytes identify the values of `column`. A `Nullable` column gives its null map and its nested
-/// column: the serialization of a NULL has no nested value, but functions such as `assumeNotNull` read it.
-void appendColumnsToCompare(const ColumnPtr & column, Columns & columns);
+/// The values of the rows of a block in some columns, read without expanding a column that keeps its values apart from its
+/// rows: a constant, `LowCardinality`, replicated or sparse column. Two rows are equal when their values have equal bytes.
+/// A `Nullable` column gives its null map and its nested column: the serialization of a NULL has no nested value, but
+/// functions such as `assumeNotNull` read it. The hash and the bytes of a value do not depend on how its column keeps it.
+class RowsToCompare
+{
+public:
+    explicit RowsToCompare(const ColumnRawPtrs & columns);
+
+    /// The value sizes when all values have a size that the packed key layout supports, and their sum.
+    std::optional<std::pair<Sizes, size_t>> fixedSizes() const;
+    /// Columns with the values of each row of the block, for `fixedSizes`. A value of a column that keeps its values apart
+    /// is copied for each of its rows, but a row takes at most 16 bytes.
+    const ColumnRawPtrs & fixedColumns();
+
+    UInt128 hash(size_t row);
+    /// The bytes of the values of `row`, as one piece of `arena`.
+    std::string_view serialize(size_t row, Arena & arena) const;
+    bool equal(size_t row, size_t other_row);
+    /// Whether `row` has the bytes `other_bytes` of `serialize`.
+    bool equal(size_t row, std::string_view other_bytes);
+
+private:
+    struct Values
+    {
+        const IColumn * column;
+        /// The row of `column` for each row of the block. Nullptr when they are the same.
+        ColumnPtr rows;
+    };
+
+    void add(const IColumn & column, ColumnPtr rows);
+    /// Appends the bytes of the values of `row` to the range of `arena` that starts at `begin`. Returns how many.
+    size_t serializeInto(size_t row, Arena & arena, const char *& begin) const;
+    size_t valueRow(size_t i, size_t row) const { return values[i].rows ? values[i].rows->getUInt(row) : row; }
+
+    const size_t block_rows;
+    VectorWithMemoryTracking<Values> values;
+    /// The hashes of the values of `values[i]` that has `rows`, computed at the first use.
+    VectorWithMemoryTracking<PaddedPODArray<UInt128>> value_hashes;
+    ColumnRawPtrs fixed_columns;
+    /// The columns that this object made.
+    Columns own_columns;
+    Arena compare_arena;
+};
 
 /// Groups the right rows of a hash join that have the same bytes in the compared columns, over all the blocks of the build.
 /// Only the first row of a group goes into the hash table, and the other rows of the group get its join result. The rows of a
@@ -72,20 +119,17 @@ private:
         /// The place of the first row in `next_member` of its block. The members of the group are added after it. Nullptr for
         /// a row of a sample of a block that is not grouped: such a row has no group yet.
         UInt64 * next;
+        /// The bytes of the first row when the key is a hash of the values, otherwise empty.
+        std::string_view bytes;
     };
 
     /// The groups by the compared bytes of their rows: packed into a `UInt64` or a `UInt128` when they have a fixed size and
-    /// fit, otherwise serialized.
+    /// fit, otherwise a 128-bit hash of the values. Rows with equal hashes and other bytes do not make a group.
     template <typename Key>
     struct Groups
     {
-        static constexpr bool packed = !std::is_same_v<Key, std::string_view>;
-        using Hash = std::conditional_t<
-            std::is_same_v<Key, UInt128>,
-            UInt128HashCRC32,
-            std::conditional_t<packed, HashCRC32<UInt64>, DefaultHash<std::string_view>>>;
-        /// A packed key is cheap to compare, so its cell does not keep the hash.
-        using Map = std::conditional_t<packed, HashMap<Key, Group, Hash>, HashMapWithSavedHash<std::string_view, Group>>;
+        using Hash = std::conditional_t<std::is_same_v<Key, UInt128>, UInt128HashCRC32, HashCRC32<UInt64>>;
+        using Map = HashMap<Key, Group, Hash>;
 
         struct Shard
         {
@@ -96,14 +140,15 @@ private:
         std::array<Shard, MAX_SHARDS> shards;
     };
 
-    /// Computes the keys of the rows of a block for `Groups<Key>`.
+    /// The keys of the rows of a block for `Groups<Key>`: packed values, or hashes of the values.
     template <typename Key>
-    class BlockKeys;
+    class PackedKeys;
+    class HashedKeys;
 
-    template <typename Key>
+    template <typename Key, typename Keys>
     AddedBlock addBlockImpl(
         Groups<Key> & groups,
-        BlockKeys<Key> & keys,
+        Keys & keys,
         const ScatteredBlock::Selector & selector,
         size_t block_rows,
         UInt32 block_no,
@@ -113,15 +158,21 @@ private:
 
     /// Whether two rows of the sample are equal, or a row is equal to a row of an earlier block. `keys[i]` is the key of
     /// `rows[i]`.
-    template <typename Key>
+    template <typename Key, typename Keys>
     bool hasEqualRows(
-        Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & shared_bytes);
+        Groups<Key> & groups,
+        Keys & block_keys,
+        std::span<const UInt32> rows,
+        std::span<const Key> keys,
+        UInt32 block_no,
+        size_t & shared_bytes);
 
     /// Adds each row to the group of its key, or starts a group with it. Sets `insert_flags` of the rows that start a group.
     /// Returns how many rows joined a group.
-    template <typename Key>
+    template <typename Key, typename Keys>
     size_t addRows(
         Groups<Key> & groups,
+        Keys & block_keys,
         std::span<const UInt32> rows,
         std::span<const Key> keys,
         UInt32 block_no,
@@ -132,14 +183,6 @@ private:
     /// Calls `func(shard, i, hash)` for each position `i` of `keys`, under the lock of the shard of the key.
     template <typename Key, typename Func>
     void forEachShard(std::span<const Key> keys, Func && func, Groups<Key> & groups, size_t & shared_bytes) const;
-
-    template <typename Key>
-    static void emplace(
-        typename Groups<Key>::Shard & shard,
-        const Key & key,
-        size_t hash,
-        typename Groups<Key>::Map::LookupResult & group,
-        bool & inserted);
 
     /// The CRC32 hashes of packed keys have 32 bits, so the shard comes from the high bits of the low 32, as the bucket of
     /// `TwoLevelHashTable` does. The hash table of a shard starts from the low bits.
@@ -152,16 +195,16 @@ private:
     std::unique_ptr<Groups<UInt64>> packed64_groups;
     std::once_flag packed128_once;
     std::unique_ptr<Groups<UInt128>> packed128_groups;
-    std::once_flag serialized_once;
-    std::unique_ptr<Groups<std::string_view>> serialized_groups;
+    std::once_flag hashed_once;
+    std::unique_ptr<Groups<UInt128>> hashed_groups;
 };
 
-/// Finds the left rows of a block that are equal to an earlier row: the same match word, so the same right rows, and the same
-/// bytes in all `columns`. The `columns` must come from `appendColumnsToCompare`.
+/// Finds the left rows of a block that are equal to an earlier row: the same match word, so the same right rows, and equal
+/// values in all `columns`, see `RowsToCompare`.
 class FirstEqualRows
 {
 public:
-    explicit FirstEqualRows(Columns columns_) : columns(std::move(columns_)) {}
+    explicit FirstEqualRows(Columns columns_);
 
     /// Whether no earlier call had the same `match_word` and the same bytes of `columns` in its row. Once many calls found no
     /// equal row, all later calls say yes without a check: a check costs about as much as testing a few pairs.
@@ -171,9 +214,15 @@ private:
     static constexpr size_t checks_without_equal_rows = 256;
     size_t checks = 0;
     bool found_equal_rows = false;
+    struct SeenRow
+    {
+        UInt64 match_word;
+        UInt32 row;
+    };
     Columns columns;
-    Arena arena;
-    HashSetWithSavedHash<std::string_view> seen_rows;
+    RowsToCompare rows;
+    /// By a hash of the match word and the values.
+    HashMap<UInt128, SeenRow, UInt128TrivialHash> seen_rows;
 };
 
 }

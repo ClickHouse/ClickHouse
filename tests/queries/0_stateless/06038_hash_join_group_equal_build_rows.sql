@@ -162,3 +162,15 @@ SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_join_swap_table = 
 SYSTEM FLUSH LOGS query_log;
 SELECT 'sleepEachRow calls', ProfileEvents['SleepFunctionCalls'] FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '06038_sleep_each_row' AND type = 'QueryFinish';
+
+-- A replicated column keeps each value once for many rows: grouping the build rows must not expand it.
+SELECT 'replicated', count()
+FROM (SELECT number + 100 AS k, toString(number) AS s FROM numbers(1)) AS p
+RIGHT SEMI JOIN
+(
+    SELECT number AS k, repeat(toString(number), 4096) AS s
+    FROM numbers(10) ARRAY JOIN range(1000) AS j
+) AS b ON p.k = b.k AND p.s != b.s
+SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0,
+    query_plan_convert_join_to_in = 0, enable_lazy_columns_replication = 1, max_bytes_in_join = 5000000,
+    max_memory_usage = 30000000;

@@ -2169,12 +2169,9 @@ void HashJoin::groupEqualBuildRows(
     JoinCommon::JoinMask & join_mask,
     size_t & stored_block_bytes)
 {
-    Columns filter_columns;
-    for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
-        appendColumnsToCompare(block.getByName(data->sample_block.getByPosition(sample_pos).name).column, filter_columns);
     ColumnRawPtrs group_columns = key_columns;
-    for (const auto & column : filter_columns)
-        group_columns.push_back(column.get());
+    for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
+        group_columns.push_back(block.getByName(data->sample_block.getByPosition(sample_pos).name).column.get());
 
     const auto added = data->equal_row_groups->addBlock(
         group_columns, stored_block.selector, block.rows(), stored_block.block_no, null_map, join_mask, stored_block.next_group_member);
@@ -2201,7 +2198,7 @@ std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_
         if (rhs_pos_it != additional_filter_required_rhs_pos.end() && rhs_pos_it->first == pos)
             ++rhs_pos_it;
         else
-            appendColumnsToCompare(left_block.getByName(required_column.name).column, columns);
+            columns.push_back(left_block.getByName(required_column.name).column);
         ++pos;
     }
     return std::make_unique<FirstEqualRows>(std::move(columns));

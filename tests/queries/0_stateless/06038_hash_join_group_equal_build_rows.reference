@@ -350,3 +350,4 @@ nullable values: left rows, semi
 100
 sleepEachRow	10
 sleepEachRow calls	100
+replicated	0
