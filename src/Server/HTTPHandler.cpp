@@ -57,6 +57,7 @@
 #include <base/getFQDNOrHostName.h>
 #include <base/isSharedPtrUnique.h>
 #include <Server/HTTP/HTTPResponse.h>
+#include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/authenticateUserByHTTP.h>
 #include <Server/HTTP/createTableForHTTPPathUpload.h>
 #include <Server/HTTP/deferHTTP100Continue.h>
@@ -871,15 +872,6 @@ void HTTPHandler::processQuery(
     const bool wait_end_of_query = settings[Setting::http_wait_end_of_query];
     const bool enable_http_compression = settings[Setting::enable_http_compression];
     const Int64 http_zlib_compression_level = settings[Setting::http_zlib_compression_level];
-    /// `http_zlib_compression_level` is for the zlib-based methods only. Other methods have their own ranges
-    /// and meanings of levels (e.g. `lz4` switches to the slow high-compression mode starting from level 2),
-    /// so they use the generic `output_format_compression_level`.
-    auto compression_level_for_method = [&](CompressionMethod method)
-    {
-        if (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
-            return static_cast<int>(http_zlib_compression_level);
-        return static_cast<int>(settings[Setting::output_format_compression_level]);
-    };
     /// HTTP `Content-Encoding: snappy` is standardized to use the snappy framing format,
     /// independent of the user-tunable `snappy_mode` (which controls generic `file()`/`url()` reads).
     auto snappy_mode = SnappyMode::Framed;
@@ -901,7 +893,7 @@ void HTTPHandler::processQuery(
         used_output.wrap_compressed_holder = wrapWriteBufferWithCompressionMethod(
             used_output.out.get(),
             http_response_compression_method,
-            compression_level_for_method(http_response_compression_method),
+            getContentEncodingCompressionLevel(http_response_compression_method, http_zlib_compression_level),
             0,
             snappy_mode,
             DBMS_DEFAULT_BUFFER_SIZE,
@@ -925,10 +917,13 @@ void HTTPHandler::processQuery(
         CompressionMethod response_compression_method = chooseCompressionMethod({}, response_compression_name);
         if (response_compression_method != CompressionMethod::None)
         {
+            /// The body is the query result written as a compressed file, like with `INTO OUTFILE` or the `file`
+            /// table function, so the level is `output_format_compression_level` for every method, including
+            /// `gzip` and `deflate`: `http_zlib_compression_level` is for the `Content-Encoding` above only.
             used_output.generic_compression_holder = wrapWriteBufferWithCompressionMethod(
                 used_output.out.get(),
                 response_compression_method,
-                compression_level_for_method(response_compression_method),
+                static_cast<int>(settings[Setting::output_format_compression_level]),
                 0,
                 settings[Setting::snappy_mode],
                 DBMS_DEFAULT_BUFFER_SIZE,

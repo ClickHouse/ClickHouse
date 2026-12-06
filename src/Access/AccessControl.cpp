@@ -34,6 +34,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
+#include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
@@ -622,6 +623,18 @@ void AccessControl::addStoragesFromMainConfig(
 
     if (has_user_directories)
         addStoragesFromUserDirectoriesConfig(config, "user_directories", config_dir, dbms_dir, include_from_path, get_zookeeper_function);
+
+    checkNoDottedNameCollisionsOfUsersConfig();
+}
+
+
+void AccessControl::checkNoDottedNameCollisionsOfUsersConfig() const
+{
+    for (const auto & storage : getStorages())
+    {
+        if (auto users_config_storage = typeid_cast<std::shared_ptr<const UsersConfigAccessStorage>>(storage))
+            users_config_storage->checkNoDottedNameCollisionsWithOtherStorages();
+    }
 }
 
 

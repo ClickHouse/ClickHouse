@@ -26,14 +26,34 @@ public:
         std::ostream & output_stream,
         bool use_colors);
 
-    /// Run one turn of the conversation.
-    void chat(const String & user_text);
+    /// Run one turn of the conversation. `about_query_seqno` is the sequence number of the entry
+    /// of the recent queries (see `QueryContextBuffer`) that the question is about, when it is
+    /// about one (`? fix`), and 0 otherwise. That entry is shown to the model together with the
+    /// question even when an earlier question of the conversation has shown it already.
+    void chat(const String & user_text, UInt64 about_query_seqno = 0);
+
+    /// Go on with the turn that a failed model call has ended, without asking the question again:
+    /// for when what made the call fail was changed (see `setModel`).
+    void retry();
+
+    /// The error of the model call that ended the last turn, if one did.
+    [[nodiscard]] const String & lastError() const { return last_error; }
+
+    /// The model that answers (see `IAIAgentTransport`). Another one keeps the conversation.
+    [[nodiscard]] String getModel() const { return transport->getModel(); }
+    void setModel(const String & model);
+    [[nodiscard]] AIModelList listModels() { return transport->listModels(); }
 
     /// Forget the conversation.
     void reset();
 
     /// A short status line for the bare `?` command.
     [[nodiscard]] String status() const;
+
+    /// What answers the questions, e.g. `anthropic (claude-sonnet-4-5)`, for the user to read.
+    /// The name of the model may be one that the provider has listed, and the address comes from
+    /// a configuration or from the environment, so the text is made safe for a terminal.
+    [[nodiscard]] String backend() const { return AIAgentDisplay::sanitizeForTerminal(transport->description()); }
 
     [[nodiscard]] bool schemaAccessEnabled() const { return config.enable_schema_access; }
 
@@ -49,6 +69,7 @@ private:
     UInt64 last_seen_seqno = 0;
     size_t used_prompt_tokens = 0;
     size_t used_completion_tokens = 0;
+    String last_error;
 
     /// Whether `read_query_log` is currently offered to the model. The tool set is rebuilt when
     /// the session state stops or starts allowing it.
@@ -57,6 +78,9 @@ private:
     /// Whether the session was replaced under the running turn (see `AIAgentHooks`), in which case
     /// the user is told that the turn stops here.
     bool stopTurnIfSessionWasReplaced();
+
+    /// The steps of a turn: the model is called until it answers without asking for a tool.
+    void runTurn();
 
     /// The history must not grow without a bound: old turns are dropped from the front, and the
     /// tool results of a turn that is over the budget on its own are elided. Both caps matter:
@@ -113,9 +137,13 @@ private:
     /// call that does not match the schema of the tool), so it is as unbounded as a result.
     static String truncateOversizedToolError(String message);
     /// Cut the text of one assistant step and the string arguments of its tool calls down to
-    /// `max_assistant_step_bytes` each, with a notice of what was left out.
-    static String truncateOversizedAssistantText(String text);
+    /// `max_assistant_step_bytes` each, with a notice of what was left out. `max_bytes` is what
+    /// is left of the cap for a text, when the step has several.
+    static String truncateOversizedAssistantText(String text, size_t max_bytes = max_assistant_step_bytes);
     static ai::JsonValue truncateOversizedToolCallArguments(ai::JsonValue arguments);
+    /// The message that the conversation keeps for a step of the model: its text and its tool
+    /// calls, and what only the provider understands of it (`AIAgentStep::provider_turn`).
+    static ai::Message makeAssistantMessage(const AIAgentStep & step);
     ai::ToolResult executeToolCall(const ai::ToolCall & call);
 };
 

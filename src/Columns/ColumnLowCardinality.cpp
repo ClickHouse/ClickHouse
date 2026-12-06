@@ -706,8 +706,8 @@ MutableColumnPtr ColumnLowCardinality::cloneNullable() const
 int ColumnLowCardinality::compareAtImpl(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator) const
 {
     const auto & low_cardinality_column = assert_cast<const ColumnLowCardinality &>(rhs);
-    size_t n_index = getIndexes().getUInt(n);
-    size_t m_index = low_cardinality_column.getIndexes().getUInt(m);
+    size_t n_index = getIndexAt(n);
+    size_t m_index = low_cardinality_column.getIndexAt(m);
     if (collator)
         return getDictionary().getNestedColumn()->compareAtWithCollation(n_index, m_index, *low_cardinality_column.getDictionary().getNestedColumn(), nan_direction_hint, *collator);
     return getDictionary().compareAt(n_index, m_index, low_cardinality_column.getDictionary(), nan_direction_hint);

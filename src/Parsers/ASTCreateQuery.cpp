@@ -780,14 +780,14 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTSQLSecurity>("sql_security");
     if (child)
     {
-        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`) and dictionaries, but
-        /// `InterpreterCreateQuery::createTable` runs `processSQLSecurityOption` for any non-null
-        /// `sql_security`. Reject it on other shapes (e.g. a plain `CREATE TABLE`) so the formatted
-        /// SQL cannot hide a definer clause that execution still enforces.
+        /// Accepted where the SQL parser accepts it: views, table definitions without `AS table`
+        /// or `AS table_function`, and dictionaries. Whether the engine supports it is checked at execution, as for SQL text.
         /// `ParserCreateDictionaryQuery` reads it together with the definition, so not for `ATTACH DICTIONARY`.
-        if (!supportSQLSecurity() && !(is_dictionary && !attach))
+        const bool is_table_definition = table && !is_dictionary && as_table.empty() && !as_table_function;
+        const bool is_dictionary_definition = is_dictionary && !attach;
+        if (!supportSQLSecurity() && !is_table_definition && !is_dictionary_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW / DICTIONARY during AST JSON deserialization");
+                "`sql_security` is only valid for a view, a table definition without `AS` or a dictionary during AST JSON deserialization");
         set(sql_security, child);
     }
 
