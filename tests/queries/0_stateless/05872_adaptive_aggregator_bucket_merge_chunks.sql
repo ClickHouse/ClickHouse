@@ -1,10 +1,10 @@
 -- A claim of the adaptive bucket merge takes as many consecutive buckets as give it up to 16384 records and source
 -- cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per unit. 200000
 -- unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16 buckets with 8 threads: 16
--- chunks instead of one per bucket, also for a result of states. A claim with aggregate functions takes at most 512 KiB
--- of states and staged bytes, a group per record, so 200000 groups of 200-byte strings merge in 128 claims of 2 buckets,
--- as states or not, and 200000 `uniq` states in 64 claims of 4 buckets. 40000 keys merge in 4 claims of 64 buckets. With 1 or 4 threads 200000 keys
--- take 32 claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
+-- chunks instead of one per bucket, also for a result of states. A claim takes at most 512 KiB of states and staged
+-- bytes, a group per record, so 200000 groups of 200-byte strings merge in 128 claims of 2 buckets, as states or not,
+-- 200000 `uniq` states in 64 claims of 4 buckets, and 40000 2000-byte keys in a claim per bucket. With 1 or 4 threads
+-- 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
 -- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its claims, never
 -- past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of about 3125 rows, squashed
 -- into 16 to 32 chunks; one thread squashes its 32 chunks into 4, and four threads (65409 / 4 = 16352 rows) into 9 to 16.
@@ -127,16 +127,16 @@ SELECT 'repeated keys', round(sum(1 / blockSize())) BETWEEN 16 AND 32
 FROM (SELECT number % 200000 AS k FROM numbers(1000000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'repeated keys';
 
--- 200000 keys of 1000000 rows merge in 64 claims of 4 buckets, whose chunks of about 3125 rows of 70-byte keys pass
+-- 200000 keys of 400000 rows merge in a claim per bucket, whose chunks of about 780 rows of 200-byte keys pass
 -- 1 MiB / 8 bytes: none is squashed.
 SELECT 'wide repeated keys', count(), sum(cityHash64(*))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k, count() FROM numbers(1000000) GROUP BY k)
+FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k, count() FROM numbers(400000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'wide repeated keys', count(), sum(cityHash64(*))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k, count() FROM numbers(1000000) GROUP BY k)
+FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k, count() FROM numbers(400000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1;
 SELECT 'wide repeated keys', round(sum(1 / blockSize()))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 64)) AS k FROM numbers(1000000) GROUP BY k)
+FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k FROM numbers(400000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide repeated keys';
 
 -- The shards merge their partial results by bucket: with 200000 and 30000 keys they would span different buckets.
