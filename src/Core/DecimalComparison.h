@@ -51,13 +51,12 @@ struct DecCompareInt
     using TypeB = Type;
 };
 
-/// A comparison with a decimal is done in two steps. Both arguments are brought to the common integer type
-/// (`DecCompareInt`), without the scale: a column of a type with the same representation is used as it is,
-/// another one is converted. Then the values are compared, and this is where the scale is applied.
-///
-/// So the code that depends on the types of the arguments is only the conversion, and it does not depend
-/// on the operation: see `compareDecimalColumns`. The loops below are instantiated for an operation
-/// and for the common type only, not for every pair of types of the arguments.
+/// Helpers for comparison of a mixed-type pair (e.g. `Decimal32` vs `Int64`).
+/// Instead of instantiating a fused convert-scale-compare kernel for every (A, B) combination
+/// (which is quadratic in the number of types and dominates the code size of comparison
+/// functions), each side is first brought to the common `CompareInt` representation by a small
+/// conversion kernel, and then a single per-`CompareInt` kernel does the comparison.
+/// These are free templates, so instantiations are shared between all type pairs.
 namespace DecimalComparisonHelper
 {
 
@@ -76,9 +75,10 @@ inline ColumnPtr NO_INLINE createConstResult(size_t size, UInt8 value)
     return DataTypeUInt8().createColumnConst(size, Field(value));
 }
 
-/// Converts a value of an argument to the common integer type. With the check, throws if the value does not fit.
-template <typename To, bool check_overflow, typename From>
-ALWAYS_INLINE To convertOneForCompare(const From & from)
+/// Performs exactly the same conversion, overflow checks and scale multiplication
+/// as the former fused kernel did for each element.
+template <typename To, bool check_overflow, bool apply_scale, typename From>
+ALWAYS_INLINE To convertOneForCompare(const From & from, To scale [[maybe_unused]])
 {
     To x{};
     if constexpr (is_decimal<From>)
@@ -95,11 +95,67 @@ ALWAYS_INLINE To convertOneForCompare(const From & from)
         if constexpr (is_unsigned_v<From>)
             overflow |= (x < 0);
 
+        if constexpr (apply_scale)
+            overflow |= common::mulOverflow(x, scale, x);
+
         if (overflow)
             throwOverflow();
     }
+    else
+    {
+        if constexpr (apply_scale)
+            x = common::mulIgnoreOverflow(x, scale);
+    }
 
     return x;
+}
+
+template <typename To, bool check_overflow, typename From>
+To NO_INLINE convertForCompare(const From & from, To scale, bool apply_scale)
+{
+    if (apply_scale)
+        return convertOneForCompare<To, check_overflow, true>(from, scale);
+    return convertOneForCompare<To, check_overflow, false>(from, scale);
+}
+
+/// Returns a pointer to `size` values of type `To` representing the input data:
+/// either a view over the original data (when the representation is bit-identical
+/// and no scaling or checking is needed) or the `tmp` array filled by conversion.
+template <typename To, bool check_overflow, typename From>
+const To * NO_INLINE prepareForCompare(const PaddedPODArray<From> & data, PaddedPODArray<To> & tmp, To scale, bool apply_scale)
+{
+    /// A view is possible for a decimal over the same native type (`Decimal<To>` is a standard
+    /// layout class with the value as its only field) and for builtin integers of the same size
+    /// (a signed/unsigned pun is allowed by the aliasing rules; `wide::integer` is not).
+    constexpr bool same_layout = std::is_same_v<From, To>
+        || (is_decimal<From> && std::is_same_v<NativeType<From>, To>)
+        || (is_integer<From> && !is_big_int_v<From> && sizeof(From) == sizeof(To));
+
+    constexpr bool needs_check = check_overflow && (sizeof(From) > sizeof(To) || is_unsigned_v<From>);
+
+    if constexpr (same_layout && !needs_check)
+    {
+        if (!apply_scale)
+            return reinterpret_cast<const To *>(data.data());
+    }
+
+    size_t size = data.size();
+    const From * from = data.data();
+    tmp.resize(size);
+    To * to = tmp.data();
+
+    if (apply_scale)
+    {
+        for (size_t i = 0; i < size; ++i)
+            to[i] = convertOneForCompare<To, check_overflow, true>(from[i], scale);
+    }
+    else
+    {
+        for (size_t i = 0; i < size; ++i)
+            to[i] = convertOneForCompare<To, check_overflow, false>(from[i], scale);
+    }
+
+    return to;
 }
 
 template <typename T, typename Op>
@@ -109,29 +165,11 @@ void NO_INLINE compareVectorVector(const T * a, const T * b, UInt8 * c, size_t s
         c[i] = Op::apply(a[i], b[i]);
 }
 
-/// The most frequent case, like `WHERE time < '2000-01-01 00:00:00'`.
-MULTITARGET_FUNCTION_X86_V4(
-MULTITARGET_FUNCTION_HEADER(
-template <typename T, typename Op> void NO_INLINE
-), compareVectorConstantImpl, MULTITARGET_FUNCTION_BODY(( /// NOLINT
-    const T * __restrict a, T b, UInt8 * __restrict c, size_t size)
+template <typename T, typename Op>
+void NO_INLINE compareVectorConstant(const T * a, T b, UInt8 * c, size_t size)
 {
     for (size_t i = 0; i < size; ++i)
         c[i] = Op::apply(a[i], b);
-}))
-
-template <typename T, typename Op>
-void compareVectorConstant(const T * a, T b, UInt8 * c, size_t size)
-{
-#if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_v4))
-    {
-        compareVectorConstantImpl_x86_64_v4<T, Op>(a, b, c, size);
-        return;
-    }
-#endif
-
-    compareVectorConstantImpl<T, Op>(a, b, c, size);
 }
 
 template <typename T, typename Op>
@@ -227,6 +265,23 @@ void NO_INLINE compareScaledVectorVector(const T * a, const T * b, T multiplier,
     }
 }
 
+/// Converts one side of a rescaled comparison to `To` without the scale. Returns its values, or nullptr for a
+/// constant, which is stored to `value`.
+template <typename To, typename From>
+const To * NO_INLINE prepareRescaledSide(const IColumn & column, PaddedPODArray<To> & tmp, To & value)
+{
+    if (const ColumnConst * column_const = checkAndGetColumnConst<ColumnVectorOrDecimal<From>>(&column))
+    {
+        value = convertForCompare<To, true>(column_const->template getValue<From>(), To(1), false);
+        return nullptr;
+    }
+
+    const auto * column_vector = checkAndGetColumn<ColumnVectorOrDecimal<From>>(&column);
+    if (!column_vector)
+        throwWrongColumn();
+    return prepareForCompare<To, true>(column_vector->getData(), tmp, To(1), false);
+}
+
 /// Compares `a` and `b`, one of them multiplied by `multiplier`; a null `a` or `b` is the constant `x` or `y`.
 template <typename T, typename Op>
 ColumnPtr NO_INLINE compareRescaled(const T * a, T x, const T * b, T y, T multiplier, bool scale_left, size_t size)
@@ -245,115 +300,8 @@ ColumnPtr NO_INLINE compareRescaled(const T * a, T x, const T * b, T y, T multip
     return c_res;
 }
 
-/// Compares the column `v`, multiplied by `multiplier`, with the constant `k`. The overflow is not checked:
-/// the product wraps around.
-template <typename T, typename Op>
-void NO_INLINE compareMultipliedVectorConstant(const T * v, T k, T multiplier, bool v_is_left, UInt8 * c, size_t size)
-{
-    if (v_is_left)
-    {
-        for (size_t i = 0; i < size; ++i)
-            c[i] = Op::apply(common::mulIgnoreOverflow(v[i], multiplier), k);
-    }
-    else
-    {
-        for (size_t i = 0; i < size; ++i)
-            c[i] = Op::apply(k, common::mulIgnoreOverflow(v[i], multiplier));
-    }
 }
 
-/// Compares `a` and `b`, one of them multiplied by `multiplier`. The overflow is not checked: the product wraps around.
-template <typename T, typename Op>
-void NO_INLINE compareMultipliedVectorVector(const T * a, const T * b, T multiplier, bool scale_left, UInt8 * c, size_t size)
-{
-    if (scale_left)
-    {
-        for (size_t i = 0; i < size; ++i)
-            c[i] = Op::apply(common::mulIgnoreOverflow(a[i], multiplier), b[i]);
-    }
-    else
-    {
-        for (size_t i = 0; i < size; ++i)
-            c[i] = Op::apply(a[i], common::mulIgnoreOverflow(b[i], multiplier));
-    }
-}
-
-/// Compares the arguments brought to the common type `T`; a null `a` or `b` is the constant `x` or `y`.
-/// If `multiplier` is not one, the arguments have different scales, and the left or the right one (`scale_left`)
-/// is multiplied by it. With the overflow check, a value whose product does not fit into `T` is compared exactly,
-/// see `compareScaled`; without it, the product wraps around.
-template <typename T, typename Op>
-ColumnPtr NO_INLINE compareValues(const T * a, T x, const T * b, T y, T multiplier, bool scale_left, bool check_overflow, size_t size)
-{
-    bool multiply = multiplier != T(1);
-    if (multiply && check_overflow)
-        return compareRescaled<T, Op>(a, x, b, y, multiplier, scale_left, size);
-
-    /// A constant is multiplied once.
-    if (multiply && scale_left && !a)
-    {
-        x = common::mulIgnoreOverflow(x, multiplier);
-        multiply = false;
-    }
-    else if (multiply && !scale_left && !b)
-    {
-        y = common::mulIgnoreOverflow(y, multiplier);
-        multiply = false;
-    }
-
-    if (!a && !b)
-        return createConstResult(size, Op::apply(x, y));
-
-    auto c_res = ColumnUInt8::create(size);
-    UInt8 * res_data = c_res->getData().data();
-    if (multiply && a && b)
-        compareMultipliedVectorVector<T, Op>(a, b, multiplier, scale_left, res_data, size);
-    else if (multiply && a)
-        compareMultipliedVectorConstant<T, Op>(a, y, multiplier, true, res_data, size);
-    else if (multiply)
-        compareMultipliedVectorConstant<T, Op>(b, x, multiplier, false, res_data, size);
-    else if (!a)
-        compareConstantVector<T, Op>(x, b, res_data, size);
-    else if (!b)
-        compareVectorConstant<T, Op>(a, y, res_data, size);
-    else
-        compareVectorVector<T, Op>(a, b, res_data, size);
-    return c_res;
-}
-
-}
-
-/// The comparison of an operation for every common integer type: what `compareDecimalColumns` needs of the operation.
-struct DecimalComparisonKernels
-{
-    template <typename T>
-    using Compare = ColumnPtr (*)(const T * a, T x, const T * b, T y, T multiplier, bool scale_left, bool check_overflow, size_t size);
-
-    Compare<Int32> compare_int32;
-    Compare<Int64> compare_int64;
-    Compare<Int128> compare_int128;
-    Compare<Int256> compare_int256;
-};
-
-template <template <typename, typename> typename Operation>
-inline constexpr DecimalComparisonKernels decimal_comparison_kernels
-{
-    .compare_int32 = &DecimalComparisonHelper::compareValues<Int32, Operation<Int32, Int32>>,
-    .compare_int64 = &DecimalComparisonHelper::compareValues<Int64, Operation<Int64, Int64>>,
-    .compare_int128 = &DecimalComparisonHelper::compareValues<Int128, Operation<Int128, Int128>>,
-    .compare_int256 = &DecimalComparisonHelper::compareValues<Int256, Operation<Int256, Int256>>,
-};
-
-/// Compares two columns, at least one of which is a decimal (`Decimal`, `DateTime64`, `Time64`), and another one
-/// is a decimal or an integer. Returns a column of `UInt8`, or nullptr if the types of the arguments are different.
-///
-/// With `check_overflow`, a value that does not fit into the common integer type is an error (`DECIMAL_OVERFLOW`),
-/// and the arguments with different scales are compared exactly. Without it, such a value is truncated,
-/// and the multiplication by the difference of the scales wraps around.
-ColumnPtr compareDecimalColumns(
-    const DecimalComparisonKernels & kernels, const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, bool check_overflow);
-
-/// Compares two values, at least one of which is a decimal.
 template <typename A, typename B, template <typename, typename> typename Operation>
 requires is_decimal<A> || is_decimal<B>
 class DecimalComparison
@@ -361,6 +309,39 @@ class DecimalComparison
 public:
     using CompareInt = typename DecCompareInt<A, B>::Type;
     using Op = Operation<CompareInt, CompareInt>;
+    using ColVecA = ColumnVectorOrDecimal<A>;
+    using ColVecB = ColumnVectorOrDecimal<B>;
+
+    using ArrayA = typename ColVecA::Container;
+    using ArrayB = typename ColVecB::Container;
+
+    static ColumnPtr apply(const ColumnWithTypeAndName & col_left, const ColumnWithTypeAndName & col_right, bool check_overflow)
+    {
+        Shift shift = getScales<A, B>(col_left.type, col_right.type);
+
+        /// With the check on, a value that overflows when brought to the common scale is compared exactly instead.
+        if (check_overflow && !shift.none())
+            return applyRescaled(col_left.column, col_right.column, shift);
+
+        if constexpr (std::is_same_v<A, B>)
+        {
+            /// Same-type pairs are the hot case (e.g. `DateTime64` vs `DateTime64`):
+            /// keep the fused convert-and-compare kernels.
+            if (check_overflow)
+                return applyWithScale<true>(col_left.column, col_right.column, shift);
+            return applyWithScale<false>(col_left.column, col_right.column, shift);
+        }
+        else
+        {
+            /// Mixed-type pairs: bring both sides to the `CompareInt` representation first
+            /// (with exactly the conversions, overflow checks and scale multiplication the fused
+            /// kernel would do), then compare same-type. This avoids instantiating a heavy fused
+            /// kernel for every (A, B) combination - the helpers are shared between type pairs.
+            if (check_overflow)
+                return applyMixed<true>(col_left.column, col_right.column, shift);
+            return applyMixed<false>(col_left.column, col_right.column, shift);
+        }
+    }
 
     static bool compare(A a, B b, UInt32 scale_a, UInt32 scale_b, bool check_overflow)
     {
@@ -377,8 +358,8 @@ public:
         if (check_overflow && !shift.none())
         {
             namespace Helper = DecimalComparisonHelper;
-            CompareInt x = Helper::convertOneForCompare<CompareInt, true>(a);
-            CompareInt y = Helper::convertOneForCompare<CompareInt, true>(b);
+            CompareInt x = Helper::convertForCompare<CompareInt, true>(a, CompareInt(1), false);
+            CompareInt y = Helper::convertForCompare<CompareInt, true>(b, CompareInt(1), false);
             const auto & bounds = DecimalScaleBounds<CompareInt>::ofScale(shift.left() ? scale_b - scale_a : scale_a - scale_b);
             chassert(bounds.multiplier == (shift.left() ? shift.a : shift.b));
             return Helper::compareScaledValues<CompareInt, Op>(x, y, bounds, shift.left());
@@ -400,14 +381,217 @@ private:
         [[nodiscard]] bool right() const { return b != 1; }
     };
 
-    template <bool check_overflow>
-    static UInt8 applyWithScale(A a, B b, const Shift & shift)
+    template <bool check_overflow, typename T, typename U>
+    static auto applyWithScale(T a, U b, const Shift & shift)
     {
         if (shift.left())
             return apply<check_overflow, true, false>(a, b, shift.a);
         if (shift.right())
             return apply<check_overflow, false, true>(a, b, shift.b);
         return apply<check_overflow, false, false>(a, b, 1);
+    }
+
+    template <typename T, typename U>
+    requires is_decimal<T> && is_decimal<U>
+    static Shift getScales(const DataTypePtr & left_type, const DataTypePtr & right_type)
+    {
+        const DataTypeDecimalBase<T> * decimal0 = checkDecimalBase<T>(*left_type);
+        const DataTypeDecimalBase<U> * decimal1 = checkDecimalBase<U>(*right_type);
+
+        Shift shift;
+        if (decimal0 && decimal1)
+        {
+            auto result_type = DecimalUtils::binaryOpResult<false, false>(*decimal0, *decimal1);
+            shift.a = static_cast<CompareInt>(result_type.scaleFactorFor(DecimalUtils::DataTypeDecimalTrait<T>{decimal0->getPrecision(), decimal0->getScale()}, false).value);
+            shift.b = static_cast<CompareInt>(result_type.scaleFactorFor(DecimalUtils::DataTypeDecimalTrait<U>{decimal1->getPrecision(), decimal1->getScale()}, false).value);
+        }
+        else if (decimal0)
+            shift.b = static_cast<CompareInt>(decimal0->getScaleMultiplier().value);
+        else if (decimal1)
+            shift.a = static_cast<CompareInt>(decimal1->getScaleMultiplier().value);
+
+        return shift;
+    }
+
+    template <typename T, typename U>
+    requires is_decimal<T> && (!is_decimal<U>)
+    static Shift getScales(const DataTypePtr & left_type, const DataTypePtr &)
+    {
+        Shift shift;
+        const DataTypeDecimalBase<T> * decimal0 = checkDecimalBase<T>(*left_type);
+        if (decimal0)
+            shift.b = static_cast<CompareInt>(decimal0->getScaleMultiplier().value);
+        return shift;
+    }
+
+    template <typename T, typename U>
+    requires (!is_decimal<T>) && is_decimal<U>
+    static Shift getScales(const DataTypePtr &, const DataTypePtr & right_type)
+    {
+        Shift shift;
+        const DataTypeDecimalBase<U> * decimal1 = checkDecimalBase<U>(*right_type);
+        if (decimal1)
+            shift.a = static_cast<CompareInt>(decimal1->getScaleMultiplier().value);
+        return shift;
+    }
+
+    template <bool check_overflow, bool scale_left, bool scale_right>
+    static ColumnPtr apply(const ColumnPtr & c0, const ColumnPtr & c1, CompareInt scale)
+    {
+        auto c_res = ColumnUInt8::create();
+
+        bool c0_is_const = isColumnConst(*c0);
+        bool c1_is_const = isColumnConst(*c1);
+
+        if (c0_is_const && c1_is_const)
+        {
+            const ColumnConst & c0_const = checkAndGetColumnConst<ColVecA>(*c0);
+            const ColumnConst & c1_const = checkAndGetColumnConst<ColVecB>(*c1);
+
+            A a = c0_const.template getValue<A>();
+            B b = c1_const.template getValue<B>();
+            UInt8 res = apply<check_overflow, scale_left, scale_right>(a, b, scale);
+            return DataTypeUInt8().createColumnConst(c0->size(), Field(res));
+        }
+
+        ColumnUInt8::Container & vec_res = c_res->getData();
+        vec_res.resize(c0->size());
+
+        if (c0_is_const)
+        {
+            const ColumnConst & c0_const = checkAndGetColumnConst<ColVecA>(*c0);
+            A a = c0_const.template getValue<A>();
+            if (const ColVecB * c1_vec = checkAndGetColumn<ColVecB>(c1.get()))
+                constantVector<check_overflow, scale_left, scale_right>(a, c1_vec->getData(), vec_res, scale);
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column in Decimal comparison");
+        }
+        else if (c1_is_const)
+        {
+            const ColumnConst & c1_const = checkAndGetColumnConst<ColVecB>(*c1);
+            B b = c1_const.template getValue<B>();
+            if (const ColVecA * c0_vec = checkAndGetColumn<ColVecA>(c0.get()))
+                vectorConstant<check_overflow, scale_left, scale_right>(c0_vec->getData(), b, vec_res, scale);
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column in Decimal comparison");
+        }
+        else
+        {
+            if (const ColVecA * c0_vec = checkAndGetColumn<ColVecA>(c0.get()))
+            {
+                if (const ColVecB * c1_vec = checkAndGetColumn<ColVecB>(c1.get()))
+                    vectorVector<check_overflow, scale_left, scale_right>(c0_vec->getData(), c1_vec->getData(), vec_res, scale);
+                else
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column in Decimal comparison");
+            }
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column in Decimal comparison");
+        }
+
+        return c_res;
+    }
+
+    /// Column-level comparison of a mixed-type pair. Converts each side to `CompareInt`
+    /// with shared helpers and compares same-type; see `DecimalComparisonHelper`.
+    template <bool check_overflow>
+    static ColumnPtr applyMixed(const ColumnPtr & c0, const ColumnPtr & c1, const Shift & shift)
+    {
+        namespace Helper = DecimalComparisonHelper;
+
+        /// As in `applyWithScale`: the left scale takes priority, at most one side is scaled.
+        bool scale_a = shift.left();
+        bool scale_b = !scale_a && shift.right();
+
+        bool c0_is_const = isColumnConst(*c0);
+        bool c1_is_const = isColumnConst(*c1);
+
+        if (c0_is_const && c1_is_const)
+        {
+            const ColumnConst & c0_const = checkAndGetColumnConst<ColVecA>(*c0);
+            const ColumnConst & c1_const = checkAndGetColumnConst<ColVecB>(*c1);
+
+            CompareInt x = Helper::convertForCompare<CompareInt, check_overflow>(c0_const.template getValue<A>(), shift.a, scale_a);
+            CompareInt y = Helper::convertForCompare<CompareInt, check_overflow>(c1_const.template getValue<B>(), shift.b, scale_b);
+
+            return Helper::createConstResult(c0->size(), Op::apply(x, y));
+        }
+
+        auto c_res = ColumnUInt8::create();
+        ColumnUInt8::Container & vec_res = c_res->getData();
+        size_t size = c0->size();
+        vec_res.resize(size);
+
+        /// Do not convert constants before checking the size: the former fused kernels
+        /// did not perform any overflow checks for empty columns.
+        if (size == 0)
+            return c_res;
+
+        UInt8 * res_data = vec_res.data();
+
+        if (c0_is_const)
+        {
+            const ColumnConst & c0_const = checkAndGetColumnConst<ColVecA>(*c0);
+            CompareInt x = Helper::convertForCompare<CompareInt, check_overflow>(c0_const.template getValue<A>(), shift.a, scale_a);
+
+            const ColVecB * c1_vec = checkAndGetColumn<ColVecB>(c1.get());
+            if (!c1_vec)
+                Helper::throwWrongColumn();
+
+            PaddedPODArray<CompareInt> tmp;
+            const CompareInt * b_data = Helper::prepareForCompare<CompareInt, check_overflow>(c1_vec->getData(), tmp, shift.b, scale_b);
+            Helper::compareConstantVector<CompareInt, Op>(x, b_data, res_data, size);
+        }
+        else if (c1_is_const)
+        {
+            const ColumnConst & c1_const = checkAndGetColumnConst<ColVecB>(*c1);
+            CompareInt y = Helper::convertForCompare<CompareInt, check_overflow>(c1_const.template getValue<B>(), shift.b, scale_b);
+
+            const ColVecA * c0_vec = checkAndGetColumn<ColVecA>(c0.get());
+            if (!c0_vec)
+                Helper::throwWrongColumn();
+
+            PaddedPODArray<CompareInt> tmp;
+            const CompareInt * a_data = Helper::prepareForCompare<CompareInt, check_overflow>(c0_vec->getData(), tmp, shift.a, scale_a);
+            Helper::compareVectorConstant<CompareInt, Op>(a_data, y, res_data, size);
+        }
+        else
+        {
+            const ColVecA * c0_vec = checkAndGetColumn<ColVecA>(c0.get());
+            const ColVecB * c1_vec = checkAndGetColumn<ColVecB>(c1.get());
+            if (!c0_vec || !c1_vec)
+                Helper::throwWrongColumn();
+
+            PaddedPODArray<CompareInt> tmp_a;
+            PaddedPODArray<CompareInt> tmp_b;
+            const CompareInt * a_data = Helper::prepareForCompare<CompareInt, check_overflow>(c0_vec->getData(), tmp_a, shift.a, scale_a);
+            const CompareInt * b_data = Helper::prepareForCompare<CompareInt, check_overflow>(c1_vec->getData(), tmp_b, shift.b, scale_b);
+            Helper::compareVectorVector<CompareInt, Op>(a_data, b_data, res_data, size);
+        }
+
+        return c_res;
+    }
+
+    /// Column-level comparison of a pair with different scales and the overflow check on. Converts each side to
+    /// `CompareInt` without the scale, and the comparison applies it; see `DecimalComparisonHelper::compareScaled`.
+    static ColumnPtr applyRescaled(const ColumnPtr & c0, const ColumnPtr & c1, const Shift & shift)
+    {
+        namespace Helper = DecimalComparisonHelper;
+
+        /// As in `applyMixed`: no overflow checks for empty columns.
+        const size_t size = c0->size();
+        if (size == 0 && !(isColumnConst(*c0) && isColumnConst(*c1)))
+            return ColumnUInt8::create();
+
+        CompareInt x{};
+        CompareInt y{};
+        PaddedPODArray<CompareInt> tmp_a;
+        PaddedPODArray<CompareInt> tmp_b;
+        const CompareInt * a_data = Helper::prepareRescaledSide<CompareInt, A>(*c0, tmp_a, x);
+        const CompareInt * b_data = Helper::prepareRescaledSide<CompareInt, B>(*c1, tmp_b, y);
+
+        /// As in `applyWithScale`: the left scale takes priority, at most one side is scaled.
+        const bool scale_left = shift.left();
+        return Helper::compareRescaled<CompareInt, Op>(a_data, x, b_data, y, scale_left ? shift.a : shift.b, scale_left, size);
     }
 
     template <bool check_overflow, bool scale_left, bool scale_right>
@@ -455,6 +639,73 @@ private:
         }
 
         return Op::apply(x, y);
+    }
+
+    template <bool check_overflow, bool scale_left, bool scale_right>
+    static void NO_INLINE vectorVector(const ArrayA & a, const ArrayB & b, PaddedPODArray<UInt8> & c, CompareInt scale)
+    {
+        size_t size = a.size();
+        const A * a_pos = a.data();
+        const B * b_pos = b.data();
+        UInt8 * c_pos = c.data();
+        const A * a_end = a_pos + size;
+
+        while (a_pos < a_end)
+        {
+            *c_pos = apply<check_overflow, scale_left, scale_right>(*a_pos, *b_pos, scale);
+            ++a_pos;
+            ++b_pos;
+            ++c_pos;
+        }
+    }
+
+    MULTITARGET_FUNCTION_X86_V4(
+    MULTITARGET_FUNCTION_HEADER(
+    template <bool check_overflow, bool scale_left, bool scale_right> static void NO_INLINE
+    ), vectorConstantImpl, MULTITARGET_FUNCTION_BODY(( /// NOLINT
+        const ArrayA & a, B b, PaddedPODArray<UInt8> & c, CompareInt scale)
+    {
+        size_t size = a.size();
+        const A * __restrict a_pos = a.data();
+        UInt8 * __restrict c_pos = c.data();
+        const A * a_end = a_pos + size;
+
+        while (a_pos < a_end)
+        {
+            *c_pos = apply<check_overflow, scale_left, scale_right>(*a_pos, b, scale);
+            ++a_pos;
+            ++c_pos;
+        }
+    }))
+
+    template <bool check_overflow, bool scale_left, bool scale_right>
+    static void NO_INLINE vectorConstant(const ArrayA & a, B b, PaddedPODArray<UInt8> & c, CompareInt scale)
+    {
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+        {
+            vectorConstantImpl_x86_64_v4<check_overflow, scale_left, scale_right>(a, b, c, scale);
+            return;
+        }
+#endif
+
+        vectorConstantImpl<check_overflow, scale_left, scale_right>(a, b, c, scale);
+    }
+
+    template <bool check_overflow, bool scale_left, bool scale_right>
+    static void NO_INLINE constantVector(A a, const ArrayB & b, PaddedPODArray<UInt8> & c, CompareInt scale)
+    {
+        size_t size = b.size();
+        const B * b_pos = b.data();
+        UInt8 * c_pos = c.data();
+        const B * b_end = b_pos + size;
+
+        while (b_pos < b_end)
+        {
+            *c_pos = apply<check_overflow, scale_left, scale_right>(a, *b_pos, scale);
+            ++b_pos;
+            ++c_pos;
+        }
     }
 };
 

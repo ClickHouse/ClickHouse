@@ -3,7 +3,6 @@
 #include <Common/StackTrace.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadOutsideGlobalPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
 #include <Common/Exception.h>
@@ -12,7 +11,6 @@
 #include <Common/noexcept_scope.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
-#include <Common/ServerOwnedMemory.h>
 #include <base/scope_guard.h>
 
 #include <map>
@@ -236,8 +234,6 @@ public:
 
     Job job;
     Priority priority;
-    /// The operation name of the job's span, if given.
-    DB::ThreadName name;
     CurrentMetrics::Increment metric_increment;
     ScopedDecrement available_threads_decrement;
 
@@ -260,10 +256,10 @@ public:
     JobWithPriority& operator=(JobWithPriority&&) noexcept = default;
 
     JobWithPriority(
-        Job job_, Priority priority_, DB::ThreadName name_, CurrentMetrics::Metric metric,
+        Job job_, Priority priority_, CurrentMetrics::Metric metric,
         const DB::OpenTelemetry::TracingContextOnThread & thread_trace_context_, bool query_cancellation_blocked_,
         bool capture_frame_pointers, ScopedDecrement available_threads_decrement_)
-        : job(std::move(job_)), priority(priority_), name(name_), metric_increment(metric),
+        : job(std::move(job_)), priority(priority_), metric_increment(metric),
         available_threads_decrement(std::move(available_threads_decrement_)),
         thread_trace_context(thread_trace_context_), query_cancellation_blocked(query_cancellation_blocked_),
         enable_job_stack_trace(capture_frame_pointers)
@@ -286,19 +282,6 @@ public:
     }
 };
 
-
-namespace
-{
-
-/// What the callable captured may be the query's, the rest was allocated as the server's.
-void releaseJob(std::optional<JobWithPriority> & job_data)
-{
-    job_data->job = {};
-    ServerOwnedMemoryScope server_owned;
-    job_data.reset();
-}
-
-}
 
 template <typename Thread>
 ThreadPoolImpl<Thread>::ThreadPoolImpl(Metric metric_threads_, Metric metric_active_threads_, Metric metric_scheduled_jobs_)
@@ -345,8 +328,7 @@ void ThreadPoolImpl<Thread>::setMaxThreads(size_t value)
 {
     value = std::min(value, static_cast<size_t>(MAX_THEORETICAL_THREAD_COUNT));
     std::lock_guard lock(mutex);
-    remaining_pool_capacity.fetch_add(
-        static_cast<Int64>(value) - static_cast<Int64>(max_threads), std::memory_order_relaxed);
+    remaining_pool_capacity.fetch_add(value - max_threads, std::memory_order_relaxed);
 
     bool need_start_threads = (value > max_threads);
     bool need_finish_free_threads = (value < max_free_threads);
@@ -427,7 +409,7 @@ void ThreadPoolImpl<Thread>::setQueueSize(size_t value)
 
 template <typename Thread>
 template <typename ReturnType>
-ReturnType ThreadPoolImpl<Thread>::scheduleImpl(DB::ThreadName name, Job job, Priority priority, std::optional<Int64> wait_microseconds, bool propagate_opentelemetry_tracing_context)
+ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std::optional<Int64> wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
     auto on_error = [&](const std::string & reason)
     {
@@ -576,16 +558,8 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(DB::ThreadName name, Job job, Pr
 
         try
         {
-            /// A worker frees what the job holds besides the callable after detaching, so it is the server's. The callable
-            /// is moved in after, so that it stays the caller's when this throws; if the queue does, it is released like
-            /// on the worker.
-            std::optional<JobWithPriority> job_with_priority;
-            SCOPE_EXIT({ if (job_with_priority) releaseJob(job_with_priority); });
-            {
-                ServerOwnedMemoryScope server_owned;
-                job_with_priority.emplace(Job{},
+            jobs.emplace(std::move(job),
                     priority,
-                    name,
                     metric_scheduled_jobs,
                     /// Tracing context on this thread is used as parent context for the sub-thread that runs the job
                     propagate_opentelemetry_tracing_context ? DB::OpenTelemetry::CurrentContext() : DB::OpenTelemetry::TracingContextOnThread(),
@@ -594,9 +568,6 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(DB::ThreadName name, Job job, Pr
                     /// capture_frame_pointers
                     DB::Exception::enable_job_stack_trace,
                     std::move(available_threads_decrement));
-            }
-            job_with_priority->job = std::move(job);
-            jobs.emplace(std::move(*job_with_priority));
 
             ++scheduled_jobs;
 
@@ -697,37 +668,19 @@ void ThreadPoolImpl<Thread>::startNewThreadsNoLock()
 template <typename Thread>
 void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(Job job, Priority priority)
 {
-    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, std::nullopt);
-}
-
-template <typename Thread>
-void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(DB::NamedJob job, Priority priority)
-{
-    scheduleImpl<void>(job.name, std::move(job.function), priority, std::nullopt);
+    scheduleImpl<void>(std::move(job), priority, std::nullopt);
 }
 
 template <typename Thread>
 bool ThreadPoolImpl<Thread>::trySchedule(Job job, Priority priority, Int64 wait_microseconds) noexcept
 {
-    return scheduleImpl<bool>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds);
-}
-
-template <typename Thread>
-bool ThreadPoolImpl<Thread>::trySchedule(DB::NamedJob job, Priority priority, Int64 wait_microseconds) noexcept
-{
-    return scheduleImpl<bool>(job.name, std::move(job.function), priority, wait_microseconds);
+    return scheduleImpl<bool>(std::move(job), priority, wait_microseconds);
 }
 
 template <typename Thread>
 void ThreadPoolImpl<Thread>::scheduleOrThrow(Job job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
-    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
-}
-
-template <typename Thread>
-void ThreadPoolImpl<Thread>::scheduleOrThrow(DB::NamedJob job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
-{
-    scheduleImpl<void>(job.name, std::move(job.function), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
+    scheduleImpl<void>(std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
 }
 
 template <typename Thread>
@@ -1177,7 +1130,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 {
                     ALLOW_ALLOCATIONS_IN_SCOPE;
                     /// job can contain packaged_task which can set exception during destruction
-                    releaseJob(job_data);
+                    job_data.reset();
                 }
                 job_is_done = true;
                 continue;
@@ -1186,17 +1139,8 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
         ALLOW_ALLOCATIONS_IN_SCOPE;
 
-        auto operation_name = [&]() -> std::string
-        {
-            if (job_data->name != DB::ThreadName::UNKNOWN)
-                return std::string(DB::toString(job_data->name));
-            if (job_data->thread_trace_context.isTraceEnabled())
-                return demangle(job_data->job.target_type().name());
-            return "ThreadPool::worker()";
-        };
-
         /// Set up tracing context for this thread by its parent context.
-        DB::OpenTelemetry::TracingContextHolder thread_trace_context(operation_name(), job_data->thread_trace_context);
+        DB::OpenTelemetry::TracingContextHolder thread_trace_context("ThreadPool::worker()", job_data->thread_trace_context);
 
         /// The job may attach to the thread group of the scheduling thread and inherit its cancellation predicates.
         std::optional<DB::ThreadStatus::QueryCancellationBlocker> cancellation_blocker;
@@ -1240,9 +1184,25 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Thread pool job changed current ThreadStatus pointer ({} -> {}) or ThreadGroup ({} -> {}).", initial_thread ? "non-nullptr" : "nullptr", final_thread ? "non-nullptr" : "nullptr", initial_thread_group ? "master_thread_id " + std::to_string(initial_thread_group->master_thread_id) : "nullptr", final_thread_group ? "master_thread_id " + std::to_string(final_thread_group->master_thread_id) : "nullptr");
 #endif
 
+            if (thread_trace_context.root_span.isTraceEnabled())
+            {
+                /// Use the thread name as operation name so that the tracing log will be more clear.
+                /// The thread name is usually set in jobs, we can only get the name after the job finishes
+                auto thread_name = DB::getThreadName();
+                if (thread_name != DB::ThreadName::UNKNOWN && thread_name != DB::ThreadName::DEFAULT_THREAD_POOL)
+                {
+                    thread_trace_context.root_span.operation_name = DB::toString(thread_name);
+                }
+                else
+                {
+                    /// If the thread name is not set, use the type name of the job instead
+                    thread_trace_context.root_span.operation_name = demangle(job_data->job.target_type().name());
+                }
+            }
+
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            releaseJob(job_data);
+            job_data.reset();
         }
         catch (...)
         {
@@ -1259,7 +1219,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            releaseJob(job_data);
+            job_data.reset();
         }
 
         DB::Exception::clearThreadFramePointers();
@@ -1271,7 +1231,6 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 template class ThreadPoolImpl<GlobalThreadType>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, true>>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, false>>;
-template class ThreadPoolImpl<ThreadOutsideGlobalPool>;
 template class ThreadFromGlobalPoolImpl<true, true>;
 template class ThreadFromGlobalPoolImpl<true, false>;
 template class ThreadFromGlobalPoolImpl<false, false>;
@@ -1361,7 +1320,6 @@ void GlobalThreadPool::shutdown()
 }
 
 void startThreadFromGlobalPool(
-    DB::ThreadName name,
     std::shared_ptr<ThreadFromGlobalPoolState> state,
     std::function<void()> func,
     UInt64 global_profiler_real_time_period_ns,
@@ -1373,7 +1331,7 @@ void startThreadFromGlobalPool(
     /// - If scheduleOrThrow throws, the ThreadFromGlobalPoolImpl destructor won't be called.
     /// - `this` cannot be passed in the lambda since after detach() it is no longer valid.
     GlobalThreadPool::instance().scheduleOrThrow(
-        DB::NamedJob{name, [my_state = std::move(state),
+        [my_state = std::move(state),
          my_func = std::move(func),
          global_profiler_real_time_period_ns,
          global_profiler_cpu_time_period_ns,
@@ -1397,7 +1355,7 @@ void startThreadFromGlobalPool(
                 thread_status.initGlobalProfiler(global_profiler_real_time_period_ns, global_profiler_cpu_time_period_ns);
 
             function();
-        }},
+        },
         {},
         0,
         propagate_opentelemetry_context);

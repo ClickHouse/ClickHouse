@@ -22,9 +22,11 @@ This guide shows how to load data from a catalog into a MergeTree table using `I
 
 ## Connect to the catalog {#connect-catalog}
 
-We'll use the same Unity Catalog connection from the [previous guide](/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), connecting via the Iceberg REST endpoint. On versions before 26.12, enable the catalog first as described there.
+We'll use the same Unity Catalog connection from the [previous guide](/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), connecting via the Iceberg REST endpoint:
 
 ```sql
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',

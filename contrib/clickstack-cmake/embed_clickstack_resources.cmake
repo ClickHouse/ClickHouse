@@ -48,13 +48,12 @@ foreach(file ${source_files})
             file(MAKE_DIRECTORY "${CLICKSTACK_DIR}/${file_dir}")
         endif()
 
-        # Gzip the file. `-n` keeps the name and the modification time of the file out of the gzip header:
-        # the time is the time of the checkout, and it would end up in the binary.
+        # Gzip the file
         set(source_path "${CLICKSTACK_SOURCE_DIR}/${file}")
         set(dest_path "${CLICKSTACK_DIR}/${file}.gz")
 
         execute_process(
-            COMMAND gzip -n -c "${source_path}"
+            COMMAND gzip -c "${source_path}"
             OUTPUT_FILE "${dest_path}"
             RESULT_VARIABLE gzip_result
         )

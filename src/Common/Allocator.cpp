@@ -140,7 +140,8 @@ void * Allocator<clear_memory_, populate>::alloc(size_t size, size_t alignment)
 }
 
 
-void AllocatorCommon::free(void * buf, size_t size)
+template <bool clear_memory_, bool populate>
+void Allocator<clear_memory_, populate>::free(void * buf, size_t size, size_t /* alignment */)
 {
     try
     {

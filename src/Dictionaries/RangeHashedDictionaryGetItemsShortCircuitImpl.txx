@@ -3,9 +3,7 @@
 #define INSTANTIATE_GET_ITEMS_SHORT_CIRCUIT_IMPL(DictionaryKeyType, IsNullable, ValueType) \
     template void RangeHashedDictionary<DictionaryKeyType>::getItemsShortCircuitImpl<ValueType, IsNullable>( \
         const Attribute & attribute, \
-        const typename RangeHashedDictionary<DictionaryKeyType>::AttributeContainerType<ValueType> & attribute_container, \
-        const PaddedPODArray<UInt64> & value_indexes, \
-        size_t keys_found, \
+        const Columns & key_columns, \
         typename RangeHashedDictionary<DictionaryKeyType>::ValueSetterFunc<ValueType> && set_value, \
         IColumn::Filter & default_mask) const;
 
@@ -22,12 +20,14 @@ template <DictionaryKeyType dictionary_key_type>
 template <typename ValueType, bool is_nullable>
 void RangeHashedDictionary<dictionary_key_type>::getItemsShortCircuitImpl(
     const Attribute & attribute,
-    const typename RangeHashedDictionary<dictionary_key_type>::AttributeContainerType<ValueType> & attribute_container,
-    const PaddedPODArray<UInt64> & value_indexes,
-    size_t keys_found,
+    const Columns & key_columns,
     typename RangeHashedDictionary<dictionary_key_type>::ValueSetterFunc<ValueType> && set_value,
     IColumn::Filter & default_mask) const
 {
+    const auto & attribute_container = std::get<AttributeContainerType<ValueType>>(attribute.container);
+
+    PaddedPODArray<UInt64> value_indexes;
+    const size_t keys_found = findValueIndexes(key_columns, value_indexes);
     const size_t keys_size = value_indexes.size();
     default_mask.resize(keys_size);
 
@@ -39,7 +39,7 @@ void RangeHashedDictionary<dictionary_key_type>::getItemsShortCircuitImpl(
         {
             default_mask[key_index] = 0;
 
-            AttributeLookupValue<ValueType> value = attribute_container[value_index];
+            ValueType value = attribute_container[value_index];
 
             if constexpr (is_nullable)
             {

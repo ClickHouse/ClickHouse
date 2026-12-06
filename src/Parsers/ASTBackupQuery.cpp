@@ -437,7 +437,7 @@ ASTPtr ASTBackupQuery::fromSnapshotQuery(const ASTSnapshotQuery & query)
     auto settings = make_intrusive<ASTSetQuery>();
     settings->changes = std::move(changes);
     settings->is_standalone = false;
-    res->setSettings(settings);
+    res->settings = settings;
 
     return res;
 };
@@ -469,76 +469,15 @@ ASTPtr ASTBackupQuery::clone() const
     if (base_snapshot_name)
         res->set(res->base_snapshot_name, base_snapshot_name->clone());
 
-    /// The copy has the pointers of this query.
-    res->settings.reset();
-    res->cluster_host_ids.reset();
+    if (cluster_host_ids)
+        res->cluster_host_ids = cluster_host_ids->clone();
 
     if (settings)
-        res->set(res->settings, settings->clone());
-
-    if (cluster_host_ids)
-        res->set(res->cluster_host_ids, cluster_host_ids->clone());
-
-    for (auto & element : res->elements)
-    {
-        if (!element.partitions)
-            continue;
-        for (auto & partition : *element.partitions)
-            partition = partition->clone();
-    }
-    res->addPartitionsToChildren();
+        res->settings = settings->clone();
 
     cloneOutputOptions(*res);
 
     return res;
-}
-
-
-void ASTBackupQuery::addPartitionsToChildren()
-{
-    for (const auto & element : elements)
-    {
-        if (element.partitions)
-            children.insert(children.end(), element.partitions->begin(), element.partitions->end());
-    }
-}
-
-
-void ASTBackupQuery::removePartitionsFromChildren()
-{
-    for (const auto & element : elements)
-    {
-        if (!element.partitions)
-            continue;
-        for (const auto & partition : *element.partitions)
-            children.erase(std::remove(children.begin(), children.end(), partition), children.end());
-    }
-}
-
-
-void ASTBackupQuery::setElements(Elements elements_)
-{
-    removePartitionsFromChildren();
-    elements = std::move(elements_);
-    addPartitionsToChildren();
-}
-
-
-void ASTBackupQuery::setSettings(ASTPtr settings_)
-{
-    if (settings_)
-        setOrReplace(settings, std::move(settings_));
-    else
-        reset(settings);
-}
-
-
-void ASTBackupQuery::setClusterHostIDs(ASTPtr cluster_host_ids_)
-{
-    if (cluster_host_ids_)
-        setOrReplace(cluster_host_ids, std::move(cluster_host_ids_));
-    else
-        reset(cluster_host_ids);
 }
 
 
@@ -568,14 +507,23 @@ void ASTBackupQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
 
 bool ASTBackupQuery::hasSecretParts() const
 {
-    return (settings && hasSecretSettings(settings)) || childrenHaveSecretParts();
+    auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
+    for (const auto & element : elements)
+    {
+        if (element.partitions && std::ranges::any_of(*element.partitions, has_secret_parts))
+            return true;
+    }
+
+    return (settings && (settings->hasSecretParts() || hasSecretSettings(settings)))
+        || (cluster_host_ids && cluster_host_ids->hasSecretParts())
+        || childrenHaveSecretParts();
 }
 
 ASTPtr ASTBackupQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
 {
     auto new_query = boost::static_pointer_cast<ASTBackupQuery>(clone());
     new_query->cluster.clear();
-    new_query->setSettings(rewriteSettingsWithoutOnCluster(new_query->settings, params));
+    new_query->settings = rewriteSettingsWithoutOnCluster(new_query->settings, params);
     ASTBackupQuery::setCurrentDatabase(new_query->elements, params.default_database);
     return new_query;
 }
@@ -926,7 +874,7 @@ void ASTBackupQuery::writeJSON(WriteBuffer & out) const
         }
         buf << ']';
     }
-    /// Every child is written above under its own name.
+    w.writeChildren(children);
     writeOutputOptionsJSON(w);
 }
 
@@ -965,21 +913,23 @@ void ASTBackupQuery::readJSON(const Poco::JSON::Object & json)
     }
     /// `settings` is parser-produced as an `ASTSetQuery`; `BackupSettings`/`RestoreSettings` do
     /// `query.settings->as<const ASTSetQuery &>().changes`, so reject any other node type here.
-    auto settings_child = r.readChildOfType<ASTSetQuery>("settings");
-    if (settings_child)
+    settings = r.readChildOfType<ASTSetQuery>("settings");
+    if (settings)
     {
         /// `base_backup` and `cluster_host_ids` are fields, not settings: the parser never keeps them
         /// here, and such an entry would not round-trip.
-        for (const auto & name : settings_child->as<const ASTSetQuery &>().default_settings)
+        for (const auto & name : settings->as<const ASTSetQuery &>().default_settings)
             if (equalsCaseInsensitive(name, "base_backup") || equalsCaseInsensitive(name, "cluster_host_ids"))
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "'{}' is a BACKUP/RESTORE field rather than a setting, so it must not appear in "
                     "'default_settings' during AST JSON deserialization",
                     name);
-        set(settings, settings_child);
+        children.push_back(settings);
     }
-    set(cluster_host_ids, r.readChild("cluster_host_ids"));
+    cluster_host_ids = r.readChild("cluster_host_ids");
+    if (cluster_host_ids)
+        children.push_back(cluster_host_ids);
     cluster = r.getString("cluster");
 
     /// `elements` is empty precisely for `BACKUP/RESTORE FROM SNAPSHOT ... TO ...`: `ParserBackupQuery`
@@ -1014,7 +964,6 @@ void ASTBackupQuery::readJSON(const Poco::JSON::Object & json)
             elements.push_back(readElementJSON(*elem_obj, i));
         }
     }
-    addPartitionsToChildren();
 
     /// Validate BACKUP-only fields are not present in RESTORE queries
     if (kind == Kind::RESTORE)

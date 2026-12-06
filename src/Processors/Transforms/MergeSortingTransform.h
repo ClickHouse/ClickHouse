@@ -64,7 +64,7 @@ protected:
     void serialize() override;
     void generate() override;
 
-    void updatePipeline(PipelineUpdate & update) override;
+    PipelineUpdate updatePipeline() override;
 
 private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};

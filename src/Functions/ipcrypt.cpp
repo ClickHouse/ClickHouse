@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_SSL
+#if USE_IPCRYPT
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
@@ -12,20 +12,16 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/FunctionsAES.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
-#include <Common/PODArray.h>
 #include <Common/formatIPv6.h>
 
-#include <base/unaligned.h>
+#include <ipcrypt2.h>
 
-#include <openssl/evp.h>
+#include <base/scope_guard.h>
 
-#include <algorithm>
 #include <cstring>
-#include <memory>
 
 namespace DB
 {
@@ -41,205 +37,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
-    extern const int OPENSSL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
-}
-
-namespace
-{
-
-/// All `ipcrypt` transforms work on 16-byte blocks: an IP address is one AES block.
-constexpr size_t ipcrypt_block_size = 16;
-constexpr size_t ipcrypt_key_bytes = 16;
-constexpr size_t ipcrypt_pfx_key_bytes = 32;
-
-static_assert(sizeof(IPv6) == ipcrypt_block_size);
-
-/// AES-128 applied to independent 16-byte blocks (ECB without padding), with the key schedule expanded once.
-class AES128Blocks
-{
-public:
-    AES128Blocks(const EVP_CIPHER * cipher, const uint8_t * key, bool encrypt)
-        : ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free)
-    {
-        if (!ctx)
-            OpenSSLDetails::onError("EVP_CIPHER_CTX_new");
-        if (EVP_CipherInit_ex(ctx.get(), cipher, nullptr, key, nullptr, encrypt ? 1 : 0) != 1)
-            OpenSSLDetails::onError("EVP_CipherInit_ex");
-        if (EVP_CIPHER_CTX_set_padding(ctx.get(), 0) != 1)
-            OpenSSLDetails::onError("EVP_CIPHER_CTX_set_padding");
-    }
-
-    /// Transforms `num_blocks` blocks from `in` to `out`. `in` and `out` may be equal, but must not overlap otherwise.
-    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks)
-    {
-        /// `EVP_CipherUpdate` takes an `int` length.
-        static constexpr size_t max_blocks_per_call = 4096;
-        while (num_blocks > 0)
-        {
-            const size_t blocks = std::min(num_blocks, max_blocks_per_call);
-            const int in_len = static_cast<int>(blocks * ipcrypt_block_size);
-            int out_len = 0;
-            if (EVP_CipherUpdate(ctx.get(), out, &out_len, in, in_len) != 1)
-                OpenSSLDetails::onError("EVP_CipherUpdate");
-            /// Without padding, ECB holds back no data and writes exactly the input length.
-            if (out_len != in_len)
-                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_CipherUpdate wrote {} bytes instead of {}", out_len, in_len);
-            in += in_len;
-            out += in_len;
-            num_blocks -= blocks;
-        }
-    }
-
-private:
-    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx;
-};
-
-/// `ipcrypt-deterministic`: the 16-byte address is a single AES-128 block.
-class DeterministicTransform
-{
-public:
-    DeterministicTransform(const EVP_CIPHER * cipher, const uint8_t * key, bool encrypt)
-        : aes(cipher, key, encrypt)
-    {
-    }
-
-    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks) { aes.apply(in, out, num_blocks); }
-
-private:
-    AES128Blocks aes;
-};
-
-/// `ipcrypt-pfx`: the 32-byte key is split into two AES-128 keys `K1` and `K2`. The address is processed bit by bit,
-/// from the most significant bit. Bit `i` of the result is bit `i` of the input XORed with the least significant bit
-/// of `AES(K1, P) ^ AES(K2, P)`, where the padded prefix `P` is a marker followed by the original (plaintext) bits
-/// before bit `i`. An IPv4-mapped address is processed from bit 96 only, with a padded prefix that starts from the
-/// `::ffff:0:0/96` prefix, so the result is again IPv4-mapped. Decryption uses the same encryption of the padded
-/// prefix, with the original bit known only after it is decrypted.
-///
-/// Bits of one address are processed in sequence, but different addresses are independent, so a batch of addresses
-/// is processed together, one bit position at a time, with two `EVP_CipherUpdate` calls per bit position.
-template <bool encrypt>
-class PrefixPreservingTransform
-{
-public:
-    PrefixPreservingTransform(const EVP_CIPHER * cipher, const uint8_t * key)
-        : k1(cipher, key, true)
-        , k2(cipher, key + ipcrypt_key_bytes, true)
-    {
-    }
-
-    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks)
-    {
-        for (size_t batch_start = 0; batch_start < num_blocks; batch_start += batch_size)
-            applyBatch(in + batch_start * ipcrypt_block_size, out + batch_start * ipcrypt_block_size,
-                std::min(batch_size, num_blocks - batch_start));
-    }
-
-private:
-    static constexpr size_t batch_size = 64;
-    static constexpr unsigned ipv4_mapped_first_bit = 96;
-
-    /// 128-bit values are kept as their most and least significant 64-bit halves.
-    struct Row
-    {
-        /// The input bits not processed yet, starting from the most significant one.
-        UInt64 input_hi;
-        UInt64 input_lo;
-        /// The padded prefix: a marker bit followed by the original bits processed so far.
-        UInt64 prefix_hi;
-        UInt64 prefix_lo;
-        /// The bits of the result produced so far, appended from the right.
-        UInt64 result_hi;
-        UInt64 result_lo;
-        size_t index;
-    };
-
-    static void shiftLeftAndAppend(UInt64 & hi, UInt64 & lo, UInt64 bit)
-    {
-        hi = (hi << 1) | (lo >> 63);
-        lo = (lo << 1) | bit;
-    }
-
-    void applyBatch(const uint8_t * in, uint8_t * out, size_t num_rows)
-    {
-        /// Rows that are not IPv4-mapped go first: they take part in all 128 steps,
-        /// and the IPv4-mapped rows at the end join them for the last 32 steps.
-        size_t num_ipv6_rows = 0;
-        size_t num_ipv4_rows = 0;
-        for (size_t i = 0; i < num_rows; ++i)
-        {
-            const uint8_t * src = in + i * ipcrypt_block_size;
-            const UInt64 hi = unalignedLoadBigEndian<UInt64>(src);
-            const UInt64 lo = unalignedLoadBigEndian<UInt64>(src + 8);
-            if (hi == 0 && (lo >> 32) == 0xFFFF)
-            {
-                /// Only the 32 bits of the IPv4 address are processed. The `::ffff:0:0/96` prefix is already in the result
-                /// and in the padded prefix, which is a marker bit followed by these 96 bits (80 zero bits and 16 one bits).
-                rows[num_rows - 1 - num_ipv4_rows] = Row{
-                    .input_hi = lo << 32, .input_lo = 0,
-                    .prefix_hi = UInt64(1) << 32, .prefix_lo = 0xFFFF,
-                    .result_hi = 0, .result_lo = 0xFFFF,
-                    .index = i};
-                ++num_ipv4_rows;
-            }
-            else
-            {
-                /// All 128 bits; the padded prefix for no processed bits is a single marker bit.
-                rows[num_ipv6_rows] = Row{
-                    .input_hi = hi, .input_lo = lo,
-                    .prefix_hi = 0, .prefix_lo = 1,
-                    .result_hi = 0, .result_lo = 0,
-                    .index = i};
-                ++num_ipv6_rows;
-            }
-        }
-
-        for (unsigned processed_bits = 0; processed_bits < 128; ++processed_bits)
-        {
-            const size_t num_active_rows = processed_bits < ipv4_mapped_first_bit ? num_ipv6_rows : num_rows;
-            if (num_active_rows == 0)
-                continue;
-
-            for (size_t i = 0; i < num_active_rows; ++i)
-            {
-                unalignedStoreBigEndian<UInt64>(prefixes + i * ipcrypt_block_size, rows[i].prefix_hi);
-                unalignedStoreBigEndian<UInt64>(prefixes + i * ipcrypt_block_size + 8, rows[i].prefix_lo);
-            }
-            k1.apply(prefixes, encrypted_with_k1, num_active_rows);
-            k2.apply(prefixes, encrypted_with_k2, num_active_rows);
-
-            for (size_t i = 0; i < num_active_rows; ++i)
-            {
-                Row & row = rows[i];
-                const size_t last_byte = i * ipcrypt_block_size + ipcrypt_block_size - 1;
-                const UInt64 cipher_bit = (encrypted_with_k1[last_byte] ^ encrypted_with_k2[last_byte]) & 1;
-                const UInt64 input_bit = row.input_hi >> 63;
-                const UInt64 result_bit = input_bit ^ cipher_bit;
-                shiftLeftAndAppend(row.input_hi, row.input_lo, 0);
-                shiftLeftAndAppend(row.result_hi, row.result_lo, result_bit);
-                shiftLeftAndAppend(row.prefix_hi, row.prefix_lo, encrypt ? input_bit : result_bit);
-            }
-        }
-
-        /// The whole batch is read before it is written, so `in` and `out` may be equal.
-        for (size_t i = 0; i < num_rows; ++i)
-        {
-            uint8_t * dst = out + rows[i].index * ipcrypt_block_size;
-            unalignedStoreBigEndian<UInt64>(dst, rows[i].result_hi);
-            unalignedStoreBigEndian<UInt64>(dst + 8, rows[i].result_lo);
-        }
-    }
-
-    AES128Blocks k1;
-    AES128Blocks k2;
-
-    Row rows[batch_size]{};
-    uint8_t prefixes[batch_size * ipcrypt_block_size]{};
-    uint8_t encrypted_with_k1[batch_size * ipcrypt_block_size]{};
-    uint8_t encrypted_with_k2[batch_size * ipcrypt_block_size]{};
-};
-
 }
 
 enum class IPCryptMode
@@ -261,10 +59,7 @@ public:
                                              : "ipcryptPrefixDecrypt";
 
     static constexpr bool is_prefix_preserving = (mode == IPCryptMode::PrefixEncrypt || mode == IPCryptMode::PrefixDecrypt);
-    static constexpr bool is_encrypt = (mode == IPCryptMode::Encrypt || mode == IPCryptMode::PrefixEncrypt);
-    static constexpr size_t required_key_bytes = is_prefix_preserving ? ipcrypt_pfx_key_bytes : ipcrypt_key_bytes;
-
-    using Transform = std::conditional_t<is_prefix_preserving, PrefixPreservingTransform<is_encrypt>, DeterministicTransform>;
+    static constexpr size_t required_key_bytes = is_prefix_preserving ? IPCRYPT_PFX_KEYBYTES : IPCRYPT_KEYBYTES;
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -334,26 +129,25 @@ public:
         uint8_t key_bytes[required_key_bytes];
         parseKey(key_str, key_bytes);
 
-        const auto cipher = OpenSSLDetails::fetchCipher("aes-128-ecb");
-        if (!cipher)
-            throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot fetch cipher aes-128-ecb");
-
+        /// Initialize crypto context and process rows
         if constexpr (is_prefix_preserving)
         {
-            /// `K1` and `K2` must differ, otherwise every bit of the address is XORed with zero.
-            if (memcmp(key_bytes, key_bytes + ipcrypt_key_bytes, ipcrypt_key_bytes) == 0)
+            IPCryptPFX ctx;
+            int rc = ipcrypt_pfx_init(&ctx, key_bytes);
+            if (rc != 0)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Invalid prefix-preserving key for function {}: the two 16-byte key halves must not be identical",
                     getName());
-            /// The transform holds its batch buffers, so it is allocated on the heap rather than on the stack.
-            auto transform = std::make_unique<Transform>(cipher.get(), key_bytes);
-            return processRows(arguments, *transform, input_rows_count);
+            SCOPE_EXIT({ ipcrypt_pfx_deinit(&ctx); });
+            return processRows(arguments, ctx, input_rows_count);
         }
         else
         {
-            Transform transform(cipher.get(), key_bytes, is_encrypt);
-            return processRows(arguments, transform, input_rows_count);
+            IPCrypt ctx;
+            ipcrypt_init(&ctx, key_bytes);
+            SCOPE_EXIT({ ipcrypt_deinit(&ctx); });
+            return processRows(arguments, ctx, input_rows_count);
         }
     }
 
@@ -368,20 +162,11 @@ private:
         }
         else if (key_str.size() == hex_len)
         {
-            /// Lowercase hex digits only, as in the reference implementation.
-            auto hex_digit = [&](char c) -> uint8_t
-            {
-                if (c >= '0' && c <= '9')
-                    return static_cast<uint8_t>(c - '0');
-                if (c >= 'a' && c <= 'f')
-                    return static_cast<uint8_t>(c - 'a' + 10);
+            if (ipcrypt_key_from_hex(key_bytes, required_key_bytes, key_str.data(), hex_len) != 0)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Invalid hex key for function {}. Expected {} hex characters.",
                     getName(), hex_len);
-            };
-            for (size_t i = 0; i < required_key_bytes; ++i)
-                key_bytes[i] = static_cast<uint8_t>((hex_digit(key_str[2 * i]) << 4) | hex_digit(key_str[2 * i + 1]));
         }
         else
         {
@@ -392,16 +177,17 @@ private:
         }
     }
 
-    [[nodiscard]] ColumnPtr processRows(const ColumnsWithTypeAndName & arguments, Transform & transform, size_t input_rows_count) const
+    template <typename Ctx>
+    [[nodiscard]] ColumnPtr processRows(const ColumnsWithTypeAndName & arguments, const Ctx & ctx, size_t input_rows_count) const
     {
         const auto & ip_col = arguments[0];
 
         if (const auto * col_ipv4 = checkAndGetColumn<ColumnIPv4>(ip_col.column.get()))
-            return processIPv4(col_ipv4->getData(), transform, input_rows_count);
+            return processIPv4(col_ipv4->getData(), ctx, input_rows_count);
         if (const auto * col_ipv6 = checkAndGetColumn<ColumnIPv6>(ip_col.column.get()))
-            return processIPv6(col_ipv6->getData(), transform, input_rows_count);
+            return processIPv6(col_ipv6->getData(), ctx, input_rows_count);
         if (const auto * col_str = checkAndGetColumn<ColumnString>(ip_col.column.get()))
-            return processString(*col_str, transform, input_rows_count);
+            return processString(*col_str, ctx, input_rows_count);
 
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN,
@@ -441,8 +227,8 @@ private:
              |  static_cast<UInt32>(buf[15]);
     }
 
-    /// Parse a string to a 16-byte IPv6 address (IPv4 text becomes an IPv4-mapped address).
-    static void parseStringToIPv6(const char * src, size_t str_len, uint8_t buf[16])
+    /// Parse a string to a 16-byte IPv6 address (IPv4 text becomes an IPv4-mapped address). Returns true if it is IPv4-mapped.
+    static bool parseStringToIPv6(const char * src, size_t str_len, uint8_t buf[16])
     {
         const char * pos = src;
         const char * end = src + str_len;
@@ -452,17 +238,27 @@ private:
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot parse IP address from string '{}'",
                 std::string_view(src, str_len));
+
+        return isIPv4Mapped(buf);
     }
 
-    static ColumnPtr processIPv6(const PaddedPODArray<IPv6> & vec_in, Transform & transform, size_t count)
+    template <typename Ctx>
+    static ColumnPtr processIPv6(const PaddedPODArray<IPv6> & vec_in, const Ctx & ctx, size_t count)
     {
         auto col_res = ColumnIPv6::create(count);
         auto & vec_res = col_res->getData();
-        transform.apply(reinterpret_cast<const uint8_t *>(vec_in.data()), reinterpret_cast<uint8_t *>(vec_res.data()), count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            uint8_t buf[16];
+            memcpy(buf, &vec_in[i], 16);
+            applyTransform(ctx, buf);
+            memcpy(&vec_res[i], buf, 16);
+        }
         return col_res;
     }
 
-    [[nodiscard]] ColumnPtr processIPv4(const PaddedPODArray<IPv4> & vec_in, Transform & transform, size_t count) const
+    template <typename Ctx>
+    [[nodiscard]] ColumnPtr processIPv4(const PaddedPODArray<IPv4> & vec_in, const Ctx & ctx, size_t count) const
     {
         if constexpr (is_prefix_preserving)
         {
@@ -470,16 +266,14 @@ private:
             /// prefix is kept, and the encrypted address is again IPv4-mapped. Its last 4 bytes are the encrypted IPv4
             /// address, and nothing is lost by returning `IPv4`: the specification defines `ipcrypt-pfx` of an IPv4 address
             /// as an IPv4 address, and this is what the reference implementation returns for IPv4 text input.
-            PaddedPODArray<uint8_t> blocks(count * ipcrypt_block_size);
-            for (size_t i = 0; i < count; ++i)
-                ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), &blocks[i * ipcrypt_block_size]);
-            transform.apply(blocks.data(), blocks.data(), count);
-
             auto col_res = ColumnIPv4::create(count);
             auto & vec_res = col_res->getData();
             for (size_t i = 0; i < count; ++i)
             {
-                const uint8_t * buf = &blocks[i * ipcrypt_block_size];
+                uint8_t buf[16];
+                ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), buf);
+                applyTransform(ctx, buf);
+
                 if (!isIPv4Mapped(buf))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
@@ -495,41 +289,40 @@ private:
             /// The deterministic `ipcrypt` encrypts all 16 bytes, so the result is an arbitrary IPv6 address,
             /// and it is returned as `IPv6` as is: it cannot be folded to an `IPv4` without losing information.
             auto col_res = ColumnIPv6::create(count);
-            auto * res = reinterpret_cast<uint8_t *>(col_res->getData().data());
+            auto & vec_res = col_res->getData();
             for (size_t i = 0; i < count; ++i)
-                ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), res + i * ipcrypt_block_size);
-            transform.apply(res, res, count);
+            {
+                uint8_t buf[16];
+                ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), buf);
+                applyTransform(ctx, buf);
+                memcpy(&vec_res[i], buf, 16);
+            }
             return col_res;
         }
     }
 
-    [[nodiscard]] ColumnPtr processString(const ColumnString & col_str, Transform & transform, size_t count) const
+    template <typename Ctx>
+    [[nodiscard]] ColumnPtr processString(const ColumnString & col_str, const Ctx & ctx, size_t count) const
     {
+        auto col_res = ColumnString::create();
+
         const auto & chars = col_str.getChars();
         const auto & offsets = col_str.getOffsets();
-
-        PaddedPODArray<uint8_t> input_blocks(count * ipcrypt_block_size, 0);
         size_t prev_offset = 0;
+
         for (size_t i = 0; i < count; ++i)
         {
             const char * src = reinterpret_cast<const char *>(&chars[prev_offset]);
             size_t raw_len = offsets[i] - prev_offset;
             size_t str_len = (raw_len > 0 && chars[offsets[i] - 1] == 0) ? raw_len - 1 : raw_len;
-            parseStringToIPv6(src, str_len, &input_blocks[i * ipcrypt_block_size]);
-            prev_offset = offsets[i];
-        }
 
-        PaddedPODArray<uint8_t> output_blocks(count * ipcrypt_block_size);
-        transform.apply(input_blocks.data(), output_blocks.data(), count);
-
-        auto col_res = ColumnString::create();
-        for (size_t i = 0; i < count; ++i)
-        {
-            const uint8_t * buf = &output_blocks[i * ipcrypt_block_size];
+            uint8_t buf[16]{};
+            [[maybe_unused]] bool was_ipv4 = parseStringToIPv6(src, str_len, buf);
+            applyTransform(ctx, buf);
 
             if constexpr (is_prefix_preserving)
             {
-                if (isIPv4Mapped(&input_blocks[i * ipcrypt_block_size]) && !isIPv4Mapped(buf))
+                if (was_ipv4 && !isIPv4Mapped(buf))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
                         "Prefix-preserving transform on IPv4-mapped address produced non-IPv4-mapped result in function {}",
@@ -551,8 +344,25 @@ private:
             }
 
             col_res->insertData(tmp, p - tmp);
+            prev_offset = offsets[i];
         }
         return col_res;
+    }
+
+    static void applyTransform(const IPCrypt & ctx, uint8_t * buf)
+    {
+        if constexpr (mode == IPCryptMode::Encrypt)
+            ipcrypt_encrypt_ip16(&ctx, buf);
+        else if constexpr (mode == IPCryptMode::Decrypt)
+            ipcrypt_decrypt_ip16(&ctx, buf);
+    }
+
+    static void applyTransform(const IPCryptPFX & ctx, uint8_t * buf)
+    {
+        if constexpr (mode == IPCryptMode::PrefixEncrypt)
+            ipcrypt_pfx_encrypt_ip16(&ctx, buf);
+        else if constexpr (mode == IPCryptMode::PrefixDecrypt)
+            ipcrypt_pfx_decrypt_ip16(&ctx, buf);
     }
 };
 

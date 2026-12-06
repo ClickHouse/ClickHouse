@@ -871,10 +871,6 @@ void AlterCommand::apply(
     }
     else if (type == DROP_COLUMN)
     {
-        /// The table keeps the virtual columns, and so their implicit indices.
-        if (isClearOfBlockColumns(metadata))
-            return;
-
         metadata.dropImplicitIndicesForColumn(column_name);
 
         /// Otherwise just clear data on disk
@@ -1311,8 +1307,7 @@ void AlterCommand::apply(
     {
         metadata.select = SelectQueryDescription::getSelectQueryFromASTForMatView(select, metadata.refresh != nullptr, context);
 
-        SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(
-            select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+        SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(select->clone(), context);
 
         /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
         ColumnsDescription new_columns;
@@ -1379,48 +1374,38 @@ void AlterCommand::apply(
             return;
         metadata.columns.rename(column_name, rename_to);
         RenameColumnData rename_data{column_name, rename_to};
+        RenameColumnVisitor rename_visitor(rename_data);
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
-
-        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
-        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
-        /// that did not have the check, and the replica has to store the same expressions as the initiator.
-        const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
-        {
-            if (is_secondary_replay)
-                RenameColumnVisitor(data).visit(expression);
-            else
-                renameColumnInStoredExpression(expression, data);
-        };
+        RenameColumnVisitor key_rename_visitor(key_rename_data);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
                 if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
+                    rename_visitor.visit(column_to_modify.default_desc.expression);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_visitor.visit(column_to_modify.ttl);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_visitor.visit(metadata.table_ttl.definition_ast);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
-            rename_in(constraint, rename_data);
+            rename_visitor.visit(constraint);
         metadata.constraints = ConstraintsDescription(constraints_data);
 
         if (metadata.isSortingKeyDefined())
-            rename_in(metadata.sorting_key.definition_ast, key_rename_data);
+            key_rename_visitor.visit(metadata.sorting_key.definition_ast);
 
         if (metadata.isPrimaryKeyDefined())
-            rename_in(metadata.primary_key.definition_ast, key_rename_data);
+            key_rename_visitor.visit(metadata.primary_key.definition_ast);
 
         if (metadata.isSamplingKeyDefined())
-            rename_in(metadata.sampling_key.definition_ast, key_rename_data);
+            key_rename_visitor.visit(metadata.sampling_key.definition_ast);
 
         if (metadata.isPartitionKeyDefined())
-            rename_in(metadata.partition_key.definition_ast, key_rename_data);
+            key_rename_visitor.visit(metadata.partition_key.definition_ast);
 
         if (metadata.secondary_indices.has(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + rename_to))
             metadata.dropImplicitIndicesForColumn(column_name);
@@ -1439,7 +1424,7 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+                rename_visitor.visit(index.definition_ast);
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
@@ -1720,8 +1705,7 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
 
     if (type == DROP_COLUMN)
     {
-        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name)
-            || isClearOfBlockColumns(metadata);
+        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name);
         return decision;
     }
 
@@ -1791,11 +1775,6 @@ bool AlterCommand::isRemovingProperty() const
     return to_remove != RemoveProperty::NO_PROPERTY;
 }
 
-bool AlterCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
-{
-    return type == DROP_COLUMN && clear && DB::isClearOfBlockColumns(column_name, metadata);
-}
-
 bool AlterCommand::isDropOrRename() const
 {
     return type == Type::DROP_COLUMN
@@ -1863,7 +1842,6 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
     }
 
     result.ast_text = ast->formatWithSecretsOneLine();
-    result.has_partition = isCommandScopedToPartitions(ast->as<const ASTAlterCommand &>());
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
@@ -1971,7 +1949,7 @@ void AlterCommands::apply(
         auto partition_key = metadata_copy.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata_copy.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, metadata_copy.sorting_key, &metadata_copy.partition_key, key_context));
+            metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, &metadata_copy.partition_key, key_context));
     }
 
     // /// And in sample key expression
@@ -2071,16 +2049,13 @@ void AlterCommands::apply(
     {
         try
         {
-            /// A codec of `RECOMPRESS` that this `ALTER` defines was checked against the settings of the query when its
-            /// `MODIFY TTL` command was applied; one that was already stored is trusted, as an unchanged column `CODEC` is.
             metadata_copy.table_ttl = TTLTableDescription::getTTLForTableFromAST(
                 metadata_copy.table_ttl.definition_ast,
                 metadata_copy.columns,
                 context,
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                     : TTLValidationMode::Validate,
-                /*trust_recompression_codec=*/ true);
+                                                                                     : TTLValidationMode::Validate);
         }
         catch (const Exception & exception)
         {
@@ -2243,7 +2218,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 || command.type == AlterCommand::COMMENT_COLUMN
                 || command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
+            if (!has_column && command.if_exists)
                 command.ignore = true;
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
@@ -2556,19 +2531,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
-            if (command.isClearOfBlockColumns(*metadata))
-            {
-                /// Nothing to check: the columns stay in the table, the mutation only removes them from the parts.
-            }
-            else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
+            if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
             {
                 if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
                 {
                     /// Check if we are going to DROP a column that some other columns depend on.
                     {
                         auto execution_context = Context::createCopy(context);
-                        /// Column defaults are stored SQL: read table names in them as written.
-                        execution_context->setAllowCompoundTableIdentifierQualification(false);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
@@ -2875,7 +2844,6 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
                 .max_parser_depth = max_parser_depth,
                 .max_parser_backtracks = max_parser_backtracks,
                 .type = MutationCommand::Type::ALTER_WITHOUT_MUTATION,
-                .has_partition = isCommandScopedToPartitions(alter_cmd.ast->as<const ASTAlterCommand &>()),
             });
         }
     }

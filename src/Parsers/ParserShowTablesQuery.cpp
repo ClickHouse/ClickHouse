@@ -200,11 +200,6 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     query->set(query->from, database);
 
-    if (query->where_expression)
-        query->children.push_back(query->where_expression);
-    if (query->limit_length)
-        query->children.push_back(query->limit_length);
-
     if (like)
     {
         query->like = like->as<ASTLiteral &>().value.safeGet<String>();

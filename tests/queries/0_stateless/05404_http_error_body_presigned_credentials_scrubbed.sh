@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-darwin
-# no-darwin: in the Tart VM, `socket.getfqdn("127.0.0.1")` of the Python HTTP server takes 35 s, longer than the wait for its port file.
 
 # A presigned URL carries its credentials in the query string, and a server rejecting it can echo them outside the
 # URL: an S3 `SignatureDoesNotMatch` body has `<AWSAccessKeyId>` and `<SignatureProvided>`. That body is copied into

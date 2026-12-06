@@ -165,7 +165,7 @@ void StorageMySQL::readImpl(
         /// reject any outer filter under external_table_strict_query.
         rejectOuterFilterForQueryBackedExternalSourceIfStrict(
             query_info, storage_snapshot->metadata->getColumns().getAllPhysical(), context_, getStorageID(), local_only_columns);
-        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQLRemote);
+        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQL);
     }
     else
         /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote table
@@ -175,7 +175,7 @@ void StorageMySQL::readImpl(
             query_info,
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
-            IdentifierQuotingStyle::BackticksMySQLRemote,
+            IdentifierQuotingStyle::BackticksMySQL,
             LiteralEscapingStyle::Regular,
             remote_database_name,
             remote_table_or_query.getTableName(),
@@ -237,13 +237,20 @@ public:
     {
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
         auto blocks = splitBlocks(block, max_batch_rows);
-        /// If something fails, the transaction is rolled back by its destructor. An error of the rollback itself
-        /// (if the connection is lost, the rollback cannot be sent, and the server has done it already)
-        /// does not replace the error which has caused it.
         mysqlxx::Transaction trans(entry);
-        for (const Block & batch_data : blocks)
-            writeBlockData(batch_data);
-        trans.commit();
+        try
+        {
+            for (const Block & batch_data : blocks)
+            {
+                writeBlockData(batch_data);
+            }
+            trans.commit();
+        }
+        catch (...)
+        {
+            trans.rollback();
+            throw;
+        }
     }
 
     void writeBlockData(const Block & block)
@@ -428,12 +435,9 @@ mysqlxx::SSLParams StorageMySQL::getSSLParams(const NamedCollection & named_coll
     ssl_params.cert_pem = named_collection.getOrDefault<String>("ssl_cert_pem", "");
     ssl_params.key_pem = named_collection.getOrDefault<String>("ssl_key_pem", "");
     ssl_params.key_passphrase = named_collection.getOrDefault<String>("ssl_key_passphrase", "");
-    /// The key can also come in one PEM together with the certificate.
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty()
-        && ssl_params.cert_path.empty() && ssl_params.cert_pem.empty())
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "`ssl_key_passphrase` requires a client key: `ssl_key`, `ssl_key_pem`, or a combined PEM in `ssl_cert` / `ssl_cert_pem`");
+            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
     return ssl_params;
 }
 
@@ -496,17 +500,14 @@ mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments,
     ssl_params.cert_pem = get("ssl_cert_pem");
     ssl_params.key_pem = get("ssl_key_pem");
     ssl_params.key_passphrase = get("ssl_key_passphrase");
-    /// The key can also come in one PEM together with the certificate.
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty() && ssl_params.cert_pem.empty())
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "`ssl_key_passphrase` requires a client key: `ssl_key_pem`, or a combined PEM in `ssl_cert_pem`");
+            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
     return ssl_params;
 }
 
 StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
-    const NamedCollection & named_collection, MySQLSettings & storage_settings, ContextPtr context_,
-    const RemoteDescriptionCaller & caller, bool require_table_or_query)
+    const NamedCollection & named_collection, MySQLSettings & storage_settings, ContextPtr context_, bool require_table_or_query)
 {
     StorageMySQL::Configuration configuration;
 
@@ -540,7 +541,7 @@ StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
     {
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
         configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 3306, caller);
+            configuration.addresses_expr, max_addresses, 3306);
     }
 
     configuration.username = named_collection.getAny<String>({"username", "user"});
@@ -564,13 +565,13 @@ StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
 
 StorageMySQL::Configuration StorageMySQL::getConfiguration(
     ASTs engine_args, ContextPtr context_, MySQLSettings & storage_settings,
-    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
+    const StorageID * table_id, const ASTSetQuery * settings)
 {
     StorageMySQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             engine_args, context_, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
-        configuration = StorageMySQL::processNamedCollectionResult(*named_collection, storage_settings, context_, caller);
+        configuration = StorageMySQL::processNamedCollectionResult(*named_collection, storage_settings, context_);
     }
     else
     {
@@ -584,7 +585,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQL, LiteralEscapingStyle::Regular,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
@@ -596,8 +597,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
 
-        configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 3306, caller);
+        configuration.addresses = parseRemoteDescriptionForExternalDatabase(configuration.addresses_expr, max_addresses, 3306);
         configuration.database = checkAndGetLiteralArgument<String>(engine_args[1], "database");
         if (maybe_query)
             configuration.table_or_query = TableNameOrQuery(TableNameOrQuery::Type::QUERY, *maybe_query);
@@ -647,16 +647,14 @@ void registerStorageMySQL(StorageFactory & factory)
     {
         MySQLSettings mysql_settings; /// TODO: move some arguments from the arguments to the SETTINGS.
         auto configuration = StorageMySQL::getConfiguration(
-            args.engine_args, args.getLocalContext(), mysql_settings, globCaller("Table engine 'MySQL'"),
-            &args.table_id, args.storage_def->settings);
+            args.engine_args, args.getLocalContext(), mysql_settings, &args.table_id, args.storage_def->settings);
 
         /// Bridge the query-context value of `mysql_datatypes_support_level` into the engine settings
         /// (and freeze it into the table definition) so that it is honored during schema inference,
         /// the same way the MySQL database engine does. An explicit per-engine SETTINGS value, loaded
         /// right after, takes precedence over it. On `RESTORE` we don't use the session context: it may contain a
-        /// conflicting `mysql_datatypes_support_level` setting and make the `RESTORE` fail. The same for a short
-        /// `ATTACH` in a `MySQL` database, which `DatabaseMySQL::createTable` rejects if the definition differs.
-        if (!args.is_restore_from_backup && !args.query.attach_short_syntax)
+        /// conflicting `mysql_datatypes_support_level` setting and make the `RESTORE` fail.
+        if (!args.is_restore_from_backup)
             mysql_settings.loadFromQueryContext(args.getLocalContext(), *args.storage_def);
         if (args.storage_def->settings)
             mysql_settings.loadFromQuery(*args.storage_def);
@@ -720,7 +718,7 @@ The table structure can differ from the original MySQL table structure:
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
 - `database` — Remote database name.
 - `table` — Remote table name, or a query passed to MySQL as is (see [Passing a query instead of a table name](#passing-a-query)).
 - `user` — MySQL user.
@@ -985,7 +983,7 @@ ColumnsDescription doQueryResultStructure(
     ColumnsDescription columns;
     for (size_t i = 0; i < num_fields; ++i)
     {
-        const auto & field = query_result.getField(i);
+        auto & field = query_result.getField(i);
         columns.add(ColumnDescription(
             query_result.getFieldName(i),
             convertMySQLDataType(
