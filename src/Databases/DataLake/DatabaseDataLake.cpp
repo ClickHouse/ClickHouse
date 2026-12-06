@@ -1298,6 +1298,22 @@ static std::optional<DatabaseDataLakeStorageType> getIcebergEngineStorageType(co
     return std::nullopt;
 }
 
+/// `DataLakeConfiguration::fromDisk` authorizes a table on a `disk`, but `getConfiguration` and the conversion of a GCS
+/// location read the disk before it and report its backend, bucket and key prefix in errors. Callers run these checks
+/// first, so that a caller who may not use the disk learns nothing of it.
+static void checkTableDiskIsAllowed(const DataLakeStorageSettings & storage_settings, const ContextPtr & context)
+{
+    const auto & disk_setting = storage_settings[DataLakeStorageSetting::disk];
+    if (!disk_setting.changed)
+        return;
+
+    if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_setting.value))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
+            "`allowed_disks_for_table_engines`", disk_setting.value);
+    DiskFromAST::ensureDiskIsAllowed(context->getDisk(disk_setting.value), context, /* check_remote_hosts */ true);
+}
+
 void DatabaseDataLake::checkInheritedEngineArguments(
     const DatabaseDataLakeSettings & settings,
     const DataLake::ICatalog & catalog,
@@ -1311,6 +1327,7 @@ void DatabaseDataLake::checkInheritedEngineArguments(
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
+    checkTableDiskIsAllowed(*storage_settings, context_);
     const auto configuration = getConfiguration(table_engine_args.storage_type, storage_settings, DataLake::DataLakeTableFormat::ICEBERG);
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
@@ -1649,20 +1666,8 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         }
         evictStatefulTable(name);
     }
-    /// A table on a `disk` is authorized for it by `DataLakeConfiguration::fromDisk`, but the configuration selection
-    /// and the conversion of the location below already read the disk, and the latter reports its bucket and key
-    /// prefix in an error. So do the same checks first, so that a caller who may not use the disk learns nothing of it.
-    if (const auto & disk_setting = (*storage_settings)[DataLakeStorageSetting::disk]; disk_setting.changed)
-    {
-        if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_setting.value))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
-                "`allowed_disks_for_table_engines`", disk_setting.value);
-        /// The context `fromDisk` gets: see `context_copy` below.
-        const ContextPtr disk_check_context = want_stateful ? Context::getGlobalContextInstance() : context_;
-        DiskFromAST::ensureDiskIsAllowed(
-            disk_check_context->getDisk(disk_setting.value), disk_check_context, /* check_remote_hosts */ true);
-    }
+    /// The context `fromDisk` gets: see `context_copy` below.
+    checkTableDiskIsAllowed(*storage_settings, want_stateful ? Context::getGlobalContextInstance() : context_);
 
     const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
 
