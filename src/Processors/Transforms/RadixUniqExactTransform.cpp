@@ -15,6 +15,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/formatReadable.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -25,6 +26,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/getL2CacheSize.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -311,6 +313,16 @@ constexpr size_t MAX_BUCKET_BITS = 12;
 constexpr size_t MIN_BLOCK_SIZE = 16;
 constexpr size_t MAX_BLOCK_CLASS = 6;
 
+/// The routed keys of up to 8 bytes can be written to the buffers by whole cache lines (see `writeLines`).
+constexpr size_t KEYS_LINE_BYTES = 64;
+
+/// Writing by lines pays only for many routed keys (fewer stay in the caches until the build reads them) and for enough streams
+/// per logical CPU (fewer leave memory bandwidth to spare, so reading the buffer lines costs less than collecting the keys).
+constexpr size_t MIN_NON_TEMPORAL_ROUTED_BYTES = 64ULL * 1024 * 1024;
+constexpr size_t MIN_NON_TEMPORAL_STREAM_BYTES = 4ULL * 1024 * 1024;
+constexpr size_t MIN_NON_TEMPORAL_STREAMS = 2;
+constexpr size_t NON_TEMPORAL_CPUS_PER_STREAM = 4;
+
 /// The smallest share of a buffer in `isHot`, a full block of the largest class, so that a small budget early in the
 /// stream does not make every buffer hot.
 constexpr size_t MIN_HOT_BUFFER_SHARE = MIN_BLOCK_SIZE << MAX_BLOCK_CLASS;
@@ -476,6 +488,7 @@ public:
         , max_bytes_before_spill(spill_params.max_bytes)
         , min_bytes_before_spill(std::max(spill_params.min_bytes, spill_params.max_bytes / (2 * num_streams_)))
         , min_free_disk_space(spill_params.min_free_disk_space)
+        , write_lines(writeLines(num_streams_, hint_))
     {
         /// Not compressed, so that the builds read their frames at their positions, as the set of `IN` on disk does.
         if (spill_params.max_bytes && spill_params.tmp_data_scope && getMemoryTracker())
@@ -758,6 +771,9 @@ public:
 
     void route(size_t stream_index, const IColumn & column, const UInt8 * null_map) override
     {
+        /// The next route of the stream, its `finishStream` and the builds may run on other threads.
+        SCOPE_EXIT({ fenceLineWrites(streams[stream_index]); });
+
         if (!pack_tuples)
         {
             routeColumn(stream_index, column, null_map);
@@ -822,6 +838,11 @@ public:
 
         /// The build does not read the set, so it must not hold memory while the bucket sets are built.
         stream.local_set = {};
+
+        /// No key is pushed to a finished stream, and its staged lines are flushed.
+        stream.non_temporal = false;
+        VectorWithMemoryTracking<Key>().swap(stream.staged);
+        VectorWithMemoryTracking<UInt8>().swap(stream.staged_count);
     }
 
     size_t buildBucket(size_t bucket) override
@@ -1121,6 +1142,16 @@ private:
         /// keys of the stream when it is finished.
         size_t num_routed = 0;
         size_t estimated_distinct = 0;
+
+        /// Whether the routed keys are written by lines: then a line per bucket collects its keys until it is full.
+        bool non_temporal = false;
+        VectorWithMemoryTracking<Key> staged;
+        VectorWithMemoryTracking<UInt8> staged_count;
+
+        Key * stagedLines()
+        {
+            return reinterpret_cast<Key *>((reinterpret_cast<uintptr_t>(staged.data()) + KEYS_LINE_BYTES - 1) & ~(KEYS_LINE_BYTES - 1));
+        }
     };
 
     /// Starts the stream in the mode and with the budget that the statistics of a previous run tell (see the statistics in
@@ -1181,6 +1212,12 @@ private:
         {
             if (stream.mode == Mode::Routing)
             {
+                if constexpr (KEYS_PER_LINE > 1)
+                {
+                    if (write_lines && !stream.non_temporal) [[unlikely]]
+                        startNonTemporal(stream);
+                }
+
                 /// The keys within the budget are pushed without checking it, the next one starts a deduplication.
                 const size_t num_pushed = std::min(stream.deduplication_budget - stream.num_buffered, num_keys - i);
                 pushMany(stream, keys + i, num_pushed);
@@ -1211,10 +1248,126 @@ private:
 
     void pushMany(Stream & stream, const Key * keys, size_t num_keys)
     {
+        if constexpr (KEYS_PER_LINE > 1)
+        {
+            if (stream.non_temporal)
+            {
+                pushLines(stream, keys, num_keys);
+                return;
+            }
+        }
+
         const size_t shift = 64 - bucket_bits;
         for (size_t i = 0; i < num_keys; ++i)
             push</*detect_hot=*/true>(stream, bucketHash(keys[i]) >> shift, keys[i]);
         stream.num_buffered += num_keys;
+    }
+
+    /// As `pushMany`, but a key goes to the cached line of its bucket: stored into the buffer, it would first read the buffer's
+    /// line from the memory. Not inlined, so that the routing of the streams that do not write by lines stays as it was.
+    NO_INLINE void pushLines(Stream & stream, const Key * keys, size_t num_keys)
+    {
+        const size_t shift = 64 - bucket_bits;
+        Key * lines = stream.stagedLines();
+        UInt8 * counts = stream.staged_count.data();
+        for (size_t i = 0; i < num_keys; ++i)
+        {
+            const Key key = keys[i];
+            const size_t bucket = bucketHash(key) >> shift;
+            const size_t count = size_t{counts[bucket]} + 1;
+            lines[bucket * KEYS_PER_LINE + count - 1] = key;
+            if (count == KEYS_PER_LINE) [[unlikely]]
+                counts[bucket] = static_cast<UInt8>(writeLine(stream, bucket));
+            else
+                counts[bucket] = static_cast<UInt8>(count);
+        }
+        stream.num_buffered += num_keys;
+    }
+
+    /// Only on x86: on aarch64 (Graviton 3), writing by lines with `STNP` was slower.
+#if defined(__x86_64__)
+    static constexpr size_t KEYS_PER_LINE = sizeof(Key) <= 8 ? KEYS_LINE_BYTES / sizeof(Key) : 1;
+#else
+    static constexpr size_t KEYS_PER_LINE = 1;
+#endif
+
+    /// Only with the statistics of a previous run: without them, e.g. in the first run, writing by lines into freshly faulted
+    /// memory was slower.
+    static bool writeLines(size_t num_streams, const std::optional<RadixUniqExactEntry> & hint)
+    {
+        if (KEYS_PER_LINE == 1 || !hint || num_streams < MIN_NON_TEMPORAL_STREAMS
+            || num_streams * NON_TEMPORAL_CPUS_PER_STREAM < getNumberOfLogicalCPUCores())
+            return false;
+        return hint->stream_keys >= std::max(
+            MIN_NON_TEMPORAL_STREAM_BYTES / sizeof(Key), (MIN_NON_TEMPORAL_ROUTED_BYTES / sizeof(Key) + num_streams - 1) / num_streams);
+    }
+
+    NO_INLINE void startNonTemporal(Stream & stream)
+    {
+        stream.staged.assign((num_buckets + 1) * KEYS_PER_LINE, Key{});
+        stream.staged_count.assign(num_buckets, 0);
+        stream.non_temporal = true;
+    }
+
+    /// Writes the full staged line of the bucket to its buffer and returns the number of keys that stay staged. Non-temporal
+    /// stores do not read the buffer's line and do not keep it in the cache, which the build reads only after the routing.
+    size_t writeLine(Stream & stream, size_t bucket)
+    {
+        Key * line = stream.stagedLines() + bucket * KEYS_PER_LINE;
+        Cursor & cursor = stream.local_cursors[bucket];
+        if (cursor.pos == cursor.end) [[unlikely]]
+            addBlock</*detect_hot=*/true>(stream, bucket);
+
+        const size_t offset = reinterpret_cast<uintptr_t>(cursor.pos) % KEYS_LINE_BYTES;
+        const size_t room = static_cast<size_t>(cursor.end - cursor.pos);
+        if (offset == 0 && room >= KEYS_PER_LINE) [[likely]]
+        {
+            using Half = UInt64 __attribute__((vector_size(KEYS_LINE_BYTES / 2)));
+            Half low;
+            Half high;
+            memcpy(&low, line, sizeof(Half));
+            memcpy(&high, reinterpret_cast<const char *>(line) + sizeof(Half), sizeof(Half));
+            __builtin_nontemporal_store(low, reinterpret_cast<Half *>(cursor.pos));
+            __builtin_nontemporal_store(high, reinterpret_cast<Half *>(cursor.pos) + 1);
+            cursor.pos += KEYS_PER_LINE;
+            return 0;
+        }
+
+        /// The cursor is inside a line (e.g. after a deduplication) or near the end of the block: the keys up to there are stored.
+        const size_t num_written = std::min(offset ? (KEYS_LINE_BYTES - offset) / sizeof(Key) : KEYS_PER_LINE, room);
+        memcpy(cursor.pos, line, num_written * sizeof(Key));
+        cursor.pos += num_written;
+        memmove(line, line + num_written, (KEYS_PER_LINE - num_written) * sizeof(Key));
+        return KEYS_PER_LINE - num_written;
+    }
+
+    /// Non-temporal stores are ordered with the later stores only by a fence on their own thread, before the blocks are reused.
+    static void fenceLineWrites([[maybe_unused]] const Stream & stream)
+    {
+        if constexpr (KEYS_PER_LINE > 1)
+        {
+#if defined(__x86_64__)
+            if (stream.non_temporal)
+                __builtin_ia32_sfence();
+#endif
+        }
+    }
+
+    /// Moves the keys staged in the line of the bucket to its buffer.
+    void flushStaged(Stream & stream, size_t bucket)
+    {
+        if constexpr (KEYS_PER_LINE > 1)
+        {
+            if (!stream.non_temporal)
+                return;
+            const size_t count = stream.staged_count[bucket];
+            if (count == 0)
+                return;
+            stream.staged_count[bucket] = 0;
+            const Key * line = stream.stagedLines() + bucket * KEYS_PER_LINE;
+            for (size_t i = 0; i < count; ++i)
+                push(stream, bucket, line[i]);
+        }
     }
 
     static void growLocalSet(RadixSet<Key> & set)
@@ -1258,6 +1411,7 @@ private:
 
     void deduplicateHotBuffers(Stream & stream)
     {
+        fenceLineWrites(stream);
         for (const size_t bucket : stream.hot_buckets)
         {
             auto & buffer = stream.local_buffers[bucket];
@@ -1270,8 +1424,15 @@ private:
         stream.hot_buckets.clear();
     }
 
+    /// Moves the staged keys of the bucket to its buffer, and brings the size of the buffer up to date.
+    void syncBuffer(Stream & stream, size_t bucket)
+    {
+        flushStaged(stream, bucket);
+        syncHead(stream, bucket);
+    }
+
     /// Brings the size of the head block and of the buffer up to date with its cursor.
-    static void syncBuffer(Stream & stream, size_t bucket)
+    static void syncHead(Stream & stream, size_t bucket)
     {
         Buffer & buffer = stream.local_buffers[bucket];
         if (!buffer.head)
@@ -1281,7 +1442,7 @@ private:
         buffer.head->size = head_size;
     }
 
-    static void syncBuffers(Stream & stream)
+    void syncBuffers(Stream & stream)
     {
         for (size_t bucket = 0; bucket < stream.local_buffers.size(); ++bucket)
             syncBuffer(stream, bucket);
@@ -1290,7 +1451,7 @@ private:
     template <bool detect_hot>
     void addBlock(Stream & stream, size_t bucket)
     {
-        syncBuffer(stream, bucket);
+        syncHead(stream, bucket);
         Buffer & buffer = stream.local_buffers[bucket];
         if constexpr (detect_hot)
         {
@@ -1328,6 +1489,7 @@ private:
     /// of the distinct keys of the stream.
     void deduplicateStream(Stream & stream)
     {
+        fenceLineWrites(stream);
         const auto sample = deduplicateSample(stream);
         size_t num_deduplicated = sample.num_buffers;
 
@@ -1438,6 +1600,9 @@ private:
 
         stream.local_buffers.clear();
         stream.local_cursors.clear();
+        stream.non_temporal = false;
+        stream.staged.clear();
+        stream.staged_count.clear();
         stream.free_blocks = {};
         stream.arena = std::make_unique<Arena>(4096, 2, ARENA_LINEAR_GROWTH_THRESHOLD);
         stream.num_buffered = 0;
@@ -1478,6 +1643,7 @@ private:
 
     void spill(Stream & stream)
     {
+        fenceLineWrites(stream);
         /// The keys moved from a set fill the arena, so its free space does not keep the memory from growing.
         const bool from_set = stream.mode != Mode::Routing;
         if (from_set)
@@ -1680,6 +1846,8 @@ private:
     /// The scope of the files of the streams. Null if the keys are not spilled.
     TemporaryDataOnDiskScopePtr spill_scope;
     std::atomic<bool> has_spilled{false};
+    /// Whether the streams write the routed keys by lines (see `writeLines`).
+    const bool write_lines;
 };
 
 /// The keys of up to 8 bytes are the values themselves, zero-extended to `UInt32` or `UInt64`. They are compared by
