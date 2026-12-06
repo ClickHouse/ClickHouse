@@ -1440,7 +1440,11 @@ void Aggregator::executeImpl(
 
     auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
     {
-        executeImplBatch<prefetch_v, top_k_v>(
+        /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
+        /// and the look-ahead would calculate the hashes and prefetch the cells for these rows as well.
+        /// The hash table is small with the filter, unless the limit is large or only a prefix of the keys
+        /// is ranked, and in these cases the prefetch does not make the aggregation faster either.
+        executeImplBatch<prefetch_v && !top_k_v, top_k_v>(
             method, state, key_columns, aggregates_pool, row_begin, row_end,
             aggregate_instructions, no_more_keys_arg, all_keys_are_const,
             use_compiled_functions, overflow_row, distinct_key_counter);
