@@ -1722,10 +1722,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
 
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
-        const auto select_context = metadata->getSQLSecurityOverriddenContext(init_context);
-        const auto insert_context = metadata->getSQLSecurityOverriddenContext(init_context);
+        /// A streaming table's SQL SECURITY covers only its engine's own background queries, not what it feeds or what is written to it.
+        const bool apply_root_sql_security = !storages.at(current)->isStreamingStorage();
+        const auto select_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        const auto insert_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
 
-        if ((metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
+        if (apply_root_sql_security
+            && (metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
             && init_context->hasQueryContext())
         {
             auto insert_query = make_intrusive<ASTInsertQuery>();
