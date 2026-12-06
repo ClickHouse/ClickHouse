@@ -5,9 +5,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <base/errnoToString.h>
-#include <unordered_map>
-#include <mutex>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -53,7 +50,7 @@ std::future<IAsynchronousReader::Result> SynchronousReader::submit(Request reque
     });
 }
 
-IAsynchronousReader::Result SynchronousReader::execute(Request request)
+IAsynchronousReader::Result SynchronousReader::read(Request request)
 {
     ProfileEvents::increment(ProfileEvents::ReadBufferFromFileDescriptorRead);
     Stopwatch watch(CLOCK_MONOTONIC);
@@ -90,7 +87,10 @@ IAsynchronousReader::Result SynchronousReader::execute(Request request)
     ProfileEvents::increment(ProfileEvents::DiskReadElapsedMicroseconds, watch.elapsedMicroseconds());
 
     ProfileEvents::increment(ProfileEvents::AsynchronousReaderIgnoredBytes, request.ignore);
-    return Result{ .buf = request.buf, .size = bytes_read, .offset = request.ignore, .file_offset_of_buffer_end = request.offset + bytes_read };
+    return Result{
+        .buf = request.buf, .size = bytes_read, .offset = request.ignore, .file_offset_of_buffer_end = request.offset + bytes_read};
 }
+
+IAsynchronousReader::Result SynchronousReader::execute(Request request) { return read(request); }
 
 }
