@@ -122,10 +122,30 @@ struct NullableKeyLess
     }
 };
 
+/// Sorts every run of equal elements of a sorted range by position, so that equal elements keep their order.
+template <typename Comparator>
+void sortEqualByPosition(size_t * first, size_t * last, const Comparator & less)
+{
+    size_t * run_begin = first;
+    for (size_t * it = first + 1; it != last; ++it)
+    {
+        if (less(it[-1], *it))
+        {
+            if (it - run_begin > 1)
+                ::sort(run_begin, it);
+            run_begin = it;
+        }
+    }
+    if (last - run_begin > 1)
+        ::sort(run_begin, last);
+}
+
 /// Sorts the range of every array in the permutation.
 /// Without `limit_column`, and for a limit of zero, it is the full sort.
+/// A full sort is stable if `stable` is set.
 template <typename Comparator>
-void sortRanges(ColumnArray::OffsetsView offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less)
+void sortRanges(
+    ColumnArray::OffsetsView offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less, bool stable)
 {
     size_t * const indexes = permutation.data();
     const size_t size = offsets.size();
@@ -142,14 +162,23 @@ void sortRanges(ColumnArray::OffsetsView offsets, const IColumn * limit_column, 
             ::partial_sort(indexes + current_offset, indexes + current_offset + effective_limit, indexes + next_offset, less);
         }
         else
+        {
             ::sort(indexes + current_offset, indexes + next_offset, less);
+            if (stable && next_offset - current_offset > 1)
+                sortEqualByPosition(indexes + current_offset, indexes + next_offset, less);
+        }
         current_offset = next_offset;
     }
 }
 
 /// Sorts by the rows of `mapped` if it is a column of numbers, possibly with NULLs. Returns false otherwise.
 bool trySortRangesByKeys(
-    ColumnArray::OffsetsView offsets, const IColumn & mapped, bool positive, const IColumn * limit_column, IColumn::Permutation & permutation)
+    ColumnArray::OffsetsView offsets,
+    const IColumn & mapped,
+    bool positive,
+    const IColumn * limit_column,
+    IColumn::Permutation & permutation,
+    bool stable)
 {
     const IColumn * values = &mapped;
     const UInt8 * null_map = nullptr;
@@ -168,9 +197,9 @@ bool trySortRangesByKeys(
         PaddedPODArray<Key> holder;
         const Key * keys = getSortKeys<Key>(*values, positive, holder);
         if (null_map)
-            sortRanges(offsets, limit_column, permutation, NullableKeyLess<Key>{keys, null_map});
+            sortRanges(offsets, limit_column, permutation, NullableKeyLess<Key>{keys, null_map}, stable);
         else
-            sortRanges(offsets, limit_column, permutation, KeyLess<Key>{keys});
+            sortRanges(offsets, limit_column, permutation, KeyLess<Key>{keys}, stable);
     });
     return true;
 }
@@ -178,15 +207,15 @@ bool trySortRangesByKeys(
 /// Sorts by the rows of `mapped` with the comparison of the column.
 template <bool positive>
 void sortRangesByColumn(
-    ColumnArray::OffsetsView offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation)
+    ColumnArray::OffsetsView offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation, bool stable)
 {
     if (checkAndGetColumn<ColumnString>(&mapped))
     {
-        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnString>(mapped));
+        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnString>(mapped), stable);
     }
     else if (checkAndGetColumn<ColumnFixedString>(&mapped))
     {
-        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped));
+        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped), stable);
     }
     else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
@@ -194,15 +223,15 @@ void sortRangesByColumn(
         const NullMap & null_map = nullable->getNullMapData();
 
         if (checkAndGetColumn<ColumnString>(&nested_column))
-            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map));
+            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map), stable);
         else if (checkAndGetColumn<ColumnFixedString>(&nested_column))
-            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnFixedString>(nested_column, null_map));
+            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnFixedString>(nested_column, null_map), stable);
         else
-            sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped));
+            sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped), stable);
     }
     else
     {
-        sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped));
+        sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped), stable);
     }
 }
 
@@ -309,9 +338,13 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
+    /// A sort by a lambda keeps the order of elements with equal keys, so that its result does not depend on the algorithm.
+    /// Without a lambda the keys are the elements, and equal elements compare equal wherever they are compared.
+    const bool stable = !is_partial && mapped.get() != &array.getData();
+
     const ColumnArray::Offsets & offsets = array.getOffsets();
-    if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
-        sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
+    if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation, stable))
+        sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation, stable);
 
     return ColumnArray::create(array.getData().permute(permutation, 0), array.getOffsetsPtr());
 }
@@ -330,6 +363,7 @@ If a lambda function `f` is specified, sorting order is determined by the result
 the lambda applied to each element of the array.
 If the lambda accepts multiple arguments, the `arraySort` function is passed several
 arrays that the arguments of `f` will correspond to.
+If `f` returns equal values for different elements, they keep their order in the array.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
@@ -367,6 +401,7 @@ If a function `f` is specified, the provided array is sorted according to the re
 of the function applied to the elements of the array, and then the sorted array is reversed.
 If `f` accepts multiple arguments, the `arrayReverseSort` function is passed several arrays that
 the arguments of `func` will correspond to.
+If `f` returns equal values for different elements, they keep their order in the array.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
