@@ -893,12 +893,15 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     auto joining_right_rows_match_counter = std::make_shared<RightRowsMatchCounter>();
 
     SharedHeader left_header = left->getSharedHeader();
+    const bool pass_first_rows = JoiningTransform::readsProbeRowFirst(*join);
     for (size_t i = 0; i < num_streams; ++i)
     {
         OutputPort * left_port = *lit;
         if (min_block_size_rows > 0 || min_block_size_bytes > 0)
         {
-            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(left->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
+            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(
+                left->getSharedHeader(), min_block_size_rows, min_block_size_bytes,
+                /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0, pass_first_rows);
             connect(*left_port, squashing->getInputs().front());
             left_port = &squashing->getOutputPort();
             add_to_left_pipe(std::move(squashing));
