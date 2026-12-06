@@ -203,7 +203,7 @@ private:
     }
 
     /// Returns true if the value in the row is seen for the first time.
-    bool addToData(Data & data, const IColumn ** columns, size_t row, Arena * arena) const
+    bool ALWAYS_INLINE addToData(Data & data, const IColumn ** columns, size_t row, Arena * arena) const
     {
         /// Detect whether Data provides the single-column `add(IColumn &, row)` overload.
         constexpr bool is_single_numeric = requires(Data & d, const IColumn & c, size_t r)

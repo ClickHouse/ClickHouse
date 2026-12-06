@@ -54,7 +54,7 @@ struct EntropyData
         return sum;
     }
 
-    void add(const Value & x)
+    void ALWAYS_INLINE add(const Value & x)
     {
         if (!isNaN(x))
             ++map[x];
