@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <KeeperClient.h>
 #include <Client/LineReader.h>
 #include <Client/ClientBase.h>
@@ -10,6 +11,7 @@
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/getUserHomePath.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/clearPasswordFromCommandLine.h>
 #include <Parsers/TokenIterator.h>
@@ -415,10 +417,7 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
     suggest.setCompletionsCallback(
         [&](const String & prefix, size_t /* prefix_length */) { return getCompletions(prefix); });
 
-    String home_path;
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    const String home_path = getUserHomePath();
 
     if (config().has("history-file"))
         history_file = config().getString("history-file");
@@ -597,7 +596,7 @@ void KeeperClient::runInteractiveLineReader()
         if (waiting_confirmation)
             prompt = "[y/n] ";
         else
-            prompt = cwd.string() + " :) ";
+            prompt = cwd + " :) ";
 
         auto input = lr.readLine(prompt, ":-] ");
         if (input.empty())

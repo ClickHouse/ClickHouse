@@ -22,6 +22,7 @@ SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 -- Without intermediate merges, the runs hold every row once; intermediate merges write rows again. Every file is
 -- read completely, and each processor has one profile.
+-- Both checks read only the profiles logged since the test started: the log holds millions of rows on a CI server.
 SELECT log_comment, written = 8192, written = read, profiles = processors
 FROM
 (
@@ -35,6 +36,8 @@ FROM
     INNER JOIN system.query_log AS q ON p.query_id = q.query_id
     WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.type = 'QueryFinish'
         AND q.log_comment IN ('sort_0', 'sort_2', 'distinct_0', 'distinct_2')
+        AND p.event_date >= yesterday()
+        AND p.event_time >= (SELECT min(query_start_time) FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase())
     GROUP BY q.log_comment
 )
 ORDER BY log_comment;
@@ -45,4 +48,6 @@ FROM system.processors_profile_log AS p
 INNER JOIN system.query_log AS q ON p.query_id = q.query_id
 WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.type = 'ExceptionWhileProcessing'
     AND q.log_comment = 'sort_fail'
+    AND p.event_date >= yesterday()
+    AND p.event_time >= (SELECT min(query_start_time) FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase())
 GROUP BY q.log_comment;

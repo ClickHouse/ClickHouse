@@ -454,7 +454,7 @@ private:
                 std::string_view(src, str_len));
     }
 
-    static ColumnPtr processIPv6(const PaddedPODArray<IPv6> & vec_in, Transform & transform, size_t count)
+    static ColumnPtr processIPv6(PaddedSpan<const IPv6> vec_in, Transform & transform, size_t count)
     {
         auto col_res = ColumnIPv6::create(count);
         auto & vec_res = col_res->getData();
@@ -462,7 +462,7 @@ private:
         return col_res;
     }
 
-    [[nodiscard]] ColumnPtr processIPv4(const PaddedPODArray<IPv4> & vec_in, Transform & transform, size_t count) const
+    [[nodiscard]] ColumnPtr processIPv4(PaddedSpan<const IPv4> vec_in, Transform & transform, size_t count) const
     {
         if constexpr (is_prefix_preserving)
         {

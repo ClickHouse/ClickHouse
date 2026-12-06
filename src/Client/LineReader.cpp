@@ -5,8 +5,10 @@
 #include <Client/HistoryPicker.h>
 #include <Parsers/Lexer.h>
 #include <base/errnoToString.h>
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 
+#include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
@@ -16,21 +18,25 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+#include <vector>
 #include <cerrno>
 #include <cstring>
+#include <functional>
+#include <limits>
+#include <csignal>
+#include <sys/types.h>
+#if defined(OS_WINDOWS)
+#include <io.h>
+#include <Poco/UnWindows.h>
+#else
 #include <unistd.h>
-
+#include <poll.h>
+#include <sys/wait.h>
+#endif
 #if defined(OS_DARWIN)
 #    include <dlfcn.h>
 #endif
-#include <functional>
-#include <limits>
-#include <sys/file.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <csignal>
 #include <fcntl.h>
-#include <poll.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -146,6 +152,12 @@ std::string getEditor()
 /// See comments in ShellCommand::executeImpl()
 int executeCommand(char * const argv[])
 {
+#if defined(OS_WINDOWS)
+    /// Spawning a child is `vfork` plus `execvp` plus `waitpid` here, none of which Windows has -
+    /// it has `CreateProcess`, which is a different shape. This is only reached by the feature
+    /// that hands the buffer to another program: `EDITOR`.
+    throw std::runtime_error(fmt::format("Running '{}' is not implemented on Windows", argv[0]));
+#else
 #if defined(OS_DARWIN)
     /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
     /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
@@ -196,6 +208,7 @@ int executeCommand(char * const argv[])
         throw std::runtime_error(fmt::format("Child process was stopped by signal {}", WSTOPSIG(status)));
 
     throw std::runtime_error("Child process was not exited normally by unknown reason");
+#endif
 }
 
 void writeRetry(int fd, const std::string & data)
@@ -206,7 +219,7 @@ void writeRetry(int fd, const std::string & data)
 
     while (bytes_written != offset)
     {
-        ssize_t res = ::write(fd, begin + bytes_written, offset - bytes_written);
+        Int64 res = DB::platformWrite(fd, begin + bytes_written, offset - bytes_written);
         if ((-1 == res || 0 == res) && errno != EINTR)
             throw std::runtime_error(fmt::format("Cannot write to {}: {}", fd, errnoToString()));
         bytes_written += res;
@@ -232,14 +245,23 @@ public:
     explicit TemporaryFile(const char * pattern)
         : path(pattern)
     {
+#if defined(OS_WINDOWS)
+        /// The Windows CRT has neither `mkstemp` nor `mkstemps`; `_mktemp_s` only produces a name.
+        /// Only the features that hand the buffer to another program need a temporary file, and
+        /// those cannot start one on Windows anyway - see `executeCommand`.
+        throw std::runtime_error("Creating a temporary file for an external editor is not implemented on Windows");
+#else
         size_t dot_pos = path.rfind('.');
         if (dot_pos != std::string::npos)
             fd = ::mkstemps(path.data(), static_cast<int>(path.size() - dot_pos));
         else
             fd = ::mkstemp(path.data());
+#endif
 
+#if !defined(OS_WINDOWS)
         if (-1 == fd)
             throw std::runtime_error(fmt::format("Cannot create temporary file {}: {}", path, errnoToString()));
+#endif
     }
     ~TemporaryFile()
     {
@@ -292,9 +314,12 @@ public:
 ///     ### YYYY-MM-DD HH:MM:SS.SSS
 ///     select 1
 ///
+/// The streams are opened by `std::filesystem::path` rather than by the string: the path is
+/// UTF-8, and on Windows a narrow string given to a stream constructor is interpreted through
+/// the active code page, so a profile directory outside it would silently lose its history.
 void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_editor)
 {
-    std::ifstream in(path);
+    std::ifstream in(pathFromString(path));
     if (!in)
     {
         line_editor.print(fmt::format("Cannot open {} reading (for conversion): {}\n", path, errnoToString()));
@@ -324,7 +349,7 @@ void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_
     lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
     line_editor.print(fmt::format("The history file ({}) is in old format. {} lines, {} unique lines.\n", path, lines_size, lines.size()));
 
-    std::ofstream out(path);
+    std::ofstream out(pathFromString(path));
     if (!out)
     {
         line_editor.print(fmt::format("Cannot open {} for writing (for conversion): {}\n", path, errnoToString()));
@@ -345,8 +370,57 @@ namespace DB
 /// Allows delaying the start of query execution until the entirety of query is inserted.
 bool LineReader::hasInputData() const
 {
+#if defined(OS_WINDOWS)
+    /// Windows has no `poll` for anything but a socket, and what is readable has to be asked of
+    /// each kind of handle in its own way.
+    auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(in_fd));
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+
+    switch (GetFileType(handle))
+    {
+        case FILE_TYPE_CHAR:
+        {
+            /// A console. Its input queue holds records rather than bytes, and most of them carry
+            /// no character - key releases, focus changes, window resizes, mouse movement - so
+            /// counting them would report input that a read cannot produce. Peek instead and look
+            /// for an actual key press. The queue is short (Windows caps it at a few hundred
+            /// records), so peeking all of it is cheap.
+            DWORD pending = 0;
+            if (!GetNumberOfConsoleInputEvents(handle, &pending) || pending == 0)
+                return false;
+
+            std::vector<INPUT_RECORD> records(pending);
+            DWORD peeked = 0;
+            if (!PeekConsoleInputW(handle, records.data(), pending, &peeked))
+                return false;
+
+            for (DWORD i = 0; i < peeked; ++i)
+                if (records[i].EventType == KEY_EVENT && records[i].Event.KeyEvent.bKeyDown
+                    && records[i].Event.KeyEvent.uChar.UnicodeChar != 0)
+                    return true;
+
+            return false;
+        }
+        case FILE_TYPE_PIPE:
+        {
+            DWORD available = 0;
+            /// Fails once the writing end has closed, which is not "more input is waiting".
+            return PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr) && available > 0;
+        }
+        default:
+            /// A regular file: a read will not block, and there is more unless we are at the end.
+            LARGE_INTEGER size{};
+            LARGE_INTEGER position{};
+            const LARGE_INTEGER zero{};
+            if (!GetFileSizeEx(handle, &size) || !SetFilePointerEx(handle, zero, &position, FILE_CURRENT))
+                return false;
+            return position.QuadPart < size.QuadPart;
+    }
+#else
     pollfd pfd{.fd = in_fd, .events = POLLIN, .revents = 0};
     return poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN);
+#endif
 }
 
 LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
@@ -651,7 +725,8 @@ LineReader::LineReader(Options && options)
 
     if (!history_file_path.empty())
     {
-        history_file_fd = open(history_file_path.c_str(), O_RDWR | O_CREAT, 0666);
+        /// Through `platformOpenFile`, so that on Windows the UTF-8 name is not decoded in the ANSI code page.
+        history_file_fd = DB::platformOpenFile(history_file_path, O_RDWR | O_CREAT, 0666);
         if (history_file_fd < 0)
         {
             line_editor.print(fmt::format("Open of history file failed: {}\n", errnoToString()));
@@ -660,7 +735,7 @@ LineReader::LineReader(Options && options)
         {
             convertHistoryFile(history_file_path, line_editor);
 
-            if (flock(history_file_fd, LOCK_SH))
+            if (DB::platformLockFileShared(history_file_fd, /*blocking*/ true))
             {
                 line_editor.print(fmt::format("Shared lock of history file failed: {}\n", errnoToString()));
             }
@@ -676,7 +751,7 @@ LineReader::LineReader(Options && options)
                     line_editor.print(fmt::format("Loading history failed: {}\n", getCurrentExceptionMessage(/*with_stacktrace=*/ false)));
                 }
 
-                if (flock(history_file_fd, LOCK_UN))
+                if (DB::platformUnlockFile(history_file_fd))
                     line_editor.print(fmt::format("Unlock of history file failed: {}\n", errnoToString()));
             }
         }
@@ -1085,11 +1160,14 @@ LineReader::LineReader(Options && options)
     }
 
     /// We don't want to allow opening EDITOR in the embedded mode.
+    /// On Windows `openEditor` cannot start the editor (see `executeCommand`), so the shortcuts are not bound at all.
+#if !defined(OS_WINDOWS)
     if (!options.embedded_mode)
     {
         line_editor.bindKey(LineEditor::Key::meta('E'), [this](char32_t) { openEditor(/*format_query=*/ false); return LineEditor::ActionResult::Continue; });
         line_editor.bindKey(LineEditor::Key::meta('F'), [this](char32_t) { openEditor(/*format_query=*/ true); return LineEditor::ActionResult::Continue; });
     }
+#endif
 
     /// readline insert-comment
     auto insert_comment_action = [this](char32_t code)
@@ -1174,6 +1252,9 @@ LineReader::LineReader(Options && options)
     if (options.interactive_history_legacy_keymap)
         std::swap(key_fuzzy, key_regular);
 
+#if !defined(OS_WINDOWS)
+    /// The picker reads the terminal as a stream of bytes with escape sequences and expects it in raw mode.
+    /// The Windows console is read as input records instead, so there Ctrl-R stays the incremental search of the line editor.
     if (!options.embedded_mode)
     {
         auto interactive_history_search = [this, key_regular, out_fd = options.out_fd](char32_t code)
@@ -1228,6 +1309,7 @@ LineReader::LineReader(Options && options)
 
         bind_non_editing_key(LineEditor::Key::control(key_fuzzy), interactive_history_search);
     }
+#endif
 
     /// Rebind regular incremental search.
     ///
@@ -1503,7 +1585,7 @@ void LineReader::appendHistoryEntry(const String & entry, bool is_sql)
         int res = 0;
         do
         {
-            res = flock(history_file_fd, LOCK_EX);
+            res = DB::platformLockFileExclusive(history_file_fd, /*blocking*/ true);
         } while (res == -1 && errno == EINTR);
 
         if (res == 0)
@@ -1533,7 +1615,7 @@ void LineReader::appendHistoryEntry(const String & entry, bool is_sql)
         }
     }
 
-    if (locked && 0 != flock(history_file_fd, LOCK_UN))
+    if (locked && 0 != DB::platformUnlockFile(history_file_fd))
         line_editor.print(fmt::format("Unlock of history file failed: {}\n", errnoToString()));
 }
 

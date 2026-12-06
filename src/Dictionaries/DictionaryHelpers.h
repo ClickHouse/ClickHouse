@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/unaligned.h>
+#include <boost/noncopyable.hpp>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnString.h>
@@ -415,7 +416,8 @@ public:
     [[nodiscard]] size_t size() const { return column->size(); }
     [[nodiscard]] size_t capacity() const { return column->capacity(); }
     ColumnAttributeValue<Value> operator[](size_t index) const { return {*column, index}; }
-    void filter(const IColumn::Filter & mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
+    [[nodiscard]] const IColumn & getColumn() const { return *column; }
+    void filter(IColumn::FilterView mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
     /// A `Null` still takes a row to keep row numbers aligned; nullability is tracked by the layout.
     void insert(const Field & value)
     {
@@ -539,6 +541,115 @@ private:
     bool default_value_is_null = false;
 };
 
+/** `IDictionary::getColumn` has a part that depends on the layout of the dictionary: the search of the keys and
+  * the reading of the stored values. The rest depends on the type of the attribute and on what the caller wants for
+  * the keys that are not in the dictionary: the default value of the attribute, a constant, the values of a column,
+  * or a mask for the short circuit evaluation. And the attribute may be `Nullable`. If one loop over the keys does
+  * all of it, a layout has a loop for every combination of these.
+  *
+  * So the loop of a layout only copies the values that it finds, as they are stored, and writes a state for every key
+  * (`DictionaryLookupState`). The code below does the rest. It is the same for every layout, and it depends on the size
+  * of the values, but not on the type of the attribute.
+  */
+
+/// The state of a key after the loop of a layout. The loop gets zeros, and it writes only the states of the keys
+/// that have no value.
+namespace DictionaryLookupState
+{
+    constexpr UInt8 found = 0;
+    /// The key is not in the dictionary.
+    constexpr UInt8 not_found = 1;
+    /// The key is in the dictionary, and the attribute is NULL for it.
+    constexpr UInt8 null = 2;
+}
+
+/// The column for the values of `getColumn`, without `Nullable`.
+struct DictionaryAttributeResultColumn
+{
+    DictionaryAttributeResultColumn(AttributeUnderlyingType type, const DictionaryAttribute & dictionary_attribute, size_t size);
+
+    MutableColumnPtr column;
+
+    /// If the values of the attribute have a fixed size, the column has a row for every key, and these are the values,
+    /// `value_size` bytes each. Otherwise (`String`, `Array`, `Map`, `Object`) the column is empty.
+    char * data = nullptr;
+    size_t value_size = 0;
+};
+
+/// The values of `getColumn` for the keys that are not in the dictionary, if there is no short circuit evaluation.
+/// It is `DictionaryDefaultValueExtractor` without the type of the attribute.
+class DictionaryDefaultValues : private boost::noncopyable
+{
+public:
+    /// `result_column` is the column of `DictionaryAttributeResultColumn`.
+    DictionaryDefaultValues(const IColumn & result_column, const Field & attribute_default_value, const ColumnPtr & default_values_column);
+
+    /// For the attributes with values of a fixed size: writes the default values over the values of the keys
+    /// whose state is not `found`.
+    void fillValues(char * values, size_t value_size, const UInt8 * states, size_t size) const;
+
+    /// For a `Nullable` attribute: fills the null map of the result for the keys whose state is not `found`.
+    void fillNullMap(UInt8 * result_null_map, const UInt8 * states, size_t size) const;
+
+    /// For `String`.
+    [[nodiscard]] std::string_view getString(size_t row) const;
+
+    /// For `Array`, `Map` and `Object`.
+    void insertInto(IColumn & out, size_t row) const;
+
+private:
+    void setConstant(const IColumn & result_column, const Field & value);
+
+    /// If the default value is the same for every key: the value, its bytes if the size of the values is fixed,
+    /// and the string if it is a `String`.
+    bool is_constant = false;
+    bool constant_is_null = false;
+    Field constant;
+    char constant_bytes[32]{};
+    std::string_view constant_string;
+
+    /// Otherwise the column with a default value for every key, without `Nullable`, and its null map.
+    const IColumn * column = nullptr;
+    const UInt8 * null_map = nullptr;
+};
+
+/// For the layouts that find the index of the element of a key first, and keep the values of an attribute in arrays,
+/// an array per shard. Copies the values of the found keys, `value_size` bytes each, and writes zero bytes for the keys
+/// that are not found, whose index is -1. `shards` are the numbers of the shards of the elements (nullptr if there is
+/// one shard).
+void gatherDictionaryValues(
+    char * values,
+    size_t value_size,
+    const char * const * data_of_shards,
+    const UInt32 * shards,
+    const ssize_t * element_indexes,
+    size_t size);
+
+/// For the short circuit evaluation and a `Nullable` attribute. `default_mask` has the states of the keys.
+/// Makes it the mask of the keys that are not in the dictionary, and fills the null map of the result.
+void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * null_map, size_t size);
+
+/// Inserts the values of a `String` attribute for all keys: the found values, and for the other keys
+/// the default values, or empty strings if there are no default values (the short circuit evaluation).
+void insertDictionaryStringValues(
+    ColumnString & out,
+    const std::string_view * values,
+    const UInt8 * states,
+    size_t size,
+    const DictionaryDefaultValues * default_values);
+
+/// The same for `Array`, `Map` and `Object`, whose values are rows of the columns of a dictionary, a column per shard.
+/// `rows` are the numbers of the rows of the found keys, and `shards` are the numbers of their shards
+/// (nullptr if there is one shard).
+void insertDictionaryColumnValues(
+    IColumn & out,
+    const IColumn * const * columns_of_shards,
+    const UInt32 * shards,
+    const UInt64 * rows,
+    const UInt8 * states,
+    size_t size,
+    const DictionaryDefaultValues * default_values);
+
 template <DictionaryKeyType key_type>
 class DictionaryKeysArenaHolder;
 
@@ -632,9 +743,10 @@ public:
 
     /// Calls `callback(key_index, key)` for every key, in order, and leaves the extractor past the last key.
     /// Hot loops use it instead of `extractCurrentKey` per key: the store of `current_key_index` for every
-    /// key keeps the compiler from hoisting loads out of the loop.
+    /// key keeps the compiler from hoisting loads out of the loop. It is inlined along with the callback, so that
+    /// what the callback captures by reference stays in registers.
     template <typename Callback>
-    void forEachKey(Callback && callback)
+    ALWAYS_INLINE void forEachKey(Callback && callback)
     {
         if constexpr (key_type == DictionaryKeyType::Simple)
         {
@@ -687,14 +799,14 @@ private:
 /// Deserialize columns from keys array using dictionary structure
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
 /// Deserialize columns with type and name from keys array using dictionary structure
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
