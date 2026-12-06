@@ -8,17 +8,13 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/getLeastSupertype.h>
-#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <optional>
 
 
 namespace DB
@@ -113,14 +109,7 @@ public:
             *  then convert them to full columns.
             */
 
-        /// `CAST` wrappers read the `FunctionCast` that created them, so both are kept until the end of the call.
-        struct PreparedCast
-        {
-            FunctionBasePtr function;
-            ExecutableFunctionPtr executable;
-        };
-        UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
-        std::optional<ColumnWithTypeAndName> elem_type_name;
+        CastColumnToType cast_to_elem_type(elem_type);
 
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
@@ -131,20 +120,7 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-            {
-                if (!elem_type_name)
-                    elem_type_name.emplace(
-                        DataTypeString().createColumnConst(input_rows_count, elem_type->getName()), std::make_shared<DataTypeString>(), "");
-
-                ColumnsWithTypeAndName cast_arguments{arg, *elem_type_name};
-                PreparedCast & cast = casts[arg.type->getName()];
-                if (!cast.executable)
-                {
-                    cast.function = createInternalCast(arg, elem_type, CastType::nonAccurate, {}, nullptr);
-                    cast.executable = cast.function->prepare(cast_arguments);
-                }
-                preprocessed_column = cast.executable->execute(cast_arguments, elem_type, input_rows_count, /* dry_run = */ false);
-            }
+                preprocessed_column = cast_to_elem_type(arg);
             else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
                 preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
 
