@@ -34,5 +34,16 @@ SELECT 'RIGHT ANTI', 'l.a < r.b', count(), sum(cityHash64(r.*)) FROM l RIGHT ANT
 SELECT 'INNER ANY', 'l.a < r.b', count(), sum(cityHash64(l.*, r.*)) FROM l INNER ANY JOIN r ON l.k = r.k AND l.a < r.b SETTINGS max_block_size = 65409;
 SELECT 'INNER ANY', 'l.n < r.m', count(), sum(cityHash64(l.*, r.*)) FROM l INNER ANY JOIN r ON l.k = r.k AND l.n < r.m SETTINGS max_block_size = 7;
 
+-- A replicated column copies a value for each row: the copy must not take the join over its limits.
+SELECT 'replicated', count()
+FROM (SELECT number + 100 AS k, toString(number) AS s FROM numbers(1)) AS p
+LEFT SEMI JOIN
+(
+    SELECT number AS k, repeat(toString(number), 4096) AS s
+    FROM numbers(10) ARRAY JOIN range(1000) AS j
+) AS b ON p.k = b.k AND p.s != b.s
+SETTINGS enable_join_runtime_filters = 0, query_plan_convert_join_to_in = 0, enable_lazy_columns_replication = 1,
+    max_bytes_in_join = 5000000, max_memory_usage = 30000000;
+
 DROP TABLE l;
 DROP TABLE r;

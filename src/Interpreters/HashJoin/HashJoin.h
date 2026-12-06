@@ -674,7 +674,7 @@ public:
         /// The bytes of the stored blocks: the sum of their `allocatedBytes`, which `doDebugAsserts` checks.
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
-        /// The bytes of `equal_row_groups` and `filter_columns_by_key`.
+        /// The bytes of the shared groups of `equal_row_groups` and of `filter_columns_by_key`.
         std::atomic<size_t> row_groups_and_copies_bytes = 0;
         /// Number of rows of right table to join
         std::atomic<size_t> rows_to_join = 0;
@@ -944,13 +944,14 @@ private:
     [[nodiscard]] std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
 
     /// Adds the rows of `stored_block` to `RightTableData::equal_row_groups` and removes the rows that join an earlier group
-    /// from `join_mask`.
+    /// from `join_mask`. `stored_block_bytes` grows by the bytes that the block takes for its group links.
     void groupEqualBuildRows(
         const Block & block,
         const ColumnRawPtrs & key_columns,
         ConstNullMapPtr null_map,
         StoredBlock & stored_block,
-        JoinCommon::JoinMask & join_mask);
+        JoinCommon::JoinMask & join_mask,
+        size_t & stored_block_bytes);
     bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
 
     bool isRightTableRerangeEnabled() const;
@@ -960,6 +961,10 @@ private:
     [[nodiscard]] bool canCopyFilterColumnsByKey() const;
     /// Whether the keys have enough rows for the copy to pay off, and the copy fits in `max_bytes_in_join`.
     [[nodiscard]] bool isCopyOfFilterColumnsWorthIt() const;
+    /// The bytes that `copyFilterColumnsByKey` allocates for `rows` copied rows, the values of a replicated column included.
+    [[nodiscard]] size_t filterColumnsCopyBytes(size_t rows) const;
+    /// Whether an optional structure of `extra_bytes` fits in `max_bytes_in_join` and in the memory that the query has left.
+    [[nodiscard]] bool fitsInMemoryLimits(size_t extra_bytes) const;
     /// Fills `RightTableData::filter_columns_by_key` and points the hash table at it.
     void copyFilterColumnsByKey();
     void tryRerangeRightTableData();

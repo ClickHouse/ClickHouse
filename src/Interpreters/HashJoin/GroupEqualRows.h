@@ -43,8 +43,10 @@ public:
     {
         /// The rows to insert into the hash table: the rows that start a group. Nullptr when all rows go into the hash table.
         ColumnPtr insert_mask;
-        /// How many bytes the groups grew by.
-        size_t added_bytes = 0;
+        /// How many bytes `next_member` of the block took. They are bytes of the stored block.
+        size_t block_bytes = 0;
+        /// How many bytes the groups, shared by all blocks, grew by.
+        size_t shared_bytes = 0;
     };
 
     /// Adds the rows of `selector` of a stored block, except the rows that `join_mask` or `null_map` keep out of the hash
@@ -113,7 +115,7 @@ private:
     /// `rows[i]`.
     template <typename Key>
     bool hasEqualRows(
-        Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & added_bytes);
+        Groups<Key> & groups, std::span<const UInt32> rows, std::span<const Key> keys, UInt32 block_no, size_t & shared_bytes);
 
     /// Adds each row to the group of its key, or starts a group with it. Sets `insert_flags` of the rows that start a group.
     /// Returns how many rows joined a group.
@@ -125,11 +127,11 @@ private:
         UInt32 block_no,
         PODArray<UInt64> & next_member,
         IColumn::Filter & insert_flags,
-        size_t & added_bytes);
+        size_t & shared_bytes);
 
     /// Calls `func(shard, i, hash)` for each position `i` of `keys`, under the lock of the shard of the key.
     template <typename Key, typename Func>
-    void forEachShard(std::span<const Key> keys, Func && func, Groups<Key> & groups, size_t & added_bytes) const;
+    void forEachShard(std::span<const Key> keys, Func && func, Groups<Key> & groups, size_t & shared_bytes) const;
 
     template <typename Key>
     static void emplace(

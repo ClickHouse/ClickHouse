@@ -1223,7 +1223,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
             }
 
             if (join_equal_rows_once && join_mask_col.getKind() != JoinCommon::JoinMask::Kind::AllFalse)
-                groupEqualBuildRows(block, key_columns, null_map, *stored_columns, join_mask_col);
+                groupEqualBuildRows(block, key_columns, null_map, *stored_columns, join_mask_col, data_allocated_bytes);
 
             bool is_inserted = false;
 
@@ -2179,7 +2179,8 @@ void HashJoin::groupEqualBuildRows(
     const ColumnRawPtrs & key_columns,
     ConstNullMapPtr null_map,
     StoredBlock & stored_block,
-    JoinCommon::JoinMask & join_mask)
+    JoinCommon::JoinMask & join_mask,
+    size_t & stored_block_bytes)
 {
     Columns filter_columns;
     for (const auto & [_, sample_pos] : additional_filter_required_rhs_pos)
@@ -2193,9 +2194,13 @@ void HashJoin::groupEqualBuildRows(
     if (added.insert_mask)
         join_mask = JoinCommon::JoinMask(added.insert_mask);
 
-    /// The groups grow with the stored rows, so the estimate of the bytes still to come includes them.
-    data->growth_budget.addStoredBlock(0, added.added_bytes);
-    data->addBytes(data->row_groups_and_copies_bytes, added.added_bytes);
+    /// The links of the group members belong to the stored block, the groups are shared by all blocks. Both grow with the
+    /// stored rows, so the estimate of the bytes still to come includes them.
+    data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + added.block_bytes);
+    stored_block_bytes += added.block_bytes;
+    data->addBytes(data->allocated_size, added.block_bytes);
+    data->growth_budget.addStoredBlock(0, added.shared_bytes);
+    data->addBytes(data->row_groups_and_copies_bytes, added.shared_bytes);
 }
 
 std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_block) const
@@ -2393,18 +2398,56 @@ bool HashJoin::isCopyOfFilterColumnsWorthIt() const
     if (keys == 0 || rows < keys * min_average_rows_per_key_to_copy_filter_columns)
         return false;
 
-    const size_t max_bytes = table_join->sizeLimits().max_bytes;
-    if (!max_bytes)
+    const size_t copy_bytes = filterColumnsCopyBytes(rows);
+    if (fitsInMemoryLimits(copy_bytes))
         return true;
-    /// The copy is not needed for the result, so it must not take the join over its limit.
-    size_t copy_bytes = rows * (sizeof(UInt64) + sizeof(std::atomic<UInt32>));
-    for (const auto & stored_block : data->build_streams.front().columns)
-        for (const auto & [_, saved_pos] : additional_filter_required_rhs_pos)
-            copy_bytes += stored_block.columns[saved_pos]->byteSize();
-    if (getTotalByteCount() + copy_bytes <= max_bytes)
-        return true;
-    LOG_DEBUG(log, "Do not copy the right columns of the additional filter: {} would exceed `max_bytes_in_join`", ReadableSize(copy_bytes));
+    LOG_DEBUG(log, "Do not copy the right columns of the additional filter: {} would exceed the memory limits", ReadableSize(copy_bytes));
     return false;
+}
+
+size_t HashJoin::filterColumnsCopyBytes(size_t rows) const
+{
+    /// A source row, and a count of unused rows for each row.
+    size_t bytes = rows * (sizeof(UInt64) + sizeof(std::atomic<UInt32>));
+    const StoredBlock * const * stored_blocks = data->stored_columns_index->blocksData();
+    const StoredBlock & first_block = data->build_streams.front().columns.front();
+    std::vector<size_t> variable_size_positions;
+    for (const auto & [_, saved_pos] : additional_filter_required_rhs_pos)
+    {
+        /// A value of a replicated column is copied for every row that refers to it.
+        const auto [column, row] = getBlockColumnAndRow(&first_block, 0, saved_pos);
+        if (column->isFixedAndContiguous())
+            bytes += rows * column->sizeOfValueIfFixed();
+        else
+            variable_size_positions.push_back(saved_pos);
+    }
+    if (variable_size_positions.empty())
+        return bytes;
+    data->tables.front()->forEachMapped<MapsAll>([&](const RowRefList & list)
+    {
+        for (const UInt64 ref_word : refsOf(list.word))
+        {
+            const StoredBlock * source = stored_blocks[refWordBlockNo(ref_word)];
+            for (const size_t saved_pos : variable_size_positions)
+            {
+                const auto [column, row] = getBlockColumnAndRow(source, refWordRowNo(ref_word), saved_pos);
+                bytes += column->byteSizeAt(row);
+            }
+        }
+    });
+    return bytes;
+}
+
+bool HashJoin::fitsInMemoryLimits(size_t extra_bytes) const
+{
+    /// Columns that grow by inserts can take up to twice their bytes.
+    const size_t allocated_bytes = 2 * extra_bytes;
+    const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
+    if (max_bytes_in_join && getTotalByteCount() + allocated_bytes > max_bytes_in_join)
+        return false;
+    /// The structure may take at most half of the memory that the query has left.
+    const Int64 max_query_bytes = static_cast<Int64>(table_join->getMaxMemoryUsage());
+    return !max_query_bytes || JoinCommon::getCurrentQueryMemoryUsage() + 2 * static_cast<Int64>(allocated_bytes) <= max_query_bytes;
 }
 
 void HashJoin::copyFilterColumnsByKey()
