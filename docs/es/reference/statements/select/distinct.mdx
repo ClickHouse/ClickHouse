@@ -129,6 +129,9 @@ Hay dos configuraciones que controlan cuándo comienza el volcado a disco:
 
 Cuando ambos umbrales son aplicables, se utiliza el menor. Establezca ambas configuraciones en `0` para desactivar el volcado a disco.
 
+Un umbral solo inicia el volcado a disco cuando el propio `DISTINCT` retiene el menor valor entre el umbral y aproximadamente 16 MiB.
+Si la memoria la retienen otras partes de la consulta, volcar menos liberaría poca memoria y solo retrasaría los resultados.
+
 Estos umbrales no limitan el uso de memoria. Deje margen para el resto del procesamiento de la consulta y para el propio volcado a disco. El volcado también puede iniciarse antes si hay presión de memoria.
 
 Se pueden devolver filas antes del volcado, y un `LIMIT` satisfecho en esta etapa puede finalizar la consulta de forma anticipada.
@@ -136,6 +139,12 @@ Una vez que comienza el volcado, hay que leer el resto de la entrada antes de po
 Si la consulta incluye `ORDER BY`, esos resultados se devuelven en el orden solicitado.
 
 Cuando `DISTINCT` utiliza una entrada ordenada por un prefijo de sus claves, no realiza volcado a disco. Aun así, un grupo grande de filas con el mismo prefijo puede consumir una cantidad considerable de memoria.
+
+Un `DISTINCT` sobre una fuente que podría no terminar nunca por sí misma, como una suscripción `STREAM`, `system.numbers`,
+`generateRandom` o una CTE recursiva, tampoco realiza volcado a disco. Tras el volcado, solo podría devolver las filas restantes
+al final de su entrada, que quizá nunca llegue, por lo que un `LIMIT` no podría finalizar la consulta. Esto se cumple incluso
+cuando un `LIMIT` acota la fuente, porque un operador situado entre la fuente y ese `LIMIT`, como un filtro, puede
+devolver menos filas que el límite, de modo que la fuente podría leerse indefinidamente.
 
 Al igual que con `optimize_distinct_in_order`, el volcado puede deduplicar valores de coma flotante que tienen representaciones binarias distintas pero que se comparan como iguales, incluidos `0.0` y `-0.0`, o valores `NaN` con cargas útiles diferentes.
 

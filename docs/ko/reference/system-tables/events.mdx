@@ -678,6 +678,26 @@ Azure 쓰기 요청 리디렉션 횟수입니다.
 
 `.backup` 파일에 백업 메타데이터를 기록하는 데 걸린 시간
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+BigQuery Storage Read API의 읽기 세션이 스캔할 것으로 BigQuery가 추정한 데이터 크기입니다. 세션을 끝까지 읽으면 이 크기를 기준으로 요금이 청구됩니다. 이 값은 행을 하나도 읽기 전에 이미 알 수 있으며, 행 제한 조건을 만족하는 행의 수와는 관계가 없습니다.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+BigQuery Storage Read API에서 수신한 Arrow 레코드 배치(Arrow record batches)의 크기입니다.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+BigQuery Storage Read API에서 생성된 읽기 세션 수입니다.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+연결이 끊어진 후 BigQuery Storage Read API의 스트림이 중단되었던 행에서 다시 열린 횟수입니다.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+BigQuery가 BigQuery Storage Read API의 읽기 세션을 분할하여 생성한 스트림 수입니다.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 BlobCopier 실행 중 발생한 blob 잠금 오류 수
@@ -2413,6 +2433,30 @@ File/S3/URL/HDFS처럼 파일을 사용하는 테이블 엔진에서 읽은 파�
 
 외부 메모리에서 JOIN을 위해 임시 파일이 디스크에 기록된 횟수입니다.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+LIMIT BY 처리를 위해 외부 메모리에 기록된 압축된 바이트 수입니다.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+외부 메모리에서 LIMIT BY 처리를 위해 임시 파일을 머지한 횟수입니다.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+최종 외부 LIMIT BY 머지를 위해 메모리에 유지되는 버퍼에 저장된 행(rows)의 수입니다.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+최종 외부 LIMIT BY 머지 전에 스필 대상으로 선택된, 버퍼에 저장된 행(rows) 수입니다.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+LIMIT BY 처리를 위해 외부 메모리에 기록된 데이터 양(압축 전 비압축 기준)입니다.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+외부 메모리에서 LIMIT BY를 수행하는 중에 임시 파일이 디스크에 기록된 횟수입니다.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 기록 중인 패킹 데이터 파트의 버퍼에 저장된 데이터가 점유한 메모리를 해제하기 위해 임시 파일에 기록된 압축된 바이트 수입니다.
@@ -3088,6 +3132,10 @@ Iceberg `metadata.json` 파일이 파싱된 횟수입니다. 파싱은 액세스
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Iceberg 메타데이터 캐시를 거치지 않고 저장소에서 직접 읽은 Iceberg `metadata.json` 파일의 수입니다.
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Iceberg `metadata.json`의 모든 스키마(schemas)와 스냅샷이 테이블의 스키마 프로세서에 등록된 횟수입니다.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7448,6 +7496,14 @@ crash-before-flush 윈도우 이후 로드 시점에 `unique_key_index.sst`가 �
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 이 서버에서 파티션별 UNIQUE KEY 뮤텍스를 획득할 때마다 보유한 시간을 모두 합산한 총 실제 경과 시간입니다(보유 시간의 마이크로초 단위 합계).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+이미 열린 UNIQUE KEY SST 리더를 리더 캐시에서 찾아 SST를 다시 열 필요가 없었던 횟수입니다.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+열린 UNIQUE KEY SST 리더를 리더 캐시에서 찾지 못해 SST를 다시 열어야 했던 횟수입니다(바닥글 + 인덱스 + 필터(filter) 블록(blocks) 로드됨).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

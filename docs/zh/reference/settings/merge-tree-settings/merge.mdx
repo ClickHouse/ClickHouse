@@ -36,6 +36,32 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 启用 `enable_merge_checkpoints` 时，同一次合并中两个检查点之间的最小时间间隔。
 垂直合并在其键列合并完成后，总会创建一次检查点。此后，每完成一列的合并，仅当距上一个检查点已超过该时长时，才会再次创建检查点。
 
+## merge_memory_estimate_per_source_part_column {#merge_memory_estimate_per_source_part_column}
+
+<SettingsInfoBlock type="UInt64" default_value="4096" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4096"},{"label": "新增设置。当一次合并非常宽的表的这么多 parts 会超出内存时，降低 `max_parts_to_merge_at_once`，使此类合并在小型服务器上不再因 `MEMORY_LIMIT_EXCEEDED` 而失败。使用之前的值会禁用该估算，保留 26.12 之前的行为。"}]}]} />
+
+一次合并在每个 (源数据片段，列) 组合上所需的估算内存 (以字节为单位) ，与这些
+parts 包含多少数据无关。该值用于降低 `max_parts_to_merge_at_once`，使一次合并的这部分估算固定开销
+最多占用服务器内存限制 (`max_server_memory_usage`) 的十六分之一。它并不是合并峰值内存的上限：
+读取和写入的行所需的内存会在此基础上额外叠加；而且即使两个 parts 的估算固定开销已超过该份额，
+合并也绝不会被窄化到少于两个 parts。
+
+一次合并会同时在内存中保留每个源数据片段的一个块，而这些块中每个块的每一列
+都至少要占用一次最小内存分配，即使该块只有寥寥几行。对于拥有数千列的表 (例如
+`system.metric_log` 就有两千多列) ，按默认值一次合并 100 个 parts，在读取任何一行之前就会占用数百 MB 内存。
+在内存较小的服务器上，合并随即会因 `MEMORY_LIMIT_EXCEEDED` 而失败，其源数据片段保持不变，
+而下一轮选择又会选中相同的 parts，导致该表彻底无法再压实。
+
+该估算会计入表 (或其最宽投影) 的所有物理列，即假定合并会同时持有全部这些列。
+垂直合并 (参见 `enable_vertical_merge_algorithm`) 只持有键列，因此会被过度窄化。
+该估算适用于由 `Simple`、`StochasticSimple` 和 `Trivial` 合并选择器选出的常规合并，
+不适用于执行生存时间 (TTL) 的合并，也不适用于 `OPTIMIZE ... FINAL`。对于 parts 数量超过降低后上限的分区，
+`min_age_to_force_merge_on_partition_only` 不会将其整体合并，而是改由常规合并来合并其 parts。
+
+设置为 `0` 可禁用此估算，仅依据 `max_parts_to_merge_at_once` 选择合并。
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

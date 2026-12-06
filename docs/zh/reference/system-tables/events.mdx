@@ -678,6 +678,26 @@ Azure 写入请求被重定向的次数。
 
 写入备份元数据到 .backup 文件所耗费的时间
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+BigQuery 估算的 BigQuery Storage Read API 读取会话需要扫描的数据大小，完整读取这些会话时即按此大小计费。该值在读取任何行之前即已确定，与满足行限制条件的行数无关。
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+从 BigQuery Storage Read API 接收的 Arrow 记录批次的大小。
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+通过 BigQuery Storage Read API 创建的读取会话数。
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+连接中断后，BigQuery Storage Read API 的流从中断时所在的行重新打开的次数。
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+BigQuery 将 BigQuery Storage Read API 的读取会话拆分成的流的数量。
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 BlobCopier 执行期间，对 blob 加锁时发生的错误数量
@@ -2413,6 +2433,30 @@ JOIN 在外部内存中写入的数据量 (未压缩，即压缩前的大小) �
 
 JOIN 使用外部内存时将临时 File 写入磁盘的次数。
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+为执行 LIMIT BY 而写入外部内存的压缩后字节数。
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+在外部内存中执行 LIMIT BY 时合并临时 File 的次数。
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+为最终的外部 LIMIT BY 合并保留在内存中的已缓冲行数。
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+在最终的外部 LIMIT BY 合并之前，被选中进行溢写的已缓冲行的数量。
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+为执行 LIMIT BY 而写入外部内存的数据量 (未压缩，即压缩前的大小) 。
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+在外部内存中执行 LIMIT BY 时，临时 File 写入磁盘的次数。
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 为释放正在写入的打包式数据分区片段中已缓冲数据所占用的内存，而写入临时 File 的压缩后字节数。
@@ -3088,6 +3132,10 @@ Iceberg 元数据文件在 Iceberg 元数据缓存中未命中，因此必须从
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 从存储中读取的 Iceberg `metadata.json` 文件数 (不含命中 Iceberg 元数据缓存的文件) 。
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+将 Iceberg `metadata.json` 中的所有 schema 和快照注册到表的 schema 处理器中的次数。
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7448,6 +7496,14 @@ DeleteBitmapCache 未命中时，读取并反序列化 UNIQUE KEY delete-bitmap 
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 此服务器上每次获取分区级 UNIQUE KEY 互斥锁后持有该锁的挂钟时间总和 (以微秒计的持有时间之和) 。
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+在读取器缓存中命中已打开的 UNIQUE KEY SST 读取器的次数，命中时无需重新打开该 SST。
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+已打开的 UNIQUE KEY SST 读取器未在读取器缓存中命中，从而必须重新打开 SST (需加载页脚 + 索引 + 过滤器块) 的次数。
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

@@ -3780,6 +3780,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+Introducido en: v26.12.0
+
+Toma varios estados de la misma función de agregación y devuelve el estado que tendría la función
+si solo se agregaran los valores presentes en todos ellos, es decir, la intersección de los conjuntos de valores agregados.
+
+Generaliza [`bitmapAnd`](/es/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+y [`uniqThetaIntersect`](/es/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+a todas las funciones de agregación que admiten la intersección de estados:
+
+* [`uniqExact`](/es/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/es/reference/functions/aggregate-functions/groupUniqArray) (sin el parámetro `max_size`) y [`groupBitmap`](/es/reference/functions/aggregate-functions/groupBitmap) conservan el conjunto exacto de valores, por lo que el resultado es exacto;
+* [`uniq`](/es/reference/functions/aggregate-functions/uniq) conserva una muestra determinista de los hash de los valores, y lo que se interseca son los hash, no los valores. El resultado se obtiene con el muestreo más grueso de los dos estados, por lo que puede ser menos preciso que un estado agregado directamente a partir de la intersección. Además, los valores distintos con el mismo hash de 32 bits se consideran comunes, por lo que el resultado puede indicar un pequeño solapamiento entre conjuntos que no tienen ningún valor en común: dos conjuntos disjuntos de 60 mil valores cada uno producen aproximadamente una coincidencia falsa, y dos conjuntos disjuntos de un millón de valores cada uno, unos cientos. La estimación no es fiable cuando la intersección es pequeña en relación con las entradas; en ese caso, use `uniqExact` o `uniqTheta`;
+* [`uniqTheta`](/es/reference/functions/aggregate-functions/uniqthetasketch) aplica la intersección de sketches Theta.
+
+Los estados pueden generarse con combinadores que conservan el estado de la función anidada, como `-If` o `-Array`,
+o con argumentos `Nullable`. Los estados de [`uniqCombined`](/es/reference/functions/aggregate-functions/uniqCombined)
+y [`uniqHLL12`](/es/reference/functions/aggregate-functions/uniqHLL12) no se pueden intersecar:
+un sketch HyperLogLog no permite saber qué valores contiene.
+
+**Sintaxis**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Argumentos**
+
+* `state1[, state2, ...]` — Estados de la misma función de agregación o de funciones con la misma representación de estado, p. ej., `uniqState` y `uniqIfState` sobre los mismos tipos. [`AggregateFunction`](/es/reference/data-types/aggregatefunction)
+
+**Valor devuelto**
+
+Devuelve el estado de la intersección, del mismo tipo que el primer argumento. [`AggregateFunction`](/es/reference/data-types/aggregatefunction)
+
+**Ejemplos**
+
+**Intersección exacta**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Intersección de los conjuntos de valores**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 Introducido en: v20.3.0

@@ -34,6 +34,25 @@ de metadata. Con `0`, se reintenta sin retraso.
 Valor máximo del límite de retraso antes de reintentar un `INSERT` en una tabla Iceberg cuyo commit se perdió frente a un commit concurrente;
 consulte `iceberg_insert_commit_retry_initial_backoff_ms`.
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "Nuevo ajuste."}]}]} />
+
+Número mínimo de archivos de manifiesto de una partición, incluido el nuevo archivo de manifiesto generado por un `INSERT` en una tabla Iceberg,
+necesario para que se fusionen; consulte [iceberg&#95;insert&#95;merge&#95;manifests](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "Nuevo ajuste."}]}]} />
+
+Tamaño total máximo de los archivos de manifiesto de la instantánea anterior que puede absorber el nuevo archivo de manifiesto de un `INSERT` en una
+tabla Iceberg. Consulte
+[iceberg&#95;insert&#95;merge&#95;manifests](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -83,6 +102,24 @@ Número máximo de filas del archivo de datos Parquet de Iceberg en una operaci�
 
 Número máximo de bytes sin comprimir que una operación `INSERT` en una tabla Iceberg con un orden distinto almacena en búfer en el conjunto de las particiones antes de
 escribirlos ordenados. Si se supera este límite, el contenido del búfer más grande se escribe de forma anticipada en un archivo de datos ordenado de menor tamaño. 0 significa sin límite.
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nuevo ajuste."}]}]} />
+
+Un `INSERT` en una tabla Iceberg con versión del formato 2 fusiona sus nuevos archivos de manifiesto con los archivos de manifiesto pequeños de la
+instantánea anterior, tal como hace `MergeAppend` en Iceberg Java, en lugar de limitarse a añadir nuevos archivos de manifiesto. Esto acota el
+número de archivos de manifiesto que generan muchas inserciones pequeñas, que de lo contrario aumenta con cada inserción y ralentiza la
+lectura hasta que se ejecuta `OPTIMIZE TABLE ... MANIFEST`.
+
+El nuevo archivo de manifiesto de una partición absorbe las entradas de los archivos de manifiesto más recientes de la instantánea anterior que tengan la
+misma partición única, hasta un máximo de [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) bytes
+de estos, siempre que haya al menos [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
+archivos de manifiesto contando el nuevo. Solo se fusionan los archivos de manifiesto que comparten la especificación de particionamiento, el esquema y el formato de archivo de la
+inserción, y solo los de una única partición, para que `ALTER TABLE ... DROP PARTITION` siga funcionando. No se fusiona nada
+con [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

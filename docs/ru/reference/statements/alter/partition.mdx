@@ -49,6 +49,8 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 
 После выполнения запроса вы можете делать с данными в каталоге `detached` всё что угодно: удалить их из файловой системы или просто оставить там.
 
+Для non-replicated таблиц `MergeTree` исходные части также остаются на диске в виде неактивных частей данных в течение `old_parts_lifetime` секунд. Чтобы удалить их сразу, используйте `SETTINGS drop_partition_removes_parts_immediately = 1`.
+
 Этот запрос реплицируется — он перемещает данные в каталог `detached` на всех репликах. Обратите внимание, что выполнить этот запрос можно только на реплике-лидере. Чтобы узнать, является ли реплика лидером, выполните запрос `SELECT` к таблице [system.replicas](/ru/reference/system-tables/replicas). Либо, что проще, выполните запрос `DETACH` на всех репликах — все реплики сгенерируют исключение, кроме реплик-лидеров (поскольку допускается наличие нескольких лидеров).
 
 ## DROP PARTITION|PART {#drop-partitionpart}
@@ -57,7 +59,7 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Удаляет указанную партицию из таблицы. Этот запрос помечает партицию как неактивную и полностью удаляет данные примерно через 10 минут.
+Удаляет указанную партицию из таблицы. Для non-replicated таблиц `MergeTree` удалённые части остаются на диске как неактивные части данных в течение `old_parts_lifetime` секунд. Чтобы удалить их сразу, используйте `SETTINGS drop_partition_removes_parts_immediately = 1`.
 
 О том, как задать выражение партиционирования, читайте в разделе [Как задать выражение партиционирования](#how-to-set-partition-expression).
 
@@ -175,6 +177,7 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 
 * Данные из `table1` не удаляются.
 * `table1` может быть временной таблицей.
+* Для non-replicated таблиц `MergeTree` заменённые части `table2` остаются на диске в виде неактивных частей данных в течение `old_parts_lifetime` секунд. Чтобы удалить их сразу, используйте `SETTINGS drop_partition_removes_parts_immediately = 1`.
 
 Чтобы запрос выполнился успешно, должны быть соблюдены следующие условия:
 

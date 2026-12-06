@@ -458,6 +458,27 @@ true の場合、DESCRIBE クエリの結果にはカラム名と型のみが含
 
 有効にすると、SELECT FINAL クエリの実行時に、異なるパーティションのパーツがまとめてマージされることはありません。代わりに、マージは各パーティション内でのみ個別に行われます。これにより、パーティション化されたテーブルを扱う際のクエリパフォーマンスを大幅に向上させることができます。
 
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。`MergeTree` テーブルに対する `DROP PARTITION`、`DROP PART`、`DETACH PARTITION|PART` および `REPLACE PARTITION` は、対象のパーツを即座に削除せず、`old_parts_lifetime` 秒間保持します"}]}]} />
+
+有効にすると、以下のクエリは対象のパーツをディスクから即座に削除します。
+
+* `DROP PARTITION` および `DROP PART`
+* `DETACH PARTITION` および `DETACH PART`
+* `REPLACE PARTITION`
+
+この設定は非レプリケーションの `MergeTree` テーブルに適用されます。レプリケートされたテーブルでは、常にパーツが即座に削除されます。非推奨の `MergeTree(date_column, ...)` 構文で作成されたテーブルに対する `REPLACE PARTITION` も同様です。
+
+無効の場合、削除されたパーツは非アクティブとなり、マージのソースパーツと同様に `old_parts_lifetime` 秒後に削除されます。それまでの間、実行中のクエリや、古くなったパーツ一覧を保持しているリーダーは、引き続きそれらのパーツを読み取ることができます。
+
+設定可能な値:
+
+* 0 - 削除されたパーツは `old_parts_lifetime` 秒後に削除されます。
+* 1 - 削除されたパーツは即座に削除されます。
+
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -890,10 +911,11 @@ Function &#39;geoToH3&#39; は、&#39;lon&#95;lat&#39; に設定すると (lon, 
 
 * `auto` — 右テーブルの推定行数をもとに、`parallel_hash_join_threshold` によって決定されます。推定値がない結合の扱いについては、同設定を参照してください。
 * `serial` — 推定値にかかわらず、ハッシュテーブルは 1 つのパーツで構成され、1 つのスレッドで構築されます。
-* `parallel` — 推定値にかかわらず、ハッシュテーブルは複数のパーツに分割され、最大 `max_threads` 個のスレッドで並行して構築されます (`max_threads = 1` の場合は 1 スレッド) 。さらに Grace Hash Join では、ディスクから読み込むバケットのハッシュテーブルも分割され、そのバケットは最大 `max_threads` 個のスレッドで読み込まれます。メモリ制限下では、1 つのスレッドで読み込む場合よりも多くのメモリが必要になります。
+* `parallel` — 推定値にかかわらず、ハッシュテーブルは複数のパーツに分割され、最大 `max_threads` 個のスレッドで並行して構築されます (`max_threads = 1` の場合は 1 スレッド) 。さらに Grace Hash Join では、ディスクから読み込むバケットのハッシュテーブルも分割され、そのバケットを結合するクエリパイプラインの各ストリームが協調して、最大 `max_threads` 個のスレッドでそのバケットを読み込みます。そのために結合が新たにスレッドを起動することはなく、パイプラインの他の処理と同様に、読み込みはクエリのスレッド上で行われます。メモリ制限下では、1 つのスレッドで読み込む場合よりも多くのメモリが必要になります。
 
   ただし、次のいずれかに該当する場合、Grace Hash Join は引き続き 1 つのスレッドでバケットを読み込みます:
 
+  * `max_threads = 1` の場合など、結合が 1 つのストリームで実行される場合。
   * バケットの右側のデータが 1 つのパーツで構成されている場合。パーツは、サイズが 8 MiB に達した時点のブロックの直後で区切られます。そのため、8 MiB 未満のバケットや、1 つのブロックとして書き込み済みのバケットは 1 つのパーツになります。
   * `max_bytes_in_join` が設定されている場合、または `legacy_join_size_limits_trigger_spilling` が有効な場合。
   * 分割された空のハッシュテーブルのサイズが、スピルのしきい値 (`max_bytes_before_external_join` または `max_bytes_ratio_before_external_join`) の 4 分の 1 を超える場合。

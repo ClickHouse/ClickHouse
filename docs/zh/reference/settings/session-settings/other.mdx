@@ -448,6 +448,27 @@ SETTINGS convert_query_to_cnf = true;
 
 启用后，在 SELECT FINAL 查询期间，来自不同分区的 parts 不会被合并到一起，而是只会在各个分区内分别进行合并。这在处理分区表时可以显著提升查询性能。
 
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。对 `MergeTree` 表执行 `DROP PARTITION`、`DROP PART`、`DETACH PARTITION|PART` 和 `REPLACE PARTITION` 时，被移除的 parts 会保留 `old_parts_lifetime` 秒，而不是立即删除"}]}]} />
+
+启用后，以下查询会立即从磁盘上删除其所移除的 parts：
+
+* `DROP PARTITION` 和 `DROP PART`
+* `DETACH PARTITION` 和 `DETACH PART`
+* `REPLACE PARTITION`
+
+此设置适用于非复制的 `MergeTree` 表。复制表始终会立即删除 parts。对于使用已弃用的 `MergeTree(date_column, ...)` 语法创建的表，`REPLACE PARTITION` 同样会立即删除 parts。
+
+未启用时，已删除的 parts 会变为非活跃状态，并在 `old_parts_lifetime` 秒后被删除，与合并的源数据片段的处理方式相同。在此期间，正在运行的查询以及持有过时 parts 列表的读取器仍可读取这些 parts。
+
+可选值：
+
+* 0 - 已删除的 parts 在 `old_parts_lifetime` 秒后移除。
+* 1 - 已删除的 parts 立即移除。
+
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -881,10 +902,11 @@ curl "http://localhost:8123/?framing_output_format=JSONEachPacketString" -d "SEL
 
 * `auto` — 由 `parallel_hash_join_threshold` 根据右表的估计行数决定。对于没有估计行数的连接，请参阅该设置。
 * `serial` — 无论估计值如何，哈希表均为单个分片，由一个线程填充。
-* `parallel` — 无论估计值如何，哈希表均拆分为多个分片，最多由 `max_threads` 个线程并行填充 (当 `max_threads = 1` 时为一个线程) 。此时，对于从磁盘加载的桶，Grace 哈希连接也会拆分其哈希表，并最多使用 `max_threads` 个线程加载该桶。在设有内存限制时，这比单线程加载需要更多内存。
+* `parallel` — 无论估计值如何，哈希表均拆分为多个分片，最多由 `max_threads` 个线程并行填充 (当 `max_threads = 1` 时为一个线程) 。此时，对于从磁盘加载的桶，Grace 哈希连接也会拆分其哈希表，并由查询管道中连接该桶的各个流共同加载，最多使用 `max_threads` 个线程。连接不会为此额外启动线程：与管道的其余部分一样，加载在查询自身的线程上运行。在设有内存限制时，这比单线程加载需要更多内存。
 
   在以下情况下，Grace 哈希连接仍使用单个线程加载桶：
 
+  * 连接在单个流中运行，例如 `max_threads = 1` 时。
   * 该桶的右侧数据只有一个分片。当某个块使分片大小达到 8 MiB 时，该分片在此块之后结束，因此小于 8 MiB 的桶只有一个分片，以单个块写入的桶同样如此。
   * 设置了 `max_bytes_in_join`，或已启用 `legacy_join_size_limits_trigger_spilling`。
   * 空的拆分哈希表所占用的内存会超过落盘阈值 (`max_bytes_before_external_join` 或 `max_bytes_ratio_before_external_join`) 的四分之一。

@@ -168,7 +168,9 @@ HTTP&#95;NOT&#95;FOUND 오류가 발생한 글롭 패턴의 URL을 건너뜁니�
 
 [enable&#95;http&#95;compression = 1](/ko/reference/settings/session-settings/enable#enable_http_compression)일 때 HTTP 요청에 대한 응답의 데이터 압축 수준을 설정합니다.
 
-이 설정은 zlib 기반 방식인 `gzip` 및 `deflate`에만 적용됩니다. 그 외 방식(`zstd`, `lz4`, `br`, `xz` 등)의 압축 수준은 [output&#95;format&#95;compression&#95;level](/ko/reference/settings/formats/output-format#output_format_compression_level)로 설정합니다.
+이 설정은 zlib 기반 방식인 `gzip` 및 `deflate`에만 적용됩니다. 그 외 방식(`zstd`, `lz4`, `br`, `xz` 등)은 변경할 수 없는 고정 압축 수준을 사용합니다.
+
+이 설정은 [compression](/ko/reference/settings/session-settings/other#compression) 설정이나 URL 경로의 파일 확장자에 따라 압축된 응답 본문에는 적용되지 않습니다. 이러한 응답 본문의 압축 수준은 [output&#95;format&#95;compression&#95;level](/ko/reference/settings/formats/output-format#output_format_compression_level)로 설정합니다.
 
 가능한 값: 1~~12의 숫자입니다.
 

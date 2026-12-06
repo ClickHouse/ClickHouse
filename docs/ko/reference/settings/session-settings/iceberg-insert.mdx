@@ -34,6 +34,25 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 Iceberg 테이블(Iceberg table)에 대한 `INSERT` 커밋이 동시 커밋과의 경합에서 실패했을 때, 재시도 전 지연 시간의 상한입니다.
 `iceberg_insert_commit_retry_initial_backoff_ms`를 참조하십시오.
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "새 설정입니다."}]}]} />
+
+파티션의 매니페스트 파일을 머지하기 위해 필요한 최소 개수입니다. 이 개수에는 Iceberg 테이블(Iceberg table)에 대한 `INSERT`로 새로 생성된 manifest 파일도 포함됩니다.
+자세한 내용은 [iceberg&#95;insert&#95;merge&#95;manifests](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)를 참조하십시오.
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "새 설정입니다."}]}]} />
+
+Iceberg 테이블(Iceberg table)에 `INSERT`할 때 새 manifest 파일이 이전 스냅샷에서 이어받는 매니페스트 파일들의 총 크기
+최댓값입니다.
+자세한 내용은 [iceberg&#95;insert&#95;merge&#95;manifests](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)를 참조하십시오.
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -83,6 +102,23 @@ Iceberg 테이블 엔진에서 한 번의 삽입 작업에 허용되는 최대 �
 
 정렬 순서(sort order)가 지정된 Iceberg 테이블(Iceberg table)에 `INSERT`할 때, 데이터를 정렬하여 쓰기 전에
 모든 파티션의 버퍼에 보관할 수 있는 비압축 데이터의 최대 바이트 수입니다. 이 한도를 초과하면 가장 큰 버퍼의 데이터를 더 작은 정렬된 데이터 파일로 먼저 기록합니다. 0은 무제한을 의미합니다.
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새 설정입니다."}]}]} />
+
+형식 버전 2의 Iceberg 테이블(Iceberg table)에 `INSERT`를 수행하면 새 manifest 파일을 추가하기만 하는 대신, Iceberg Java의 `MergeAppend`와 같은 방식으로 새 manifest 파일을
+이전 스냅샷의 작은 manifest 파일과 머지합니다. 이를 통해 작은 삽입이 많을 때 남는 manifest 파일 수가
+제한됩니다. 이 설정을 사용하지 않으면 manifest 파일 수가 삽입할 때마다 늘어나며, `OPTIMIZE TABLE ... MANIFEST`를 실행하기 전까지
+읽기 속도가 저하됩니다.
+
+새 manifest 파일을 포함한 manifest 파일 수가 [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)개 이상이 되면,
+파티션의 새 manifest 파일은 같은 단일 파티션에 속한 이전 스냅샷의 최신 manifest 파일들의 엔트리를 최대 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) 바이트까지
+넘겨받습니다.
+`ALTER TABLE ... DROP PARTITION`이 계속 동작하도록, 삽입과 파티션 명세(partition spec), 스키마(schema), 파일 포맷이 모두 같은 manifest 파일만 머지되며, 그중에서도 단일 파티션에 속한 파일만 머지됩니다.
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions)를 사용하면 머지가 전혀 수행되지 않습니다.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

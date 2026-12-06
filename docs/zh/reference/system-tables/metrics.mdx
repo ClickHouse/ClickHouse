@@ -914,18 +914,6 @@ GPU 引擎为表达式编译、并在设备上保持加载的内核的 PTX 字�
 
 GPU 引擎为表达式编译并常驻于设备上的内核。
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-线程池中用于从磁盘加载 Grace 哈希连接桶的线程数。
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-用于从磁盘加载 Grace 哈希连接桶的线程池中，正在执行任务的线程数。
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-负责从磁盘加载 Grace 哈希连接桶的线程池中，处于排队或活跃状态的作业数量。
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary 线程池中的线程数。
@@ -2314,6 +2302,10 @@ TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器
 
 JOIN 期间创建的临时 File 数量
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+外部 LIMIT BY 创建的临时 File 数量
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 垂直合并的临时 File 数量
@@ -2445,6 +2437,14 @@ UNIQUE KEY 索引缓存总大小 (字节)
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 缓存的 UNIQUE KEY 索引块总数
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+UNIQUE KEY SST 读取器缓存的总大小 (以字节为单位)
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+已缓存的 UNIQUE KEY SST 读取器总数
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

@@ -37,6 +37,34 @@ O tempo mínimo entre dois pontos de verificação de uma mesclagem com `enable_
 Uma mesclagem vertical sempre registra um ponto de verificação assim que suas colunas de chave são mescladas. A partir daí, ela registra um ponto de verificação após cada coluna concluída
 somente se esse intervalo de tempo tiver decorrido desde o ponto de verificação anterior.
 
+## merge_memory_estimate_per_source_part_column {#merge_memory_estimate_per_source_part_column}
+
+<SettingsInfoBlock type="UInt64" default_value="4096" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4096"},{"label": "Nova configuração. Reduz `max_parts_to_merge_at_once` quando a mesclagem dessa quantidade de partes de uma tabela muito larga não caberia na memória, para que essas mesclagens deixem de falhar com `MEMORY_LIMIT_EXCEEDED` em servidores pequenos. O valor anterior desabilita a estimativa, preservando o comportamento anterior à 26.12."}]}]} />
+
+Memória estimada, em bytes, de que uma mesclagem precisa por (parte de origem, coluna), independentemente da quantidade de dados nas
+partes. É usada para reduzir `max_parts_to_merge_at_once` de modo que esse custo fixo estimado de uma mesclagem ocupe
+no máximo um dezesseis avos do limite de memória do servidor (`max_server_memory_usage`). Não é um limite para o pico
+de memória de uma mesclagem: a memória das linhas lidas e gravadas se soma a ele, e uma mesclagem nunca é
+reduzida a menos de duas partes, mesmo quando o custo fixo estimado de duas partes ultrapassa essa fração.
+
+Uma mesclagem mantém em memória, ao mesmo tempo, um bloco de cada parte de origem, e cada coluna de cada um
+desses blocos custa pelo menos uma alocação mínima, mesmo quando o bloco contém apenas algumas linhas. Em uma tabela
+com milhares de colunas — `system.metric_log` tem mais de duas mil —, mesclar de uma vez as 100 partes padrão
+consome centenas de megabytes antes mesmo de uma única linha ser lida. Em um servidor com pouca memória, a mesclagem
+então falha com `MEMORY_LIMIT_EXCEEDED`, suas partes de origem permanecem onde estavam e a próxima rodada de
+seleção escolhe as mesmas partes novamente, de modo que a tabela deixa totalmente de ser compactada.
+
+A estimativa conta todas as colunas físicas da tabela (ou de sua projeção mais larga), como se a mesclagem
+mantivesse todas elas ao mesmo tempo. Uma mesclagem vertical (consulte `enable_vertical_merge_algorithm`) mantém apenas as colunas
+de chave e, portanto, é reduzida mais do que o necessário. A estimativa se aplica às mesclagens regulares selecionadas
+pelos seletores de mesclagem `Simple`, `StochasticSimple` e `Trivial`, mas não às mesclagens que aplicam TTL nem
+a `OPTIMIZE ... FINAL`. Uma partição com mais partes do que o limite reduzido não é mesclada por completo por
+`min_age_to_force_merge_on_partition_only`; em vez disso, suas partes são mescladas pelas mesclagens regulares.
+
+Defina como `0` para desativar esse comportamento e selecionar mesclagens apenas com base em `max_parts_to_merge_at_once`.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

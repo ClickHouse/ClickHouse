@@ -34,6 +34,25 @@ Iceberg テーブルへの `INSERT` のコミットが同時実行のコミッ�
 Icebergテーブルへの`INSERT`のコミットが同時実行された別のコミットとの競合により失敗した場合に、再試行までの待機時間の上限として使用する最大値です。
 `iceberg_insert_commit_retry_initial_backoff_ms`を参照してください。
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "新しい設定"}]}]} />
+
+パーティション内のマニフェストファイルをマージする際に必要となる、マニフェストファイル数の最小値です。この数には、Icebergテーブルへの `INSERT` によって作成される新しいマニフェストファイルも含まれます。
+詳細は [iceberg&#95;insert&#95;merge&#95;manifests](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) を参照してください。
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "新しい設定"}]}]} />
+
+Icebergテーブルへの `INSERT` によって作成される新しいマニフェストファイルが引き継ぐ、直前のスナップショットのマニフェストファイルの合計サイズの最大値です。
+詳しくは
+[iceberg&#95;insert&#95;merge&#95;manifests](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) を参照してください。
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -83,6 +102,22 @@ Iceberg テーブルエンジンに対する 1 回の挿入操作で許可され
 
 ソート順が定義されたIcebergテーブルへの `INSERT` において、データをソートして書き込む前に、全パーティション合計でバッファに保持できる非圧縮バイト数の上限です。
 この上限を超えると、最も大きいバッファが前倒しで書き込まれ、サイズの小さいソート済みデータファイルになります。0 の場合は無制限です。
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+フォーマットバージョン 2 の Icebergテーブルへの `INSERT` は、新しいマニフェストファイルを追加するだけでなく、Iceberg Java の `MergeAppend` と同様に、新しいマニフェストファイルを
+直前のスナップショットの小さなマニフェストファイルとマージします。これにより、多数の小さな挿入処理の後に残るマニフェストファイルの数が抑えられます。
+この設定を使わない場合、マニフェストファイルの数は挿入のたびに増え続け、`OPTIMIZE TABLE ... MANIFEST` を実行するまで
+読み取りが遅くなります。
+
+新しいマニフェストファイルを含めて [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 個以上のマニフェストファイルが揃うと、パーティションの新しいマニフェストファイルは、直前のスナップショットのうち同じ単一パーティションを持つ最新のマニフェストファイルのエントリを、最大 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) バイトまで引き継ぎます。
+`ALTER TABLE ... DROP PARTITION` が引き続き機能するよう、マージの対象となるのは、挿入と同じパーティション仕様、スキーマ、ファイルフォーマットを持ち、
+かつ単一パーティションのマニフェストファイルに限られます。[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) が有効な場合は、
+マージは一切行われません。
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

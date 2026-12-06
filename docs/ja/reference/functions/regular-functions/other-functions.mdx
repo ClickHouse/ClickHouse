@@ -3780,6 +3780,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+導入バージョン: v26.12.0
+
+同じ集約関数の複数のステートを受け取り、それらすべてに共通して含まれる値のみを集約した場合に関数が持つはずのステート、すなわち集約された値の集合の積集合を返します。
+
+この関数は [`bitmapAnd`](/ja/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+および [`uniqThetaIntersect`](/ja/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+を、ステートの積集合をサポートするすべての集約関数向けに一般化したものです。
+
+* [`uniqExact`](/ja/reference/functions/aggregate-functions/uniqExact)、[`groupUniqArray`](/ja/reference/functions/aggregate-functions/groupUniqArray) (`max_size` パラメータを指定しない場合) 、および [`groupBitmap`](/ja/reference/functions/aggregate-functions/groupBitmap) は値の正確な集合を保持するため、結果は正確です。
+* [`uniq`](/ja/reference/functions/aggregate-functions/uniq) は値のハッシュ値の決定論的なサンプルを保持しており、積集合は値ではなくハッシュ値に対して計算されます。結果は 2 つのステートのうちより粗いサンプリングで求められるため、積集合から直接集約したステートよりも精度が低くなる場合があります。また、32 ビットハッシュが同じである異なる値も共通とみなされるため、共通の値を持たない集合同士でもわずかな重なりが報告されることがあります。たとえば、それぞれ 6 万個の値を持つ互いに素な 2 つの集合では約 1 件、それぞれ 100 万個の値を持つ互いに素な 2 つの集合では数百件の誤一致が生じます。積集合が入力に比べて小さい場合は推定値の信頼性が低くなるため、`uniqExact` または `uniqTheta` を使用してください。
+* [`uniqTheta`](/ja/reference/functions/aggregate-functions/uniqthetasketch) は Thetaスケッチの積集合を適用します。
+
+ステートは、`-If` や `-Array` のようにネストされた関数のステートを保持するコンビネータを使用するか、
+`Nullable` 引数を使用して生成できます。[`uniqCombined`](/ja/reference/functions/aggregate-functions/uniqCombined)
+および [`uniqHLL12`](/ja/reference/functions/aggregate-functions/uniqHLL12) のステートは積集合を計算できません。
+HyperLogLog スケッチでは、どの値が含まれているかを判別できないためです。
+
+**構文**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**引数**
+
+* `state1[, state2, ...]` — 同一の集約関数のステート、または同じステート表現を持つ関数のステート (例: 同じ型に対する `uniqState` と `uniqIfState`) 。[`AggregateFunction`](/ja/reference/data-types/aggregatefunction)
+
+**戻り値**
+
+積集合のステートを返します。型は最初の引数と同じです。[`AggregateFunction`](/ja/reference/data-types/aggregatefunction)
+
+**例**
+
+**厳密な積集合**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**値の集合の積集合**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 導入バージョン: v20.3.0

@@ -20,6 +20,7 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "메모리 사용량이 지정된 임계값(바이트)을 초과할 때 `DISTINCT`를 디스크로 스필하도록 하는 새로운 설정입니다. 0이면 `max_bytes_ratio_before_external_distinct`만 적용됩니다."}]}]} />
 
 `DISTINCT` 데이터를 디스크로 스필하는 기준이 되는 쿼리 메모리 임계값(바이트 단위)입니다. 실제 메모리 사용량은 이 임계값을 초과할 수 있습니다.
+또한 스필은 `DISTINCT` 자체가 보유한 메모리가 임계값과 약 16 MiB 중 더 작은 값에 도달할 때까지 이루어지지 않습니다. 그보다 적은 양을 스필해서는 확보되는 메모리가 거의 없기 때문입니다.
 
 `0`으로 지정하면 이 임계값이 비활성화됩니다. `max_bytes_ratio_before_external_distinct`에도 임계값이 지정되어 있으면 둘 중 더 작은 값이 사용됩니다. 스필을 비활성화하려면 두 설정을 모두 `0`으로 지정하십시오.
 
@@ -53,6 +54,21 @@ Cloud 기본값: 레플리카당 메모리 용량의 절반입니다.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "해시 조인의 자동 디스크로 내보내기를 제어하는 새로운 설정입니다. 0이 아닌 값을 지정하면 디스크로 내보내기가 활성화되고 바이트 임계값이 설정됩니다."}]}]} />
 
 0이 아닌 값으로 설정하고 `join_algorithm`이 `hash`, `parallel_hash`, `default` 또는 `auto`이면, 오른쪽 입력 데이터가 이 바이트 수를 초과하는 시점에 해시 조인이 해당 데이터를 디스크로 내보냅니다. 이는 `GraceHashJoin`으로 해당 조인을 실행할 수 있는 경우(동등 조건 disjunct가 하나이고, 지원되는 조인 유형 및 엄격성인 경우)에만 해당합니다. 여러 disjunct로 구성된 `ON` 조건(`OR`)은 `hash`로 유지되므로 디스크로 내보내기 없이 메모리 제한에 도달할 수 있습니다. 디스크로 내보내기 이후 조인은 그레이스 해시 조인(grace hash join)으로 계속 진행되며, 쿼리 실행 계획(query plan)에 왼쪽 스트림의 행 순서가 필요한 경우(조인을 통한 정렬된 순서로 읽기)에는 부분 병합 조인으로 진행되므로 이 임계값이 해당 최적화를 방해하지 않습니다. 정렬된 순서로 읽기는 `ALL` 또는 `ANY` 엄격성의 `INNER` 및 `LEFT` 조인에서만 이러한 조인을 통과할 수 있으며, 이때 혼합된 `ON` 조건이 없어야 하고, `ANY`에서는 `join_any_take_last_row`를 사용하지 않아야 하며, 키가 중첩된 경우를 포함해 floating-point, `JSON` 또는 `Dynamic`이 아니어야 합니다. `max_bytes_ratio_before_external_join`과 함께, 이 설정은 `grace_hash`를 포함한 모든 해시 기반 `join_algorithm`에 대한 임계값 기반 디스크로 내보내기 트리거이며, `grace_hash`는 둘 중 하나가 0이 아니어야 합니다. `0`(기본값)으로 설정하면 이 절대 바이트 임계값은 비활성화되지만, `max_bytes_ratio_before_external_join`(기본값 `0.5`)을 통해 자동 디스크로 내보내기가 계속 발생할 수 있습니다. 두 설정이 모두 `0`이면 조인은 절대 디스크로 내보내지 않습니다. 예외는 `legacy_join_size_limits_trigger_spilling`으로, 이 설정이 켜져 있으면 독립형 `grace_hash`는 두 설정을 모두 무시하고 대신 `max_rows_in_join` / `max_bytes_in_join`을 기준으로 디스크로 내보냅니다. 이 임계값은 `join_algorithm`의 설정값과 관계없이 [블록 중첩 루프 조인(block nested loop join)](/ko/reference/statements/select/join#join-with-an-arbitrary-on-condition)이 구체화하는 오른쪽 데이터의 크기도 제한합니다.
+
+## max_bytes_before_external_limit_by {#max_bytes_before_external_limit_by}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "메모리 사용량이 지정된 바이트 단위 임계값을 초과하면 `LIMIT BY`를 디스크로 스필할 수 있도록 하는 새로운 설정입니다. 0이면 `max_bytes_ratio_before_external_limit_by`만 적용됩니다."}]}]} />
+
+`LIMIT BY` 데이터를 디스크로 스필하는 기준이 되는 쿼리 메모리 임계값(바이트 단위)입니다. 실제 메모리 사용량은
+이 임계값을 초과할 수 있습니다. 또한 스필은 `LIMIT BY` 자체가 보유한 메모리가 임계값과 약 16 MiB 중 더 작은 값에
+도달할 때까지 대기합니다. 그보다 적은 양을 스필하면 해제되는 메모리가 거의 없기 때문입니다. limit 또는 offset이 음수이면 스필되지 않습니다.
+
+`0`이면 이 임계값이 비활성화됩니다. `max_bytes_ratio_before_external_limit_by`에서도 임계값이 지정되면
+둘 중 더 작은 값이 사용됩니다. 스필을 비활성화하려면 두 설정을 모두 `0`으로 설정하십시오.
+
+[외부 메모리에서의 LIMIT BY](/ko/reference/statements/select/limit-by#limit-by-in-external-memory)를 참고하십시오.
 
 ## max_bytes_before_external_set {#max_bytes_before_external_set}
 
@@ -231,6 +247,19 @@ DISTINCT를 사용할 때 해시 테이블이 사용하는 메모리 내 상태�
 `max_bytes_before_external_join`과 `max_bytes_ratio_before_external_join`이 모두 설정된 경우 계산된 임계값 중 더 작은 값이 사용됩니다. 비율이 `0`이면 절대값 설정만 적용됩니다.
 
 임시 데이터 경로가 구성되어 있다면 `grace_hash`를 포함한 모든 해시 기반 `join_algorithm`에 적용됩니다.
+
+## max_bytes_ratio_before_external_limit_by {#max_bytes_ratio_before_external_limit_by}
+
+<SettingsInfoBlock type="Double" default_value="0.5" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0.5"},{"label": "메모리 사용량(memory usage)이 사용 가능한 메모리의 지정된 비율을 초과하면 `LIMIT BY`를 디스크로 스필할 수 있도록 하는 새로운 설정입니다. 0이면 `max_bytes_before_external_limit_by`만 적용됩니다."}]}]} />
+
+쿼리의 `max_memory_usage`와 서버 또는 사용자 메모리 제한 내에서 사용 가능한 메모리에 대한 비율로,
+실행 시작 시 외부 `LIMIT BY` 임계값을 계산하는 데 사용됩니다. 예를 들어 `0.5`는 사용 가능한 메모리의 절반을
+사용합니다. 사용자 공간 페이지 캐시 중 `page_cache_min_size`를 초과하는 부분은 사용 가능한 메모리로 간주됩니다.
+
+값은 `0` 이상 `1` 미만이어야 합니다. `0`으로 설정하면 이 임계값이 비활성화됩니다. 적용할 수 있는
+쿼리, 서버 또는 사용자 메모리 제한이 없으면 이 비율은 아무런 효과가 없습니다.
 
 ## max_bytes_ratio_before_external_set {#max_bytes_ratio_before_external_set}
 

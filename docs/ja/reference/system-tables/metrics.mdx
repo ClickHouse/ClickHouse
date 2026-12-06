@@ -914,18 +914,6 @@ GPU エンジンが式用にコンパイルし、デバイス上に読み込ん�
 
 GPU エンジンが式向けにコンパイルし、デバイス上に読み込んだまま保持しているカーネルの数。
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-Grace Hash Join のバケットをディスクから読み込むスレッドプール内のスレッド数。
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-Grace Hash Join のバケットをディスクから読み込むスレッドプール内で、タスクを実行中のスレッド数。
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-Grace Hash Join のバケットをディスクから読み込むスレッドプールにおいて、キューに入っているジョブまたは実行中のジョブの数。
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary のスレッドプールに含まれるスレッド数。
@@ -2314,6 +2302,10 @@ TCPベースのリスナーのスレッドプール内で、キューに入っ�
 
 JOIN 用に作成された一時ファイル数
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+外部 LIMIT BY 処理のために作成された一時ファイルの数
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 垂直マージ用の一時ファイル数
@@ -2445,6 +2437,14 @@ UNIQUE KEY 索引キャッシュの総サイズ (バイト)
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 キャッシュされているUNIQUE KEY索引ブロックの総数
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+UNIQUE KEY SST リーダーキャッシュの合計サイズ (バイト単位)
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+キャッシュされた UNIQUE KEY SST リーダーの総数
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

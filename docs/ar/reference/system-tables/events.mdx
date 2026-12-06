@@ -679,6 +679,26 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت المستغرَق لكتابة البيانات الوصفية للنسخة الاحتياطية في ملف ‎.backup
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+حجم البيانات التي قدّرت BigQuery أن جلسات القراءة في BigQuery Storage Read API ستفحصها، وعلى أساسه تُحتسب تكلفة قراءة هذه الجلسات حتى نهايتها. ويكون هذا الحجم معروفًا قبل قراءة أي صف، ولا يتأثر بعدد الصفوف التي تستوفي قيد الصفوف.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+حجم دفعات سجلات Arrow المستلمة من واجهة برمجة تطبيقات BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+عدد جلسات القراءة المُنشأة في واجهة برمجة التطبيقات BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+عدد المرات التي أُعيد فيها فتح دفق من BigQuery Storage Read API واستئنافه من الصف الذي توقف عنده بعد انقطاع الاتصال.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+عدد التدفقات التي قسّم إليها BigQuery جلسات القراءة الخاصة بواجهة برمجة التطبيقات BigQuery Storage Read API.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 عدد أخطاء قفل الكائنات الثنائية الكبيرة أثناء تنفيذ BlobCopier
@@ -2414,6 +2434,30 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مرات كتابة ملف مؤقت على القرص لعملية JOIN باستخدام الذاكرة الخارجية.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+عدد البايتات المضغوطة المكتوبة لعملية LIMIT BY في الذاكرة الخارجية.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+عدد مرات دمج الملفات المؤقتة الخاصة بـ LIMIT BY في الذاكرة الخارجية.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+عدد الصفوف المخزَّنة مؤقتًا المحتفَظ بها في الذاكرة لعملية الدمج الخارجي النهائية الخاصة بـ LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+عدد الصفوف المخزَّنة مؤقتًا التي اختيرت للكتابة على القرص قبل عملية الدمج النهائية لـ LIMIT BY الخارجي.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+حجم البيانات (غير المضغوطة، أي قبل الضغط) المكتوبة في الذاكرة الخارجية لتنفيذ LIMIT BY.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+عدد المرات التي كُتب فيها ملف مؤقت على القرص لتنفيذ LIMIT BY باستخدام الذاكرة الخارجية.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 عدد البايتات المضغوطة المكتوبة في الملفات المؤقتة لتحرير الذاكرة التي تشغلها البيانات المخزَّنة مؤقتًا لأجزاء البيانات المحزَّمة الجاري كتابتها.
@@ -3089,6 +3133,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 عدد ملفات `metadata.json` الخاصة بـ Iceberg التي قُرئت من التخزين (بدلًا من جلبها من ذاكرة التخزين المؤقت للبيانات الوصفية لـ Iceberg).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+عدد المرات التي سُجِّلت فيها جميع المخططات واللقطات لملف `metadata.json` الخاص بـ Iceberg في معالج المخطط التابع للجدول.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7449,6 +7497,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 إجمالي زمن الساعة الفعلي الذي ظلّ فيه mutex الخاص بـ UNIQUE KEY لكل تقسيم محجوزًا، عبر جميع مرات الحصول عليه على هذا الخادم (مجموع مدد الاحتجاز بالميكروثانية).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+عدد المرات التي عُثر فيها على قارئ SST مفتوح خاص بـ UNIQUE KEY في ذاكرة التخزين المؤقت للقارئ، مما أغنى عن إعادة فتح ملف SST.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+عدد المرات التي لم يُعثر فيها على قارئ SST مفتوح خاص بـ UNIQUE KEY في ذاكرة التخزين المؤقت للقارئ، مما استلزم إعادة فتح ملف SST (مع تحميل كتل التذييل + الفهرس + عامل التصفية).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

@@ -915,18 +915,6 @@ Bytes do código PTX dos kernels que o motor de GPU compilou para expressões e 
 
 Kernels compilados pelo motor de GPU para expressões e mantidos carregados no dispositivo.
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-Número de threads no pool de threads que carrega do disco um bucket de uma junção hash Grace.
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-Número de threads no pool de threads que carrega do disco um bucket de uma junção hash Grace que estão executando uma tarefa.
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-Número de jobs na fila ou ativos no pool de threads que carrega do disco um bucket de uma junção hash Grace.
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Número de threads no pool de threads do HashedDictionary.
@@ -2315,6 +2303,10 @@ Número de arquivos temporários criados para DISTINCT externo
 
 Número de arquivos temporários criados para o JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Número de arquivos temporários criados para LIMIT BY externo
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Número de arquivos temporários para a mesclagem vertical
@@ -2446,6 +2438,14 @@ Tamanho total do cache do índice UNIQUE KEY em bytes
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 Número total de blocos do índice UNIQUE KEY armazenados em cache
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Tamanho total, em bytes, do cache do leitor de SST de UNIQUE KEY
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Número total de leitores SST de UNIQUE KEY armazenados em cache
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

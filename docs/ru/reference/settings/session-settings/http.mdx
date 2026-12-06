@@ -168,7 +168,9 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Задает уровень сжатия данных в ответе на HTTP-запрос, если [enable&#95;http&#95;compression = 1](/ru/reference/settings/session-settings/enable#enable_http_compression).
 
-Настройка применяется только к методам сжатия на основе zlib: `gzip` и `deflate`. Уровень сжатия для других методов (например, `zstd`, `lz4`, `br`, `xz`) задается настройкой [output&#95;format&#95;compression&#95;level](/ru/reference/settings/formats/output-format#output_format_compression_level).
+Настройка применяется только к методам сжатия на основе zlib: `gzip` и `deflate`. Другие методы (например, `zstd`, `lz4`, `br`, `xz`) используют фиксированный уровень, который нельзя настроить.
+
+Настройка не применяется к телу ответа, сжатому с помощью настройки [compression](/ru/reference/settings/session-settings/other#compression) или в соответствии с расширением файла в пути URL: в этом случае уровень сжатия задается настройкой [output&#95;format&#95;compression&#95;level](/ru/reference/settings/formats/output-format#output_format_compression_level).
 
 Возможные значения: числа от 1 до 12.
 

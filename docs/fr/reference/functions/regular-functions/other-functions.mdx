@@ -3780,6 +3780,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+Introduit dans : v26.12.0
+
+Prend plusieurs états d’une même fonction d’agrégation et renvoie l’état qu’aurait la fonction
+si seules les valeurs présentes dans chacun d’eux avaient été agrégées, c’est-à-dire l’intersection des ensembles de valeurs agrégées.
+
+Elle généralise [`bitmapAnd`](/fr/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+et [`uniqThetaIntersect`](/fr/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+à toutes les fonctions d’agrégation qui prennent en charge l’intersection d’états :
+
+* [`uniqExact`](/fr/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/fr/reference/functions/aggregate-functions/groupUniqArray) (sans le paramètre `max_size`) et [`groupBitmap`](/fr/reference/functions/aggregate-functions/groupBitmap) conservent l’ensemble exact des valeurs : le résultat est donc exact ;
+* [`uniq`](/fr/reference/functions/aggregate-functions/uniq) conserve un échantillon déterministe des valeurs de hachage des valeurs, et l’intersection porte sur les valeurs de hachage, et non sur les valeurs elles-mêmes. Le résultat est calculé avec l’échantillonnage le plus grossier des deux états ; il peut donc être moins précis qu’un état agrégé directement à partir de l’intersection. Des valeurs différentes ayant la même valeur de hachage sur 32 bits sont également considérées comme communes, si bien que le résultat peut indiquer un léger chevauchement entre des ensembles sans aucune valeur commune : deux ensembles disjoints de 60 mille valeurs chacun donnent environ une fausse correspondance, et deux ensembles disjoints d’un million de valeurs chacun en donnent quelques centaines. L’estimation n’est pas fiable lorsque l’intersection est petite par rapport aux entrées : dans ce cas, utilisez plutôt `uniqExact` ou `uniqTheta` ;
+* [`uniqTheta`](/fr/reference/functions/aggregate-functions/uniqthetasketch) applique l’intersection des sketches Theta.
+
+Les états peuvent être produits avec des combinateurs qui conservent l’état de la fonction imbriquée, comme `-If` ou `-Array`,
+ou avec des arguments `Nullable`. Les états de [`uniqCombined`](/fr/reference/functions/aggregate-functions/uniqCombined)
+et de [`uniqHLL12`](/fr/reference/functions/aggregate-functions/uniqHLL12) ne peuvent pas faire l’objet d’une intersection :
+une esquisse HyperLogLog ne permet pas de savoir quelles valeurs elle contient.
+
+**Syntaxe**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Arguments**
+
+* `state1[, state2, ...]` — États d’une même fonction d’agrégation, ou de fonctions partageant la même représentation d’état, par exemple `uniqState` et `uniqIfState` appliquées aux mêmes types. [`AggregateFunction`](/fr/reference/data-types/aggregatefunction)
+
+**Valeur renvoyée**
+
+Renvoie l’état de l’intersection, du même type que le premier argument. [`AggregateFunction`](/fr/reference/data-types/aggregatefunction)
+
+**Exemples**
+
+**Intersection exacte**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Intersection des ensembles de valeurs**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 Introduit dans : v20.3.0

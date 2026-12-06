@@ -914,18 +914,6 @@ GPU 엔진이 표현식(Expressions)용으로 컴파일하여 디바이스에 �
 
 GPU 엔진이 표현식(Expressions)용으로 컴파일한 후 디바이스에 로드해 두고 있는 커널 수입니다.
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-디스크에서 그레이스 해시 조인(grace hash join)의 버킷을 로드하는 스레드 풀의 스레드 수입니다.
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-디스크에서 그레이스 해시 조인(grace hash join)의 버킷을 로드하는 스레드 풀에서 작업을 실행 중인 스레드 수입니다.
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-그레이스 해시 조인(grace hash join)의 버킷을 디스크에서 로드하는 스레드 풀에서 큐에 대기 중이거나 활성 상태인 작업의 수입니다.
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 HashedDictionary 스레드 풀에 있는 스레드 수입니다.
@@ -2314,6 +2302,10 @@ external DISTINCT를 위해 생성된 임시 파일 수
 
 JOIN에 대해 생성된 임시 파일 수
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+외부 LIMIT BY 처리를 위해 생성된 임시 파일 수
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 수직 병합용 임시 파일 수
@@ -2445,6 +2437,14 @@ UNIQUE KEY 인덱스 캐시의 총 크기(바이트)
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 캐시된 UNIQUE KEY 인덱스 블록의 총개수
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+UNIQUE KEY SST 리더 캐시의 총 크기(바이트 단위)
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+캐시된 UNIQUE KEY SST 리더의 총 개수
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

@@ -570,7 +570,7 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
-<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />将 libhdfs3 指向其配置的正确位置。
+<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />HDFS 客户端配置文件的路径。该文件采用 `hdfs-site.xml` 格式，例如包含 namenode HA 配置的文件。此设置名称沿用自此前使用的 HDFS 客户端库 libhdfs3。
 
 ## hsts_max_age {#hsts_max_age}
 

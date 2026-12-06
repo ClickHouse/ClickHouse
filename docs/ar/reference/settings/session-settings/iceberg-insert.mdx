@@ -33,6 +33,25 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 القيمة القصوى لحدّ التأخير قبل إعادة محاولة عملية `INSERT` في جدول Iceberg فشل تثبيتها بسبب عملية تثبيت متزامنة،
 راجع `iceberg_insert_commit_retry_initial_backoff_ms`.
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "إعداد جديد."}]}]} />
+
+الحد الأدنى لعدد ملفات البيان في التقسيم الواحد قبل دمجها، بما في ذلك ملف البيان الجديد الناتج عن عملية `INSERT` في جدول Iceberg.
+راجع [iceberg&#95;insert&#95;merge&#95;manifests](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "إعداد جديد."}]}]} />
+
+الحد الأقصى للحجم الإجمالي لملفات البيان الخاصة باللقطة السابقة، التي يستوعبها ملف البيان الجديد الناتج عن عملية `INSERT` في
+جدول Iceberg. لمزيد من التفاصيل، راجع
+[iceberg&#95;insert&#95;merge&#95;manifests](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -82,6 +101,24 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 الحد الأقصى للبايتات غير المضغوطة التي تحتفظ بها عملية `INSERT` في الذاكرة المؤقتة عبر جميع الأقسام عند الإدراج في جدول Iceberg ذي ترتيب فرز، وذلك قبل
 كتابتها مرتّبةً. وعند تجاوز هذا الحد، تُكتب أكبر ذاكرة مؤقتة مبكرًا في صورة ملف بيانات مرتّب أصغر حجمًا. تعني القيمة 0 عدم وجود حد.
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد."}]}]} />
+
+عند تنفيذ `INSERT` في جدول Iceberg بإصدار التنسيق 2، تُدمج ملفات البيان الجديدة الناتجة عنه مع ملفات البيان الصغيرة في
+اللقطة السابقة، على غرار ما يفعله `MergeAppend` في Iceberg Java، بدلاً من الاكتفاء بإضافة ملفات بيان جديدة. ويحدّ ذلك من
+عدد ملفات البيان التي تخلّفها عمليات الإدراج الصغيرة الكثيرة، إذ يتزايد عددها في غير هذه الحالة مع كل عملية إدراج، مما يُبطئ
+القراءة إلى أن يُنفَّذ `OPTIMIZE TABLE ... MANIFEST`.
+
+يستوعب ملف البيان الجديد الخاص بتقسيمٍ ما عناصرَ أحدث ملفات البيان في اللقطة السابقة التي تقتصر على
+التقسيم نفسه، بحدٍّ أقصى قدره [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) بايتات
+منها، وذلك متى بلغ عدد ملفات البيان [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
+على الأقل بما فيها الملف الجديد. ولا تُدمج إلا ملفات البيان المطابقة لمواصفات التقسيم والمخطط وصيغة الملف الخاصة
+بعملية الإدراج، وضمن تقسيم واحد فقط، كي يظل `ALTER TABLE ... DROP PARTITION` يعمل كما ينبغي. ولا يُدمج أي ملف
+عند تفعيل [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

@@ -3780,6 +3780,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+引入版本：v26.12.0
+
+接收同一聚合函数的多个状态，并返回一个状态：该状态等同于仅对所有输入状态中共同存在的值进行聚合时该函数所得到的状态，即已聚合值集合的交集。
+
+它将 [`bitmapAnd`](/zh/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+和 [`uniqThetaIntersect`](/zh/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+推广到所有支持对状态求交集的聚合函数：
+
+* [`uniqExact`](/zh/reference/functions/aggregate-functions/uniqExact)、[`groupUniqArray`](/zh/reference/functions/aggregate-functions/groupUniqArray) (不带 `max_size` 参数) 和 [`groupBitmap`](/zh/reference/functions/aggregate-functions/groupBitmap) 保存精确的值集合，因此结果是精确的；
+* [`uniq`](/zh/reference/functions/aggregate-functions/uniq) 保存由值的哈希值构成的确定性样本，求交集的对象是哈希值而非值本身。结果采用两个状态中较粗的采样粒度，因此精度可能低于直接对交集进行聚合所得的状态。32 位哈希相同的不同值也会被视为共同值，因此即使两个集合没有任何共同值，结果也可能显示少量重叠：两个各含 6 万个值的不相交集合大约会产生 1 个误匹配，而两个各含 100 万个值的不相交集合会产生数百个误匹配。当交集相对于输入很小时，估算结果并不可靠，此时请改用 `uniqExact` 或 `uniqTheta`；
+* [`uniqTheta`](/zh/reference/functions/aggregate-functions/uniqthetasketch) 对 Theta 草图求交集。
+
+这些状态可以通过保留嵌套函数状态的组合器 (例如 `-If` 或 `-Array`) 生成，
+也可以使用 `Nullable` 参数生成。[`uniqCombined`](/zh/reference/functions/aggregate-functions/uniqCombined)
+和 [`uniqHLL12`](/zh/reference/functions/aggregate-functions/uniqHLL12) 的状态无法求交集，
+因为 HyperLogLog 草图无法判断其中包含哪些值。
+
+**语法**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**参数**
+
+* `state1[, state2, ...]` — 同一聚合函数的状态，或状态表示形式相同的多个函数的状态，例如作用于相同类型的 `uniqState` 和 `uniqIfState`。[`AggregateFunction`](/zh/reference/data-types/aggregatefunction)
+
+**返回值**
+
+返回交集的状态，类型与第一个参数相同。[`AggregateFunction`](/zh/reference/data-types/aggregatefunction)
+
+**示例**
+
+**精确交集**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**值集合的交集**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 引入版本：v20.3.0

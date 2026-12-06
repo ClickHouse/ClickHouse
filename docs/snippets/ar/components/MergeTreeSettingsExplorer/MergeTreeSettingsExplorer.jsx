@@ -445,10 +445,11 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "merge_*",
-      count: 5,
+      count: 6,
       settings: [
         { name: "merge_checkpoints_min_bytes", path: "/merge#merge_checkpoints_min_bytes", default: "10737418240" },
         { name: "merge_checkpoints_min_interval_seconds", path: "/merge#merge_checkpoints_min_interval_seconds", default: "60" },
+        { name: "merge_memory_estimate_per_source_part_column", path: "/merge#merge_memory_estimate_per_source_part_column", default: "4096" },
         { name: "merge_total_max_bytes_to_prewarm_cache", path: "/merge#merge_total_max_bytes_to_prewarm_cache", default: "16106127360" },
         { name: "merge_use_batch_sorting_queue", path: "/merge#merge_use_batch_sorting_queue", default: "0" },
         { name: "merge_workload", path: "/merge#merge_workload", default: '""' }

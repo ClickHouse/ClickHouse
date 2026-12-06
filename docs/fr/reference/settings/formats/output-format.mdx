@@ -225,7 +225,9 @@ Utilise le type BSON String au lieu de Binary pour les colonnes de type String.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "Permet de modifier le niveau de compression de la sortie de la requête"}]}]} />
 
-Niveau de compression par défaut si la sortie de la requête est compressée. Ce paramètre s&#39;applique lorsque la requête `SELECT` contient `INTO OUTFILE` ou lors de l&#39;écriture dans les fonctions de table `file`, `url`, `hdfs`, `s3` ou `azureBlobStorage`. Il s&#39;applique également à la réponse compressée d&#39;une requête HTTP lorsque la méthode utilisée n&#39;est ni `gzip` ni `deflate`, méthodes pour lesquelles [http&#95;zlib&#95;compression&#95;level](/fr/reference/settings/session-settings/http#http_zlib_compression_level) est utilisé à la place.
+Niveau de compression par défaut si la sortie de la requête est compressée. Ce paramètre s&#39;applique lorsque la requête `SELECT` contient `INTO OUTFILE` ou lors de l&#39;écriture dans les fonctions de table `file`, `url`, `hdfs`, `s3` ou `azureBlobStorage`. Dans l&#39;interface HTTP, il s&#39;applique lorsque le corps de la réponse est compressé au moyen du paramètre [compression](/fr/reference/settings/session-settings/other#compression) ou d&#39;une extension de fichier dans le chemin d’URL.
+
+Ce paramètre ne s&#39;applique pas à la compression HTTP de la réponse (le `Content-Encoding` déterminé par l&#39;en-tête de requête `Accept-Encoding`, voir [enable&#95;http&#95;compression](/fr/reference/settings/session-settings/enable#enable_http_compression)) : pour `gzip` et `deflate`, son niveau est défini par [http&#95;zlib&#95;compression&#95;level](/fr/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Valeurs possibles : de `1` à `22`
 

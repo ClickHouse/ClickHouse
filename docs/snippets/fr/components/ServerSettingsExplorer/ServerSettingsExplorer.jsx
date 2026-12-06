@@ -1362,14 +1362,17 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "unique_key_*",
-      count: 6,
+      count: 9,
       settings: [
         { name: "unique_key_bitmap_cache_policy", path: "/unique-key#unique_key_bitmap_cache_policy", default: "SLRU" },
         { name: "unique_key_bitmap_cache_size_bytes", path: "/unique-key#unique_key_bitmap_cache_size_bytes", default: "1073741824" },
         { name: "unique_key_bitmap_cache_size_ratio", path: "/unique-key#unique_key_bitmap_cache_size_ratio", default: "0.5" },
         { name: "unique_key_index_cache_policy", path: "/unique-key#unique_key_index_cache_policy", default: "SLRU" },
         { name: "unique_key_index_cache_size_bytes", path: "/unique-key#unique_key_index_cache_size_bytes", default: "1073741824" },
-        { name: "unique_key_index_cache_size_ratio", path: "/unique-key#unique_key_index_cache_size_ratio", default: "0.5" }
+        { name: "unique_key_index_cache_size_ratio", path: "/unique-key#unique_key_index_cache_size_ratio", default: "0.5" },
+        { name: "unique_key_sst_reader_cache_policy", path: "/unique-key#unique_key_sst_reader_cache_policy", default: "SLRU" },
+        { name: "unique_key_sst_reader_cache_size_bytes", path: "/unique-key#unique_key_sst_reader_cache_size_bytes", default: "1073741824" },
+        { name: "unique_key_sst_reader_cache_size_ratio", path: "/unique-key#unique_key_sst_reader_cache_size_ratio", default: "0.5" }
       ],
       children: []
     },

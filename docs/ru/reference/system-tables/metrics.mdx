@@ -915,18 +915,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Ядра, скомпилированные движком GPU для выражений и хранящиеся загруженными на устройстве.
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-Количество потоков в пуле потоков, загружающем с диска бакет хеш-соединения Grace.
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-Количество потоков, выполняющих задачу, в пуле потоков, который загружает бакет хеш-соединения Grace с диска.
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-Количество заданий в очереди или активных заданий в пуле потоков, загружающем с диска бакет хеш-соединения Grace.
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Число потоков в пуле потоков HashedDictionary.
@@ -2315,6 +2303,10 @@ materialized view Number с периодическим обновлением (R
 
 Число временных файлов, созданных для JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Количество временных файлов, созданных для внешней секции LIMIT BY
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Количество временных файлов для вертикального слияния
@@ -2446,6 +2438,14 @@ materialized view Number с периодическим обновлением (R
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 Общее количество блоков кэша индекса UNIQUE KEY, кэшированных в памяти
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Общий размер кэша считывателей SST для UNIQUE KEY в байтах
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Общее количество кэшированных считывателей SST для UNIQUE KEY
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

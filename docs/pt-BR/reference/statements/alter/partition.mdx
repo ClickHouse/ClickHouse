@@ -49,6 +49,8 @@ Leia sobre como definir a expressão de partição na seção [Como definir a ex
 
 Depois que a consulta for executada, você poderá fazer o que quiser com os dados no diretório `detached` — excluí-los do sistema de arquivos ou simplesmente deixá-los lá.
 
+Para tabelas `MergeTree` non-replicated, as partes originais também permanecem no disco como partes inativas por `old_parts_lifetime` segundos. Use `SETTINGS drop_partition_removes_parts_immediately = 1` para removê-las imediatamente.
+
 Esta consulta é replicada — ela move os dados para o diretório `detached` em todas as réplicas. Observe que essa consulta só pode ser executada em uma réplica líder. Para verificar se uma réplica é líder, execute a consulta `SELECT` na tabela [system.replicas](/pt-BR/reference/system-tables/replicas). Como alternativa, é mais fácil executar uma consulta `DETACH` em todas as réplicas — todas elas lançam uma exceção, exceto as réplicas líderes (já que vários líderes são permitidos).
 
 ## DROP PARTITION|PART {#drop-partitionpart}
@@ -57,7 +59,7 @@ Esta consulta é replicada — ela move os dados para o diretório `detached` em
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Exclui a partição especificada da tabela. Esta consulta marca a partição como inativa e exclui completamente os dados em aproximadamente 10 minutos.
+Exclui a partição especificada da tabela. Para tabelas `MergeTree` non-replicated, as partes removidas permanecem no disco como partes inativas por `old_parts_lifetime` segundos. Use `SETTINGS drop_partition_removes_parts_immediately = 1` para removê-las imediatamente.
 
 Leia sobre como definir a expressão de partição na seção [Como definir a expressão de partição](#how-to-set-partition-expression).
 
@@ -175,11 +177,12 @@ Observe que:
 
 * Os dados não serão excluídos de `table1`.
 * `table1` pode ser uma tabela temporária.
+* Para tabelas `MergeTree` non-replicated, as partes substituídas de `table2` permanecem no disco como partes inativas por `old_parts_lifetime` segundos. Use `SETTINGS drop_partition_removes_parts_immediately = 1` para removê-las imediatamente.
 
 Para que a consulta seja executada com sucesso, as seguintes condições devem ser atendidas:
 
 * Ambas as tabelas devem ter a mesma estrutura.
-* Ambas as tabelas devem ter a mesma chave de partição, a mesma chave ORDER BY e a mesma chave primária.
+* Ambas as tabelas devem ter a mesma chave de particionamento, a mesma chave de ordenação e a mesma chave primária.
 * Ambas as tabelas devem ter a mesma política de armazenamento.
 * Se a parte de origem tiver granularidade de índice não adaptativa, ambas as tabelas deverão ter o mesmo `index_granularity`: essa parte não armazena contagens de linhas por marca, portanto, o valor da tabela de destino é usado para interpretar suas marcas.
 * A tabela de destino deve incluir todos os índices e projeções da tabela de origem. Se a configuração `enforce_index_structure_match_on_partition_manipulation` estiver habilitada na tabela de destino, os índices e as projeções deverão ser idênticos. Caso contrário, a tabela de destino pode conter um superconjunto dos índices e das projeções da tabela de origem.

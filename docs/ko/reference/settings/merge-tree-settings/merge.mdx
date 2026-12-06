@@ -37,6 +37,20 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 수직 병합은 키 열(Key Columns)의 머지가 완료되면 항상 체크포인트를 기록합니다. 그 이후에는 컬럼 하나의 처리가 완료될 때마다
 직전 체크포인트로부터 이 시간 이상이 지난 경우에만 체크포인트를 기록합니다.
 
+## merge_memory_estimate_per_source_part_column {#merge_memory_estimate_per_source_part_column}
+
+<SettingsInfoBlock type="UInt64" default_value="4096" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4096"},{"label": "새 설정입니다. 컬럼이 매우 많은 wide 테이블에서 그만큼 많은 파트를 머지하면 메모리가 부족할 경우 `max_parts_to_merge_at_once`를 낮추어, 메모리가 적은 서버에서 이러한 머지가 `MEMORY_LIMIT_EXCEEDED`로 실패하지 않도록 합니다. 이전 값은 이 추정을 비활성화하여 26.12 이전 동작을 유지합니다."}]}]} />
+
+파트에 담긴 데이터 양과 관계없이 머지가 (원본 파트(source part), 컬럼) 쌍마다 필요로 하는 추정 메모리(바이트 단위)입니다. 이 값은 머지 1회의 추정 고정 비용이 서버 메모리 제한(`max_server_memory_usage`)의 16분의 1을 넘지 않도록 `max_parts_to_merge_at_once`를 낮추는 데 사용됩니다. 이 값이 머지의 최대 메모리 사용량 상한을 의미하지는 않습니다. 읽고 쓰는 행에 필요한 메모리는 별도로 추가되며, 파트 2개의 추정 고정 비용이 이 한도를 초과하더라도 머지 대상 파트 수가 2개 미만으로 줄어들지는 않습니다.
+
+머지는 각 원본 파트의 블록을 하나씩 동시에 메모리에 유지하며, 블록에 행이 몇 개밖에 없더라도 각 블록의 모든 컬럼마다 최소한의 메모리 할당 비용이 발생합니다. 컬럼이 수천 개인 테이블(`system.metric_log`에는 2,000개가 넘는 컬럼이 있습니다)에서 기본값인 100개의 파트를 한 번에 머지하면 행을 하나도 읽기 전에 이미 수백 메가바이트를 사용합니다. 그 결과 메모리가 적은 서버에서는 머지가 `MEMORY_LIMIT_EXCEEDED`로 실패하고, 원본 파트는 그대로 남으며, 다음 선택 라운드에서 같은 파트가 다시 선택되므로 테이블의 컴팩션이 완전히 멈춥니다.
+
+이 추정은 머지가 모든 컬럼을 동시에 유지한다고 가정하고 테이블(또는 가장 넓은 프로젝션(projection))의 모든 물리적 컬럼을 계산에 포함합니다. 수직 병합(`enable_vertical_merge_algorithm` 참조)은 키 열(Key Columns)만 유지하므로 실제보다 대상 파트 수가 과도하게 줄어듭니다. 이 추정은 `Simple`, `StochasticSimple`, `Trivial` 머지 선택기가 선택하는 일반 병합(regular merges)에만 적용되며, TTL을 적용하는 머지와 `OPTIMIZE ... FINAL`에는 적용되지 않습니다. 낮아진 제한보다 파트가 많은 파티션은 `min_age_to_force_merge_on_partition_only`에 의해 한 번에 전체 머지되지 않고, 대신 일반 병합을 통해 파트가 머지됩니다.
+
+`0`으로 설정하면 이 기능이 비활성화되며 `max_parts_to_merge_at_once`만을 기준으로 머지를 선택합니다.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

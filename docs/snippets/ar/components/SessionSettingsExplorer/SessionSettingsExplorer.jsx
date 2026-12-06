@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // يقيّم عارض الإنتاج في Mintlify المكوّن المُصدَّر دون
-  // الاحتفاظ بالارتباطات على مستوى الوحدة. تُبقي الحالة المؤجَّلة (lazy state) البيانات المُولَّدة ضمن
-  // نطاق التقييم هذا، مع إنشائها مرة واحدة فقط عند كل تركيب (mount).
+  // Mintlify's production renderer evaluates the exported component without
+  // preserving module-scope bindings. Lazy state keeps the generated data in
+  // that evaluation scope while constructing it only once per mount.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -380,6 +380,15 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "backup_restore_s3_retry_initial_backoff_ms", path: "/backup-restore#backup_restore_s3_retry_initial_backoff_ms", default: "25" },
         { name: "backup_restore_s3_retry_jitter_factor", path: "/backup-restore#backup_restore_s3_retry_jitter_factor", default: "0.1" },
         { name: "backup_restore_s3_retry_max_backoff_ms", path: "/backup-restore#backup_restore_s3_retry_max_backoff_ms", default: "5000" }
+      ],
+      children: []
+    },
+    {
+      label: "bigquery_*",
+      count: 2,
+      settings: [
+        { name: "bigquery_storage_read_api_filter_push_down", path: "/bigquery#bigquery_storage_read_api_filter_push_down", default: "1" },
+        { name: "bigquery_use_storage_read_api", path: "/bigquery#bigquery_use_storage_read_api", default: "0" }
       ],
       children: []
     },
@@ -1218,15 +1227,18 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "iceberg_insert_*",
-      count: 9,
+      count: 12,
       settings: [
         { name: "iceberg_insert_commit_retry_initial_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_initial_backoff_ms", default: "10" },
         { name: "iceberg_insert_commit_retry_max_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_max_backoff_ms", default: "5000" },
+        { name: "iceberg_insert_manifest_min_count_to_merge", path: "/iceberg-insert#iceberg_insert_manifest_min_count_to_merge", default: "20" },
+        { name: "iceberg_insert_manifest_target_size_bytes", path: "/iceberg-insert#iceberg_insert_manifest_target_size_bytes", default: "8388608" },
         { name: "iceberg_insert_max_bytes_in_data_file", path: "/iceberg-insert#iceberg_insert_max_bytes_in_data_file", default: "536870912" },
         { name: "iceberg_insert_max_data_files_in_upload", path: "/iceberg-insert#iceberg_insert_max_data_files_in_upload", default: "8" },
         { name: "iceberg_insert_max_partitions", path: "/iceberg-insert#iceberg_insert_max_partitions", default: "100" },
         { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "1000000" },
         { name: "iceberg_insert_max_sort_buffer_bytes", path: "/iceberg-insert#iceberg_insert_max_sort_buffer_bytes", default: "1073741824" },
+        { name: "iceberg_insert_merge_manifests", path: "/iceberg-insert#iceberg_insert_merge_manifests", default: "1" },
         { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" },
         { name: "iceberg_insert_snapshot_interval_minutes", path: "/iceberg-insert#iceberg_insert_snapshot_interval_minutes", default: "0" }
       ],
@@ -1269,8 +1281,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "implicit_*",
-      count: 3,
+      count: 4,
       settings: [
+        { name: "implicit_merge_of_aggregate_function_states", path: "/implicit#implicit_merge_of_aggregate_function_states", default: "1" },
         { name: "implicit_select", path: "/implicit#implicit_select", default: "0" },
         { name: "implicit_table_at_top_level", path: "/implicit#implicit_table_at_top_level", default: '""' },
         { name: "implicit_transaction", path: "/implicit#implicit_transaction", default: "0" }
@@ -1567,11 +1580,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_bytes_*",
-      count: 21,
+      count: 23,
       settings: [
         { name: "max_bytes_before_external_distinct", path: "/max-bytes#max_bytes_before_external_distinct", default: "0" },
         { name: "max_bytes_before_external_group_by", path: "/max-bytes#max_bytes_before_external_group_by", default: "0" },
         { name: "max_bytes_before_external_join", path: "/max-bytes#max_bytes_before_external_join", default: "0" },
+        { name: "max_bytes_before_external_limit_by", path: "/max-bytes#max_bytes_before_external_limit_by", default: "0" },
         { name: "max_bytes_before_external_set", path: "/max-bytes#max_bytes_before_external_set", default: "0" },
         { name: "max_bytes_before_external_sort", path: "/max-bytes#max_bytes_before_external_sort", default: "0" },
         { name: "max_bytes_before_remerge_sort", path: "/max-bytes#max_bytes_before_remerge_sort", default: "1000000000" },
@@ -1584,6 +1598,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_bytes_ratio_before_external_distinct", path: "/max-bytes#max_bytes_ratio_before_external_distinct", default: "0.5" },
         { name: "max_bytes_ratio_before_external_group_by", path: "/max-bytes#max_bytes_ratio_before_external_group_by", default: "0.5" },
         { name: "max_bytes_ratio_before_external_join", path: "/max-bytes#max_bytes_ratio_before_external_join", default: "0.5" },
+        { name: "max_bytes_ratio_before_external_limit_by", path: "/max-bytes#max_bytes_ratio_before_external_limit_by", default: "0.5" },
         { name: "max_bytes_ratio_before_external_set", path: "/max-bytes#max_bytes_ratio_before_external_set", default: "0.5" },
         { name: "max_bytes_ratio_before_external_sort", path: "/max-bytes#max_bytes_ratio_before_external_sort", default: "0.5" },
         { name: "max_bytes_to_read", path: "/max-bytes#max_bytes_to_read", default: "0" },
@@ -2944,10 +2959,11 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "unique_key_*",
-      count: 2,
+      count: 3,
       settings: [
         { name: "unique_key_max_encoded_size", path: "/unique-key#unique_key_max_encoded_size", default: "256" },
-        { name: "unique_key_probe_implementation", path: "/unique-key#unique_key_probe_implementation", default: "auto" }
+        { name: "unique_key_probe_implementation", path: "/unique-key#unique_key_probe_implementation", default: "auto" },
+        { name: "unique_key_sst_reader_cache_max_probe_rows", path: "/unique-key#unique_key_sst_reader_cache_max_probe_rows", default: "128" }
       ],
       children: []
     },
@@ -3187,7 +3203,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "أخرى",
-      count: 168,
+      count: 169,
       settings: [
         { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
@@ -3225,6 +3241,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "discard_query_data", path: "/other#discard_query_data", default: "0" },
         { name: "distinct_overflow_mode", path: "/other#distinct_overflow_mode", default: "throw" },
         { name: "do_not_merge_across_partitions_select_final", path: "/other#do_not_merge_across_partitions_select_final", default: "0" },
+        { name: "drop_partition_removes_parts_immediately", path: "/other#drop_partition_removes_parts_immediately", default: "0" },
         { name: "dynamic_throw_on_type_mismatch", path: "/other#dynamic_throw_on_type_mismatch", default: "1" },
         { name: "enforce_strict_identifier_format", path: "/other#enforce_strict_identifier_format", default: "0" },
         { name: "engine_url_skip_empty_files", path: "/other#engine_url_skip_empty_files", default: "0" },
@@ -3607,7 +3624,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} {matchingCount === 1 ? "إعداد مطابق" : "إعدادات مطابقة"}
+            {matchingCount === 1 ? "إعداد مطابق" : "إعدادات مطابقة"}: {matchingCount}
           </span>
         </div>
       )}

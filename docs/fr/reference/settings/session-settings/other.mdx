@@ -470,6 +470,27 @@ Améliore les requêtes FINAL en évitant les fusions entre partitions différen
 
 Lorsqu’il est activé, lors des requêtes SELECT FINAL, les parts provenant de partitions différentes ne sont pas fusionnées entre elles. La fusion s’effectue uniquement au sein de chaque partition. Cela peut considérablement améliorer les performances des requêtes sur les tables partitionnées.
 
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` et `REPLACE PARTITION` sur une table `MergeTree` conservent les parts retirées pendant `old_parts_lifetime` secondes au lieu de les supprimer immédiatement"}]}]} />
+
+Si ce paramètre est activé, les requêtes suivantes suppriment immédiatement du disque les parts qu’elles retirent :
+
+* `DROP PARTITION` et `DROP PART`
+* `DETACH PARTITION` et `DETACH PART`
+* `REPLACE PARTITION`
+
+Cela s’applique aux tables `MergeTree` non répliquées. Les tables répliquées suppriment toujours les parts immédiatement, tout comme `REPLACE PARTITION` sur une table créée avec la syntaxe déconseillée `MergeTree(date_column, ...)`.
+
+Dans le cas contraire, les parts retirées deviennent inactives et sont supprimées au bout de `old_parts_lifetime` secondes, comme les parts sources d’une fusion. Les requêtes en cours d’exécution et les lecteurs disposant d’une liste de parts obsolète peuvent encore les lire.
+
+Valeurs possibles :
+
+* 0 - Les parts retirées sont supprimées au bout de `old_parts_lifetime` secondes.
+* 1 - Les parts retirées sont supprimées immédiatement.
+
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -903,10 +924,11 @@ Valeurs possibles :
 
 * `auto` — `parallel_hash_join_threshold` décide, en fonction du nombre estimé de lignes de la table de droite. Consultez ce paramètre pour le cas d’une jointure sans estimation.
 * `serial` — la table de hachage est constituée d’une seule part, remplie par un seul fil d’exécution, quelle que soit l’estimation.
-* `parallel` — la table de hachage est divisée en parts remplies simultanément par jusqu’à `max_threads` fils d’exécution (un seul fil d’exécution avec `max_threads = 1`), quelle que soit l’estimation. Une Jointure par hachage Grace divise alors également la table de hachage d’un bucket qu’elle charge depuis le disque, et charge ce bucket avec jusqu’à `max_threads` fils d’exécution. En présence d’une limite de mémoire, cela nécessite davantage de mémoire qu’un chargement sur un seul fil d’exécution.
+* `parallel` — la table de hachage est divisée en parts remplies simultanément par jusqu’à `max_threads` fils d’exécution (un seul fil d’exécution avec `max_threads = 1`), quelle que soit l’estimation. Une Jointure par hachage Grace divise alors également la table de hachage d’un bucket qu’elle charge depuis le disque, et les flux du pipeline de requête qui joignent ce bucket le chargent ensemble, sur un maximum de `max_threads` fils d’exécution. La jointure ne démarre aucun fil d’exécution pour cela : le chargement s’exécute sur les fils d’exécution de la requête, comme le reste du pipeline. En présence d’une limite de mémoire, cela nécessite davantage de mémoire qu’un chargement sur un seul fil d’exécution.
 
   Une Jointure par hachage Grace charge toujours un bucket sur un seul fil d’exécution lorsque :
 
+  * la jointure s’exécute dans un seul flux, comme avec `max_threads = 1`.
   * les données du côté droit du bucket forment une seule part. Une part se termine après le bloc qui lui fait atteindre 8 Mio ; ainsi, un bucket de moins de 8 Mio constitue une seule part, de même qu’un bucket écrit sous la forme d’un seul bloc.
   * `max_bytes_in_join` est défini, ou `legacy_join_size_limits_trigger_spilling` est activé.
   * la table de hachage divisée vide occuperait plus d’un quart du seuil de déversement sur disque (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).

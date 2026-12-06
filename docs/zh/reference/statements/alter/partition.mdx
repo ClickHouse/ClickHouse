@@ -49,6 +49,8 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 
 查询执行后，你可以按需处理 `detached` 目录中的数据——可以从文件系统中删除，也可以直接保留。
 
+对于 `MergeTree` 非复制表，原有 parts 还会作为非活跃数据分片在磁盘上保留 `old_parts_lifetime` 秒。使用 `SETTINGS drop_partition_removes_parts_immediately = 1` 可将其立即删除。
+
 此查询是复制的——它会将所有副本上的数据移动到 `detached` 目录。请注意，你只能在 leader 副本上执行此查询。要判断某个副本是否为 leader，请对 [system.replicas](/zh/reference/system-tables/replicas) 表执行 `SELECT` 查询。或者，更简单的做法是，在所有副本上执行 `DETACH` 查询——除 leader 副本外，其他所有副本都会抛出异常 (因为允许存在多个 leader) 。
 
 ## DROP PARTITION|PART {#drop-partitionpart}
@@ -57,7 +59,7 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-从表中删除指定的分区。此查询会将该分区标记为非活动状态，并在大约 10 分钟后彻底删除数据。
+从表中删除指定的分区。对于 `MergeTree` 非复制表，被删除的 parts 会作为非活跃数据分片在磁盘上保留 `old_parts_lifetime` 秒。如需立即删除这些 parts，请使用 `SETTINGS drop_partition_removes_parts_immediately = 1`。
 
 有关如何设置分区表达式，请参见[如何设置分区表达式](#how-to-set-partition-expression)一节。
 
@@ -175,6 +177,7 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 
 * `table1` 中的数据不会被删除。
 * `table1` 可以是临时表。
+* 对于 `MergeTree` 非复制表，`table2` 中被替换的 parts 会作为非活跃数据分片在磁盘上保留 `old_parts_lifetime` 秒。如需立即删除这些 parts，可使用 `SETTINGS drop_partition_removes_parts_immediately = 1`。
 
 要使查询成功运行，必须满足以下条件：
 

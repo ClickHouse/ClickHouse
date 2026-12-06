@@ -34,6 +34,25 @@ A espera ocorre antes da consulta aos metadados mais recentes; assim, quando há
 O valor máximo do limite de atraso antes de tentar novamente um `INSERT` em uma tabela Iceberg cujo commit foi perdido para um commit concorrente.
 Consulte `iceberg_insert_commit_retry_initial_backoff_ms`.
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "Nova configuração."}]}]} />
+
+Número mínimo de arquivos de manifesto de uma partição, incluindo o novo arquivo de manifesto gerado por um `INSERT` em uma tabela Iceberg,
+necessário para que sejam mesclados. Consulte [iceberg&#95;insert&#95;merge&#95;manifests](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "Nova configuração."}]}]} />
+
+O tamanho total máximo dos arquivos de manifesto do snapshot anterior que o novo arquivo de manifesto de um `INSERT` em uma
+tabela Iceberg incorpora. Consulte
+[iceberg&#95;insert&#95;merge&#95;manifests](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -83,6 +102,24 @@ Máximo de linhas no arquivo de dados Parquet do Iceberg durante a operação de
 
 Número máximo de bytes não comprimidos que um `INSERT` em uma tabela Iceberg com ordenação mantém em buffers, considerando todas as partições, antes de
 gravá-los em ordem. Ao ultrapassar esse limite, o maior buffer é gravado antecipadamente como um arquivo de dados ordenado de menor tamanho. 0 significa sem limite.
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração."}]}]} />
+
+Um `INSERT` em uma tabela Iceberg com versão do formato 2 mescla seus novos arquivos de manifesto com os arquivos de manifesto pequenos do
+snapshot anterior, como faz o `MergeAppend` do Iceberg Java, em vez de apenas adicionar novos arquivos de manifesto. Isso limita o
+número de arquivos de manifesto deixados por muitos inserts pequenos, que, caso contrário, cresce a cada insert e torna a
+leitura mais lenta até que `OPTIMIZE TABLE ... MANIFEST` seja executado.
+
+O novo arquivo de manifesto de uma partição incorpora as entradas dos arquivos de manifesto mais recentes do snapshot anterior que têm a
+mesma partição única, até um total de [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) bytes,
+assim que houver pelo menos [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
+arquivos de manifesto, contando o novo. Somente arquivos de manifesto com a mesma especificação de particionamento, o mesmo schema e o mesmo formato de arquivo do
+insert são mesclados, e apenas de uma única partição, para que `ALTER TABLE ... DROP PARTITION` continue funcionando. Nenhuma mesclagem ocorre
+com [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

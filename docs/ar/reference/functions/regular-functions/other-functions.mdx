@@ -3780,6 +3780,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+أُضيف في: v26.12.0
+
+تأخذ عدة حالات للدالة التجميعية نفسها وتُعيد الحالة التي كانت الدالة ستصل إليها
+لو جرى تجميع القيم الموجودة فيها جميعًا فقط، أي التقاطع بين مجموعات القيم المُجمَّعة.
+
+وهي تعمّم [`bitmapAnd`](/ar/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+و[`uniqThetaIntersect`](/ar/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+لتشمل كل دالة تجميعية تدعم تقاطع الحالات:
+
+* تحتفظ [`uniqExact`](/ar/reference/functions/aggregate-functions/uniqExact) و[`groupUniqArray`](/ar/reference/functions/aggregate-functions/groupUniqArray) (من دون المعلمة `max_size`) و[`groupBitmap`](/ar/reference/functions/aggregate-functions/groupBitmap) بمجموعة القيم كما هي بدقة، لذا تكون النتيجة دقيقة؛
+* تحتفظ [`uniq`](/ar/reference/functions/aggregate-functions/uniq) بعينة حتمية من قيم التجزئة الخاصة بالقيم، ويُجرى التقاطع على قيم التجزئة لا على القيم نفسها. وتُحسب النتيجة وفق أخذ العينات الأقل دقة بين الحالتين، لذا قد تكون أقل دقة من حالة مُجمَّعة من التقاطع مباشرةً. كما تُعَدّ القيم المختلفة التي تشترك في قيمة التجزئة نفسها ذات 32 بت قيمًا مشتركة، لذا قد تُظهر النتيجة تداخلًا طفيفًا بين مجموعات لا تشترك في أي قيمة: فمجموعتان منفصلتان تضم كل منهما 60 ألف قيمة تعطيان تطابقًا خاطئًا واحدًا تقريبًا، ومجموعتان منفصلتان تضم كل منهما مليون قيمة تعطيان بضع مئات. ولا يُعتمد على التقدير عندما يكون التقاطع صغيرًا مقارنةً بالمدخلات، لذا استخدم `uniqExact` أو `uniqTheta` في هذه الحالة؛
+* تطبّق [`uniqTheta`](/ar/reference/functions/aggregate-functions/uniqthetasketch) تقاطع ملخصات Theta.
+
+يمكن إنتاج الحالات باستخدام مُعدِّلات دوال التجميع التي تحتفظ بحالة الدالة المتداخلة، مثل `-If` أو `-Array`،
+أو باستخدام وسيطات `Nullable`. ولا يمكن إجراء تقاطع لحالات [`uniqCombined`](/ar/reference/functions/aggregate-functions/uniqCombined)
+و[`uniqHLL12`](/ar/reference/functions/aggregate-functions/uniqHLL12)،
+إذ لا يستطيع رسم HyperLogLog تحديد القيم التي يحتويها.
+
+**الصيغة**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**الوسيطات**
+
+* `state1[, state2, ...]` — حالات الدالة التجميعية نفسها، أو حالات دوال تشترك في تمثيل الحالة نفسه، مثل `uniqState` و`uniqIfState` على الأنواع نفسها. [`AggregateFunction`](/ar/reference/data-types/aggregatefunction)
+
+**القيمة المُعادة**
+
+تُعيد حالة التقاطع، وتكون من نوع الوسيطة الأولى نفسه. [`AggregateFunction`](/ar/reference/data-types/aggregatefunction)
+
+**أمثلة**
+
+**التقاطع الدقيق**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**تقاطع مجموعات القيم**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 قُدِّمت في: v20.3.0

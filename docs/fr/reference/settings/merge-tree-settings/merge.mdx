@@ -37,6 +37,34 @@ Durée minimale entre deux points de contrôle d&#39;une fusion lorsque `enable_
 Une fusion verticale crée toujours un point de contrôle dès que ses colonnes de clé ont été fusionnées. Par la suite, elle ne crée un point de contrôle à l&#39;issue du traitement d&#39;une colonne
 que si cette durée s&#39;est écoulée depuis son point de contrôle précédent.
 
+## merge_memory_estimate_per_source_part_column {#merge_memory_estimate_per_source_part_column}
+
+<SettingsInfoBlock type="UInt64" default_value="4096" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4096"},{"label": "Nouveau paramètre. Réduit `max_parts_to_merge_at_once` lorsque la fusion d'autant de parts d'une table très large ne tiendrait pas en mémoire, afin que ces fusions n'échouent plus avec `MEMORY_LIMIT_EXCEEDED` sur les petits serveurs. La valeur précédente désactive l'estimation, ce qui conserve le comportement antérieur à la version 26.12."}]}]} />
+
+Mémoire estimée, en octets, dont une fusion a besoin par couple (part source, colonne), indépendamment du volume de données
+contenu dans les parts. Elle sert à réduire `max_parts_to_merge_at_once` afin que ce coût fixe estimé d&#39;une fusion représente
+au plus un seizième de la limite de mémoire du serveur (`max_server_memory_usage`). Il ne s&#39;agit pas d&#39;une borne du pic
+de mémoire d&#39;une fusion : la mémoire nécessaire aux lignes lues et écrites s&#39;y ajoute, et une fusion n&#39;est jamais
+ramenée à moins de deux parts, même lorsque le coût fixe estimé de deux parts dépasse ce seuil.
+
+Une fusion conserve simultanément en mémoire un bloc de chaque part source, et chaque colonne de chacun de
+ces blocs coûte au moins une allocation minimale, même lorsque le bloc ne contient que quelques lignes. Pour une table
+comportant des milliers de colonnes (`system.metric_log` en compte plus de deux mille), fusionner d&#39;un coup les 100 parts par défaut
+consomme des centaines de mégaoctets avant même la lecture de la première ligne. Sur un serveur disposant de peu de mémoire, la fusion
+échoue alors avec `MEMORY_LIMIT_EXCEEDED`, ses parts sources restent en place et le cycle de sélection suivant
+choisit de nouveau les mêmes parts, si bien que la table cesse complètement d&#39;être compactée.
+
+L&#39;estimation prend en compte toutes les colonnes physiques de la table (ou de sa projection la plus large), comme si la fusion
+les conservait toutes en même temps. Une fusion verticale (voir `enable_vertical_merge_algorithm`) ne conserve que les colonnes
+de clé ; elle est donc davantage réduite que nécessaire. L&#39;estimation s&#39;applique aux fusions régulières sélectionnées
+par les sélecteurs de fusion `Simple`, `StochasticSimple` et `Trivial`, mais ni aux fusions qui appliquent le TTL, ni
+à `OPTIMIZE ... FINAL`. Une partition comportant plus de parts que la limite réduite n&#39;est pas fusionnée intégralement par
+`min_age_to_force_merge_on_partition_only` ; ses parts sont alors fusionnées par les fusions régulières.
+
+Définissez la valeur `0` pour désactiver ce mécanisme et sélectionner les fusions uniquement en fonction de `max_parts_to_merge_at_once`.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

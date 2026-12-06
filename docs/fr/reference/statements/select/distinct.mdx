@@ -129,6 +129,9 @@ Deux paramètres déterminent le moment où le déversement sur disque commence 
 
 Lorsque les deux seuils s&#39;appliquent, le plus petit est retenu. Définissez les deux paramètres à `0` pour désactiver le déversement sur disque.
 
+Un seuil ne déclenche le déversement sur disque qu&#39;une fois que `DISTINCT` occupe lui-même la plus petite des deux valeurs suivantes : le seuil ou environ 16 MiB.
+Lorsque la mémoire est occupée par d&#39;autres parties de la requête, un déversement moindre ne libérerait que peu de mémoire et ne ferait que retarder les résultats.
+
 Ces seuils ne plafonnent pas l&#39;utilisation de la mémoire. Laissez de la marge pour le reste du traitement de la requête et pour le déversement
 lui-même. Le déversement peut également démarrer plus tôt en cas de pression mémoire.
 
@@ -138,6 +141,12 @@ Si la requête comporte un `ORDER BY`, ces résultats sont renvoyés dans l&#39;
 
 Lorsque `DISTINCT` traite une entrée triée selon un préfixe de ses clés, il ne déverse pas sur disque. Un grand groupe de lignes
 partageant le même préfixe peut toutefois consommer une quantité importante de mémoire.
+
+Un `DISTINCT` portant sur une source susceptible de ne jamais se terminer d&#39;elle-même, comme un abonnement `STREAM`, `system.numbers`,
+`generateRandom` ou une CTE récursive, ne déverse pas non plus sur disque. Après un déversement, il ne pourrait renvoyer les lignes restantes
+qu&#39;à la fin de son entrée, qui pourrait ne jamais arriver, de sorte qu&#39;un `LIMIT` ne pourrait pas mettre fin à la requête. Cela reste vrai même
+lorsqu&#39;un `LIMIT` plafonne la source, car un opérateur situé entre la source et ce `LIMIT`, tel qu&#39;un filtre, peut
+renvoyer moins de lignes que la limite, si bien que la source peut être lue indéfiniment.
 
 Comme avec `optimize_distinct_in_order`, le déversement peut dédupliquer des valeurs à virgule flottante ayant
 des représentations binaires différentes mais considérées comme égales, notamment `0.0` et `-0.0`, ou des valeurs `NaN`

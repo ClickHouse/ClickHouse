@@ -459,6 +459,27 @@ true로 설정하면 DESCRIBE 쿼리 결과에 컬럼명과 타입만 포함됩�
 
 활성화하면 SELECT FINAL 쿼리 실행 중 서로 다른 파티션의 파트는 함께 머지되지 않습니다. 대신 각 파티션 내부에서만 별도로 머지됩니다. 따라서 파티션된 테이블을 사용할 때 쿼리 성능을 크게 향상시킬 수 있습니다.
 
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다. `MergeTree` 테이블의 `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART`, `REPLACE PARTITION`은 제거된 파트를 즉시 삭제하지 않고 `old_parts_lifetime`초 동안 유지합니다"}]}]} />
+
+활성화하면 다음 쿼리는 삭제한 파트를 디스크에서 즉시 제거합니다.
+
+* `DROP PARTITION` 및 `DROP PART`
+* `DETACH PARTITION` 및 `DETACH PART`
+* `REPLACE PARTITION`
+
+이 설정은 non-replicated `MergeTree` 테이블에 적용됩니다. 복제된 테이블(Replicated tables)은 항상 파트를 즉시 제거합니다. 사용 중단 권고된 `MergeTree(date_column, ...)` 구문으로 생성한 테이블의 `REPLACE PARTITION`도 마찬가지입니다.
+
+비활성화하면 삭제된 파트는 머지의 원본 파트(source part)와 마찬가지로 비활성 상태가 되며 `old_parts_lifetime`초 후에 제거됩니다. 실행 중인 쿼리와 오래된 파트 목록을 보유한 판독기는 그동안 해당 파트를 계속 읽을 수 있습니다.
+
+가능한 값:
+
+* 0 - 삭제된 파트는 `old_parts_lifetime`초 후에 제거됩니다.
+* 1 - 삭제된 파트는 즉시 제거됩니다.
+
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -892,10 +913,11 @@ false인 경우 h3 함수(예: h3CellAreaM2)는 입력이 유효하지 않으면
 
 * `auto` — 오른쪽 테이블(right table)의 예상 행 수를 바탕으로 `parallel_hash_join_threshold`가 결정합니다. 예상 행 수가 없는 조인은 해당 설정을 참조하십시오.
 * `serial` — 예상 행 수와 관계없이 해시 테이블이 하나의 파트로 구성되며, 하나의 스레드가 채웁니다.
-* `parallel` — 예상 행 수와 관계없이 해시 테이블이 여러 파트로 분할되며, 최대 `max_threads`개의 스레드가 동시에 채웁니다(`max_threads = 1`이면 하나의 스레드). 이때 그레이스 해시 조인도 디스크에서 로드하는 버킷의 해시 테이블을 분할하고, 해당 버킷을 최대 `max_threads`개의 스레드로 로드합니다. 메모리 제한이 있으면 하나의 스레드로 로드할 때보다 더 많은 메모리가 필요합니다.
+* `parallel` — 예상 행 수와 관계없이 해시 테이블이 여러 파트로 분할되며, 최대 `max_threads`개의 스레드가 동시에 채웁니다(`max_threads = 1`이면 하나의 스레드). 이때 그레이스 해시 조인도 디스크에서 로드하는 버킷의 해시 테이블을 분할하며, 해당 버킷을 조인하는 쿼리 파이프라인(query pipeline)의 스트림들이 최대 `max_threads`개의 스레드에서 함께 버킷을 로드합니다. 조인은 이를 위해 별도의 스레드를 시작하지 않으며, 로드는 파이프라인의 나머지 부분과 마찬가지로 쿼리의 스레드에서 실행됩니다. 메모리 제한이 있으면 하나의 스레드로 로드할 때보다 더 많은 메모리가 필요합니다.
 
   다음과 같은 경우에는 그레이스 해시 조인이 여전히 하나의 스레드로 버킷을 로드합니다.
 
+  * `max_threads = 1`일 때처럼 조인이 하나의 스트림에서 실행되는 경우.
   * 버킷의 오른쪽 입력 데이터가 하나의 파트인 경우. 파트는 크기를 8 MiB에 도달하게 하는 블록에서 끝나므로, 8 MiB 미만의 버킷은 하나의 파트이며 하나의 블록으로 기록된 버킷도 마찬가지입니다.
   * `max_bytes_in_join`이 설정되어 있거나 `legacy_join_size_limits_trigger_spilling`이 활성화된 경우.
   * 비어 있는 분할 해시 테이블이 디스크 유출 임계값(spill threshold)(`max_bytes_before_external_join` 또는 `max_bytes_ratio_before_external_join`)의 4분의 1을 초과하는 공간을 차지하는 경우.

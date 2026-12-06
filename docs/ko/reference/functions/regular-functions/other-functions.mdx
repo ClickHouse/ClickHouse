@@ -3779,6 +3779,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+도입 버전: v26.12.0
+
+동일한 집계 함수의 여러 상태(state)를 입력으로 받아, 모든 상태에 공통으로 존재하는 값만 집계했을 때 해당 함수가 가지게 될 상태를 반환합니다.
+즉, 집계된 값 집합들의 교집합에 해당하는 상태를 반환합니다.
+
+이 함수는 [`bitmapAnd`](/ko/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+및 [`uniqThetaIntersect`](/ko/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)를
+상태의 교집합을 지원하는 모든 집계 함수로 일반화한 것입니다.
+
+* [`uniqExact`](/ko/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/ko/reference/functions/aggregate-functions/groupUniqArray)(`max_size` 매개변수를 사용하지 않는 경우), [`groupBitmap`](/ko/reference/functions/aggregate-functions/groupBitmap)은 값의 정확한 집합을 유지하므로 결과도 정확합니다.
+* [`uniq`](/ko/reference/functions/aggregate-functions/uniq)는 값의 해시에 대한 결정적 표본(sample)을 유지하며, 값이 아닌 해시끼리 교집합을 구합니다. 결과는 두 상태 중 더 성긴 샘플링을 기준으로 계산되므로, 교집합을 직접 집계한 상태보다 정밀도가 낮을 수 있습니다. 또한 32비트 해시가 같은 서로 다른 값도 공통 값으로 간주되므로, 공통 값이 전혀 없는 집합 사이에서도 약간의 중복이 보고될 수 있습니다. 예를 들어 각각 6만 개의 값으로 이루어진 서로소 집합 두 개에서는 약 1개의 잘못된 일치 항목이, 각각 100만 개의 값으로 이루어진 서로소 집합 두 개에서는 수백 개의 잘못된 일치 항목이 발생합니다. 교집합이 입력에 비해 작으면 추정값을 신뢰할 수 없으므로, 이때는 `uniqExact` 또는 `uniqTheta`를 사용하십시오.
+* [`uniqTheta`](/ko/reference/functions/aggregate-functions/uniqthetasketch)는 Theta sketch의 교집합을 적용합니다.
+
+상태는 `-If`나 `-Array`처럼 중첩된 함수의 상태를 유지하는 조합자(Combinator)를 사용하거나
+`Nullable` 인수를 사용하여 생성할 수 있습니다. [`uniqCombined`](/ko/reference/functions/aggregate-functions/uniqCombined)
+및 [`uniqHLL12`](/ko/reference/functions/aggregate-functions/uniqHLL12)의 상태는 교집합을 구할 수 없습니다.
+HyperLogLog 스케치(sketch)는 자신이 어떤 값을 포함하고 있는지 알 수 없기 때문입니다.
+
+**구문**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**인수**
+
+* `state1[, state2, ...]` — 동일한 집계 함수의 상태 또는 상태 표현이 동일한 함수들의 상태입니다(예: 같은 타입에 대한 `uniqState`와 `uniqIfState`). [`AggregateFunction`](/ko/reference/data-types/aggregatefunction)
+
+**반환 값**
+
+첫 번째 인수와 동일한 타입으로 교집합의 상태를 반환합니다. [`AggregateFunction`](/ko/reference/data-types/aggregatefunction)
+
+**예시**
+
+**정확한 교집합**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**값 집합의 교집합**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 도입 버전: v20.3.0

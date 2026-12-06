@@ -470,6 +470,27 @@ Melhora consultas FINAL ao evitar mesclagens entre partições diferentes.
 
 Quando ativado, em consultas SELECT FINAL, partes de partições diferentes não serão mescladas entre si. Em vez disso, a mesclagem ocorrerá separadamente apenas dentro de cada partição. Isso pode melhorar significativamente o desempenho das consultas ao trabalhar com tabelas particionadas.
 
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` e `REPLACE PARTITION` de uma tabela `MergeTree` mantêm as partes removidas por `old_parts_lifetime` segundos em vez de removê-las imediatamente"}]}]} />
+
+Se habilitada, estas consultas removem do disco imediatamente as partes que descartam:
+
+* `DROP PARTITION` e `DROP PART`
+* `DETACH PARTITION` e `DETACH PART`
+* `REPLACE PARTITION`
+
+Isso se aplica a tabelas `MergeTree` non-replicated. Tabelas replicadas sempre removem as partes imediatamente, assim como `REPLACE PARTITION` em uma tabela criada com a sintaxe obsoleta `MergeTree(date_column, ...)`.
+
+Caso contrário, as partes removidas tornam-se inativas e são excluídas após `old_parts_lifetime` segundos, assim como as partes de origem de uma mesclagem. Consultas em execução e leitores com uma lista inativa de partes ainda podem lê-las.
+
+Valores possíveis:
+
+* 0 - As partes removidas são excluídas após `old_parts_lifetime` segundos.
+* 1 - As partes removidas são excluídas imediatamente.
+
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -903,10 +924,11 @@ Valores possíveis:
 
 * `auto` — `parallel_hash_join_threshold` decide, com base no número estimado de linhas na right table. Consulte essa configuração para o caso de uma junção sem estimativa.
 * `serial` — a tabela hash é uma única parte, preenchida por uma única thread, independentemente da estimativa.
-* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa. Nesse caso, um hash join Grace também divide a tabela hash de um bucket que carrega do disco e carrega esse bucket em até `max_threads` threads. Sob um limite de memória, isso exige mais memória do que o carregamento em uma única thread.
+* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa. Nesse caso, um hash join Grace também divide a tabela hash de um bucket que carrega do disco, e os fluxos do pipeline de consulta que fazem a junção desse bucket o carregam em conjunto, em até `max_threads` threads. A junção não inicia nenhuma thread para isso: o carregamento é executado nas threads da consulta, assim como o restante do pipeline. Sob um limite de memória, isso exige mais memória do que o carregamento em uma única thread.
 
   Um hash join Grace ainda carrega um bucket em uma única thread quando:
 
+  * a junção é executada em um único fluxo, como ocorre com `max_threads = 1`.
   * os dados do lado direito do bucket formam uma única parte. Uma parte termina após o bloco que a faz atingir 8 MiB; portanto, um bucket com menos de 8 MiB é uma única parte, assim como um bucket gravado como um único bloco.
   * `max_bytes_in_join` está definido ou `legacy_join_size_limits_trigger_spilling` está habilitado.
   * a tabela hash dividida, ainda vazia, ocuparia mais de um quarto do limiar de spill (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).

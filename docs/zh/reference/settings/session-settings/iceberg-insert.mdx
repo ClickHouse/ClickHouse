@@ -34,6 +34,24 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 向 Iceberg 表执行 `INSERT` 时，若其提交因并发提交冲突而失败，此设置指定重试前延迟边界的最大值，
 参见 `iceberg_insert_commit_retry_initial_backoff_ms`。
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "新增设置。"}]}]} />
+
+触发合并前，单个分区需达到的清单文件最小数量 (包括向 Iceberg 表执行 `INSERT` 时新生成的 manifest 文件) ，
+参见 [iceberg&#95;insert&#95;merge&#95;manifests](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)。
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "新增设置。"}]}]} />
+
+向 Iceberg 表执行 `INSERT` 时，新的 manifest 文件可接管的上一个快照中清单文件的最大总大小。另请参见
+[iceberg&#95;insert&#95;merge&#95;manifests](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)。
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -79,6 +97,19 @@ Iceberg 表引擎单次插入操作允许的最大分区数。
 
 向定义了排序顺序的 Iceberg 表执行 `INSERT` 时，在数据排序并写入之前，所有分区合计可缓冲的最大未压缩字节数。
 超过该值后，最大的缓冲区会被提前写入，生成一个较小的已排序数据文件。0 表示不限制。
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置。"}]}]} />
+
+向格式版本为 2 的 Iceberg 表执行 `INSERT` 时，会将新生成的 manifest 文件与上一个快照中的小型 manifest 文件合并 (与 Iceberg Java 中 `MergeAppend` 的做法相同) ，而不是仅添加新的 manifest 文件。这样可以限制大量小规模插入操作遗留下来的
+manifest 文件数量；否则，manifest 文件数量会随每次插入不断增长，并持续拖慢读取速度，直到运行 `OPTIMIZE TABLE ... MANIFEST` 为止。
+
+当 manifest 文件数量 (含新 manifest 文件) 达到 [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 个及以上时，某个分区的新 manifest 文件会接管上一个快照中属于同一单一分区的最新 manifest 文件的条目，接管总量最多为 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) 字节。
+只有分区规范、schema 和文件格式均与本次插入一致的 manifest 文件才会被合并，并且仅限单一分区，以确保 `ALTER TABLE ... DROP PARTITION` 仍可正常使用。启用 [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) 时，
+不会执行任何合并。
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

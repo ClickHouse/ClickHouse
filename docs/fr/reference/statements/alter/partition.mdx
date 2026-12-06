@@ -38,7 +38,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 
 Déplace toutes les données de la partition spécifiée vers le répertoire `detached`. Le serveur oublie cette partition de données détachée comme si elle n’existait pas. Le serveur n’aura pas connaissance de ces données tant que vous n’aurez pas exécuté la requête [ATTACH](#attach-partitionpart).
 
-Exemple :
+Exemple :
 
 ```sql
 ALTER TABLE mt DETACH PARTITION '2020-11-21';
@@ -49,7 +49,9 @@ Découvrez comment définir l’expression de partition dans la section [Comment
 
 Une fois la requête exécutée, vous pouvez faire ce que vous voulez des données dans le répertoire `detached` — les supprimer du système de fichiers ou simplement les laisser.
 
-Cette requête est répliquée : elle déplace les données vers le répertoire `detached` sur toutes les répliques. Notez que vous ne pouvez exécuter cette requête que sur une réplique leader. Pour savoir si une réplique est leader, exécutez la requête `SELECT` sur la table [system.replicas](/fr/reference/system-tables/replicas). Sinon, il est plus simple d’effectuer une requête `DETACH` sur toutes les répliques : toutes les répliques renvoient une exception, sauf les répliques leader (car plusieurs leaders sont autorisés).
+Pour les tables `MergeTree` non répliquées, les parties de données d’origine restent également sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
+
+Cette requête est répliquée : elle déplace les données vers le répertoire `detached` sur toutes les répliques. Notez que vous ne pouvez exécuter cette requête que sur une réplique leader. Pour savoir si une réplique est leader, exécutez la requête `SELECT` sur la table [system.replicas](/fr/reference/system-tables/replicas). Sinon, il est plus simple d’effectuer une requête `DETACH` sur toutes les répliques : toutes les répliques lèvent une exception, sauf les répliques leader (car plusieurs leaders sont autorisés).
 
 ## DROP PARTITION|PART {#drop-partitionpart}
 
@@ -57,13 +59,13 @@ Cette requête est répliquée : elle déplace les données vers le répertoire 
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Supprime la partition spécifiée de la table. Cette requête marque la partition comme inactive et supprime complètement les données au bout d’environ 10 minutes.
+Supprime la partition spécifiée de la table. Pour les tables `MergeTree` non répliquées, les parties de données supprimées restent sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
 
 Pour en savoir plus sur la définition de l’expression de partition, consultez la section [Comment définir l’expression de partition](#how-to-set-partition-expression).
 
-La requête est répliquée : elle supprime les données sur toutes les répliques.
+La requête est répliquée : elle supprime les données sur toutes les répliques.
 
-Exemple :
+Exemple :
 
 ```sql
 ALTER TABLE mt DROP PARTITION '2020-11-21';
@@ -175,6 +177,7 @@ Notez que :
 
 * Les données ne seront pas supprimées de `table1`.
 * `table1` peut être une table temporaire.
+* Pour les tables `MergeTree` non répliquées, les parties de données remplacées de `table2` restent sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
 
 Pour que la requête s&#39;exécute correctement, les conditions suivantes doivent être remplies :
 

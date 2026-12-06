@@ -168,7 +168,9 @@ Il s’agit d’un paramètre de compatibilité pour l’interface HTTP : l’en
 
 Définit le niveau de compression des données dans la réponse à une requête HTTP si [enable&#95;http&#95;compression = 1](/fr/reference/settings/session-settings/enable#enable_http_compression).
 
-Ce paramètre s&#39;applique uniquement aux méthodes basées sur zlib : `gzip` et `deflate`. Le niveau des autres méthodes (telles que `zstd`, `lz4`, `br`, `xz`) est défini par [output&#95;format&#95;compression&#95;level](/fr/reference/settings/formats/output-format#output_format_compression_level).
+Ce paramètre s&#39;applique uniquement aux méthodes basées sur zlib : `gzip` et `deflate`. Les autres méthodes (telles que `zstd`, `lz4`, `br`, `xz`) utilisent un niveau fixe, non configurable.
+
+Ce paramètre ne s&#39;applique pas au corps de la réponse compressé via le paramètre [compression](/fr/reference/settings/session-settings/other#compression) ou via une extension de fichier dans le chemin d’URL : son niveau est alors défini par [output&#95;format&#95;compression&#95;level](/fr/reference/settings/formats/output-format#output_format_compression_level).
 
 Valeurs possibles : nombres de 1 à 12.
 

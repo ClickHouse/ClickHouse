@@ -20,7 +20,8 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "メモリ使用量が指定したバイト単位のしきい値を超えた場合に、`DISTINCT` をディスクにスピルできるようにする新しい設定。`0` の場合は、`max_bytes_ratio_before_external_distinct` のみが適用されます。"}]}]} />
 
 `DISTINCT` データをディスクにスピルするための、クエリメモリのバイト単位のしきい値です。実際のメモリ使用量は
-このしきい値を超える場合があります。
+このしきい値を超える場合があります。また、スピルは `DISTINCT` 自体が保持するデータ量が、しきい値と約
+16 MiB のいずれか小さい方に達するまで行われません。それより少ない量をスピルしても、解放されるメモリはわずかなためです。
 
 `0` を指定すると、このしきい値は無効になります。`max_bytes_ratio_before_external_distinct` でも
 しきい値が指定されている場合は、小さい方が使用されます。スピルを無効にするには、両方の設定を `0` に設定してください。
@@ -55,6 +56,21 @@ Cloud でのデフォルト値: レプリカあたりのメモリ量の半分。
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "ハッシュ結合のディスクへの自動スピルを制御する新しい設定です。0 以外の値を指定するとスピルが有効になり、バイト単位のしきい値が設定されます。"}]}]} />
 
 0 以外の値に設定し、かつ `join_algorithm` が `hash`、`parallel_hash`、`default`、または `auto` の場合、右側のデータがこのバイト数を超えると、ハッシュ結合はそのデータをディスクにスピルします。これは `GraceHashJoin` で結合を実行できる場合 (等値比較の選言が 1 つで、サポートされている種類と strictness である場合) に限られます。複数の選言を持つ `ON` 条件 (`OR`) は `hash` のままとなるため、スピルされずにメモリ制限に達する可能性があります。スピル後、結合は Grace Hash Join として継続されます。ただし、クエリプランが左側のストリームの行順序を必要とする場合 (JOIN を通過する順序に従った読み取り) は部分マージ結合として継続されるため、このしきい値によってその最適化が妨げられることはありません。このような結合を通過して順序に従った読み取りが適用されるのは、strictness が `ALL` または `ANY` の `INNER` 結合および `LEFT` 結合で、混在した `ON` 条件がなく、`ANY` の場合は `join_any_take_last_row` を使用しておらず、かつキーが floating-point、`JSON`、`Dynamic` のいずれでもない (ネストされている場合も含む) 場合に限られます。`max_bytes_ratio_before_external_join` と合わせて、これはハッシュベースのすべての `join_algorithm` に対するしきい値ベースのスピルのトリガーであり、`grace_hash` も含まれます。`grace_hash` では、この 2 つのいずれかが 0 以外である必要があります。`0` (デフォルト) に設定すると、この絶対バイトしきい値は無効になりますが、`max_bytes_ratio_before_external_join` (デフォルトは `0.5`) によって自動スピルが引き続き発生する可能性があります。両方の設定が `0` の場合、結合はスピルしません。例外は `legacy_join_size_limits_trigger_spilling` です。これを有効にすると、単独の `grace_hash` は両方の設定を無視し、代わりに `max_rows_in_join` / `max_bytes_in_join` に基づいてスピルします。また、このしきい値は、`join_algorithm` の設定にかかわらず、[block nested loop join](/ja/reference/statements/select/join#join-with-an-arbitrary-on-condition) によってマテリアライズされる右側の上限も定めます。
+
+## max_bytes_before_external_limit_by {#max_bytes_before_external_limit_by}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "メモリ使用量が指定したしきい値（バイト単位）を超えた場合に、`LIMIT BY` のディスクへのスピルを有効化する新しい設定です。0 の場合は `max_bytes_ratio_before_external_limit_by` のみが適用されます。"}]}]} />
+
+`LIMIT BY` のデータをディスクにスピルするためのクエリのメモリしきい値 (バイト単位) です。実際のメモリ使用量は
+このしきい値を超える場合があります。また、スピルは `LIMIT BY` 自体が保持するデータ量が、しきい値と約
+16 MiB のうち小さい方に達するまで行われません。それより少ない量をスピルしても、解放できるメモリがわずかなためです。limit または offset に負の値が指定されている場合、スピルは行われません。
+
+`0` の場合、このしきい値は無効になります。`max_bytes_ratio_before_external_limit_by` でもしきい値が指定されている場合は、
+小さい方が使用されます。スピルを無効化するには、両方の設定を `0` にしてください。
+
+[外部メモリでの LIMIT BY](/ja/reference/statements/select/limit-by#limit-by-in-external-memory) を参照してください。
 
 ## max_bytes_before_external_set {#max_bytes_before_external_set}
 
@@ -235,6 +251,19 @@ DISTINCT の使用時にハッシュテーブルが使用する、メモリ内�
 `max_bytes_before_external_join` と `max_bytes_ratio_before_external_join` の両方が設定されている場合は、結果として小さい方のしきい値が使用されます。比率が `0` の場合は、絶対値の設定のみが適用されます。
 
 一時データパスが設定されていれば、`grace_hash` を含むすべてのハッシュベースの `join_algorithm` に対して効果があります。
+
+## max_bytes_ratio_before_external_limit_by {#max_bytes_ratio_before_external_limit_by}
+
+<SettingsInfoBlock type="Double" default_value="0.5" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0.5"},{"label": "メモリ使用量が利用可能なメモリに対して指定した比率を超えた場合に、`LIMIT BY` のディスクへのスピルを有効化する新しい設定です。0 の場合は、`max_bytes_before_external_limit_by` のみが適用されます。"}]}]} />
+
+クエリの `max_memory_usage` およびサーバーまたはユーザーのメモリ制限の範囲内で利用可能なメモリに対する割合で、
+実行開始時に外部 `LIMIT BY` のしきい値を算出するために使用されます。例えば、`0.5` の場合は利用可能なメモリの半分を
+使用します。`page_cache_min_size` を超える分のユーザー空間のページキャッシュは、利用可能なメモリとして扱われます。
+
+値は `0` 以上 `1` 未満である必要があります。`0` を指定すると、このしきい値は無効になります。適用される
+クエリ、サーバー、ユーザーのいずれのメモリ制限もない場合、この比率は効果を持ちません。
 
 ## max_bytes_ratio_before_external_set {#max_bytes_ratio_before_external_set}
 

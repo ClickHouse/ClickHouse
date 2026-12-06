@@ -36,7 +36,7 @@ doc_type: 'reference'
 ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 ```
 
-指定したパーティションのすべてのデータを`detached`ディレクトリに移動します。サーバーは、デタッチされたデータパーティションを存在しないものとして扱い、認識しなくなります。[ATTACH](#attach-partitionpart)クエリを実行するまで、サーバーはこのデータを認識しません。
+指定したパーティションのすべてのデータを`detached`ディレクトリに移動します。サーバーは、デタッチされたデータのパーティションを存在しないものとして扱い、認識しなくなります。[ATTACH](#attach-partitionpart)クエリを実行するまで、サーバーはこのデータを認識しません。
 
 例:
 
@@ -49,6 +49,8 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 
 クエリの実行後は、`detached` ディレクトリ内のデータを自由に扱えます。ファイルシステムから削除しても、そのまま残しておいてもかまいません。
 
+非レプリケーションの `MergeTree` テーブルでは、元のパーツも非アクティブなパーツとして `old_parts_lifetime` 秒間ディスク上に残ります。これらを即座に削除するには、`SETTINGS drop_partition_removes_parts_immediately = 1` を使用してください。
+
 このクエリはレプリケートされるため、すべてのレプリカ上でデータが `detached` ディレクトリに移動されます。このクエリを実行できるのは、リーダー レプリカ上だけである点に注意してください。レプリカがリーダーかどうかを確認するには、[system.replicas](/ja/reference/system-tables/replicas) テーブルに対して `SELECT` クエリを実行します。あるいは、すべてのレプリカで `DETACH` クエリを実行するほうが簡単です。リーダー レプリカ以外のすべてのレプリカは例外をスローします (複数のリーダーを許可できるためです) 。
 
 ## DROP PARTITION|PART {#drop-partitionpart}
@@ -57,7 +59,7 @@ ALTER TABLE mt DETACH PART 'all_2_2_0';
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-指定したパーティションをテーブルから削除します。このクエリはパーティションを非アクティブとしてマークし、約 10 分でデータを完全に削除します。
+指定したパーティションをテーブルから削除します。非レプリケーションの `MergeTree` テーブルでは、削除されたパーツは非アクティブなパーツとして `old_parts_lifetime` 秒間ディスク上に残ります。直ちに削除するには `SETTINGS drop_partition_removes_parts_immediately = 1` を使用してください。
 
 パーティション式の設定については、[パーティション式の指定方法](#how-to-set-partition-expression) のセクションを参照してください。
 
@@ -175,13 +177,14 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 
 * `table1` からデータが削除されることはありません。
 * `table1` には一時テーブルを使用できます。
+* 非レプリケーションの `MergeTree` テーブルでは、置換された `table2` のパーツは、`old_parts_lifetime` 秒間、非アクティブなパーツとしてディスク上に残ります。すぐに削除するには、`SETTINGS drop_partition_removes_parts_immediately = 1` を使用してください。
 
 クエリを正常に実行するには、次の条件を満たす必要があります。
 
 * 両方のテーブルが同じ構造である必要があります。
-* 両方のテーブルが、同じパーティションキー、同じ ORDER BY キー、および同じ主キーを持っている必要があります。
+* 両方のテーブルが、同じパーティションキー、同じソートキー、および同じ主キーを持っている必要があります。
 * 両方のテーブルが同じストレージポリシーを持っている必要があります。
-* ソースパーツが非アダプティブインデックス粒度である場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパートはマークごとの行数を保存しないため、そのマークの解釈には宛先テーブルの値が使用されます。
+* ソースパーツが非アダプティブインデックス粒度である場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパーツはマークごとの行数を保存しないため、そのマークの解釈には宛先テーブルの値が使用されます。
 * 宛先テーブルには、ソーステーブルのすべての索引とプロジェクションが含まれている必要があります。宛先テーブルで `enforce_index_structure_match_on_partition_manipulation` 設定が有効になっている場合、索引とプロジェクションは完全に同一である必要があります。そうでない場合、宛先テーブルはソーステーブルの索引とプロジェクションの上位集合を持つことができます。
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}

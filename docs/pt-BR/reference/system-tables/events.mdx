@@ -679,6 +679,26 @@ Tempo total em que uma consulta ficou aguardando para obedecer à limitação de
 
 Tempo gasto ao gravar metadados do backup no arquivo .backup
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+O tamanho dos dados que, segundo a estimativa do BigQuery, as sessões de leitura da BigQuery Storage Read API percorreriam na varredura, que é o valor cobrado pela leitura completa dessas sessões. Esse valor é conhecido antes de qualquer linha ser lida e não depende de quantas linhas atendem à restrição de linhas.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Tamanho dos lotes de registros Arrow recebidos da BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Número de sessões de leitura criadas na BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Número de vezes que um stream da BigQuery Storage Read API foi reaberto a partir da linha em que havia parado, após a queda da conexão.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Número de streams em que o BigQuery dividiu as sessões de leitura da BigQuery Storage Read API.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 Número de erros de bloqueio de blobs que ocorreram durante a execução do BlobCopier
@@ -2414,6 +2434,30 @@ Quantidade de dados (não compactados, antes da compressão) gravados para JOIN 
 
 Número de vezes que um arquivo temporário foi gravado no disco para JOIN em memória externa.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Número de bytes compactados gravados por LIMIT BY em memória externa.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Número de vezes que arquivos temporários foram mesclados para LIMIT BY em memória externa.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Número de linhas armazenadas em buffer mantidas na memória para a mesclagem externa final do LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Número de linhas armazenadas em buffer selecionadas para spill antes da mesclagem final do LIMIT BY externo.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Quantidade de dados (não comprimidos, antes da compressão) gravados para LIMIT BY em memória externa.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Número de vezes que um arquivo temporário foi gravado em disco para LIMIT BY com memória externa.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Número de bytes compactados gravados em arquivos temporários para liberar a memória ocupada pelos dados armazenados em buffer das partes de dados empacotadas em processo de gravação.
@@ -3089,6 +3133,10 @@ Tempo total gasto lendo arquivos `metadata.json` do Iceberg no armazenamento, in
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Número de arquivos `metadata.json` do Iceberg lidos do armazenamento (e não obtidos do cache de metadados do Iceberg).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Número de vezes em que todos os esquemas e snapshots de um `metadata.json` do Iceberg foram registrados no processador de schema da tabela.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7449,6 +7497,14 @@ Tempo total gasto na reconstrução de `unique_key_index.sst` no momento do carr
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Tempo total de relógio (wall-clock) durante o qual o mutex de UNIQUE KEY por partição permaneceu retido, somando todas as aquisições neste servidor (soma dos microssegundos de retenção).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Número de vezes em que um leitor SST de UNIQUE KEY já aberto foi encontrado no cache de leitores, evitando que o SST precisasse ser reaberto.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Número de vezes em que um leitor SST de UNIQUE KEY aberto não estava no cache de leitores, exigindo que o SST fosse reaberto (com carregamento dos blocos de rodapé, índice e filtro).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

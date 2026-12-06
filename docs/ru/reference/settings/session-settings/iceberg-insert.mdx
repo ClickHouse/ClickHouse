@@ -34,6 +34,25 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 Максимальное значение границы задержки перед повторной попыткой `INSERT` в таблицу Iceberg, если её коммит проиграл параллельному коммиту;
 см. `iceberg_insert_commit_retry_initial_backoff_ms`.
 
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "Новая настройка"}]}]} />
+
+Минимальное количество файлов манифеста в партиции (с учётом нового файла манифеста, создаваемого при `INSERT` в таблицу Iceberg),
+при достижении которого выполняется их слияние. См. [iceberg&#95;insert&#95;merge&#95;manifests](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "Новая настройка"}]}]} />
+
+Максимальный суммарный размер файлов манифеста предыдущего снимка, которые включаются в новый файл манифеста при выполнении `INSERT` в
+таблицу Iceberg. См. также
+[iceberg&#95;insert&#95;merge&#95;manifests](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests).
+
 ## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
@@ -83,6 +102,24 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Максимальный объём несжатых данных в байтах, который `INSERT` в таблицу Iceberg с заданным порядком сортировки буферизует по всем партициям, прежде
 чем записать их в отсортированном виде. При превышении этого порога самый большой буфер досрочно записывается в виде отсортированного файла данных меньшего размера. 0 означает отсутствие ограничения.
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка"}]}]} />
+
+`INSERT` в таблицу Iceberg с версией формата 2 выполняет слияние своих новых файлов манифеста с небольшими файлами манифеста
+предыдущего снимка (так же, как это делает `MergeAppend` в Iceberg Java), а не просто добавляет новые файлы манифеста. Это ограничивает
+количество файлов манифеста, остающихся после множества небольших вставок: без слияния оно растёт с каждой вставкой и замедляет
+чтение, пока не будет выполнена команда `OPTIMIZE TABLE ... MANIFEST`.
+
+Новый файл манифеста партиции забирает записи самых новых файлов манифеста предыдущего снимка с той же
+единственной партицией (не более [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) байт
+таких записей), как только вместе с новым файлом набирается не менее [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
+файлов манифеста. Слиянию подлежат только файлы манифеста с той же спецификацией партиционирования, схемой и форматом файлов, что и у
+вставки, и только в пределах одной партиции, чтобы команда `ALTER TABLE ... DROP PARTITION` продолжала работать. При включённой настройке
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) слияние не выполняется.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 

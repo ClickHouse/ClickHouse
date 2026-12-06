@@ -679,6 +679,26 @@ Temps total pendant lequel une requête a été mise en attente pour respecter l
 
 Temps consacré à l’écriture des métadonnées de sauvegarde dans le fichier .backup
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+Taille des données que BigQuery estime devoir être parcourues par les sessions de lecture de l&#39;API BigQuery Storage Read, c&#39;est-à-dire le volume facturé pour leur lecture complète. Cette valeur est connue avant la lecture de la moindre ligne et ne dépend pas du nombre de lignes qui satisfont la restriction de lignes.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Taille des lots d’enregistrements Arrow reçus de l’API BigQuery Storage Read.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Nombre de sessions de lecture créées dans l&#39;API BigQuery Storage Read.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Nombre de fois où un flux de l&#39;API BigQuery Storage Read a été rouvert à la ligne où il s&#39;était arrêté, à la suite d&#39;une rupture de connexion.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Nombre de flux en lesquels BigQuery a divisé les sessions de lecture de l&#39;API BigQuery Storage Read.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 Nombre d’erreurs de verrouillage de blobs survenues lors de l’exécution de BlobCopier
@@ -2414,6 +2434,30 @@ Quantité de données écrite pour JOIN en mémoire externe (non compressées, a
 
 Nombre d’écritures d’un fichier temporaire sur disque pour un JOIN en mémoire externe.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Nombre d&#39;octets compressés écrits pour LIMIT BY en mémoire externe.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Nombre de fois où des fichiers temporaires ont été fusionnés pour LIMIT BY en mémoire externe.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Nombre de lignes mises en mémoire tampon et conservées en mémoire pour la fusion externe finale du LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Nombre de lignes mises en mémoire tampon sélectionnées pour être déversées sur le disque avant la fusion finale du LIMIT BY externe.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Volume de données (décompressées, avant compression) écrites en mémoire externe pour LIMIT BY.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Nombre de fois où un fichier temporaire a été écrit sur le disque pour LIMIT BY en mémoire externe.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Nombre d&#39;octets compressés écrits dans des fichiers temporaires afin de libérer la mémoire occupée par les données mises en mémoire tampon des parts compactées en cours d&#39;écriture.
@@ -3089,6 +3133,10 @@ Temps total passé à lire les fichiers Iceberg `metadata.json` depuis le stocka
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Nombre de fichiers Iceberg `metadata.json` lus depuis le stockage (et non servis par le cache de métadonnées Iceberg).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Nombre de fois où l&#39;ensemble des schémas et des snapshots d&#39;un fichier Iceberg `metadata.json` ont été enregistrés dans le processeur de schémas de la table.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7449,6 +7497,14 @@ Temps total consacré à la reconstruction de `unique_key_index.sst` au moment d
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Temps d’horloge total pendant lequel le mutex UNIQUE KEY propre à chaque partition a été détenu, cumulé sur l’ensemble des acquisitions effectuées sur ce serveur (somme des durées de détention en microsecondes).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Nombre de fois où un lecteur SST UNIQUE KEY déjà ouvert a été trouvé dans le cache des lecteurs, ce qui a évité de rouvrir le SST.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Nombre de fois où un lecteur SST UNIQUE KEY ouvert était absent du cache des lecteurs, si bien que le SST a dû être rouvert (chargement des blocs de pied de page, d&#39;index et de filter).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

@@ -678,6 +678,26 @@ Azure への書き込みリクエストのリダイレクト数。
 
 バックアップのメタデータを .backup ファイルに書き込むのに要した時間
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+BigQuery Storage Read API の読み取りセッションがスキャンするデータについて、BigQuery が見積もったサイズです。セッションを最後まで読み取った場合は、このサイズに基づいて課金されます。この値は行を 1 行も読み取る前に確定しており、行の制限条件を満たす行がいくつあるかには左右されません。
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+BigQuery Storage Read API から受信した Arrow レコードバッチのサイズ。
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+BigQuery Storage Read API で作成された読み取りセッション数。
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+接続の切断後、BigQuery Storage Read API のストリームが、停止した行から再度開かれた回数。
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+BigQuery Storage Read API の読み取りセッションを BigQuery が分割して生成したストリームの数。
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 BlobCopier の実行中に発生した、ブロブのロックエラーの回数
@@ -2413,6 +2433,30 @@ encryption header cache 内に encryption header のバイト列が見つから�
 
 外部メモリ使用時のJOINで、一時ファイルがディスクに書き込まれた回数。
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+LIMIT BY の処理で外部メモリに書き込まれた圧縮バイト数。
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+外部メモリでの LIMIT BY 処理において、一時ファイルがマージされた回数。
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+外部 LIMIT BY の最終マージ用にメモリ内に保持されている、バッファリングされた行の数。
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+最終的な外部 LIMIT BY マージの前に、スピル対象として選択されたバッファリングされた行の数。
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+LIMIT BY のために外部メモリへ書き込まれたデータ量 (非圧縮、圧縮前) 。
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+外部メモリを使用した LIMIT BY 処理で、一時ファイルがディスクに書き込まれた回数。
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 書き込み中の packed パーツでバッファリングされたデータが占有するメモリを解放するために、一時ファイルへ書き込まれた圧縮バイト数。
@@ -3088,6 +3132,10 @@ Iceberg の `metadata.json` がパースされた回数です。パースはア�
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 ストレージから読み取られた Iceberg の `metadata.json` ファイルの数 (Iceberg メタデータキャッシュから取得されたものは含まない) 。
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Iceberg の `metadata.json` に含まれるすべてのスキーマとスナップショットが、テーブルのスキーマプロセッサーに登録された回数。
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7448,6 +7496,14 @@ crash-before-flush ウィンドウの後、ロード時に `unique_key_index.sst
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 このサーバー上で、パーティションごとの UNIQUE KEY ミューテックスが保持されていた実時間の合計 (全取得にわたる保持時間をマイクロ秒単位で合計した値) 。
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+オープン済みの UNIQUE KEY SST リーダーがリーダーキャッシュ内で見つかり、SST を再オープンせずに済んだ回数。
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+オープンされた UNIQUE KEY SST リーダーがリーダーキャッシュに存在せず、SST を再オープンする必要があった回数 (フッター、索引、フィルタの各Blockを読み込む) 。
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
