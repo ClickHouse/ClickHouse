@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
+# no-random-detach: the reattached table starts with an empty query condition cache, so the expected cache hits do not happen.
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica, so a hit is
 #                       deterministic only on a single replica

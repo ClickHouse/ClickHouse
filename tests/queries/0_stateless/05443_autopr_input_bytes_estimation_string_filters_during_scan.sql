@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- no-random-detach: the reattached table does not find its entries in the uncompressed cache.
 -- no-parallel: the check of the reads served from the uncompressed cache needs the entries to stay there, and the cache is
 -- shared with the other tests, which evict them. The cache is cleared for the same reason: the entries left by the previous
 -- runs evict those of this one.
