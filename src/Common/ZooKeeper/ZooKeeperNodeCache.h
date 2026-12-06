@@ -4,17 +4,10 @@
 #include <unordered_set>
 #include <mutex>
 #include <memory>
-#include <optional>
-#include <Poco/Event.h>
-#include "ZooKeeper.h"
-#include "Common.h"
-
-namespace DB
-{
-    namespace ErrorCodes
-    {
-    }
-}
+#include <base/defines.h>
+#include <Common/SecretString.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/Common.h>
 
 namespace zkutil
 {
@@ -22,6 +15,7 @@ namespace zkutil
 /// This class allows querying the contents of ZooKeeper nodes and caching the results.
 /// Watches are set for cached nodes and for nodes that were nonexistent at the time of query.
 /// After a watch fires, the callback or event that was passed by the user is notified.
+/// A get() without an event reads the node directly: nothing is cached and no watch is set.
 ///
 /// NOTE: methods of this class are not thread-safe.
 ///
@@ -34,17 +28,18 @@ public:
     explicit ZooKeeperNodeCache(GetZooKeeper get_zookeeper);
 
     ZooKeeperNodeCache(const ZooKeeperNodeCache &) = delete;
-    ZooKeeperNodeCache(ZooKeeperNodeCache &&) = default;
+    ZooKeeperNodeCache(ZooKeeperNodeCache &&) = delete;
 
     struct ZNode
     {
         bool exists = false;
-        std::string contents;
+        DB::SecretString contents;
         Coordination::Stat stat{};
     };
 
-    ZNode get(const std::string & path, EventPtr watch_event);
-    ZNode get(const std::string & path, Coordination::WatchCallback watch_callback);
+    ZNode get(const std::string & path, Coordination::EventPtr caller_watch_event);
+
+    void sync();
 
 private:
     GetZooKeeper get_zookeeper;
@@ -57,6 +52,10 @@ private:
     };
 
     std::shared_ptr<Context> context;
+
+    /// Shared by all watches of this cache, so the client registers each path once.
+    Coordination::WatchCallbackPtr watch_callback;
+    Coordination::EventPtr watch_callback_event;
 
     std::unordered_map<std::string, ZNode> path_to_cached_znode;
 };

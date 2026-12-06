@@ -1,19 +1,35 @@
-#include "InternalTextLogsQueue.h"
+#include <Interpreters/InternalTextLogsQueue.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Common/DNSResolver.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/Message.h>
+
+#include <chrono>
 
 
 namespace DB
 {
 
-InternalTextLogsQueue::InternalTextLogsQueue()
-        : ConcurrentBoundedQueue<MutableColumns>(std::numeric_limits<int>::max()),
+InternalTextLogsQueue::InternalTextLogsQueue(size_t max_entries_)
+        : ConcurrentBoundedQueue<MutableColumns>(max_entries_),
           max_priority(Poco::Message::Priority::PRIO_INFORMATION) {}
+
+void InternalTextLogsQueue::pushOrDrop(MutableColumns && columns)
+{
+    /// The unbounded queue never fills, so a blocking push never waits.
+    if (maxFill() == UNBOUNDED) [[likely]]
+    {
+        [[maybe_unused]] bool pushed = emplace(std::move(columns));
+        return;
+    }
+
+    if (!tryEmplace(/*milliseconds=*/ 0, std::move(columns)))
+        dropped_logs.fetch_add(1, std::memory_order_relaxed);
+}
 
 
 Block InternalTextLogsQueue::getSampleBlock()
@@ -40,10 +56,31 @@ void InternalTextLogsQueue::pushBlock(Block && log_block)
 {
     static Block sample_block = getSampleBlock();
 
-    if (blocksHaveEqualStructure(sample_block, log_block))
+    /// The block is laid out by another server, and the columns of the queue are appended to each other
+    /// when they are sent to the client, so even the representation of every column has to be the expected
+    /// one. That is why it is not `blocksHaveEqualStructure`, for which a sparse column is equal to an ordinary one.
+    if (blocksHaveIdenticalStructure(sample_block, log_block))
         (void)(emplace(log_block.mutateColumns()));
     else
         LOG_WARNING(getLogger("InternalTextLogsQueue"), "Log block have different structure");
+}
+
+void InternalTextLogsQueue::pushMessage(int priority, std::string_view source, const String & query_id, const String & text)
+{
+    MutableColumns columns = getSampleColumns();
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+
+    size_t i = 0;
+    columns[i++]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
+    columns[i++]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::microseconds>(now).count() % 1000000));
+    columns[i++]->insert(DNSResolver::instance().getHostName());
+    columns[i++]->insert(query_id);
+    columns[i++]->insert(static_cast<UInt64>(0)); /// thread_id
+    columns[i++]->insert(static_cast<Int64>(priority));
+    columns[i++]->insert(String(source));
+    columns[i++]->insert(text);
+
+    pushOrDrop(std::move(columns));
 }
 
 std::string_view InternalTextLogsQueue::getPriorityName(int priority)

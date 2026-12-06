@@ -1,4 +1,4 @@
-if (OS_LINUX)
+if (OS_LINUX OR OS_DARWIN OR OS_FREEBSD)
     option(ENABLE_ICU "Enable ICU" ${ENABLE_LIBRARIES})
 else ()
     option(ENABLE_ICU "Enable ICU" 0)
@@ -40,6 +40,7 @@ set(ICUUC_SOURCES
 "${ICU_SOURCE_DIR}/common/errorcode.cpp"
 "${ICU_SOURCE_DIR}/common/filteredbrk.cpp"
 "${ICU_SOURCE_DIR}/common/filterednormalizer2.cpp"
+"${ICU_SOURCE_DIR}/common/fixedstring.cpp"
 "${ICU_SOURCE_DIR}/common/icudataver.cpp"
 "${ICU_SOURCE_DIR}/common/icuplug.cpp"
 "${ICU_SOURCE_DIR}/common/loadednormalizer2impl.cpp"
@@ -476,16 +477,47 @@ set(ICUI18N_SOURCES
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/empty.cpp" CONTENT " ")
 enable_language(ASM)
 
-if (ARCH_S390X)
-    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/icudt75b_dat.S" )
-else()
-    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/icudt75l_dat.S" )
-endif()
+if (OS_DARWIN)
+    # Fine for both x86 and ARM
+    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/darwin/icudt78l_dat.S")
+elseif (ARCH_S390X)
+    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/icudt78b_dat.S")
+else ()
+    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/icudt78l_dat.S")
+endif ()
 # ^^ you might be confused how for different little endian platforms (x86, ARM) the same assembly files can be used.
 # These files are indeed assembly but they only contain data ('.long' directive), which makes them portable accross CPUs.
 # Only the endianness and the character set (ASCII, EBCDIC) makes a difference, also see
 # https://unicode-org.github.io/icu/userguide/icu_data/#sharing-icu-data-between-platforms, 'Sharing ICU Data Between Platforms')
 # (and as an experiment, try re-generating the data files on x86 vs. ARM, ... you'll get exactly the same files)
+#
+# The data is filtered (`filter.json` in `contrib/icudata`): it has what ClickHouse reads, that is collation,
+# converters, break iteration, normalization, character properties and the English names of languages.
+# The linker discards the ICU code that is not used, but it cannot discard the data for it, so the data for
+# formatting dates, numbers, units and currencies, for time zone names and for transliteration is left out.
+# If you start using such a part of ICU, it fails with `U_MISSING_RESOURCE_ERROR` until the data is regenerated
+# without the corresponding line of the filter.
+
+if (ARCH_AARCH64 AND USE_BTI)
+    # The data file has no code, but without the BTI property the linker disables BTI for the whole executable.
+    # The property is one ELF note, written below as raw 32-bit words:
+    #   .section .note.gnu.property  - the section the linker reads the properties from, 8-byte aligned
+    #   .word 4, 16, 5               - note header: name size (4, "GNU\0"), descriptor size (16), type 5 (NT_GNU_PROPERTY_TYPE_0)
+    #   .asciz "GNU"                 - note name
+    #   .word 0xc0000000, 4, 3, 0    - the descriptor, one property: GNU_PROPERTY_AARCH64_FEATURE_1_AND, its size (4),
+    #                                  its value (bit 0 BTI, bit 1 PAC), padding to 8 bytes
+    # `_AND`: the linker ANDs the value over all inputs, so BTI stays on only if every object has bit 0 set.
+    # `readelf -n` shows it as "aarch64 feature: BTI, PAC".
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/icudata_bti.S" CONTENT
+"#include \"${ICUDATA_SOURCE_FILE}\"
+.section .note.gnu.property,\"a\"
+.p2align 3
+.word 4, 16, 5
+.asciz \"GNU\"
+.word 0xc0000000, 4, 3, 0
+")
+    set(ICUDATA_SOURCE_FILE "${CMAKE_CURRENT_BINARY_DIR}/icudata_bti.S")
+endif ()
 
 set(ICUDATA_SOURCES
     "${ICUDATA_SOURCE_FILE}"

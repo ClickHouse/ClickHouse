@@ -1,5 +1,6 @@
--- Tags: long, zookeeper, no-replicated-database
+-- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree
 -- Tag no-replicated-database: Old syntax is not allowed
+-- no-shared-merge-tree: old syntax not allowed
 
 DROP TABLE IF EXISTS test_alter_on_mutation;
 
@@ -10,7 +11,8 @@ CREATE TABLE test_alter_on_mutation
   value String
 )
 ENGINE ReplicatedMergeTree('/clickhouse/tables/{database}/test_01062/alter_on_mutation', '1')
-ORDER BY key PARTITION BY date;
+ORDER BY key PARTITION BY date
+SETTINGS add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO test_alter_on_mutation select toDate('2020-01-05'), number, toString(number) from system.numbers limit 100;
 INSERT INTO test_alter_on_mutation select toDate('2020-01-06'), number, toString(number) from system.numbers limit 100;
@@ -50,7 +52,6 @@ ALTER TABLE test_alter_on_mutation ADD COLUMN value String DEFAULT '10';
 
 SELECT sum(cast(value as UInt64)) from test_alter_on_mutation;
 
--- TODO(alesap)
 OPTIMIZE table test_alter_on_mutation FINAL;
 
 ALTER TABLE test_alter_on_mutation MODIFY COLUMN value UInt64 DEFAULT 10;

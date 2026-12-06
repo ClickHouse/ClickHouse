@@ -8,83 +8,79 @@ Header: count() UInt64
   Aggregating
   Header: __table1.a2 String
           count() UInt64
-    Expression ((Before GROUP BY + DROP unused columns after JOIN))
+    Expression ((Before GROUP BY + Post Join Actions))
     Header: __table1.a2 String
       Join (JOIN FillRightFirst)
       Header: __table1.a2 String
-              __table3.c1 UInt64
-        Expression ((JOIN actions + DROP unused columns after JOIN))
-        Header: __table1.a2 String
-                __table3.c1 UInt64
+        Expression ((Left Pre Join Actions + Post Join Actions))
+        Header: __table3.c1 UInt64
+                __table1.a2 String
           Join (JOIN FillRightFirst)
           Header: __table1.a2 String
-                  __table2.b1 UInt64
                   __table3.c1 UInt64
-            Expression ((JOIN actions + DROP unused columns after JOIN))
-            Header: __table1.a2 String
-                    __table2.b1 UInt64
+            Expression ((Left Pre Join Actions + Post Join Actions))
+            Header: __table2.b1 UInt64
+                    __table1.a2 String
               Join (JOIN FillRightFirst)
-              Header: __table1.a1 UInt64
-                      __table1.a2 String
+              Header: __table1.a2 String
                       __table2.b1 UInt64
-                Expression ((JOIN actions + Change column names to column identifiers))
+                Expression ((Left Pre Join Actions + Change column names to column identifiers))
                 Header: __table1.a1 UInt64
                         __table1.a2 String
-                  ReadFromMemoryStorage
+                  ReadFromMergeTree (default.a)
                   Header: a1 UInt64
                           a2 String
-                Expression ((JOIN actions + Change column names to column identifiers))
+                Expression ((Right Pre Join Actions + Change column names to column identifiers))
                 Header: __table2.b1 UInt64
-                  ReadFromMemoryStorage
+                  ReadFromMergeTree (default.b)
                   Header: b1 UInt64
-            Expression ((JOIN actions + Change column names to column identifiers))
+            Expression ((Right Pre Join Actions + Change column names to column identifiers))
             Header: __table3.c1 UInt64
-              ReadFromMemoryStorage
+              ReadFromMergeTree (default.c)
               Header: c1 UInt64
-        Expression ((JOIN actions + Change column names to column identifiers))
+        Expression ((Right Pre Join Actions + Change column names to column identifiers))
         Header: __table4.d1 UInt64
-          ReadFromMemoryStorage
+          ReadFromMergeTree (default.d)
           Header: d1 UInt64
 EXPLAIN PLAN header = 1
 SELECT a.a2, d.d2 FROM a JOIN b USING (k) JOIN c USING (k) JOIN d USING (k)
 ;
-Expression ((Project names + (Projection + DROP unused columns after JOIN)))
+Expression (((Project names + Projection) + Post Join Actions))
 Header: a2 String
         d2 String
   Join (JOIN FillRightFirst)
   Header: __table1.a2 String
-          __table1.k UInt64
           __table4.d2 String
-    Expression (DROP unused columns after JOIN)
-    Header: __table1.a2 String
-            __table1.k UInt64
+    Expression ((Left Pre Join Actions + Post Join Actions))
+    Header: __table1.k UInt64
+            __table1.a2 String
       Join (JOIN FillRightFirst)
-      Header: __table1.a2 String
-              __table1.k UInt64
-        Expression (DROP unused columns after JOIN)
-        Header: __table1.a2 String
-                __table1.k UInt64
+      Header: __table1.k UInt64
+              __table1.a2 String
+        Expression ((Left Pre Join Actions + Post Join Actions))
+        Header: __table1.k UInt64
+                __table1.a2 String
           Join (JOIN FillRightFirst)
-          Header: __table1.a2 String
-                  __table1.k UInt64
-            Expression (Change column names to column identifiers)
-            Header: __table1.a2 String
-                    __table1.k UInt64
-              ReadFromMemoryStorage
+          Header: __table1.k UInt64
+                  __table1.a2 String
+            Expression ((Left Pre Join Actions + Change column names to column identifiers))
+            Header: __table1.k UInt64
+                    __table1.a2 String
+              ReadFromMergeTree (default.a)
               Header: a2 String
                       k UInt64
-            Expression (Change column names to column identifiers)
+            Expression ((Right Pre Join Actions + Change column names to column identifiers))
             Header: __table2.k UInt64
-              ReadFromMemoryStorage
+              ReadFromMergeTree (default.b)
               Header: k UInt64
-        Expression (Change column names to column identifiers)
+        Expression ((Right Pre Join Actions + Change column names to column identifiers))
         Header: __table3.k UInt64
-          ReadFromMemoryStorage
+          ReadFromMergeTree (default.c)
           Header: k UInt64
-    Expression (Change column names to column identifiers)
-    Header: __table4.d2 String
-            __table4.k UInt64
-      ReadFromMemoryStorage
+    Expression ((Right Pre Join Actions + Change column names to column identifiers))
+    Header: __table4.k UInt64
+            __table4.d2 String
+      ReadFromMergeTree (default.d)
       Header: d2 String
               k UInt64
 EXPLAIN PLAN header = 1
@@ -99,53 +95,45 @@ Header: bx String
   Sorting (Sorting for ORDER BY)
   Header: __table1.a2 String
           __table2.bx String
-    Expression ((Before ORDER BY + (Projection + )))
+    Expression (((Before ORDER BY + (Projection + WHERE)) + Post Join Actions))
     Header: __table1.a2 String
             __table2.bx String
       Join (JOIN FillRightFirst)
       Header: __table1.a2 String
               __table2.bx String
-              __table4.c2 String
-              __table4.c1 UInt64
-        Expression
-        Header: __table1.a2 String
+        Expression ((Left Pre Join Actions + Post Join Actions))
+        Header: __table4.c1 UInt64
+                __table1.a2 String
                 __table2.bx String
-                __table4.c2 String
-                __table4.c1 UInt64
           Join (JOIN FillRightFirst)
           Header: __table1.a2 String
                   __table2.bx String
-                  __table2.b1 UInt64
-                  __table4.c2 String
                   __table4.c1 UInt64
-            Expression ((JOIN actions + DROP unused columns after JOIN))
-            Header: __table1.a2 String
+            Expression ((Left Pre Join Actions + Post Join Actions))
+            Header: __table2.b1 UInt64
+                    __table1.a2 String
                     __table2.bx String
-                    __table2.b1 UInt64
               Join (JOIN FillRightFirst)
-              Header: __table1.a1 UInt64
-                      __table1.a2 String
-                      __table2.bx String
+              Header: __table1.a2 String
                       __table2.b1 UInt64
-                Expression ((JOIN actions + Change column names to column identifiers))
+                      __table2.bx String
+                Expression ((Left Pre Join Actions + Change column names to column identifiers))
                 Header: __table1.a1 UInt64
                         __table1.a2 String
-                  ReadFromMemoryStorage
+                  ReadFromMergeTree (default.a)
                   Header: a1 UInt64
                           a2 String
-                Expression ((JOIN actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
                 Header: __table2.b1 UInt64
                         __table2.bx String
-                  ReadFromMemoryStorage
+                  ReadFromMergeTree (default.b)
                   Header: b1 UInt64
                           b2 String
-            Filter (( + (JOIN actions + Change column names to column identifiers)))
+            Expression ((Right Pre Join Actions + (WHERE + Change column names to column identifiers)))
             Header: __table4.c1 UInt64
-                    __table4.c2 String
-              ReadFromMemoryStorage
+              ReadFromMergeTree (default.c)
               Header: c1 UInt64
-                      c2 String
-        Expression ((JOIN actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
         Header: __table5.d1 UInt64
           ReadFromSystemNumbers
           Header: number UInt64

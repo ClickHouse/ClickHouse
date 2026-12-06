@@ -63,7 +63,6 @@ namespace Util
     /// via the config() member function) consisting of:
     ///   - a MapConfiguration (priority -100) storing application-specific
     ///     properties, as well as properties from bound command line arguments.
-    ///   - a SystemConfiguration (priority 100)
     ///   - the configurations loaded with loadConfiguration().
     ///
     /// The Application class sets a few default properties in
@@ -113,8 +112,7 @@ namespace Util
         enum ConfigPriority
         {
             PRIO_APPLICATION = -100,
-            PRIO_DEFAULT = 0,
-            PRIO_SYSTEM = 100
+            PRIO_DEFAULT = 0
         };
 
         Application();
@@ -362,7 +360,7 @@ namespace Util
         void setArgs(int argc, char * argv[]);
         void setArgs(const ArgVec & args);
         void getApplicationPath(Poco::Path & path) const;
-        void processOptions();
+        void processPocoOptions();
         bool findAppConfigFile(const std::string & appName, const std::string & extension, Poco::Path & path) const;
         bool findAppConfigFile(const Path & basePath, const std::string & appName, const std::string & extension, Poco::Path & path) const;
 

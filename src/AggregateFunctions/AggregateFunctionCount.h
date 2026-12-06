@@ -1,23 +1,16 @@
 #pragma once
 
-#include <IO/VarInt.h>
-#include <IO/WriteHelpers.h>
+#include "config.h"
+#include <base/arithmeticOverflow.h>
 
-#include <array>
+#include <IO/VarInt.h>
+
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Common/assert_cast.h>
-
-#include "config.h"
-
-#if USE_EMBEDDED_COMPILER
-#    include <llvm/IR/IRBuilder.h>
-#    include <DataTypes/Native.h>
-#endif
 
 
 namespace DB
@@ -29,18 +22,13 @@ struct AggregateFunctionCountData
     UInt64 count = 0;
 };
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 
 /// Simply count number of calls.
-class AggregateFunctionCount final : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCount>
+class AggregateFunctionCount final : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCount>
 {
 public:
     explicit AggregateFunctionCount(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper(argument_types_, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8(argument_types_, {}, createResultType())
     {}
 
     String getName() const override { return "count"; }
@@ -119,14 +107,26 @@ public:
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        data(place).count += data(rhs).count;
+        /// The merged count is the modular `UInt64` sum of the partial counts (see `getMergedValueBound`), e.g. for a
+        /// state multiplied by a large number with repeated merges.
+        data(place).count = common::addIgnoreOverflow(data(place).count, data(rhs).count);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
         writeVarUInt(data(place).count, buf);
+    }
+
+    std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
+    {
+        return VAR_UINT_MAX_SIZE;
+    }
+
+    char * serializeToMemory(ConstAggregateDataPtr __restrict place, char * dst, std::optional<size_t> /* version */) const override
+    {
+        return writeVarUInt(data(place).count, dst);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -137,6 +137,15 @@ public:
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
         assert_cast<ColumnUInt64 &>(to).getData().push_back(data(place).count);
+    }
+
+    /// The merged count is the modular `UInt64` sum of the partial counts, which never exceeds
+    /// their saturating sum - see `MergedValueBound::Subadditive`.
+    MergedValueBound getMergedValueBound() const override { return MergedValueBound::Subadditive; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::RowCount};
     }
 
     /// Reset the state to specified value. This function is not the part of common interface.
@@ -145,215 +154,26 @@ public:
         data(place).count = new_count;
     }
 
+    void setSumAndCount(AggregateDataPtr __restrict place, const Field & /*sum*/, UInt64 count) const override { set(place, count); }
+
     AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr &, const DataTypes & types, const Array & params, const AggregateFunctionProperties & /*properties*/) const override;
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
-    {
-        bool is_compilable = true;
-        for (const auto & argument_type : argument_types)
-            is_compilable &= canBeNativeType(*argument_type);
-
-        return is_compilable;
-    }
-
-    void compileCreate(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-        b.CreateMemSet(aggregate_data_ptr, llvm::ConstantInt::get(b.getInt8Ty(), 0), sizeof(AggregateFunctionCountData), llvm::assumeAligned(this->alignOfData()));
-    }
-
-    void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType &) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-
-        auto * count_value_ptr = aggregate_data_ptr;
-        auto * count_value = b.CreateLoad(return_type, count_value_ptr);
-        auto * updated_count_value = b.CreateAdd(count_value, llvm::ConstantInt::get(return_type, 1));
-
-        b.CreateStore(updated_count_value, count_value_ptr);
-    }
-
-    void compileMerge(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_dst_ptr, llvm::Value * aggregate_data_src_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-
-        auto * count_value_dst_ptr = aggregate_data_dst_ptr;
-        auto * count_value_dst = b.CreateLoad(return_type, count_value_dst_ptr);
-
-        auto * count_value_src_ptr = aggregate_data_src_ptr;
-        auto * count_value_src = b.CreateLoad(return_type, count_value_src_ptr);
-
-        auto * count_value_dst_updated = b.CreateAdd(count_value_dst, count_value_src);
-
-        b.CreateStore(count_value_dst_updated, count_value_dst_ptr);
-    }
-
-    llvm::Value * compileGetResult(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-        auto * count_value_ptr = aggregate_data_ptr;
-
-        return b.CreateLoad(return_type, count_value_ptr);
-    }
+    bool isCompilable() const override;
+    void compileCreate(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override;
+    void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType &) const override;
+    void compileMerge(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_dst_ptr, llvm::Value * aggregate_data_src_ptr) const override;
+    llvm::Value * compileGetResult(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override;
 
 #endif
-
 };
 
-
-/// Simply count number of not-NULL values.
-class AggregateFunctionCountNotNullUnary final
-    : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
-{
-public:
-    AggregateFunctionCountNotNullUnary(const DataTypePtr & argument, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
-    {
-        if (!argument->isNullable())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Not Nullable data type passed to AggregateFunctionCountNotNullUnary");
-    }
-
-    String getName() const override { return "count"; }
-
-    static DataTypePtr createResultType()
-    {
-        return std::make_shared<DataTypeUInt64>();
-    }
-
-    bool allocatesMemoryInArena() const override { return false; }
-
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
-    {
-        data(place).count += !assert_cast<const ColumnNullable &>(*columns[0]).isNullAt(row_num);
-    }
-
-    void addBatchSinglePlace(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr __restrict place,
-        const IColumn ** columns,
-        Arena *,
-        ssize_t if_argument_pos) const override
-    {
-        const auto & nc = assert_cast<const ColumnNullable &>(*columns[0]);
-        if (if_argument_pos >= 0)
-        {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            data(place).count += countBytesInFilterWithNull(flags, nc.getNullMapData().data(), row_begin, row_end);
-        }
-        else
-        {
-            size_t rows = row_end - row_begin;
-            data(place).count += rows - countBytesInFilter(nc.getNullMapData().data(), row_begin, row_end);
-        }
-    }
-
-    bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const override
-    {
-        return this->getName() == rhs.getName();
-    }
-
-    DataTypePtr getNormalizedStateType() const override
-    {
-        /// Return normalized state type: count()
-        AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
-            AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
-    }
-
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
-    {
-        data(place).count += data(rhs).count;
-    }
-
-    void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
-    {
-        writeVarUInt(data(place).count, buf);
-    }
-
-    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
-    {
-        readVarUInt(data(place).count, buf);
-    }
-
-    void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
-    {
-        assert_cast<ColumnUInt64 &>(to).getData().push_back(data(place).count);
-    }
-
-
-#if USE_EMBEDDED_COMPILER
-
-    bool isCompilable() const override
-    {
-        bool is_compilable = true;
-        for (const auto & argument_type : argument_types)
-            is_compilable &= canBeNativeType(*argument_type);
-
-
-        return is_compilable;
-    }
-
-    void compileCreate(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-        b.CreateMemSet(aggregate_data_ptr, llvm::ConstantInt::get(b.getInt8Ty(), 0), sizeof(AggregateFunctionCountData), llvm::assumeAligned(this->alignOfData()));
-    }
-
-    void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-
-        auto * is_null_value = b.CreateExtractValue(arguments[0].value, {1});
-        auto * increment_value = b.CreateSelect(is_null_value, llvm::ConstantInt::get(return_type, 0), llvm::ConstantInt::get(return_type, 1));
-
-        auto * count_value_ptr = aggregate_data_ptr;
-        auto * count_value = b.CreateLoad(return_type, count_value_ptr);
-        auto * updated_count_value = b.CreateAdd(count_value, increment_value);
-
-        b.CreateStore(updated_count_value, count_value_ptr);
-    }
-
-    void compileMerge(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_dst_ptr, llvm::Value * aggregate_data_src_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-
-        auto * count_value_dst_ptr = aggregate_data_dst_ptr;
-        auto * count_value_dst = b.CreateLoad(return_type, count_value_dst_ptr);
-
-        auto * count_value_src_ptr = aggregate_data_src_ptr;
-        auto * count_value_src = b.CreateLoad(return_type, count_value_src_ptr);
-
-        auto * count_value_dst_updated = b.CreateAdd(count_value_dst, count_value_src);
-
-        b.CreateStore(count_value_dst_updated, count_value_dst_ptr);
-    }
-
-    llvm::Value * compileGetResult(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override
-    {
-        llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
-
-        auto * return_type = toNativeType(b, this->getResultType());
-        auto * count_value_ptr = aggregate_data_ptr;
-
-        return b.CreateLoad(return_type, count_value_ptr);
-    }
-
-#endif
-
-};
+/// Build a one-row column holding a single `count()` aggregate state pre-set to `num_rows`.
+/// `count_function` must be a `count` aggregate function (its state layout is written via
+/// `AggregateFunctionCount::set`). Shared by the trivial-count / count-from-index optimizations that
+/// replace a subplan with a `ReadFromPreparedSource` emitting a precomputed count state.
+ColumnPtr createSingleCountStateColumn(const AggregateFunctionPtr & count_function, UInt64 num_rows);
 
 }

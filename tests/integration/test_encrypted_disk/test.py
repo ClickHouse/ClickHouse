@@ -1,9 +1,11 @@
+import os.path
+
 import pytest
-import os.path
-from helpers.cluster import ClickHouseCluster
+
 from helpers.client import QueryRuntimeException
-import os.path
+from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
+from helpers.config_cluster import minio_secret_key
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
@@ -13,7 +15,7 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     main_configs=["configs/storage.xml", "configs/allow_backup_path.xml"],
-    tmpfs=["/disk:size=100M"],
+    tmpfs=["/test_encrypted_disk:size=100M"],
     external_dirs=["/backups/"],
     with_minio=True,
     stay_alive=True,
@@ -506,7 +508,9 @@ def test_backup_restore(
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        SETTINGS storage_policy='{old_storage_policy}'
+        -- min_bytes_for_full_part_storage=0: the test reads `data.bin` from the backup, and on object
+        -- storage a small part is in packed storage by default, with no separate `data.bin`.
+        SETTINGS storage_policy='{old_storage_policy}', min_bytes_for_full_part_storage=0
         """
     )
 
@@ -517,7 +521,7 @@ def test_backup_restore(
     backup_name = new_backup_name()
     if backup_type == "S3":
         backup_destination = (
-            f"S3('http://minio1:9001/root/backups/{backup_name}', 'minio', 'minio123')"
+            f"S3('http://minio1:9001/root/backups/{backup_name}', 'minio', '{minio_secret_key}')"
         )
     elif backup_type == "File":
         backup_destination = f"File('/backups/{backup_name}/')"
@@ -551,7 +555,7 @@ def test_backup_restore(
             found_encrypted_in_backup = file.read().startswith(b"ENC")
             assert found_encrypted_in_backup == expect_encrypted_in_backup
 
-    node.query(f"DROP TABLE encrypted_test SYNC")
+    node.query("DROP TABLE encrypted_test SYNC")
 
     if storage_policy_changed:
         node.query(

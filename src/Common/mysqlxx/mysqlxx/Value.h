@@ -1,19 +1,10 @@
 #pragma once
 
-#include <string.h>
-#include <stdio.h>
-#include <time.h>
-#include <math.h>
-
-#include <string>
-#include <limits>
-
-#include <base/preciseExp10.h>
-#include <base/types.h>
-#include <Common/DateLUT.h>
-
-#include <mysqlxx/Types.h>
 #include <Common/LocalDateTime.h>
+#include <mysqlxx/Types.h>
+
+#include <ostream>
+#include <string>
 
 
 namespace mysqlxx
@@ -47,15 +38,15 @@ class ResultBase;
 class Value
 {
 public:
-    /** Параметр res_ используется только для генерации подробной информации в исключениях.
-      * Можно передать NULL - тогда подробной информации в исключениях не будет.
+    /** Parameter res_ is used only for generating detailed information in exceptions.
+      * You can pass NULL - then there will be no detailed information in exceptions.
       */
     Value(const char * data_, size_t length_, const ResultBase * res_) : m_data(data_), m_length(length_), res(res_)
     {
     }
 
-    /// Получить значение bool.
-    bool getBool() const
+    /// Get bool value.
+    [[nodiscard]] bool getBool() const
     {
         if (unlikely(isNull()))
             throwException("Value is NULL");
@@ -63,8 +54,8 @@ public:
         return m_length > 0 && m_data[0] != '0';
     }
 
-    /// Получить беззнаковое целое.
-    UInt64 getUInt() const
+    /// Get unsigned integer.
+    [[nodiscard]] UInt64 getUInt() const
     {
         if (unlikely(isNull()))
             throwException("Value is NULL");
@@ -72,14 +63,14 @@ public:
         return readUIntText(m_data, m_length);
     }
 
-    /// Получить целое со знаком или дату или дату-время (в unix timestamp согласно текущей тайм-зоне).
-    Int64 getInt() const
+    /// Get signed integer or date or date-time (as unix timestamp according to current time zone).
+    [[nodiscard]] Int64 getInt() const
     {
         return getIntOrDateTime();
     }
 
-    /// Получить число с плавающей запятой.
-    double getDouble() const
+    /// Get floating point number.
+    [[nodiscard]] double getDouble() const
     {
         if (unlikely(isNull()))
             throwException("Value is NULL");
@@ -87,20 +78,20 @@ public:
         return readFloatText(m_data, m_length);
     }
 
-    /// Получить дату-время (из значения вида '2011-01-01 00:00:00').
-    LocalDateTime getDateTime() const
+    /// Get date-time (from value like '2011-01-01 00:00:00').
+    [[nodiscard]] LocalDateTime getDateTime() const
     {
         return LocalDateTime(data(), size());
     }
 
-    /// Получить дату (из значения вида '2011-01-01' или '2011-01-01 00:00:00').
-    LocalDate getDate() const
+    /// Get date (from value like '2011-01-01' or '2011-01-01 00:00:00').
+    [[nodiscard]] LocalDate getDate() const
     {
         return LocalDate(data(), size());
     }
 
-    /// Получить строку.
-    std::string getString() const
+    /// Get string.
+    [[nodiscard]] std::string getString() const
     {
         if (unlikely(isNull()))
             throwException("Value is NULL");
@@ -108,27 +99,27 @@ public:
         return std::string(m_data, m_length);
     }
 
-    /// Является ли NULL.
-    bool isNull() const
+    /// Is NULL.
+    [[nodiscard]] bool isNull() const
     {
         return m_data == nullptr;
     }
 
-    /// Для совместимости (используйте вместо этого метод isNull())
+    /// For compatibility (use isNull() method instead)
     bool is_null() const { return isNull(); } /// NOLINT
 
-    /** Получить любой поддерживаемый тип (для шаблонного кода).
-      * Поддерживаются основные типы, а также любые типы с конструктором от Value (для удобства расширения).
+    /** Get any supported type (for template code).
+      * Basic types are supported, as well as any types with constructor from Value (for convenient extension).
       */
     template <typename T> T get() const;
 
-    /// Для совместимости. Не рекомендуется к использованию, так как неудобен (часто возникают неоднозначности).
+    /// For compatibility. Not recommended for use as it's inconvenient (ambiguities often arise).
     template <typename T> operator T() const { return get<T>(); } /// NOLINT
 
-    const char * data() const     { return m_data; }
-    size_t length() const         { return m_length; }
-    size_t size() const         { return m_length; }
-    bool empty() const             { return 0 == m_length; }
+    [[nodiscard]] const char * data() const     { return m_data; }
+    [[nodiscard]] size_t length() const         { return m_length; }
+    [[nodiscard]] size_t size() const         { return m_length; }
+    [[nodiscard]] bool empty() const             { return 0 == m_length; }
 
 private:
     const char * m_data;
@@ -136,115 +127,61 @@ private:
     const ResultBase * res;
 
 
-    bool checkDateTime() const
+    [[nodiscard]] bool checkDateTime() const
     {
         return (m_length == 10 || m_length == 19) && m_data[4] == '-' && m_data[7] == '-';
     }
 
 
-    time_t getDateTimeImpl() const
-    {
-        const auto & date_lut = DateLUT::instance();
+    [[nodiscard]] time_t getDateTimeImpl() const;
 
-        if (m_length == 10)
-        {
-            return date_lut.makeDate(
-                (m_data[0] - '0') * 1000 + (m_data[1] - '0') * 100 + (m_data[2] - '0') * 10 + (m_data[3] - '0'),
-                (m_data[5] - '0') * 10 + (m_data[6] - '0'),
-                (m_data[8] - '0') * 10 + (m_data[9] - '0'));
-        }
-        else if (m_length == 19)
-        {
-            return date_lut.makeDateTime(
-                (m_data[0] - '0') * 1000 + (m_data[1] - '0') * 100 + (m_data[2] - '0') * 10 + (m_data[3] - '0'),
-                (m_data[5] - '0') * 10 + (m_data[6] - '0'),
-                (m_data[8] - '0') * 10 + (m_data[9] - '0'),
-                (m_data[11] - '0') * 10 + (m_data[12] - '0'),
-                (m_data[14] - '0') * 10 + (m_data[15] - '0'),
-                (m_data[17] - '0') * 10 + (m_data[18] - '0'));
-        }
-        else
-            throwException("Cannot parse DateTime");
-
-        return 0;    /// avoid warning. /// NOLINT
-    }
+    [[nodiscard]] time_t getDateImpl() const;
 
 
-    time_t getDateImpl() const
-    {
-        const auto & date_lut = DateLUT::instance();
-
-        if (m_length == 10 || m_length == 19)
-        {
-            return date_lut.makeDate(
-                (m_data[0] - '0') * 1000 + (m_data[1] - '0') * 100 + (m_data[2] - '0') * 10 + (m_data[3] - '0'),
-                (m_data[5] - '0') * 10 + (m_data[6] - '0'),
-                (m_data[8] - '0') * 10 + (m_data[9] - '0'));
-        }
-        else
-            throwException("Cannot parse Date");
-
-        return 0;    /// avoid warning. /// NOLINT
-    }
-
-
-    Int64 getIntImpl() const
+    [[nodiscard]] Int64 getIntImpl() const
     {
         return readIntText(m_data, m_length);
     }
 
 
-    Int64 getIntOrDateTime() const
+    [[nodiscard]] Int64 getIntOrDateTime() const
     {
         if (unlikely(isNull()))
             throwException("Value is NULL");
 
         if (checkDateTime())
             return getDateTimeImpl();
-        else
-            return getIntImpl();
+        return getIntImpl();
     }
 
 
-    Int64 getIntOrDate() const
-    {
-        if (unlikely(isNull()))
-            throwException("Value is NULL");
-
-        if (checkDateTime())
-            return getDateImpl();
-        else
-        {
-            const auto & date_lut = DateLUT::instance();
-            return date_lut.toDate(getIntImpl());
-        }
-    }
+    [[nodiscard]] Int64 getIntOrDate() const;
 
 
-    /// Прочитать беззнаковое целое в простом формате из не-0-terminated строки.
+    /// Read unsigned integer in simple format from non-0-terminated string.
     UInt64 readUIntText(const char * buf, size_t length) const;
 
-    /// Прочитать знаковое целое в простом формате из не-0-terminated строки.
+    /// Read signed integer in simple format from non-0-terminated string.
     Int64 readIntText(const char * buf, size_t length) const;
 
-    /// Прочитать число с плавающей запятой в простом формате, с грубым округлением, из не-0-terminated строки.
+    /// Read floating point number in simple format, with rough rounding, from non-0-terminated string.
     double readFloatText(const char * buf, size_t length) const;
 
-    /// Выкинуть исключение с подробной информацией
+    /// Throw exception with detailed information
     [[noreturn]] void throwException(const char * text) const;
 };
 
 
 template <> inline bool                 Value::get<bool                 >() const { return getBool(); }
-template <> inline char                 Value::get<char                 >() const { return getInt(); }
-template <> inline signed char          Value::get<signed char          >() const { return getInt(); }
-template <> inline unsigned char        Value::get<unsigned char        >() const { return getUInt(); }
-template <> inline char8_t              Value::get<char8_t              >() const { return getUInt(); }
-template <> inline short                Value::get<short                >() const { return getInt(); } /// NOLINT
-template <> inline unsigned short       Value::get<unsigned short       >() const { return getUInt(); } /// NOLINT
+template <> inline char                 Value::get<char                 >() const { return static_cast<char>(getInt()); }
+template <> inline signed char          Value::get<signed char          >() const { return static_cast<signed char>(getInt()); }
+template <> inline unsigned char        Value::get<unsigned char        >() const { return static_cast<unsigned char>(getUInt()); }
+template <> inline char8_t              Value::get<char8_t              >() const { return static_cast<char8_t>(getUInt()); }
+template <> inline short                Value::get<short                >() const { return static_cast<short>(getInt()); } /// NOLINT
+template <> inline unsigned short       Value::get<unsigned short       >() const { return static_cast<unsigned short>(getUInt()); } /// NOLINT
 template <> inline int                  Value::get<int                  >() const { return static_cast<int>(getInt()); }
 template <> inline unsigned int         Value::get<unsigned int         >() const { return static_cast<unsigned int>(getUInt()); }
-template <> inline long                 Value::get<long                 >() const { return getInt(); } /// NOLINT
+template <> inline long                 Value::get<long                 >() const { return static_cast<long>(getInt()); } /// NOLINT
 template <> inline unsigned long        Value::get<unsigned long        >() const { return getUInt(); } /// NOLINT
 template <> inline long long            Value::get<long long            >() const { return getInt(); } /// NOLINT
 template <> inline unsigned long long   Value::get<unsigned long long   >() const { return getUInt(); } /// NOLINT

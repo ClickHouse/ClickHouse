@@ -1,5 +1,5 @@
 set (ENABLE_KRB5_DEFAULT ${ENABLE_LIBRARIES})
-if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT (CMAKE_SYSTEM_NAME MATCHES "Darwin" AND NOT CMAKE_CROSSCOMPILING))
+if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
     message (WARNING "krb5 disabled in non-Linux and non-native-Darwin environments")
     set (ENABLE_KRB5_DEFAULT 0)
 endif ()
@@ -132,16 +132,18 @@ set(ALL_SRCS
     "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/ser_sctx.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/k5sealv3.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/acquire_cred.c"
-    "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/k5unseal.c"
+    # "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/k5unseal.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/rel_cred.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/util_cksum.c"
+    "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/verify_mic.c"
+    "${KRB5_SOURCE_DIR}/lib/gssapi/krb5/unwrap.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/disp_com_err_status.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/gssapi_generic.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/rel_oid_set.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/oid_ops.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_buffer.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_buffer_set.c"
-    "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_set.c"
+    # "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_set.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_token.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/disp_major_status.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/generic/util_seqstate.c"
@@ -415,6 +417,7 @@ set(ALL_SRCS
     "${KRB5_SOURCE_DIR}/lib/krb5/os/realm_dom.c"
     "${KRB5_SOURCE_DIR}/lib/krb5/os/dnssrv.c"
     "${KRB5_SOURCE_DIR}/lib/krb5/os/mk_faddr.c"
+    "${KRB5_SOURCE_DIR}/lib/krb5/os/addr.c"
     # "${KRB5_SOURCE_DIR}/lib/krb5/os/dnsglue.c"
     "${KRB5_SOURCE_DIR}/lib/krb5/os/sendto_kdc.c"
     "${KRB5_SOURCE_DIR}/lib/krb5/os/hostrealm_registry.c"
@@ -489,18 +492,29 @@ add_custom_command(
     WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/util/et"
 )
 
+# The generators write their path and their arguments into the header, so they run in the directory of the output, and
+# with ENABLE_BUILD_PATH_MAPPING, the generators are found through the link `.clickhouse-source` in the build directory
+# (see `cmake/relative_source_path.sh`): with absolute paths, the binary would depend on where the checkout and the build
+# directory are.
+if (ENABLE_BUILD_PATH_MAPPING)
+    file(RELATIVE_PATH _krb5_source_in_checkout "${ClickHouse_SOURCE_DIR}" "${KRB5_SOURCE_DIR}")
+    file(RELATIVE_PATH KRB5_UTIL_DIR "${KRB5_ET_BIN_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source/${_krb5_source_in_checkout}/util")
+else()
+    set(KRB5_UTIL_DIR "${KRB5_SOURCE_DIR}/util")
+endif()
+
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/error_map.h"
     COMMAND perl
-    -I../../../util
-    ../../../util/gen-map.pl
-    -o${KRB5_ET_BIN_DIR}/error_map.h
+    -I${KRB5_UTIL_DIR}
+    ${KRB5_UTIL_DIR}/gen-map.pl
+    -oerror_map.h
     NAME=gsserrmap
     KEY=OM_uint32
     VALUE=char*
     COMPARE=compare_OM_uint32
     FREEVALUE=free_string
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/krb5"
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 
@@ -512,8 +526,8 @@ add_custom_target(
 
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/errmap.h"
-    COMMAND perl -w -I../../../util  ../../../util/gen.pl bimap ${KRB5_ET_BIN_DIR}/errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/generic"
+    COMMAND perl -w -I${KRB5_UTIL_DIR} ${KRB5_UTIL_DIR}/gen.pl bimap errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 add_custom_target(
@@ -572,12 +586,28 @@ endfunction()
 generate_error_tables()
 
 if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
-    add_custom_command(
-        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h" "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c"
-        COMMAND mig -header kcmrpc.h -user kcmrpc.c -sheader /dev/null -server /dev/null -I"${KRB5_SOURCE_DIR}/lib/krb5/ccache" "${KRB5_SOURCE_DIR}/lib/krb5/ccache/kcmrpc.defs"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include_private"
-    )
-
+    if (NOT CMAKE_CROSSCOMPILING)
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h" "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c"
+            COMMAND mig -header kcmrpc.h -user kcmrpc.c -sheader /dev/null -server /dev/null -I"${KRB5_SOURCE_DIR}/lib/krb5/ccache" "${KRB5_SOURCE_DIR}/lib/krb5/ccache/kcmrpc.defs"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include_private"
+        )
+    else ()
+        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.cin"
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+        )
+        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.hin"
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+        )
+        file(RENAME
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.cin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c"
+        )
+        file(RENAME
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.hin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h"
+        )
+    endif()
     list(APPEND ALL_SRCS "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c")
 endif()
 

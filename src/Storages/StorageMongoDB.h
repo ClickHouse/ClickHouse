@@ -1,33 +1,74 @@
 #pragma once
 
-#include <Poco/MongoDB/Connection.h>
+#include "config.h"
 
-#include <Storages/IStorage.h>
+#if USE_MONGODB
+#include <Common/Logger.h>
+#include <Common/RemoteHostFilter.h>
+
+#include <Analyzer/JoinNode.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
+#include <Core/MongoDB/BSON.h>
+#include <Core/MongoDB/Client.h>
+#include <Core/MongoDB/URI.h>
+#include <Interpreters/Context_fwd.h>
+#include <Interpreters/SecretArgumentsSpec.h>
+#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/SelectQueryInfo.h>
+
+#include <memory>
+#include <optional>
+#include <unordered_set>
 
 namespace DB
 {
-/* Implements storage in the MongoDB database.
- * Use ENGINE = MongoDB(host:port, database, collection, user, password [, options]);
- * Read only.
- */
 
-class StorageMongoDB final : public IStorage
+struct MongoDBConfiguration
+{
+    std::shared_ptr<const MongoDB::URI> uri;
+    String collection;
+    std::unordered_set<String> oid_fields = {"_id"};
+
+    void checkHosts(const ContextPtr & context) const;
+    void checkCollection() const;
+
+    void checkServerCredentialsForTable(const ContextPtr & context) const;
+    void checkServerCredentialsForDictionary() const;
+
+    [[nodiscard]] bool isOidColumn(const std::string & name) const
+    {
+        return oid_fields.contains(name);
+    }
+};
+
+/** Implements storage in the MongoDB database.
+ *  Use ENGINE = MongoDB(host:port, database, collection, user, password[, options[, oid_columns]]);
+ *               MongoDB(uri, collection[, oid columns]);
+ *  Read only.
+ *  One stream only.
+ */
+class StorageMongoDB final : public StorageWithCommonVirtualColumns
 {
 public:
+    static MongoDBConfiguration getConfiguration(ASTs engine_args, ContextPtr context);
+    static MongoDBConfiguration getConfigurationFromCollection(MutableNamedCollectionPtr named_collection, ContextPtr context);
+
     StorageMongoDB(
         const StorageID & table_id_,
-        const std::string & host_,
-        uint16_t port_,
-        const std::string & database_name_,
-        const std::string & collection_name_,
-        const std::string & username_,
-        const std::string & password_,
-        const std::string & options_,
+        MongoDBConfiguration configuration_,
         const ColumnsDescription & columns_,
         const ConstraintsDescription & constraints_,
         const String & comment);
 
     std::string getName() const override { return "MongoDB"; }
+    bool isRemote() const override { return true; }
+    bool isExternalDatabase() const override { return true; }
+
+    static VirtualColumnsDescription createVirtuals();
+
+    using StorageWithCommonVirtualColumns::read;
 
     Pipe read(
         const Names & column_names,
@@ -38,37 +79,41 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
-    SinkToStoragePtr write(
-        const ASTPtr & query,
-        const StorageMetadataPtr & /*metadata_snapshot*/,
-        ContextPtr context,
-        bool async_insert) override;
-
-    struct Configuration
-    {
-        std::string host;
-        UInt16 port;
-        std::string username;
-        std::string password;
-        std::string database;
-        std::string table;
-        std::string options;
-    };
-
-    static Configuration getConfiguration(ASTs engine_args, ContextPtr context);
-
 private:
-    void connectIfNotConnected();
+    std::optional<BSON::Document> visitWhereConstant(
+        const ContextPtr & context,
+        const ConstantNode * const_node,
+        const JoinNode * join_node);
 
-    const std::string database_name;
-    const std::string collection_name;
-    const std::string username;
-    const std::string password;
-    const std::string uri;
+    std::optional<BSON::Document> visitWhereFunction(
+        const ContextPtr & context,
+        const FunctionNode * func,
+        const JoinNode * join_node);
 
-    std::shared_ptr<Poco::MongoDB::Connection> connection;
-    bool authenticated = false;
-    std::mutex connection_mutex; /// Protects the variables `connection` and `authenticated`.
+    std::optional<BSON::Document> visitWhereFunctionArguments(
+        const ColumnNode * column_node,
+        const ConstantNode * const_node,
+        const FunctionNode * func,
+        bool invert_comparison);
+
+    std::optional<BSON::Document> visitWhereNode(
+        const ContextPtr & context,
+        const QueryTreeNodePtr & where_node,
+        const JoinNode * join_node);
+
+    /// Returns the filter, and fills the projection, the sort order and the limit of the options.
+    BSON::Document buildMongoDBQuery(
+        const ContextPtr & context,
+        MongoDB::FindOptions & options,
+        const SelectQueryInfo & query,
+        const Block & sample_block);
+
+    const MongoDBConfiguration configuration;
+    LoggerPtr log;
 };
 
+/// The `SecretArgumentsSpec` of `mongodb` and the `MongoDB` table engine.
+SecretArgumentsSpec mongoDBSecretArguments();
+
 }
+#endif

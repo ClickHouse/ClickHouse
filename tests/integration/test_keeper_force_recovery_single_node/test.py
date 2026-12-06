@@ -1,12 +1,10 @@
 import os
-import pytest
-import socket
-from helpers.cluster import ClickHouseCluster
-import helpers.keeper_utils as keeper_utils
 import time
 
+import pytest
 
-from kazoo.client import KazooClient, KazooRetry
+import helpers.keeper_utils as keeper_utils
+from helpers.cluster import ClickHouseCluster
 
 CLUSTER_SIZE = 3
 
@@ -42,14 +40,7 @@ def started_cluster():
 
 
 def get_fake_zk(nodename, timeout=30.0):
-    _fake_zk_instance = KazooClient(
-        hosts=cluster.get_instance_ip(nodename) + ":9181",
-        timeout=timeout,
-        connection_retry=KazooRetry(max_tries=10),
-        command_retry=KazooRetry(max_tries=10),
-    )
-    _fake_zk_instance.start()
-    return _fake_zk_instance
+    return keeper_utils.get_fake_zk(cluster, nodename, timeout=timeout)
 
 
 def wait_and_assert_data(zk, path, data):
@@ -63,12 +54,21 @@ def close_zk(zk):
     zk.close()
 
 
+def replace_zk(node_zks, i, nodename):
+    try:
+        close_zk(node_zks[i])
+    except Exception:
+        pass
+    node_zks[i] = get_fake_zk(nodename)
+
+
 def test_cluster_recovery(started_cluster):
     node_zks = []
     try:
         keeper_utils.wait_nodes(cluster, nodes)
 
-        node_zks = [get_fake_zk(node.name) for node in nodes]
+        for node in nodes:
+            node_zks.append(get_fake_zk(node.name))
 
         data_in_cluster = []
 
@@ -91,7 +91,7 @@ def test_cluster_recovery(started_cluster):
         # we potentially killed the leader node so we give time for election
         for _ in range(100):
             try:
-                node_zks[1] = get_fake_zk(nodes[1].name, timeout=30.0)
+                replace_zk(node_zks, 1, nodes[1].name)
                 add_data(node_zks[1], "/test_force_recovery_extra", "somedataextra")
                 break
             except Exception as ex:
@@ -106,7 +106,7 @@ def test_cluster_recovery(started_cluster):
         nodes[0].start_clickhouse()
         keeper_utils.wait_until_connected(cluster, nodes[0])
 
-        node_zks[0] = get_fake_zk(nodes[0].name)
+        replace_zk(node_zks, 0, nodes[0].name)
         wait_and_assert_data(node_zks[0], "/test_force_recovery_extra", "somedataextra")
 
         # stop all nodes
@@ -125,10 +125,11 @@ def test_cluster_recovery(started_cluster):
         nodes[0].start_clickhouse()
         keeper_utils.wait_until_connected(cluster, nodes[0])
 
-        assert_all_data(get_fake_zk(nodes[0].name))
+        node_zks.append(get_fake_zk(nodes[0].name))
+        assert_all_data(node_zks[-1])
     finally:
-        try:
-            for zk_conn in node_zks:
+        for zk_conn in node_zks:
+            try:
                 close_zk(zk_conn)
-        except:
-            pass
+            except Exception:
+                pass

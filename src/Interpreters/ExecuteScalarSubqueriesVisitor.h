@@ -1,9 +1,7 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InDepthNodeVisitor.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -11,6 +9,7 @@ namespace DB
 class ASTSubquery;
 class ASTFunction;
 struct ASTTableExpression;
+class Block;
 
 /** Replace subqueries that return exactly one row
     * ("scalar" subqueries) to the corresponding constants.
@@ -39,6 +38,7 @@ public:
         bool is_create_parameterized_view;
         bool replace_only_to_literals;
         std::optional<size_t> max_literal_size;
+        bool allow_compound_table_identifier_qualification = true;
     };
 
     static bool needChildVisit(ASTPtr & node, const ASTPtr &);

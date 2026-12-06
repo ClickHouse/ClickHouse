@@ -13,12 +13,6 @@
 
 
 #include "Poco/Net/TCPServerConnection.h"
-#include "Poco/Exception.h"
-#include "Poco/ErrorHandler.h"
-
-
-using Poco::Exception;
-using Poco::ErrorHandler;
 
 
 namespace Poco {
@@ -31,30 +25,7 @@ TCPServerConnection::TCPServerConnection(const StreamSocket& socket):
 }
 
 
-TCPServerConnection::~TCPServerConnection()
-{
-}
-
-
-void TCPServerConnection::start()
-{
-	try
-	{
-		run();
-	}
-	catch (Exception& exc)
-	{
-		ErrorHandler::handle(exc);
-	}
-	catch (std::exception& exc)
-	{
-		ErrorHandler::handle(exc);
-	}
-	catch (...)
-	{
-		ErrorHandler::handle();
-	}
-}
+TCPServerConnection::~TCPServerConnection() = default;
 
 
 } } // namespace Poco::Net

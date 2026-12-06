@@ -3,11 +3,12 @@
 #include <Disks/DiskFactory.h>
 #include <Disks/IDisk.h>
 
-#include <Poco/Util/AbstractConfiguration.h>
-
 #include <map>
-#include <sstream>
-#include <string_view>
+
+namespace Poco::Util
+{
+    class AbstractConfiguration;
+};
 
 namespace DB
 {
@@ -28,28 +29,32 @@ public:
     using DiskValidator = std::function<bool(const Poco::Util::AbstractConfiguration & config, const String & disk_config_prefix, const String & disk_name)>;
     void initialize(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, ContextPtr context, DiskValidator disk_validator = {});
 
-    DiskSelectorPtr updateFromConfig(
+    [[nodiscard]] DiskSelectorPtr updateFromConfig(
         const Poco::Util::AbstractConfiguration & config,
         const String & config_prefix,
         ContextPtr context) const;
 
     /// Get disk by name
-    DiskPtr get(const String & name) const;
+    [[nodiscard]] DiskPtr get(const String & name) const;
 
-    DiskPtr tryGet(const String & name) const;
+    [[nodiscard]] DiskPtr tryGet(const String & name) const;
 
     /// Get all disks with names
-    const DisksMap & getDisksMap() const;
+    [[nodiscard]] const DisksMap & getDisksMap() const;
 
     void addToDiskMap(const String & name, DiskPtr disk);
 
     void shutdown();
+
+    inline static const String DEFAULT_DISK_NAME = "default";
+    inline static const String LOCAL_DISK_NAME = "local";
 
 private:
     DisksMap disks;
     bool is_initialized = false;
 
     void assertInitialized() const;
+    void recordDisk(const std::string & disk_name, DiskPtr disk);
 
     const std::unordered_set<String> skip_types;
 

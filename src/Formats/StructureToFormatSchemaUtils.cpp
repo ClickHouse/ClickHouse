@@ -1,5 +1,6 @@
 #include <Formats/StructureToFormatSchemaUtils.h>
 #include <IO/WriteHelpers.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -47,7 +48,7 @@ String getSchemaFieldName(const String & column_name)
     {
         if (islower(symbol))
             break;
-        symbol = tolower(symbol);
+        symbol = static_cast<char>(tolower(symbol));
     }
     return result;
 }
@@ -56,7 +57,7 @@ String getSchemaMessageName(const String & column_name)
 {
     String result = column_name;
     if (!column_name.empty() && isalpha(column_name[0]))
-        result[0] = toupper(column_name[0]);
+        result[0] = static_cast<char>(toupper(column_name[0]));
     return result;
 }
 
@@ -83,7 +84,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
     /// For example if we have columns 'a.b UInt32, a.c UInt32, x_y String' we will
     /// change it to 'a Tuple(b UInt32, c UInt32), x Tuple(y String)'
     NamesAndTypesList result;
-    std::unordered_map<String, NamesAndTypesList> nested;
+    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> nested;
     for (const auto & [name, type] : names_and_types)
     {
         auto [field_name, nested_name] = splitName(name, allow_split_by_underscore);
@@ -110,7 +111,7 @@ NamesAndTypesList getCollectedTupleElements(const DataTypeTuple & tuple_type, bo
 {
     const auto & nested_types = tuple_type.getElements();
     Names nested_names;
-    if (tuple_type.haveExplicitNames())
+    if (tuple_type.hasExplicitNames())
     {
         nested_names = tuple_type.getElementNames();
     }

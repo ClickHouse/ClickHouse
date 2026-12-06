@@ -23,27 +23,27 @@ public:
     static CrosswiseConnectionPtr createCrossConnection();
 
     CreateSetAndFilterOnTheFlyStep(
-        const DataStream & input_stream_,
+        const SharedHeader & input_header_,
         const Names & column_names_,
         size_t max_rows_in_set_,
         CrosswiseConnectionPtr crosswise_connection_,
         JoinTableSide position_);
 
-    String getName() const override { return "CreateSetAndFilterOnTheFlyStep"; }
+    [[nodiscard]] String getName() const override { return "CreateSetAndFilterOnTheFlyStep"; }
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    SetWithStatePtr getSet() const { return own_set; }
+    [[nodiscard]] SetWithStatePtr getSet() const { return own_set; }
 
-    bool isColumnPartOfSetKey(const String & column_name) const;
+    [[nodiscard]] bool isColumnPartOfSetKey(const String & column_name) const;
 
     /// Set for another stream.
     void setFiltering(SetWithStatePtr filtering_set_) { filtering_set = filtering_set_; }
 
 private:
-    void updateOutputStream() override;
+    void updateOutputHeader() override;
 
     Names column_names;
 

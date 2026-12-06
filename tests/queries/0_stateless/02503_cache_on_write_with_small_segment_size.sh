@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-fasttest, no-object-storage, no-random-settings
+# min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
+# and on object storage a small part is in packed storage by default.
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 
@@ -18,6 +20,8 @@ CREATE TABLE ttt (id Int32, value String)
 Engine=MergeTree()
 ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0,
+         min_bytes_for_full_part_storage = 0,
+         serialization_info_version = 'basic',
          disk = disk(
             type = cache,
             max_size = '128Mi',
@@ -25,8 +29,6 @@ SETTINGS min_bytes_for_wide_part = 0,
             boundary_alignment = '5Ki',
             path = '${CLICKHOUSE_TEST_UNIQUE_NAME}',
             cache_on_write_operations = 1,
-            enable_filesystem_query_cache_limit = 1,
-            delayed_cleanup_interval_ms = 100,
             disk = 's3_disk');
 
 insert into ttt select number, toString(number) from numbers(100000) settings throw_on_error_from_cache_on_write_operations = 1;
@@ -37,7 +39,7 @@ query_id=$(random 8)
 ${CLICKHOUSE_CLIENT} --query_id "$query_id" -q "
 select * from ttt format Null settings enable_filesystem_cache_log=1;
 "
-${CLICKHOUSE_CLIENT} --query_id "$query_id" -q " system flush logs"
+${CLICKHOUSE_CLIENT} --query_id "$query_id" -q " system flush logs filesystem_cache_log"
 
 ${CLICKHOUSE_CLIENT}  -q "
 select count() from system.filesystem_cache_log where query_id = '$query_id' AND read_type != 'READ_FROM_CACHE';

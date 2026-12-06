@@ -12,16 +12,22 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationTuple.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnMap.h>
+#include <base/find_symbols.h>
 
 #include <boost/algorithm/string.hpp>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
 
 namespace DB
 {
@@ -32,6 +38,7 @@ namespace ErrorCodes
     extern const int CAPN_PROTO_BAD_CAST;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 namespace
@@ -80,7 +87,7 @@ namespace
         }
 
         capnp::DynamicList::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> nested_builders;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> nested_builders;
     };
 
     struct StructBuilder : public FieldBuilder
@@ -90,18 +97,39 @@ namespace
         }
 
         capnp::DynamicStruct::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> field_builders;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> field_builders;
     };
+
+    /// A group (or a named union) is stored inline in its parent struct: it has no slot and shares the parent's storage.
+    bool isGroup(const capnp::StructSchema & schema)
+    {
+        return schema.getProto().getStruct().getIsGroup();
+    }
+
+    UInt32 getFieldSlotOffset(const capnp::StructSchema::Field & field)
+    {
+        auto proto = field.getProto();
+        return proto.isSlot() ? proto.getSlot().getOffset() : 0;
+    }
 
     template <typename ParentBuilder>
     std::unique_ptr<StructBuilder> initStructBuilder(ParentBuilder & parent_builder, UInt32 offset_or_index, const capnp::_::StructSize & struct_size, size_t elements, const capnp::StructSchema & schema)
     {
         capnp::DynamicStruct::Builder builder_impl;
         if constexpr (std::is_same_v<ParentBuilder, capnp::DynamicStruct::Builder>)
-            builder_impl = capnp::DynamicStruct::Builder(schema, parent_builder.getBuilderImpl().getPointerField(offset_or_index).initStruct(struct_size));
+        {
+            auto parent_impl = parent_builder.getBuilderImpl();
+            builder_impl = capnp::DynamicStruct::Builder(schema, isGroup(schema) ? parent_impl : parent_impl.getPointerField(offset_or_index).initStruct(struct_size));
+        }
         else
             builder_impl = capnp::DynamicStruct::Builder(schema, parent_builder.getBuilderImpl().getStructElement(offset_or_index));
         return std::make_unique<StructBuilder>(std::move(builder_impl), elements);
+    }
+
+    capnp::DynamicStruct::Reader getStructReader(const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset, const capnp::StructSchema & schema)
+    {
+        auto parent_impl = parent_struct_reader.getReaderImpl();
+        return capnp::DynamicStruct::Reader(schema, isGroup(schema) ? parent_impl : parent_impl.getPointerField(slot_offset).getStruct(nullptr));
     }
 
     class ICapnProtoSerializer
@@ -270,7 +298,7 @@ namespace
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
                 auto ch_enum_values = enum_values.getSetOfAllValues();
-                std::unordered_set<UInt16> capn_enum_values;
+                UnorderedSetWithMemoryTracking<UInt16> capn_enum_values;
                 for (auto enumerant : enumerants)
                     capn_enum_values.insert(enumerant.getOrdinal());
 
@@ -312,11 +340,11 @@ namespace
                 bool to_lower = enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_NAMES_CASE_INSENSITIVE;
 
                 auto all_values = enum_values.getValues();
-                std::unordered_map<String, EnumType> ch_name_to_value;
+                UnorderedMapWithMemoryTracking<String, EnumType> ch_name_to_value;
                 for (auto & [name, value] : all_values)
                     ch_name_to_value[to_lower ? boost::algorithm::to_lower_copy(name) : name] = value;
 
-                std::unordered_map<String, UInt16> capnp_name_to_value;
+                UnorderedMapWithMemoryTracking<String, UInt16> capnp_name_to_value;
                 for (auto enumerant : enumerants)
                 {
                     String capnp_name = enumerant.getProto().getName();
@@ -412,8 +440,8 @@ namespace
         const FormatSettings::CapnProtoEnumComparingMode enum_comparing_mode;
         bool ch_enum_is_superset;
         bool capnp_enum_is_superset;
-        std::unordered_map<EnumType, UInt16> ch_to_capnp_values;
-        std::unordered_map<UInt16, EnumType> capnp_to_ch_values;
+        UnorderedMapWithMemoryTracking<EnumType, UInt16> ch_to_capnp_values;
+        UnorderedMapWithMemoryTracking<UInt16, EnumType> capnp_to_ch_values;
     };
 
     class CapnProtoDateSerializer : public ICapnProtoSerializer
@@ -704,7 +732,7 @@ namespace
         capnp::Data::Reader getData(const ColumnPtr & column, size_t row_num)
         {
             auto data = column->getDataAt(row_num);
-            return capnp::Data::Reader(reinterpret_cast<const kj::byte *>(data.data), data.size);
+            return capnp::Data::Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
         }
 
         void insertData(IColumn & column, capnp::Data::Reader data)
@@ -755,9 +783,9 @@ namespace
         {
             auto data = column->getDataAt(row_num);
             if constexpr (std::is_same_v<CapnpType, capnp::Data>)
-                return Reader(reinterpret_cast<const kj::byte *>(data.data), data.size);
+                return Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
             else
-                return Reader(data.data, data.size);
+                return Reader(data.data(), data.size());
         }
 
         void insertData(IColumn & column, Reader data)
@@ -806,18 +834,18 @@ namespace
             auto data = column->getDataAt(row_num);
             if constexpr (std::is_same_v<CapnpType, capnp::Data>)
             {
-                return Reader(reinterpret_cast<const kj::byte *>(data.data), data.size);
+                return Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
             }
             else
             {
-                if (data.data[data.size - 1] == 0)
-                    return Reader(data.data, data.size);
+                if (data.back() == 0)
+                    return Reader(data.data(), data.size());
 
                 /// In TEXT type data should be null-terminated, but ClickHouse FixedString data could not be.
                 /// To make data null-terminated we should copy it to temporary String object and use it in capnp::Text::Reader.
                 /// Note that capnp::Text::Reader works only with pointer to the data and it's size, so we should
                 /// guarantee that new String object life time is longer than capnp::Text::Reader life time.
-                tmp_string = data.toString();
+                tmp_string = data;
                 return Reader(tmp_string.data(), tmp_string.size());
             }
         }
@@ -907,7 +935,7 @@ namespace
             if (!checkIfStructIsNamedUnion(struct_schema))
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto struct is not a named union: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
@@ -916,7 +944,7 @@ namespace
             if (union_fields.size() != 2)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto union have more than 2 fields: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
@@ -924,15 +952,18 @@ namespace
             auto first = union_fields[0];
             auto second = union_fields[1];
             auto nested_type = assert_cast<const DataTypeNullable *>(data_type.get())->getNestedType();
-            nested_slot_offset = first.getProto().getSlot().getOffset(); /// Both fields have the same offset.
+            /// The offset of the value is taken from the non-`Void` member: `Void` always has offset 0,
+            /// while the value of a union declared inline in a struct can be in any slot of that struct.
             if (first.getType().isVoid())
             {
+                nested_slot_offset = getFieldSlotOffset(second);
                 nested_serializer = createSerializer(nested_type, column_name, second.getType(), settings);
                 null_discriminant = 0;
                 nested_discriminant = 1;
             }
             else if (second.getType().isVoid())
             {
+                nested_slot_offset = getFieldSlotOffset(first);
                 nested_serializer = createSerializer(nested_type, column_name, first.getType(), settings);
                 null_discriminant = 1;
                 nested_discriminant = 0;
@@ -940,7 +971,7 @@ namespace
             else
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto union doesn't have field with type Void: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
@@ -958,7 +989,7 @@ namespace
 
         void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, struct_schema);
             readRowImpl(column, struct_reader);
         }
 
@@ -980,9 +1011,8 @@ namespace
             const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
             if (nullable_column.isNullAt(row_num))
             {
-                auto struct_builder_impl = struct_builder.impl.getBuilderImpl();
-                struct_builder_impl.setDataField<uint16_t>(discriminant_offset, null_discriminant);
-                struct_builder_impl.setDataField<capnp::Void>(nested_slot_offset, capnp::Void());
+                /// `Void` occupies no space, so only the discriminant is written.
+                struct_builder.impl.getBuilderImpl().setDataField<uint16_t>(discriminant_offset, null_discriminant);
             }
             else
             {
@@ -1003,14 +1033,14 @@ namespace
             {
                 auto & nested_column = nullable_column.getNestedColumn();
                 nested_serializer->readRow(nested_column, struct_reader, nested_slot_offset);
-                nullable_column.getNullMapData().push_back(0);
+                nullable_column.getNullMapData().push_back(false);
             }
         }
 
 
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
         capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size;
+        capnp::_::StructSize struct_size{};
         UInt32 discriminant_offset;
         UInt16 null_discriminant;
         UInt16 nested_discriminant;
@@ -1068,13 +1098,21 @@ namespace
             const auto * array_column = assert_cast<const ColumnArray *>(column.get());
             const auto & nested_column = array_column->getDataPtr();
             const auto & offsets = array_column->getOffsets();
-            auto offset = offsets[row_num - 1];
+            auto offset = offsets[static_cast<ssize_t>(row_num) - 1];
             UInt32 size = static_cast<UInt32>(offsets[row_num] - offset);
 
             if (!field_builder)
                 field_builder = std::make_unique<ListBuilder>(capnp::DynamicList::Builder(list_schema, initListBuilder(parent_builder, offset_or_index, size)), size);
 
             auto & list_builder = assert_cast<ListBuilder &>(*field_builder);
+            /// Several columns with flattened names (like `l.x` and `l.y`) write to the same list.
+            if (list_builder.nested_builders.size() != size)
+                throw Exception(
+                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                    "Arrays that are written to the same CapnProto list have different sizes: {} and {}",
+                    list_builder.nested_builders.size(),
+                    size);
+
             for (UInt32 i = 0; i != size; ++i)
                 nested_serializer->writeRow(nested_column, list_builder.nested_builders[i], list_builder.impl, i, offset + i);
         }
@@ -1101,17 +1139,23 @@ namespace
             UInt32 size = list_reader.size();
             auto & column_array = assert_cast<ColumnArray &>(column);
             auto & offsets = column_array.getOffsets();
-            offsets.push_back(offsets.back() + list_reader.size());
-
             auto & nested_column = column_array.getData();
-            for (UInt32 i = 0; i != size; ++i)
-                nested_serializer->readRow(nested_column, list_reader, i);
+
+            auto read_array = [&]()
+            {
+                for (UInt32 i = 0; i != size; ++i)
+                    nested_serializer->readRow(nested_column, list_reader, i);
+
+                offsets.push_back(offsets.back() + list_reader.size());
+            };
+
+            SerializationArray::readArraySafe(column, read_array);
         }
 
         capnp::ListSchema list_schema;
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
         capnp::ElementSize element_size;
-        capnp::_::StructSize element_struct_size;
+        capnp::_::StructSize element_struct_size{};
         bool element_is_struct = false;
 
     };
@@ -1189,7 +1233,7 @@ namespace
             Names names = {"key", "value"};
             auto entries_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
             nested_serializer = createSerializer(entries_type, column_name, field_type, settings);
-            entries_slot_offset = struct_schema.getFields()[0].getProto().getSlot().getOffset();
+            entries_slot_offset = getFieldSlotOffset(struct_schema.getFields()[0]);
         }
 
         void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
@@ -1204,7 +1248,7 @@ namespace
 
         void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, struct_schema);
             readRowImpl(column, struct_reader);
         }
 
@@ -1234,7 +1278,7 @@ namespace
 
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
         capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size;
+        capnp::_::StructSize struct_size{};
         UInt32 entries_slot_offset;
     };
 
@@ -1264,12 +1308,13 @@ namespace
                     data_type->getName(),
                     getCapnProtoFullTypeName(capnp_type));
 
+            is_tuple = true;
             const auto * tuple_data_type = assert_cast<const DataTypeTuple *>(data_type.get());
             auto nested_types = tuple_data_type->getElements();
             Names nested_names;
-            bool have_explicit_names = tuple_data_type->haveExplicitNames();
+            bool has_explicit_names = tuple_data_type->hasExplicitNames();
             auto structure_fields = struct_schema.getFields();
-            if (!have_explicit_names)
+            if (!has_explicit_names)
             {
                 if (nested_types.size() != structure_fields.size())
                     throw Exception(
@@ -1319,7 +1364,7 @@ namespace
 
         void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, struct_schema);
             readRowImpl(column, struct_reader);
         }
 
@@ -1354,7 +1399,7 @@ namespace
 
                 auto capnp_type = field->getType();
                 fields_serializers.push_back(createSerializer(data_types[i], names[i], capnp_type, settings));
-                fields_offsets.push_back(field->getProto().getSlot().getOffset());
+                fields_offsets.push_back(getFieldSlotOffset(*field));
                 fields_indexes.push_back(field->getIndex());
             }
         }
@@ -1366,9 +1411,9 @@ namespace
                 field_builder = initStructBuilder(parent_builder, offset_or_index, struct_size, fields_count, struct_schema);
 
             auto & struct_builder = assert_cast<StructBuilder &>(*field_builder);
-            if (const auto * tuple_column = typeid_cast<const ColumnTuple *>(column.get()))
+            if (is_tuple)
             {
-                const auto & columns = tuple_column->getColumns();
+                const auto & columns = assert_cast<const ColumnTuple &>(*column).getColumns();
                 for (size_t i = 0; i != columns.size(); ++i)
                     fields_serializers[i]->writeRow(columns[i], struct_builder.field_builders[fields_indexes[i]], struct_builder.impl, fields_offsets[i], row_num);
             }
@@ -1380,21 +1425,31 @@ namespace
 
         void readRowImpl(IColumn & column, const capnp::DynamicStruct::Reader & struct_reader)
         {
-            if (auto * tuple_column = typeid_cast<ColumnTuple *>(&column))
+            if (is_tuple)
             {
-                for (size_t i = 0; i != tuple_column->tupleSize(); ++i)
-                    fields_serializers[i]->readRow(tuple_column->getColumn(i), struct_reader, fields_offsets[i]);
+                auto * tuple_column = assert_cast<ColumnTuple *>(&column);
+                auto read_tuple = [&]()
+                {
+                    for (size_t i = 0; i != tuple_column->tupleSize(); ++i)
+                        fields_serializers[i]->readRow(tuple_column->getColumn(i), struct_reader, fields_offsets[i]);
+                };
+
+                SerializationTuple::readElementsSafe(column, read_tuple);
             }
             else
                 fields_serializers[0]->readRow(column, struct_reader, fields_offsets[0]);
         }
 
         capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size;
-        size_t fields_count;
-        std::vector<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
-        std::vector<UInt32> fields_offsets;
-        std::vector<size_t> fields_indexes;
+        capnp::_::StructSize struct_size{};
+        size_t fields_count{};
+        /// True if the struct is mapped to a `Tuple` column, one field per tuple element.
+        /// Otherwise the serializer is the root one or an adapter for a flattened column name (`a.b`)
+        /// with a single field, which gets the whole column, even if the column itself is a `Tuple`.
+        bool is_tuple = false;
+        VectorWithMemoryTracking<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
+        VectorWithMemoryTracking<UInt32> fields_offsets;
+        VectorWithMemoryTracking<size_t> fields_indexes;
 
     };
 

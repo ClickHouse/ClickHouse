@@ -1,16 +1,14 @@
 #pragma once
 
-#include "IArraySink.h"
+#include <Functions/GatherUtils/IArraySink.h>
 
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 
-#include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
 namespace DB::GatherUtils
@@ -57,12 +55,12 @@ struct NumericArraySink : public ArraySinkImpl<NumericArraySink<T>>
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -90,18 +88,16 @@ struct StringSink
 
     void ALWAYS_INLINE next()
     {
-        elements.push_back(0);
-        ++current_offset;
         offsets[row_num] = current_offset;
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -134,12 +130,12 @@ struct FixedStringSink
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == total_rows;
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -174,12 +170,12 @@ struct GenericArraySink : public ArraySinkImpl<GenericArraySink>
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }

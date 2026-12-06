@@ -28,7 +28,7 @@ public:
         /// TRIGGER,FUNCTION,EVENT and so on, No need for support
         Other,
     };
-    Kind kind;
+    Kind kind{};
     struct QualifiedName
     {
         String schema;
@@ -45,7 +45,7 @@ public:
     String getID(char /*delim*/) const override {return "ASTDropQuery" ;}
 
 protected:
-    void formatImpl(const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
+    void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDropQuery.");
     }
@@ -54,7 +54,7 @@ protected:
 class ParserDropQuery : public IParserBase
 {
 protected:
-    const char * getName() const override { return "DROP query"; }
+    [[nodiscard]] const char * getName() const override { return "DROP query"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

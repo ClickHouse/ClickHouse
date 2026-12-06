@@ -1,7 +1,8 @@
 #pragma once
 
+#include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
-
+#include <Processors/Port.h>
 
 namespace DB
 {
@@ -36,13 +37,20 @@ protected:
     virtual bool needInputData() const { return true; }
     void stopReading() { no_more_data_needed = true; }
 
+    /// Called by `prepare` when the output is finished. By default, stops reading the input.
+    virtual Status prepareOnOutputFinished();
+
 public:
     ISimpleTransform(Block input_header_, Block output_header_, bool skip_empty_chunks_);
+    ISimpleTransform(SharedHeader input_header_, SharedHeader output_header_, bool skip_empty_chunks_);
 
     virtual void transform(Chunk &) = 0;
+    virtual void transform(std::exception_ptr &) {}
 
     Status prepare() override;
     void work() override;
+
+    virtual void onFinish() {}
 
     InputPort & getInputPort() { return input; }
     OutputPort & getOutputPort() { return output; }

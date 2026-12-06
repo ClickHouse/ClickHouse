@@ -19,6 +19,8 @@
 #include "Poco/Timestamp.h"
 #include "Poco/ErrorHandler.h"
 #include <string.h> // FD_SET needs memset on some platforms, so we can't use <cstring>
+#include <algorithm>
+#include <limits>
 
 
 #if   defined(POCO_OS_FAMILY_UNIX)
@@ -52,19 +54,11 @@ namespace Poco {
 namespace Net {
 
 
-bool checkIsBrokenTimeout()
-{
-#if defined(POCO_BROKEN_TIMEOUTS)
-	return true;
-#endif
-	return false;
-}
-
-
 SocketImpl::SocketImpl():
 	_sockfd(POCO_INVALID_SOCKET),
 	_blocking(true),
-	_isBrokenTimeout(checkIsBrokenTimeout())
+	_recvThrottlerBudget(0),
+	_sndThrottlerBudget(0)
 {
 }
 
@@ -72,7 +66,8 @@ SocketImpl::SocketImpl():
 SocketImpl::SocketImpl(poco_socket_t sockfd):
 	_sockfd(sockfd),
 	_blocking(true),
-	_isBrokenTimeout(checkIsBrokenTimeout())
+	_recvThrottlerBudget(0),
+	_sndThrottlerBudget(0)
 {
 }
 
@@ -91,13 +86,26 @@ SocketImpl* SocketImpl::acceptConnection(SocketAddress& clientAddr)
 	struct sockaddr* pSA = reinterpret_cast<struct sockaddr*>(&buffer);
 	poco_socklen_t saLen = sizeof(buffer);
 	poco_socket_t sd;
+	// Accepted sockets must not be inherited by processes the server starts.
 	do
 	{
+#ifdef SOCK_CLOEXEC
+		sd = ::accept4(_sockfd, pSA, &saLen, SOCK_CLOEXEC);
+#else
 		sd = ::accept(_sockfd, pSA, &saLen);
+#endif
 	}
 	while (sd == POCO_INVALID_SOCKET && lastError() == POCO_EINTR);
 	if (sd != POCO_INVALID_SOCKET)
 	{
+#ifndef SOCK_CLOEXEC
+		if (::fcntl(sd, F_SETFD, FD_CLOEXEC) == -1)
+		{
+			int err = lastError();
+			poco_closesocket(sd);
+			error(err); // will throw
+		}
+#endif
 		clientAddr = SocketAddress(pSA, saLen);
 		return new StreamSocketImpl(sd);
 	}
@@ -144,7 +152,7 @@ void SocketImpl::connect(const SocketAddress& address, const Poco::Timespan& tim
 			if (!poll(timeout, SELECT_READ | SELECT_WRITE | SELECT_ERROR))
 				throw Poco::TimeoutException("connect timed out", address.toString());
 			err = socketError();
-			if (err != 0) error(err);
+			if (err != 0) error(err, address.toString());
 		}
 	}
 	catch (Poco::Exception&)
@@ -243,6 +251,7 @@ void SocketImpl::close()
 		poco_closesocket(_sockfd);
 		_sockfd = POCO_INVALID_SOCKET;
 	}
+	_heldSendError = 0;
 }
 
 
@@ -273,29 +282,53 @@ void SocketImpl::shutdown()
 }
 
 
+/// Socket I/O functions (sendBytes, receiveBytes, sendTo, receiveFrom) use poll()
+/// with manual timeout tracking before each syscall to handle EINTR correctly.
+///
+/// Problem: When a signal (e.g., from CPU profiler running every N seconds) interrupts
+/// a blocking send/recv, the syscall returns EINTR. Simply retrying the syscall would
+/// restart the kernel's SO_SNDTIMEO/SO_RCVTIMEO timer, making timeouts longer than N
+/// ineffective — the operation could block indefinitely.
+///
+/// Solution: We track elapsed time ourselves and use poll() with the remaining timeout
+/// before each syscall attempt. This ensures the total wait time respects the configured
+/// timeout regardless of how many EINTR interruptions occur.
 int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 {
     bool blocking = _blocking && (flags & MSG_DONTWAIT) == 0;
 
-	if (_isBrokenTimeout && blocking)
-	{
-		if (_sndTimeout.totalMicroseconds() != 0)
-		{
-			if (!poll(_sndTimeout, SELECT_WRITE))
-				throw TimeoutException();
-		}
-	}
+	throttleSend(length, blocking);
 
+	Poco::Timespan remainingTime(_sndTimeout);
+	bool needPoll = blocking;
 	int rc;
+	int err = 0;
 	do
 	{
+		if (needPoll && remainingTime.totalMicroseconds() > 0)
+		{
+			if (!pollImpl(remainingTime, SELECT_WRITE))
+				throw TimeoutException();
+		}
+
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+		/// The call should complete quickly since poll indicated the socket is ready.
+		/// Socket timeout (SO_SNDTIMEO) serves as a safeguard against unexpected blocking.
+		Poco::Timestamp start;
 		rc = ::send(_sockfd, reinterpret_cast<const char*>(buffer), length, flags);
+		if (rc < 0)
+			err = lastError();
+		if (blocking && rc < 0 && err == POCO_EINTR)
+		{
+			remainingTime -= Poco::Timestamp() - start;
+			if (remainingTime.totalMicroseconds() <= 0)
+				throw TimeoutException();
+			needPoll = true;
+		}
 	}
-	while (blocking && rc < 0 && lastError() == POCO_EINTR);
+	while (blocking && rc < 0 && err == POCO_EINTR);
 	if (rc < 0)
 	{
-		int err = lastError();
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
@@ -303,6 +336,9 @@ int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 		else
 			error(err);
 	}
+
+	useSendThrottlerBudget(rc);
+
 	return rc;
 }
 
@@ -310,25 +346,39 @@ int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 int SocketImpl::receiveBytes(void* buffer, int length, int flags)
 {
 	bool blocking = _blocking && (flags & MSG_DONTWAIT) == 0;
-	if (_isBrokenTimeout && blocking)
-	{
-		if (_recvTimeout.totalMicroseconds() != 0)
-		{
-			if (!poll(_recvTimeout, SELECT_READ))
-				throw TimeoutException();
-		}
-	}
+	Poco::Timespan remainingTime(_recvTimeout);
+	bool needPoll = blocking;
+
+	throttleRecv(length, blocking);
 
 	int rc;
+	int err = 0;
 	do
 	{
+		if (needPoll && remainingTime.totalMicroseconds() > 0)
+		{
+			if (!pollImpl(remainingTime, SELECT_READ))
+				throw TimeoutException();
+		}
+
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+		/// The call should complete quickly since poll indicated the socket is ready.
+		/// Socket timeout (SO_RCVTIMEO) serves as a safeguard against unexpected blocking.
+		Poco::Timestamp start;
 		rc = ::recv(_sockfd, reinterpret_cast<char*>(buffer), length, flags);
+		if (rc < 0)
+			err = lastError();
+		if (blocking && rc < 0 && err == POCO_EINTR)
+		{
+			remainingTime -= Poco::Timestamp() - start;
+			if (remainingTime.totalMicroseconds() <= 0)
+				throw TimeoutException();
+			needPoll = true;
+		}
 	}
-	while (blocking && rc < 0 && lastError() == POCO_EINTR);
+	while (blocking && rc < 0 && err == POCO_EINTR);
 	if (rc < 0)
 	{
-		int err = lastError();
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
@@ -336,52 +386,95 @@ int SocketImpl::receiveBytes(void* buffer, int length, int flags)
 		else
 			error(err);
 	}
+
+	useRecvThrottlerBudget(rc);
+
 	return rc;
 }
 
 
 int SocketImpl::sendTo(const void* buffer, int length, const SocketAddress& address, int flags)
 {
+	throttleSend(length, _blocking);
+
+	Poco::Timespan remainingTime(_sndTimeout);
+	bool needPoll = false;
 	int rc;
+	int err = 0;
 	do
 	{
+		if (needPoll && remainingTime.totalMicroseconds() > 0)
+		{
+			if (!pollImpl(remainingTime, SELECT_WRITE))
+				throw TimeoutException();
+		}
+
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+		/// The call should complete quickly since poll indicated the socket is ready.
+		/// Socket timeout (SO_SNDTIMEO) serves as a safeguard against unexpected blocking.
+		Poco::Timestamp start;
 		rc = ::sendto(_sockfd, reinterpret_cast<const char*>(buffer), length, flags, address.addr(), address.length());
+		if (rc < 0)
+			err = lastError();
+		if (_blocking && rc < 0 && err == POCO_EINTR)
+		{
+			remainingTime -= Poco::Timestamp() - start;
+			if (remainingTime.totalMicroseconds() <= 0)
+				throw TimeoutException();
+			needPoll = true;
+		}
 	}
-	while (_blocking && rc < 0 && lastError() == POCO_EINTR);
-	if (rc < 0) error();
+	while (_blocking && rc < 0 && err == POCO_EINTR);
+	if (rc < 0) error(err);
+
+	useSendThrottlerBudget(rc);
+
 	return rc;
 }
 
 
 int SocketImpl::receiveFrom(void* buffer, int length, SocketAddress& address, int flags)
 {
-	if (_isBrokenTimeout)
-	{
-		if (_recvTimeout.totalMicroseconds() != 0)
-		{
-			if (!poll(_recvTimeout, SELECT_READ))
-				throw TimeoutException();
-		}
-	}
+	Poco::Timespan remainingTime(_recvTimeout);
+	bool needPoll = true;
+
+	throttleRecv(length, _blocking);
 
 	sockaddr_storage abuffer;
 	struct sockaddr* pSA = reinterpret_cast<struct sockaddr*>(&abuffer);
 	poco_socklen_t saLen = sizeof(abuffer);
 	int rc;
+	int err = 0;
 	do
 	{
+		if (needPoll && remainingTime.totalMicroseconds() > 0)
+		{
+			if (!pollImpl(remainingTime, SELECT_READ))
+				throw TimeoutException();
+		}
+
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+		/// The call should complete quickly since poll indicated the socket is ready.
+		/// Socket timeout (SO_RCVTIMEO) serves as a safeguard against unexpected blocking.
+		Poco::Timestamp start;
 		rc = ::recvfrom(_sockfd, reinterpret_cast<char*>(buffer), length, flags, pSA, &saLen);
+		if (rc < 0)
+			err = lastError();
+		if (_blocking && rc < 0 && err == POCO_EINTR)
+		{
+			remainingTime -= Poco::Timestamp() - start;
+			if (remainingTime.totalMicroseconds() <= 0)
+				throw TimeoutException();
+			needPoll = true;
+		}
 	}
-	while (_blocking && rc < 0 && lastError() == POCO_EINTR);
+	while (_blocking && rc < 0 && err == POCO_EINTR);
 	if (rc >= 0)
 	{
 		address = SocketAddress(pSA, saLen);
 	}
 	else
 	{
-		int err = lastError();
 		if (err == POCO_EAGAIN && !_blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
@@ -389,6 +482,9 @@ int SocketImpl::receiveFrom(void* buffer, int length, SocketAddress& address, in
 		else
 			error(err);
 	}
+
+	useRecvThrottlerBudget(rc);
+
 	return rc;
 }
 
@@ -413,6 +509,35 @@ int SocketImpl::available()
 bool SocketImpl::secure() const
 {
 	return false;
+}
+
+
+bool SocketImpl::supportsExternalPolling() const
+{
+	return true;
+}
+
+
+bool SocketImpl::supportsNonBlocking() const
+{
+	return true;
+}
+
+
+bool SocketImpl::connectionOpen()
+{
+	if (_sockfd == POCO_INVALID_SOCKET)
+		return false;
+
+	char b = 0;
+	int rc = ::recv(_sockfd, &b, 1, MSG_DONTWAIT | MSG_PEEK);
+	if (rc > 0)
+		return true;
+	if (rc == 0)
+		return false;
+
+	int err = lastError();
+	return err == POCO_EAGAIN || err == POCO_EWOULDBLOCK;
 }
 
 
@@ -505,6 +630,153 @@ bool SocketImpl::poll(const Poco::Timespan& timeout, int mode)
 	return pollImpl(remainingTime, mode);
 }
 
+
+int SocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
+{
+	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+	if ((mode & (SELECT_READ | SELECT_WRITE)) == 0)
+		throw InvalidArgumentException("waitForSendOrReceive needs SELECT_READ, SELECT_WRITE or both");
+
+#if defined(POCO_HAVE_FD_POLL)
+	pollfd pollBuf{};
+	pollBuf.fd = _sockfd;
+	if (mode & SELECT_READ) pollBuf.events |= POLLIN;
+	if (mode & SELECT_WRITE) pollBuf.events |= POLLOUT;
+
+	while (true)
+	{
+		/// Rounded up, so that a wait shorter than a millisecond does not turn into a busy loop.
+		int timeoutMs = -1;
+		if (timeout.totalMicroseconds() >= 0)
+			timeoutMs = static_cast<int>(std::min<Poco::Timespan::TimeDiff>(
+				(timeout.totalMicroseconds() + 999) / 1000, std::numeric_limits<int>::max()));
+
+		Poco::Timestamp start;
+		int rc = ::poll(&pollBuf, 1, timeoutMs);
+		int err = rc < 0 ? lastError() : 0;
+		if (timeout.totalMicroseconds() > 0)
+		{
+			Poco::Timespan waited = Poco::Timestamp() - start;
+			timeout = waited < timeout ? timeout - waited : Poco::Timespan(0);
+		}
+
+		if (rc > 0)
+		{
+			if (pollBuf.revents & POLLNVAL) throw InvalidSocketException();
+			int ready = 0;
+			if (pollBuf.revents & (POLLERR | POLLHUP)) ready = mode & (SELECT_READ | SELECT_WRITE);
+			if (pollBuf.revents & POLLIN) ready |= SELECT_READ;
+			if (pollBuf.revents & POLLOUT) ready |= SELECT_WRITE;
+			return ready;
+		}
+		if (rc == 0)
+		{
+			timeout = 0;
+			return 0;
+		}
+		if (err != POCO_EINTR) error(err);
+	}
+#else
+#error "waitForSendOrReceive needs poll"
+#endif
+}
+
+
+int SocketImpl::sendNow(const void* buffer, int length)
+{
+	if (length <= 0) throw InvalidArgumentException("sendNow needs a positive length");
+	if (_heldSendError != 0) return -1;
+	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+
+	/// A non-blocking throttle only books the budget, and would never slow the send down.
+	throttleSend(length, true);
+	const int rc = sendNowUnthrottled(buffer, length);
+	if (rc > 0)
+		useSendThrottlerBudget(rc);
+	return rc;
+}
+
+
+int SocketImpl::sendNowUnthrottled(const void* buffer, int length)
+{
+	if (length <= 0) throw InvalidArgumentException("sendNow needs a positive length");
+	if (_heldSendError != 0) return -1;
+	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+
+	int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+	flags |= MSG_NOSIGNAL;
+#endif
+	int rc = 0;
+	int err = 0;
+	do
+	{
+		rc = ::send(_sockfd, reinterpret_cast<const char*>(buffer), length, flags);
+		err = rc < 0 ? lastError() : 0;
+	}
+	while (rc < 0 && err == POCO_EINTR);
+
+	if (rc < 0)
+	{
+		if (err == POCO_EAGAIN || err == POCO_EWOULDBLOCK)
+			return 0;
+		_heldSendError = err;
+		return -1;
+	}
+	return rc;
+}
+
+
+int SocketImpl::receiveNow(void* buffer, int length)
+{
+	if (length <= 0) throw InvalidArgumentException("receiveNow needs a positive length");
+	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+
+	throttleRecv(length, false);
+	const int rc = receiveNowUnthrottled(buffer, length);
+	if (rc > 0)
+		useRecvThrottlerBudget(rc);
+	return rc;
+}
+
+
+int SocketImpl::receiveNowUnthrottled(void* buffer, int length)
+{
+	if (length <= 0) throw InvalidArgumentException("receiveNow needs a positive length");
+	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
+
+	int rc = 0;
+	int err = 0;
+	do
+	{
+		rc = ::recv(_sockfd, reinterpret_cast<char*>(buffer), length, MSG_DONTWAIT);
+		err = rc < 0 ? lastError() : 0;
+	}
+	while (rc < 0 && err == POCO_EINTR);
+
+	if (rc < 0)
+	{
+		if (err == POCO_EAGAIN || err == POCO_EWOULDBLOCK)
+			return 0;
+		if (err == POCO_ETIMEDOUT)
+			throw TimeoutException(err);
+		error(err);
+	}
+	if (rc == 0)
+		return -1;
+	return rc;
+}
+
+
+void SocketImpl::throwHeldSendError()
+{
+	if (_heldSendError == 0)
+		throw IllegalStateException("No send error is held");
+	if (_heldSendError == POCO_ETIMEDOUT)
+		throw TimeoutException();
+	error(_heldSendError);
+}
+
 void SocketImpl::setSendBufferSize(int size)
 {
 	setOption(SOL_SOCKET, SO_SNDBUF, size);
@@ -542,13 +814,7 @@ void SocketImpl::setSendTimeout(const Poco::Timespan& timeout)
 
 Poco::Timespan SocketImpl::getSendTimeout()
 {
-	Timespan result;
-#if   !defined(POCO_BROKEN_TIMEOUTS)
-	getOption(SOL_SOCKET, SO_SNDTIMEO, result);
-#endif
-	if (_isBrokenTimeout)
-		result = _sndTimeout;
-	return result;
+	return _sndTimeout;
 }
 
 
@@ -561,13 +827,32 @@ void SocketImpl::setReceiveTimeout(const Poco::Timespan& timeout)
 
 Poco::Timespan SocketImpl::getReceiveTimeout()
 {
-	Timespan result;
-#if   !defined(POCO_BROKEN_TIMEOUTS)
-	getOption(SOL_SOCKET, SO_RCVTIMEO, result);
-#endif
-	if (_isBrokenTimeout)
-		result = _recvTimeout;
-	return result;
+	return _recvTimeout;
+}
+
+
+void SocketImpl::setSendThrottler(const Poco::Net::ThrottlerPtr & throttler)
+{
+	_sndThrottlerBudget = 0; // Reset budget when a new throttler is set
+	_sndThrottler = throttler;
+}
+
+Poco::Net::ThrottlerPtr SocketImpl::getSendThrottler()
+{
+	return _sndThrottler;
+}
+
+
+void SocketImpl::setReceiveThrottler(const Poco::Net::ThrottlerPtr & throttler)
+{
+	_recvThrottlerBudget = 0; // Reset budget when a new throttler is set
+	_recvThrottler = throttler;
+}
+
+
+Poco::Net::ThrottlerPtr SocketImpl::getReceiveThrottler()
+{
+	return _recvThrottler;
 }
 
 
@@ -905,6 +1190,7 @@ int SocketImpl::fcntl(poco_fcntl_request_t request, long arg)
 void SocketImpl::reset(poco_socket_t aSocket)
 {
 	_sockfd = aSocket;
+	_heldSendError = 0;
 }
 
 
@@ -943,9 +1229,9 @@ void SocketImpl::error(int code, const std::string& arg)
 	case POCO_EACCES:
 		throw IOException("Permission denied", code);
 	case POCO_EFAULT:
-		throw IOException("Bad address", code);
+		throw IOException("Bad address", arg, code);
 	case POCO_EINVAL:
-		throw InvalidArgumentException(code);
+		throw InvalidArgumentException("Invalid argument", arg, code);
 	case POCO_EMFILE:
 		throw IOException("Too many open files", code);
 	case POCO_EWOULDBLOCK:
@@ -955,39 +1241,39 @@ void SocketImpl::error(int code, const std::string& arg)
 	case POCO_EALREADY:
 		throw IOException("Operation already in progress", code);
 	case POCO_ENOTSOCK:
-		throw IOException("Socket operation attempted on non-socket", code);
+		throw IOException("Socket operation attempted on non-socket", arg, code);
 	case POCO_EDESTADDRREQ:
-		throw NetException("Destination address required", code);
+		throw NetException("Destination address required", arg, code);
 	case POCO_EMSGSIZE:
 		throw NetException("Message too long", code);
 	case POCO_EPROTOTYPE:
-		throw NetException("Wrong protocol type", code);
+		throw NetException("Wrong protocol type", arg, code);
 	case POCO_ENOPROTOOPT:
-		throw NetException("Protocol not available", code);
+		throw NetException("Protocol not available", arg, code);
 	case POCO_EPROTONOSUPPORT:
-		throw NetException("Protocol not supported", code);
+		throw NetException("Protocol not supported", arg, code);
 	case POCO_ESOCKTNOSUPPORT:
-		throw NetException("Socket type not supported", code);
+		throw NetException("Socket type not supported", arg, code);
 	case POCO_ENOTSUP:
 		throw NetException("Operation not supported", code);
 	case POCO_EPFNOSUPPORT:
 		throw NetException("Protocol family not supported", code);
 	case POCO_EAFNOSUPPORT:
-		throw NetException("Address family not supported", code);
+		throw NetException("Address family not supported", arg, code);
 	case POCO_EADDRINUSE:
 		throw NetException("Address already in use", arg, code);
 	case POCO_EADDRNOTAVAIL:
 		throw NetException("Cannot assign requested address", arg, code);
 	case POCO_ENETDOWN:
-		throw NetException("Network is down", code);
+		throw NetException("Network is down", arg, code);
 	case POCO_ENETUNREACH:
-		throw NetException("Network is unreachable", code);
+		throw NetException("Network is unreachable", arg, code);
 	case POCO_ENETRESET:
-		throw NetException("Network dropped connection on reset", code);
+		throw NetException("Network dropped connection on reset", arg, code);
 	case POCO_ECONNABORTED:
-		throw ConnectionAbortedException(code);
+		throw ConnectionAbortedException(arg, code);
 	case POCO_ECONNRESET:
-		throw ConnectionResetException(code);
+		throw ConnectionResetException(arg, code);
 	case POCO_ENOBUFS:
 		throw IOException("No buffer space available", code);
 	case POCO_EISCONN:
@@ -997,7 +1283,7 @@ void SocketImpl::error(int code, const std::string& arg)
 	case POCO_ESHUTDOWN:
 		throw NetException("Cannot send after socket shutdown", code);
 	case POCO_ETIMEDOUT:
-		throw TimeoutException(code);
+		throw TimeoutException(arg, code);
 	case POCO_ECONNREFUSED:
 		throw ConnectionRefusedException(arg, code);
 	case POCO_EHOSTDOWN:
@@ -1008,12 +1294,60 @@ void SocketImpl::error(int code, const std::string& arg)
 	case EPIPE:
 		throw IOException("Broken pipe", code);
 	case EBADF:
-		throw IOException("Bad socket descriptor", code);
+		throw IOException("Bad socket descriptor", arg, code);
 	case ENOENT:
 		throw IOException("Not found", arg, code);
 #endif
 	default:
 		throw IOException(NumberFormatter::format(code), arg, code);
+	}
+}
+
+
+void SocketImpl::throttleSend(size_t length, bool blocking)
+{
+	if (_sndThrottler && _sndThrottlerBudget < length)
+	{
+		size_t amount = length < THROTTLER_QUANTUM ? THROTTLER_QUANTUM : length;
+		if (blocking)
+			_sndThrottler->throttle(amount, THROTTLER_MAX_BLOCK_NS);
+		else
+			_sndThrottler->throttle(amount, 0);
+		_sndThrottlerBudget += amount;
+	}
+}
+
+
+void SocketImpl::throttleRecv(size_t length, bool blocking)
+{
+	if (_recvThrottler && _recvThrottlerBudget < length)
+	{
+		size_t amount = length < THROTTLER_QUANTUM ? THROTTLER_QUANTUM : length;
+		if (blocking)
+			_recvThrottler->throttle(amount, THROTTLER_MAX_BLOCK_NS);
+		else
+			_recvThrottler->throttle(amount, 0);
+		_recvThrottlerBudget += amount;
+	}
+}
+
+
+void SocketImpl::useSendThrottlerBudget(int rc)
+{
+	if (_sndThrottler && rc > 0)
+	{
+		poco_assert(rc <= _sndThrottlerBudget);
+		_sndThrottlerBudget -= rc;
+	}
+}
+
+
+void SocketImpl::useRecvThrottlerBudget(int rc)
+{
+	if (_recvThrottler && rc > 0)
+	{
+		poco_assert(rc <= _recvThrottlerBudget);
+		_recvThrottlerBudget -= rc;
 	}
 }
 

@@ -2,10 +2,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -13,64 +15,51 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int SIZES_OF_ARRAYS_DONT_MATCH;
-extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
 extern const int ILLEGAL_COLUMN;
 }
 
 /// arrayZip(['a', 'b', 'c'], ['d', 'e', 'f']) = [('a', 'd'), ('b', 'e'), ('c', 'f')]
 /// arrayZipUnaligned(['a', 'b', 'c'], ['d', 'e']) = [('a', 'd'), ('b', 'e'), ('c', null)]
-template <bool allow_unaligned>
-class FunctionArrayZip : public IFunction
+class FunctionArrayZip final : public IFunction
 {
 public:
-    static constexpr auto name = allow_unaligned ? "arrayZipUnaligned" : "arrayZip";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayZip>(); }
+    FunctionArrayZip(const char * name_, bool allow_unaligned_)
+        : function_name(name_), allow_unaligned(allow_unaligned_) {}
 
-    String getName() const override { return name; }
-
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    static FunctionPtr create(const char * name, bool allow_unaligned)
     {
-        if (arguments.empty())
-            throw Exception(
-                ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION,
-                "Function {} needs at least one argument; passed {}.",
-                getName(),
-                arguments.size());
-
-        DataTypes arguments_types;
-        for (size_t index = 0; index < arguments.size(); ++index)
-        {
-            const DataTypeArray * array_type = checkAndGetDataType<DataTypeArray>(arguments[index].type.get());
-
-            if (!array_type)
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Argument {} of function {} must be array. Found {} instead.",
-                    toString(index + 1),
-                    getName(),
-                    arguments[0].type->getName());
-
-            auto nested_type = array_type->getNestedType();
-            if constexpr (allow_unaligned)
-                nested_type = makeNullable(nested_type);
-            arguments_types.emplace_back(nested_type);
-        }
-
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(arguments_types));
+        return std::make_shared<FunctionArrayZip>(name, allow_unaligned);
     }
 
-    ColumnPtr
-    executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] String getName() const override { return function_name; }
+
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] String getSignatureString() const override
+    {
+        /// Same "T was not captured" issue as `array()` — the zero-arg case
+        /// stays a separate alternative.
+        if (allow_unaligned)
+            return "() -> Array(Tuple()) OR (Array(T), ...) -> Array(Tuple(Nullable(T), ...))";
+        return "() -> Array(Tuple()) OR (Array(T), ...) -> Array(Tuple(T, ...))";
+    }
+
+    [[nodiscard]] ColumnPtr
+    executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         size_t num_arguments = arguments.size();
+        if (num_arguments == 0)
+        {
+            auto res_col = result_type->createColumn();
+            res_col->insertDefault();
+            return ColumnConst::create(std::move(res_col), input_rows_count);
+        }
+
         Columns holders(num_arguments);
         Columns tuple_columns(num_arguments);
 
@@ -99,7 +88,7 @@ public:
             }
         }
 
-        if constexpr (!allow_unaligned)
+        if (!allow_unaligned)
         {
             if (has_unaligned)
                 throw Exception(
@@ -107,18 +96,20 @@ public:
                     "The argument 1 and argument {} of function {} have different array sizes",
                     unaligned_index + 1,
                     getName());
-            else
-                return ColumnArray::create(
-                    ColumnTuple::create(std::move(tuple_columns)), static_cast<const ColumnArray &>(*holders[0]).getOffsetsPtr());
+            return ColumnArray::create(
+                ColumnTuple::create(std::move(tuple_columns)), static_cast<const ColumnArray &>(*holders[0]).getOffsetsPtr());
         }
         else
             return executeUnaligned(holders, tuple_columns, input_rows_count, has_unaligned);
     }
 
 private:
+    const char * function_name;
+    bool allow_unaligned;
+
     ColumnPtr executeUnaligned(const Columns & holders, Columns & tuple_columns, size_t input_rows_count, bool has_unaligned) const
     {
-        std::vector<const ColumnArray *> array_columns(holders.size());
+        VectorWithMemoryTracking<const ColumnArray *> array_columns(holders.size());
         for (size_t i = 0; i < holders.size(); ++i)
             array_columns[i] = checkAndGetColumn<ColumnArray>(holders[i].get());
 
@@ -145,7 +136,7 @@ private:
             {
                 const auto * array_column = array_columns[arg_i];
                 const auto & offsets = array_column->getOffsets();
-                size_t array_offset = offsets[row_i - 1];
+                size_t array_offset = offsets[static_cast<ssize_t>(row_i) - 1];
                 size_t array_size = offsets[row_i] - array_offset;
 
                 res_tuple_columns[arg_i]->insertRangeFrom(*tuple_columns[arg_i], array_offset, array_size);
@@ -156,7 +147,7 @@ private:
             {
                 const auto * array_column = array_columns[arg_i];
                 const auto & offsets = array_column->getOffsets();
-                size_t array_offset = offsets[row_i - 1];
+                size_t array_offset = offsets[static_cast<ssize_t>(row_i) - 1];
                 size_t array_size = offsets[row_i] - array_offset;
 
                 res_tuple_columns[arg_i]->insertManyDefaults(max_size - array_size);
@@ -172,21 +163,28 @@ private:
 
 REGISTER_FUNCTION(ArrayZip)
 {
-    factory.registerFunction<FunctionArrayZip<false>>(
-        {.description = R"(
-Combines multiple arrays into a single array. The resulting array contains the corresponding elements of the source arrays grouped into tuples in the listed order of arguments.
-)",
-         .categories{"String"}});
+    FunctionDocumentation::Description description = "Combines multiple arrays into a single array. The resulting array contains the corresponding elements of the source arrays grouped into tuples in the listed order of arguments.";
+    FunctionDocumentation::Syntax syntax = "arrayZip(arr1, arr2, ... , arrN)";
+    FunctionDocumentation::Arguments argument = {{"arr1, arr2, ... , arrN", "N arrays to combine into a single array.", {"Array(T)"}}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array with elements from the source arrays grouped in tuples. Data types in the tuple are the same as types of the input arrays and in the same order as arrays are passed", {"Array(T)"}};
+    FunctionDocumentation::Examples example = {{"Usage example", "SELECT arrayZip(['a', 'b', 'c'], [5, 2, 1]);", "[('a',5),('b',2),('c',1)]"}};
+    FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
+    FunctionDocumentation documentation = {description, syntax, argument, {}, returned_value, example, introduced_in, category};
 
-    factory.registerFunction<FunctionArrayZip<true>>(
-        {.description = R"(
-Combines multiple arrays into a single array, allowing for unaligned arrays. The resulting array contains the corresponding elements of the source arrays grouped into tuples in the listed order of arguments.
+    factory.registerFunction("arrayZip", [](ContextPtr){ return FunctionArrayZip::create("arrayZip", false); }, documentation);
 
-If the arrays have different sizes, the shorter arrays will be padded with `null` values.
-)",
-         .categories{"String"}}
+    FunctionDocumentation::Description description_unaligned = "Combines multiple arrays into a single array, allowing for unaligned arrays (arrays of differing lengths). The resulting array contains the corresponding elements of the source arrays grouped into tuples in the listed order of arguments.";
+    FunctionDocumentation::Syntax syntax_unaligned = "arrayZipUnaligned(arr1, arr2, ..., arrN)";
+    FunctionDocumentation::Arguments argument_unaligned = {{"arr1, arr2, ..., arrN", "N arrays to combine into a single array.", {"Array(T)"}}};
+    FunctionDocumentation::ReturnedValue returned_value_unaligned = {"Returns an array with elements from the source arrays grouped in tuples. Data types in the tuple are the same as types of the input arrays and in the same order as arrays are passed.", {"Array(T)", "Tuple(T1, T2, ...)"}};
+    FunctionDocumentation::Examples example_unaligned = {{"Usage example", "SELECT arrayZipUnaligned(['a'], [1, 2, 3]);", "[('a',1),(NULL,2),(NULL,3)]"}};
+    FunctionDocumentation::IntroducedIn introduced_in_unaligned = {20, 1};
+    FunctionDocumentation::Category category_unaligned = FunctionDocumentation::Category::Array;
+    FunctionDocumentation documentation_unaligned = {description_unaligned, syntax_unaligned, argument_unaligned, {}, returned_value_unaligned, example_unaligned, introduced_in_unaligned, category_unaligned};
 
-    );
+    factory.registerFunction("arrayZipUnaligned", [](ContextPtr){ return FunctionArrayZip::create("arrayZipUnaligned", true); }, documentation_unaligned);
+    factory.registerAlias("zip", "arrayZipUnaligned", FunctionFactory::Case::Insensitive);
 }
 
 }

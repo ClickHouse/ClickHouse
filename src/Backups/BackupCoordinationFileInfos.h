@@ -1,10 +1,13 @@
 #pragma once
 
+#include <Backups/BackupDataFileNameGeneratorType.h>
+#include <Backups/BackupFileInfo.h>
+
+#include <functional>
 #include <map>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
-#include <Backups/BackupFileInfo.h>
 
 
 namespace DB
@@ -19,38 +22,51 @@ class BackupCoordinationFileInfos
 public:
     /// plain_backup sets that we're writing a plain backup, which means all duplicates are written as is, and empty files are written as is.
     /// (For normal backups only the first file amongst duplicates is actually stored, and empty files are not stored).
-    explicit BackupCoordinationFileInfos(bool plain_backup_) : plain_backup(plain_backup_) {}
+    struct Config
+    {
+        bool plain_backup;
+        BackupDataFileNameGeneratorType data_file_name_generator;
+        size_t data_file_name_prefix_length;
+    };
+
+    explicit BackupCoordinationFileInfos(const Config & config_)
+        : config(config_)
+    {
+    }
 
     /// Adds file infos for the specified host.
     void addFileInfos(BackupFileInfos && file_infos, const String & host_id);
 
     /// Returns file infos for the specified host after preparation.
-    BackupFileInfos getFileInfos(const String & host_id) const;
+    /// Returned by reference; the referenced storage is immutable after prepare() (see addFileInfos()).
+    const BackupFileInfos & getFileInfos(const String & host_id) const;
 
-    /// Returns file infos for all hosts after preparation.
-    BackupFileInfos getFileInfosForAllHosts() const;
+    /// Iterates the file infos of all hosts in place, without copying them into a vector.
+    void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const;
 
-    /// Returns a file info by data file index (see BackupFileInfo::data_file_index).
-    BackupFileInfo getFileInfoByDataFileIndex(size_t data_file_index) const;
+    /// Returns the number of data files written to the backup, see `IBackup::getNumEntries`.
+    /// For a normal backup that's one data file per distinct size and checksum, excluding empty files and files
+    /// taken from the base backup as a whole. For a plain backup every file is written as is, so that's the number
+    /// of all files, including empty files and the copies written for references.
+    size_t getNumEntries() const;
 
-    /// Returns the number of files after deduplication and excluding empty files.
-    size_t getNumFiles() const;
-
-    /// Returns the total size of files after deduplication and excluding empty files.
-    size_t getTotalSizeOfFiles() const;
+    /// Returns the total size of the data files counted by `getNumEntries`, without the parts taken from
+    /// the base backup, see `IBackup::getSizeOfEntries`.
+    UInt64 getSizeOfEntries() const;
 
 private:
     void prepare() const;
 
     /// before preparation
-    const bool plain_backup;
+    const Config config;
+
     mutable std::unordered_map<String, BackupFileInfos> file_infos;
 
     /// after preparation
     mutable bool prepared = false;
     mutable std::vector<BackupFileInfo *> file_infos_for_all_hosts;
-    mutable size_t num_files;
-    mutable size_t total_size_of_files;
+    mutable size_t num_entries{};
+    mutable UInt64 size_of_entries{};
 };
 
 }

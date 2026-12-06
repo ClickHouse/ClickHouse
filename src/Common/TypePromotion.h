@@ -15,7 +15,11 @@ namespace DB
 template <class Base>
 class TypePromotion
 {
+    friend Base;
+
 private:
+    TypePromotion() = default;
+
     /// Need a helper-struct to fight the lack of the function-template partial specialization.
     template <class T, bool is_const, bool is_ref = std::is_reference_v<T>>
     struct CastHelper;
@@ -53,7 +57,7 @@ public:
     }
 
     template <class Derived>
-    auto as() const -> std::invoke_result_t<decltype(&CastHelper<Derived, true>::value), CastHelper<Derived, true>, const Base *>
+    [[nodiscard]] auto as() const -> std::invoke_result_t<decltype(&CastHelper<Derived, true>::value), CastHelper<Derived, true>, const Base *>
     {
         // TODO: if we do downcast to base type, then just return |this|.
         return CastHelper<Derived, true>().value(static_cast<const Base *>(this));

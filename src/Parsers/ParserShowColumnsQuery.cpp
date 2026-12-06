@@ -1,13 +1,12 @@
 #include <Parsers/ParserShowColumnsQuery.h>
 
-#include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTShowColumnsQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
-#include <boost/algorithm/string.hpp>
 
 namespace DB
 {
@@ -15,13 +14,8 @@ namespace DB
 bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ASTPtr like;
-    ASTPtr from1;
-    ASTPtr from2;
 
-    String from1_str;
-    String from2_str;
-
-    auto query = std::make_shared<ASTShowColumnsQuery>();
+    auto query = make_intrusive<ASTShowColumnsQuery>();
 
     if (!ParserKeyword(Keyword::SHOW).ignore(pos, expected))
         return false;
@@ -35,35 +29,10 @@ bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     if (!(ParserKeyword(Keyword::COLUMNS).ignore(pos, expected) || ParserKeyword(Keyword::FIELDS).ignore(pos, expected)))
         return false;
 
-    if (ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected))
-    {
-        if (!ParserCompoundIdentifier().parse(pos, from1, expected))
-            return false;
-    }
-    else
+    if (!(ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected)))
         return false;
-
-    tryGetIdentifierNameInto(from1, from1_str);
-
-    bool abbreviated_form = from1_str.contains("."); // FROM database.table
-    if (abbreviated_form)
-    {
-        std::vector<String> split;
-        boost::split(split, from1_str, boost::is_any_of("."));
-        query->database = split[0];
-        query->table = split[1];
-    }
-    else
-    {
-        if (ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected))
-            if (!ParserIdentifier().parse(pos, from2, expected))
-                return false;
-
-        tryGetIdentifierNameInto(from2, from2_str);
-
-        query->table = from1_str;
-        query->database = from2_str;
-    }
+    if (!parseTableNameWithOptionalFromDatabase(pos, expected, query->database, query->table))
+        return false;
 
     if (ParserKeyword(Keyword::NOT).ignore(pos, expected))
         query->not_like = true;
@@ -86,8 +55,16 @@ bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         if (!ParserExpressionWithOptionalAlias(false).parse(pos, query->limit_length, expected))
             return false;
 
+    if (query->where_expression)
+        query->children.push_back(query->where_expression);
+    if (query->limit_length)
+        query->children.push_back(query->limit_length);
+
     if (like)
-        query->like = like->as<ASTLiteral &>().value.safeGet<const String &>();
+    {
+        query->like = like->as<ASTLiteral &>().value.safeGet<String>();
+        query->has_like = true;
+    }
 
     node = query;
 

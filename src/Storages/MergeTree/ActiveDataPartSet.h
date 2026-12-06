@@ -17,7 +17,6 @@ using Strings = std::vector<String>;
 
 /** Supports multiple names of active parts of data.
   * Repeats part of the MergeTreeData functionality.
-  * TODO: generalize with MergeTreeData
   */
 class ActiveDataPartSet
 {
@@ -29,14 +28,15 @@ public:
         HasIntersectingPart,
     };
 
+    ActiveDataPartSet() : ActiveDataPartSet(MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING) {}
     explicit ActiveDataPartSet(MergeTreeDataFormatVersion format_version_) : format_version(format_version_) {}
     ActiveDataPartSet(MergeTreeDataFormatVersion format_version_, const Strings & names);
 
     ActiveDataPartSet(const ActiveDataPartSet & other) = default;
+    ActiveDataPartSet(ActiveDataPartSet && other) noexcept = default;
 
     ActiveDataPartSet & operator=(const ActiveDataPartSet & other) = default;
-
-    ActiveDataPartSet(ActiveDataPartSet && other) noexcept = default;
+    ActiveDataPartSet & operator=(ActiveDataPartSet && other) = default;
 
     void swap(ActiveDataPartSet & other) noexcept
     {
@@ -52,6 +52,9 @@ public:
 
     AddPartOutcome tryAddPart(const MergeTreePartInfo & part_info, String * out_reason = nullptr);
 
+    /// Like add(const String &) but returns outcome instead of throwing on intersection.
+    AddPartOutcome tryAdd(const String & name, String * out_reason = nullptr);
+
     bool remove(const MergeTreePartInfo & part_info)
     {
         return part_info_to_name.erase(part_info) > 0;
@@ -65,13 +68,16 @@ public:
     /// Remove part and all covered parts from active set
     bool removePartAndCoveredParts(const String & part_name)
     {
-        Strings parts_covered_by = getPartsCoveredBy(MergeTreePartInfo::fromPartName(part_name, format_version));
-        bool result = true;
-        result &= remove(part_name);
-        for (const auto & part : parts_covered_by)
-            result &= remove(part);
+        return removePartAndCoveredParts(MergeTreePartInfo::fromPartName(part_name, format_version));
+    }
 
-        return result;
+    bool removePartAndCoveredParts(const MergeTreePartInfo & part_info)
+    {
+        Strings parts_covered_by = getPartsCoveredBy(part_info);
+        for (const auto & part : parts_covered_by)
+            remove(part);
+
+        return !parts_covered_by.empty();
     }
 
     /// Remove only covered parts from active set
@@ -87,24 +93,29 @@ public:
     }
 
     /// If not found, return an empty string.
-    String getContainingPart(const MergeTreePartInfo & part_info) const;
-    String getContainingPart(const String & name) const;
+    [[nodiscard]] String getContainingPart(const MergeTreePartInfo & part_info) const;
+    [[nodiscard]] String getContainingPart(const String & name) const;
 
-    Strings getPartsCoveredBy(const MergeTreePartInfo & part_info) const;
-    std::vector<MergeTreePartInfo> getPartInfosCoveredBy(const MergeTreePartInfo & part_info) const;
+    [[nodiscard]] Strings getPartsCoveredBy(const MergeTreePartInfo & part_info) const;
+    [[nodiscard]] std::vector<MergeTreePartInfo> getPartInfosCoveredBy(const MergeTreePartInfo & part_info) const;
 
     /// Returns parts in ascending order of the partition_id and block number.
-    Strings getParts() const;
-    std::vector<MergeTreePartInfo> getPartInfos() const;
+    [[nodiscard]] Strings getParts() const;
+    [[nodiscard]] Strings getPartsWithLimit(size_t limit) const;
+    [[nodiscard]] std::vector<MergeTreePartInfo> getPartInfos() const;
+    [[nodiscard]] std::vector<MergeTreePartInfo> getPatchPartInfos() const;
+    [[nodiscard]] bool hasPartitionId(const String & partition_id) const;
 
-    size_t size() const;
+    [[nodiscard]] bool isEmpty() const;
+    [[nodiscard]] bool hasSome() const;
+    [[nodiscard]] size_t size() const;
 
     void clear()
     {
         part_info_to_name.clear();
     }
 
-    MergeTreeDataFormatVersion getFormatVersion() const { return format_version; }
+    [[nodiscard]] MergeTreeDataFormatVersion getFormatVersion() const { return format_version; }
 
     void checkIntersectingParts(const MergeTreePartInfo & part_info) const;
     void checkIntersectingParts(const String & name) const;
@@ -117,9 +128,9 @@ private:
     using PartInfoToName = std::map<MergeTreePartInfo, String>;
     PartInfoToName part_info_to_name;
 
-    std::vector<std::map<MergeTreePartInfo, String>::const_iterator> getPartsCoveredByImpl(const MergeTreePartInfo & part_info) const;
+    [[nodiscard]] std::vector<std::map<MergeTreePartInfo, String>::const_iterator> getPartsCoveredByImpl(const MergeTreePartInfo & part_info) const;
 
-    std::map<MergeTreePartInfo, String>::const_iterator getContainingPartImpl(const MergeTreePartInfo & part_info) const;
+    [[nodiscard]] std::map<MergeTreePartInfo, String>::const_iterator getContainingPartImpl(const MergeTreePartInfo & part_info) const;
 };
 
 }

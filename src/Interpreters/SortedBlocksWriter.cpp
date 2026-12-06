@@ -3,26 +3,13 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Merges/MergingSortedTransform.h>
-#include <Processors/Sources/TemporaryFileLazySource.h>
-#include <Formats/TemporaryFileStreamLegacy.h>
-#include <Disks/IVolume.h>
-#include <Disks/TemporaryFileOnDisk.h>
 
 
 namespace ProfileEvents
 {
-    extern const Event ExternalJoinWritePart;
     extern const Event ExternalJoinMerge;
-    extern const Event ExternalJoinCompressedBytes;
-    extern const Event ExternalJoinUncompressedBytes;
-    extern const Event ExternalProcessingCompressedBytesTotal;
-    extern const Event ExternalProcessingUncompressedBytesTotal;
-}
-
-namespace CurrentMetrics
-{
-    extern const Metric TemporaryFilesForJoin;
 }
 
 namespace DB
@@ -36,25 +23,34 @@ namespace ErrorCodes
 namespace
 {
 
-TemporaryFileOnDiskHolder flushToFile(const DiskPtr & disk, const Block & header, QueryPipelineBuilder pipeline, const String & codec)
+TemporaryBlockStreamHolder flushBlockToFile(const TemporaryDataOnDiskScopePtr & tmp_data, const Block & block)
 {
-    auto tmp_file = std::make_unique<TemporaryFileOnDisk>(disk, CurrentMetrics::TemporaryFilesForJoin);
-    auto write_stat = TemporaryFileStreamLegacy::write(tmp_file->getAbsolutePath(), header, std::move(pipeline), codec);
-
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, write_stat.compressed_bytes);
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, write_stat.uncompressed_bytes);
-
-    ProfileEvents::increment(ProfileEvents::ExternalJoinCompressedBytes, write_stat.compressed_bytes);
-    ProfileEvents::increment(ProfileEvents::ExternalJoinUncompressedBytes, write_stat.uncompressed_bytes);
-    ProfileEvents::increment(ProfileEvents::ExternalJoinWritePart);
-
-    return tmp_file;
+    TemporaryBlockStreamHolder stream_holder(std::make_shared<const Block>(block.cloneEmpty()), tmp_data);
+    stream_holder->write(block);
+    stream_holder.finishWriting();
+    return stream_holder;
 }
 
-SortedBlocksWriter::SortedFiles flushToManyFiles(const DiskPtr & disk, const Block & header, QueryPipelineBuilder builder,
-                                                 const String & codec, std::function<void(const Block &)> callback = [](const Block &){})
+
+TemporaryBlockStreamHolder flushToFile(const TemporaryDataOnDiskScopePtr & tmp_data, const Block & header, QueryPipelineBuilder pipeline)
 {
-    std::vector<TemporaryFileOnDiskHolder> files;
+    TemporaryBlockStreamHolder stream_holder(std::make_shared<const Block>(header), tmp_data);
+
+    auto exec_pipeline = QueryPipelineBuilder::getPipeline(std::move(pipeline));
+    PullingPipelineExecutor executor(exec_pipeline);
+
+    Block block;
+    while (executor.pull(block))
+        stream_holder->write(block);
+
+    stream_holder.finishWriting();
+    return stream_holder;
+}
+
+SortedBlocksWriter::SortedFiles flushToManyFiles(const TemporaryDataOnDiskScopePtr & tmp_data, QueryPipelineBuilder builder,
+                                                 std::function<void(const Block &)> callback)
+{
+    SortedBlocksWriter::SortedFiles files;
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
     PullingPipelineExecutor executor(pipeline);
 
@@ -63,14 +59,8 @@ SortedBlocksWriter::SortedFiles flushToManyFiles(const DiskPtr & disk, const Blo
     {
         if (!block.rows())
             continue;
-
         callback(block);
-
-        QueryPipelineBuilder one_block_pipeline;
-        Chunk chunk(block.getColumns(), block.rows());
-        one_block_pipeline.init(Pipe(std::make_shared<SourceFromSingleChunk>(block.cloneEmpty(), std::move(chunk))));
-        auto tmp_file = flushToFile(disk, header, std::move(one_block_pipeline), codec);
-        files.emplace_back(std::move(tmp_file));
+        files.push_back(flushBlockToFile(tmp_data, block));
     }
 
     return files;
@@ -95,7 +85,7 @@ void SortedBlocksWriter::insert(Block && block)
     {
         std::lock_guard lock{insert_mutex};
 
-        /// insert block into BlocksList under lock
+        /// Add the block and update the buffered size while holding the insertion lock.
         inserted_blocks.insert(std::move(block));
 
         size_t total_row_count = inserted_blocks.row_count + row_count_in_flush;
@@ -121,7 +111,7 @@ void SortedBlocksWriter::insert(Block && block)
 
     if (has_data_to_flush)
     {
-        /// flush new blocks without lock
+        /// Write the selected blocks without holding the insertion lock so other streams can insert.
         auto flushed = flush(current_blocks);
         current_blocks.clear();
 
@@ -131,26 +121,26 @@ void SortedBlocksWriter::insert(Block && block)
         row_count_in_flush -= row_count;
         bytes_in_flush -= bytes;
 
-        /// notify another insert (flush_number) and merge (flush_inflight)
+        /// Advance `flush_number` for waiting inserts and reduce `flush_inflight` for the waiting merge.
         ++flush_number;
         --flush_inflight;
         flush_condvar.notify_all();
     }
     else if (!can_insert_more)
     {
-        /// wakeup insert blocked by out of limit
+        /// Wait for a flush to release memory when buffered and in-flight blocks exceed the size limit.
         std::unique_lock lock{insert_mutex};
         flush_condvar.wait(lock, [&]{ return flush_no < flush_number; });
     }
 }
 
-SortedBlocksWriter::TmpFilePtr SortedBlocksWriter::flush(const BlocksList & blocks) const
+TemporaryBlockStreamHolder SortedBlocksWriter::flush(const BlocksList & blocks) const
 {
     Pipes pipes;
     pipes.reserve(blocks.size());
     for (const auto & block : blocks)
         if (auto num_rows = block.rows())
-            pipes.emplace_back(std::make_shared<SourceFromSingleChunk>(block.cloneEmpty(), Chunk(block.getColumns(), num_rows)));
+            pipes.emplace_back(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), Chunk(block.getColumns(), num_rows)));
 
     if (pipes.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty block");
@@ -161,25 +151,26 @@ SortedBlocksWriter::TmpFilePtr SortedBlocksWriter::flush(const BlocksList & bloc
     if (pipeline.getNumStreams() > 1)
     {
         auto transform = std::make_shared<MergingSortedTransform>(
-            pipeline.getHeader(),
+            pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
             sort_description,
             rows_in_block,
             /*max_block_size_bytes=*/0,
+            /*max_dynamic_subcolumns=*/std::nullopt,
             SortingQueueStrategy::Default);
 
         pipeline.addTransform(std::move(transform));
     }
 
-    return flushToFile(volume->getDisk(), sample_block, std::move(pipeline), codec);
+    return flushToFile(tmp_data, sample_block, std::move(pipeline));
 }
 
-SortedBlocksWriter::PremergedFiles SortedBlocksWriter::premerge()
+SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<void(const Block &)> callback)
 {
     SortedFiles files;
     BlocksList blocks;
 
-    /// wait other flushes if any
+    /// Wait for in-flight flushes to finish before constructing the file merge.
     {
         std::unique_lock lock{insert_mutex};
 
@@ -190,86 +181,35 @@ SortedBlocksWriter::PremergedFiles SortedBlocksWriter::premerge()
         flush_condvar.wait(lock, [&]{ return !flush_inflight; });
     }
 
-    /// flush not flushed
+    /// Write any buffered blocks so every merge input is a completed temporary file.
     if (!blocks.empty())
         files.emplace_back(flush(blocks));
 
-    Pipes pipes;
-    pipes.reserve(num_files_for_merge);
+    /// A writer that never received a block has nothing to merge.
+    if (files.empty())
+        return {};
 
-    /// Merge by parts to save memory. It's possible to exchange disk I/O and memory by num_files_for_merge.
-    {
-        SortedFiles new_files;
-        new_files.reserve(files.size() / num_files_for_merge + 1);
-
-        while (files.size() > num_files_for_merge)
-        {
-            for (const auto & file : files)
-            {
-                pipes.emplace_back(streamFromFile(file));
-
-                if (pipes.size() == num_files_for_merge || &file == &files.back())
-                {
-                    QueryPipelineBuilder pipeline;
-                    pipeline.init(Pipe::unitePipes(std::move(pipes)));
-                    pipes = Pipes();
-
-                    if (pipeline.getNumStreams() > 1)
-                    {
-                        auto transform = std::make_shared<MergingSortedTransform>(
-                            pipeline.getHeader(),
-                            pipeline.getNumStreams(),
-                            sort_description,
-                            rows_in_block,
-                            /*max_block_size_bytes=*/0,
-                            SortingQueueStrategy::Default);
-
-                        pipeline.addTransform(std::move(transform));
-                    }
-
-                    new_files.emplace_back(flushToFile(volume->getDisk(), sample_block, std::move(pipeline), codec));
-                }
-            }
-
-            files.clear();
-            files.swap(new_files);
-        }
-
-        for (const auto & file : files)
-            pipes.emplace_back(streamFromFile(file));
-    }
-
-    return PremergedFiles{std::move(files), Pipe::unitePipes(std::move(pipes))};
-}
-
-SortedBlocksWriter::SortedFiles SortedBlocksWriter::finishMerge(std::function<void(const Block &)> callback)
-{
-    PremergedFiles files = premerge();
-    QueryPipelineBuilder pipeline;
-    pipeline.init(std::move(files.pipe));
-
-    if (pipeline.getNumStreams() > 1)
-    {
+    if (files.size() > 1)
         ProfileEvents::increment(ProfileEvents::ExternalJoinMerge);
-        auto transform = std::make_shared<MergingSortedTransform>(
-            pipeline.getHeader(),
-            pipeline.getNumStreams(),
-            sort_description,
-            rows_in_block,
-            /*max_block_size_bytes=*/0,
-            SortingQueueStrategy::Default);
 
-        pipeline.addTransform(std::move(transform));
-    }
-
-    return flushToManyFiles(volume->getDisk(), sample_block, std::move(pipeline), codec, callback);
+    auto header = std::make_shared<const Block>(sample_block);
+    auto merge = [header, description = sort_description, block_size = rows_in_block]
+        (const SharedHeaders & headers) -> ProcessorPtr
+    {
+        return std::make_shared<MergingSortedTransform>(
+            header, headers.size(), description, block_size, /*max_block_size_bytes=*/ 0,
+            /*max_dynamic_subcolumns=*/ std::nullopt, SortingQueueStrategy::Default);
+    };
+    ExternalMergeSource::Groups groups;
+    groups.emplace_back(
+        ExternalMergeSource::Files(std::make_move_iterator(files.begin()), std::make_move_iterator(files.end())), merge);
+    auto source = std::make_shared<ExternalMergeSource>(
+        header, std::move(groups), /*tail_=*/ nullptr, std::move(merge), num_files_for_merge, tmp_data,
+        /*min_free_disk_space=*/ 0, getLogger("SortedBlocksWriter"));
+    QueryPipelineBuilder pipeline;
+    pipeline.init(Pipe(std::move(source)));
+    return flushToManyFiles(tmp_data, std::move(pipeline), std::move(callback));
 }
-
-Pipe SortedBlocksWriter::streamFromFile(const TmpFilePtr & file) const
-{
-    return Pipe(std::make_shared<TemporaryFileLazySource>(file->getAbsolutePath(), materializeBlock(sample_block)));
-}
-
 
 Block SortedBlocksBuffer::exchange(Block && block)
 {
@@ -281,7 +221,7 @@ Block SortedBlocksBuffer::exchange(Block && block)
     {
         std::lock_guard lock(mutex);
 
-        if (block)
+        if (!block.empty())
         {
             current_bytes += block.bytes();
             buffer.emplace_back(std::move(block));
@@ -293,7 +233,7 @@ Block SortedBlocksBuffer::exchange(Block && block)
 
         /// Not saved. Return buffered.
         out_blocks.swap(buffer);
-        buffer.reserve(static_cast<size_t>(out_blocks.size() * reserve_coefficient));
+        buffer.reserve(static_cast<size_t>(static_cast<double>(out_blocks.size()) * reserve_coefficient));
         current_bytes = 0;
     }
 
@@ -319,7 +259,7 @@ Block SortedBlocksBuffer::mergeBlocks(Blocks && blocks) const
         {
             num_rows += block.rows();
             Chunk chunk(block.getColumns(), block.rows());
-            pipes.emplace_back(std::make_shared<SourceFromSingleChunk>(block.cloneEmpty(), std::move(chunk)));
+            pipes.emplace_back(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
         }
 
         Blocks tmp_blocks;
@@ -330,11 +270,12 @@ Block SortedBlocksBuffer::mergeBlocks(Blocks && blocks) const
         if (builder.getNumStreams() > 1)
         {
             auto transform = std::make_shared<MergingSortedTransform>(
-                builder.getHeader(),
+                builder.getSharedHeader(),
                 builder.getNumStreams(),
                 sort_description,
                 num_rows,
                 /*max_block_size_bytes=*/0,
+                /*max_dynamic_subcolumns=*/std::nullopt,
                 SortingQueueStrategy::Default);
 
             builder.addTransform(std::move(transform));
@@ -348,9 +289,6 @@ Block SortedBlocksBuffer::mergeBlocks(Blocks && blocks) const
 
         blocks.swap(tmp_blocks);
     }
-
-    if (blocks.size() == 1)
-        return blocks[0];
 
     return concatenateBlocks(blocks);
 }

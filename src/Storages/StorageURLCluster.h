@@ -1,11 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#include <memory>
-#include <optional>
-
-#include <Client/Connection.h>
 #include <Interpreters/Cluster.h>
 #include <Storages/IStorageCluster.h>
 #include <Storages/StorageURL.h>
@@ -30,13 +24,25 @@ public:
         const StorageURL::Configuration & configuration_);
 
     std::string getName() const override { return "URLCluster"; }
-    RemoteQueryExecutor::Extension getTaskIteratorExtension(const ActionsDAG::Node * predicate, const ContextPtr & context) const override;
+
+    RemoteQueryExecutor::Extension getTaskIteratorExtension(
+        const ActionsDAG::Node * predicate,
+        const ActionsDAG * /* filter */,
+        const ContextPtr & context,
+        ClusterPtr,
+        StorageMetadataPtr) const override;
 
 private:
-    void updateQueryToSendIfNeeded(ASTPtr & query, const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) override;
+    void updateQueryToSendIfNeeded(
+        ASTPtr & query,
+        const StorageSnapshotPtr & storage_snapshot,
+        const ContextPtr & context,
+        const String & target_cluster_name,
+        bool add_structure_and_format) override;
 
     String uri;
     String format_name;
+    NamesAndTypesList hive_partition_columns_to_read_from_file_path;
 };
 
 

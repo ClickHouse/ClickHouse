@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/IAST.h>
+#include <Parsers/IASTHash.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 
 #include <string>
@@ -52,11 +52,11 @@ private:
     */
     struct OrWithExpression
     {
-        OrWithExpression(const ASTFunction * or_function_, const IAST::Hash & expression_, const std::string & alias_);
+        OrWithExpression(const ASTFunction * or_function_, const IASTHash & expression_, const std::string & alias_);
         bool operator<(const OrWithExpression & rhs) const;
 
         const ASTFunction * or_function;
-        const IAST::Hash expression;
+        const IASTHash expression;
         const std::string alias;
     };
 
@@ -78,10 +78,10 @@ private:
       * 1. It's not too small
       * 2. x1, ... xN have the same type
       */
-    bool mayOptimizeDisjunctiveEqualityChain(const DisjunctiveEqualityChain & chain) const;
+    [[nodiscard]] bool mayOptimizeDisjunctiveEqualityChain(const DisjunctiveEqualityChain & chain) const;
 
     /// Check if is LowCardinality OR chain
-    bool isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const;
+    [[nodiscard]] bool isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const;
 
     /// Insert the IN expression into the OR chain.
     static void addInExpression(const DisjunctiveEqualityChain & chain);

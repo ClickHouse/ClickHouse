@@ -1,19 +1,19 @@
 #pragma once
 
+#include <memory>
 #include <tuple>
+#include <unordered_map>
 
-#include <IO/WriteHelpers.h>
 #include <base/types.h>
 #include <Common/PODArray.h>
+#include <Common/JemallocCacheAllocator.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
 {
 
-/// It's a bug in clang with three-way comparison operator
-/// https://github.com/llvm/llvm-project/issues/55919
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
+template <typename> struct ServerOwnedObjectAllocator;
 
 /** Mark is the position in the compressed file. The compressed file consists of adjacent compressed blocks.
   * Mark is a tuple - the offset in the file to the start of the compressed block, the offset in the decompressed block to the start of the data.
@@ -25,47 +25,38 @@ struct MarkInCompressedFile
 
     auto operator<=>(const MarkInCompressedFile &) const = default;
 
-    auto asTuple() const { return std::make_tuple(offset_in_compressed_file, offset_in_decompressed_block); }
+    [[nodiscard]] auto asTuple() const { return std::make_tuple(offset_in_compressed_file, offset_in_decompressed_block); }
 
-    String toString() const
-    {
-        return "(" + DB::toString(offset_in_compressed_file) + "," + DB::toString(offset_in_decompressed_block) + ")";
-    }
-
-    String toStringWithRows(size_t rows_num) const
-    {
-        return "(" + DB::toString(offset_in_compressed_file) + "," + DB::toString(offset_in_decompressed_block) + ","
-            + DB::toString(rows_num) + ")";
-    }
+    [[nodiscard]] String toString() const;
+    [[nodiscard]] String toStringWithRows(size_t rows_num) const;
 };
-
-#pragma clang diagnostic pop
 
 /**
  * In-memory representation of an array of marks.
  *
- * Uses an ad-hoc compression scheme that decreases memory usage while allowing
- * random access in O(1) time.
- * This is independent from the marks *file* format, which may be uncompressed
- * or use a different compression method.
+ * There are two representations.
  *
+ * The bit-packed one holds all marks and allows random access in O(1) time.
  * Typical memory usage:
  *  * ~3 bytes/mark for integer columns
  *  * ~5 bytes/mark for string columns
  *  * ~0.3 bytes/mark for trivial marks in auxiliary dict files of LowCardinality columns
+ *
+ * The other one is a compressed marks file that is decoded on demand (see `createFromCompressedFile`).
+ * Loading it does not decode anything, so a cold read of a few ranges decodes only the compressed blocks
+ * with the marks it needs, instead of all marks of the file. Every block is decoded at most once: its marks
+ * are bit-packed and kept in the object, which is shared through the mark cache, so reading the same marks
+ * again costs the same as with the bit-packed representation. The object grows while its blocks are decoded.
+ * As soon as it takes more memory than the bit-packed marks of the whole file would take (their size is estimated
+ * from the marks that are already decoded), the rest of the file is decoded, and the object is to be replaced
+ * with the bit-packed representation (see `getPacked`).
+ * So no compressed block is decoded twice, and while the object is decoded on demand, it takes no more memory
+ * than the bit-packed representation would, up to the marks of one compressed block.
  */
 class MarksInCompressedFile
 {
-public:
-    using PlainArray = PODArray<MarkInCompressedFile>;
-
-    explicit MarksInCompressedFile(const PlainArray & marks);
-
-    MarkInCompressedFile get(size_t idx) const;
-
-    size_t approximateMemoryUsage() const;
-
 private:
+    struct CompressedFile;
     /** Throughout this class:
      *   * "x" stands for offset_in_compressed_file,
      *   * "y" stands for offset_in_decompressed_block.
@@ -97,26 +88,124 @@ private:
         size_t min_y = UINT64_MAX;
 
         // Place in `packed` where this block start.
-        size_t bit_offset_in_packed_array;
+        size_t bit_offset_in_packed_array{};
 
         // How many bits each mark takes. These numbers are bit-packed in the `packed` array.
         // Can be zero. (Especially for y, which is typically all zeroes.)
-        UInt8 bits_for_x;
-        UInt8 bits_for_y;
+        UInt8 bits_for_x{};
+        UInt8 bits_for_y{};
         // The `y` values should be <<'ed by this amount.
         // Useful for integer columns when marks granularity is a power of 2; in this case all
         // offset_in_decompressed_block values are divisible by 2^15 or so.
         UInt8 trailing_zero_bits_in_y = 63;
     };
 
+public:
+    using PlainArray = PODArray<MarkInCompressedFile>;
+
+    /// Create from a complete plain marks array.
+    static std::shared_ptr<MarksInCompressedFile> create(const PlainArray & marks);
+
+    /// Create from the content of a compressed marks file with `num_rows` rows of `num_columns` marks each
+    /// (and the granularity after them, if `adaptive`).
+    /// Indexes and checksums the compressed blocks, but does not decode them: the result decodes them on demand.
+    /// A file with a single compressed block has nothing to save, so its marks are decoded at once,
+    /// and the result is the bit-packed representation.
+    static std::shared_ptr<MarksInCompressedFile> createFromCompressedFile(
+        PODArray<char, 4096, JemallocCacheAllocator> && content, size_t num_rows,
+        size_t num_columns, bool adaptive, const String & file_name);
+
+    /// Thread safe. For a compressed file that is decoded on demand, decodes the compressed blocks
+    /// with the mark, unless they are already decoded.
+    [[nodiscard]] MarkInCompressedFile get(size_t idx) const;
+
+    /// The methods below are for the owner of a mark cache entry with a compressed file that is decoded on demand.
+    /// Decoding a block makes the object larger, and at some point the object should be replaced with the bit-packed
+    /// representation, while the mark cache charges an entry by its memory usage at the time it was set.
+    /// So after a call of `get`, the owner should check `takeCacheUpdate`, and if it returns true, either replace
+    /// the cache entry with `getPacked`, if it is not nullptr, or make the cache weigh the entry again.
+
+    [[nodiscard]] bool isDecodedOnDemand() const { return compressed_file != nullptr; }
+
+    /// Returns true if `approximateMemoryUsage` or `getPacked` has changed since the last call that returned true.
+    [[nodiscard]] bool takeCacheUpdate() const;
+
+    /// Makes a later call of `takeCacheUpdate` return true again, for a caller that got true but failed to update the cache.
+    void requestCacheUpdate() const;
+
+    /// The bit-packed marks of the whole file. It is nullptr while decoding on demand takes less memory than them.
+    /// Once it is not nullptr, `get` takes the marks from it.
+    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> getPacked() const;
+
+    /// Decodes the blocks of a compressed file that are not decoded yet, and returns the bit-packed marks of the whole file,
+    /// the same ones as `getPacked` returns after that. It is for a caller that wants all the marks to be ready,
+    /// such as prewarming of the mark cache. Only for marks that are decoded on demand.
+    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> decodeAll() const;
+
+    [[nodiscard]] size_t approximateMemoryUsage() const;
+
+    [[nodiscard]] size_t getNumberOfMarks() const { return num_marks; }
+
     static constexpr size_t MARKS_PER_BLOCK = 256;
 
+    /// Streaming builder that compresses marks one block at a time,
+    /// avoiding the need to materialize the full plain marks array.
+    /// Callers can feed marks in arbitrary-sized chunks; the builder
+    /// internally buffers and flushes at MARKS_PER_BLOCK boundaries.
+    class Builder
+    {
+    public:
+        explicit Builder(size_t total_marks_);
+
+        /// Add arbitrary number of marks. Internally buffers and compresses
+        /// in MARKS_PER_BLOCK-sized blocks.
+        void addMarks(const MarkInCompressedFile * marks, size_t count);
+
+        /// Finalize and return the compressed marks object.
+        /// Flushes any remaining buffered marks.
+        std::shared_ptr<MarksInCompressedFile> finish();
+
+    private:
+        friend MarksInCompressedFile;
+
+        /// Add all marks at once. Processes full blocks directly without
+        /// copying into the internal buffer. Must only be called once on
+        /// an empty builder (no prior addMarks calls). Used by create.
+        void addAllMarks(const MarkInCompressedFile * marks, size_t count);
+
+        /// Compress up to MARKS_PER_BLOCK marks into one internal block.
+        void flushBlock(const MarkInCompressedFile * data, size_t count);
+
+        size_t total_marks;
+        size_t marks_flushed = 0;
+        size_t packed_bits = 0;
+        PODArray<MarkInCompressedFile> pending;
+        PODArray<BlockInfo, 4096, JemallocCacheAllocator> blocks;
+        PODArray<UInt64, 4096, JemallocCacheAllocator> packed;
+    };
+
+private:
+    /// Private constructor used by Builder::finish, through `makeServerOwned`.
+    template <typename> friend struct ServerOwnedObjectAllocator;
+    MarksInCompressedFile(
+        size_t num_marks_,
+        PODArray<BlockInfo, 4096, JemallocCacheAllocator> && blocks_,
+        PODArray<UInt64, 4096, JemallocCacheAllocator> && packed_);
+
     size_t num_marks;
-    PODArray<BlockInfo> blocks;
-    PODArray<UInt64> packed;
+    PODArray<BlockInfo, 4096, JemallocCacheAllocator> blocks;
+    PODArray<UInt64, 4096, JemallocCacheAllocator> packed;
+    /// If it is set, this is a compressed file that is decoded on demand, and `blocks` and `packed` are empty.
+    /// It synchronizes its changes itself.
+    std::shared_ptr<CompressedFile> compressed_file;
+
+    /// The memory taken by `blocks` and `packed` if nothing more is allocated for them than they hold.
+    [[nodiscard]] size_t packedBytes() const;
 
     // Mark idx -> {block info, bit offset in `packed`}.
-    std::tuple<const BlockInfo *, size_t> lookUpMark(size_t idx) const;
+    [[nodiscard]] std::tuple<const BlockInfo *, size_t> lookUpMark(size_t idx) const;
 };
+
+using PlainMarksByName = UnorderedMapWithMemoryTracking<String, std::unique_ptr<MarksInCompressedFile::PlainArray>>;
 
 }

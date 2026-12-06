@@ -13,13 +13,17 @@ public:
     StatisticsUniq(const SingleStatisticsDescription & description, const DataTypePtr & data_type);
     ~StatisticsUniq() override;
 
-    void update(const ColumnPtr & column) override;
+    void build(const ColumnPtr & column) override;
+    void merge(const StatisticsPtr & other_stats) override;
 
-    void serialize(WriteBuffer & buf) override;
-    void deserialize(ReadBuffer & buf) override;
+    void serialize(WriteBuffer & buf, StatisticsFileVersion version) override;
+    void deserialize(ReadBuffer & buf, StatisticsFileVersion version) override;
 
-    UInt64 estimateCardinality() const override;
+    [[nodiscard]] UInt64 estimateCardinality() const override;
+    [[nodiscard]] bool isCompatibleWith(const IStatistics & other) const override;
 
+    [[nodiscard]] String getNameForLogs() const override { return "Uniq : " + std::to_string(estimateCardinality()); }
+    [[nodiscard]] size_t allocatedBytes() const override;
 private:
     std::unique_ptr<Arena> arena;
     AggregateFunctionPtr collector;
@@ -27,7 +31,7 @@ private:
 
 };
 
-void uniqStatisticsValidator(const SingleStatisticsDescription & description, const DataTypePtr & data_type);
+bool uniqStatisticsValidator(const SingleStatisticsDescription & description, const DataTypePtr & data_type);
 StatisticsPtr uniqStatisticsCreator(const SingleStatisticsDescription & description, const DataTypePtr & data_type);
 
 }

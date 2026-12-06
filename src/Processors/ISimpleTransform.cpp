@@ -12,15 +12,20 @@ ISimpleTransform::ISimpleTransform(Block input_header_, Block output_header_, bo
 {
 }
 
+ISimpleTransform::ISimpleTransform(SharedHeader input_header_, SharedHeader output_header_, bool skip_empty_chunks_)
+    : IProcessor({std::move(input_header_)}, {std::move(output_header_)})
+    , input(inputs.front())
+    , output(outputs.front())
+    , skip_empty_chunks(skip_empty_chunks_)
+{
+}
+
 ISimpleTransform::Status ISimpleTransform::prepare()
 {
     /// Check can output.
 
     if (output.isFinished())
-    {
-        input.close();
-        return Status::Finished;
-    }
+        return prepareOnOutputFinished();
 
     if (!output.canPush())
     {
@@ -53,6 +58,7 @@ ISimpleTransform::Status ISimpleTransform::prepare()
         if (input.isFinished())
         {
             output.finish();
+            onFinish();
             return Status::Finished;
         }
 
@@ -73,11 +79,19 @@ ISimpleTransform::Status ISimpleTransform::prepare()
     return Status::Ready;
 }
 
+ISimpleTransform::Status ISimpleTransform::prepareOnOutputFinished()
+{
+    input.close();
+    onFinish();
+    return Status::Finished;
+}
+
 void ISimpleTransform::work()
 {
     if (input_data.exception)
     {
-        /// Skip transform in case of exception.
+        transform(input_data.exception);
+
         output_data = std::move(input_data);
         has_input = false;
         has_output = true;
@@ -101,10 +115,9 @@ void ISimpleTransform::work()
     if (!skip_empty_chunks || output_data.chunk)
         has_output = true;
 
-    if (has_output && !output_data.chunk && getOutputPort().getHeader())
+    if (has_output && !output_data.chunk && !getOutputPort().getHeader().empty())
         /// Support invariant that chunks must have the same number of columns as header.
         output_data.chunk = Chunk(getOutputPort().getHeader().cloneEmpty().getColumns(), 0);
 }
 
 }
-

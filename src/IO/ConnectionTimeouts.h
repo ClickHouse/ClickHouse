@@ -6,6 +6,8 @@
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Timespan.h>
 
+#include <chrono>
+
 namespace DB
 {
 
@@ -37,7 +39,6 @@ struct ConnectionTimeouts
     Poco::Timespan http_keep_alive_timeout = Poco::Timespan(DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, 0);
     size_t http_keep_alive_max_requests = DEFAULT_HTTP_KEEP_ALIVE_MAX_REQUEST;
 
-
     /// Timeouts for HedgedConnections
     Poco::Timespan hedged_connection_timeout = Poco::Timespan(DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC, 0);
     Poco::Timespan receive_data_timeout = Poco::Timespan(DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC, 0);
@@ -49,18 +50,25 @@ struct ConnectionTimeouts
     ConnectionTimeouts() = default;
 
     static Poco::Timespan saturate(Poco::Timespan timespan, Poco::Timespan limit);
-    ConnectionTimeouts getSaturated(Poco::Timespan limit) const;
+    [[nodiscard]] ConnectionTimeouts getSaturated(Poco::Timespan limit) const;
+    /// The connect, send and receive timeouts capped at the time left before `deadline`, at least 1 ms.
+    /// A zero timeout, which means no limit, is capped too.
+    [[nodiscard]] ConnectionTimeouts getCappedAt(std::chrono::steady_clock::time_point deadline) const;
 
     /// Timeouts for the case when we have just single attempt to connect.
     static ConnectionTimeouts getTCPTimeoutsWithoutFailover(const Settings & settings);
 
     /// Timeouts for the case when we will try many addresses in a loop.
     static ConnectionTimeouts getTCPTimeoutsWithFailover(const Settings & settings);
-    static ConnectionTimeouts getHTTPTimeouts(const Settings & settings, Poco::Timespan http_keep_alive_timeout);
+    static ConnectionTimeouts getHTTPTimeouts(const Settings & settings, const ServerSettings & server_settings);
+
+#if ENABLE_DISTRIBUTED_CACHE
+    static ConnectionTimeouts getDistributedCacheTimeouts(const Settings & settings);
+#endif
 
     static ConnectionTimeouts getFetchPartHTTPTimeouts(const ServerSettings & server_settings, const Settings & user_settings);
 
-    ConnectionTimeouts getAdaptiveTimeouts(const String & method, bool first_attempt, bool first_byte) const;
+    [[nodiscard]] ConnectionTimeouts getAdaptiveTimeouts(const String & method, bool first_attempt, bool first_byte) const;
 
 #define DECLARE_BUILDER_FOR_MEMBER(member, setter_func) \
     ConnectionTimeouts & setter_func(size_t seconds); \

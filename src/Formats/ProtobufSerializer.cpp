@@ -1,4 +1,10 @@
 #include <Formats/ProtobufSerializer.h>
+#include <Common/Arena.h>
+#include <base/sanitizer_defs.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
 #    include <AggregateFunctions/IAggregateFunction.h>
@@ -12,6 +18,7 @@
 #    include <Columns/ColumnString.h>
 #    include <Columns/ColumnTuple.h>
 #    include <Columns/ColumnVector.h>
+#    include <Core/AccurateComparison.h>
 #    include <Core/DecimalComparison.h>
 #    include <DataTypes/DataTypeAggregateFunction.h>
 #    include <DataTypes/DataTypeArray.h>
@@ -35,8 +42,10 @@
 #    include <IO/WriteBufferFromString.h>
 #    include <IO/WriteHelpers.h>
 #    include <base/range.h>
+#    include <base/scope_guard.h>
 #    include <base/sort.h>
 #    include <Common/PODArray.h>
+#    include <Common/checkStackSize.h>
 #    include <Common/logger_useful.h>
 #    include <Common/quoteString.h>
 
@@ -45,7 +54,7 @@
 #    include <boost/container/flat_set.hpp>
 #    include <boost/numeric/conversion/cast.hpp>
 #    include <boost/range/algorithm.hpp>
-#    include <boost/range/algorithm_ext/erase.hpp>
+#    include <memory>
 #    include <google/protobuf/descriptor.h>
 #    include <google/protobuf/descriptor.pb.h>
 
@@ -63,6 +72,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -70,6 +80,173 @@ namespace
     using FieldDescriptor = google::protobuf::FieldDescriptor;
     using MessageDescriptor = google::protobuf::Descriptor;
     using FieldTypeId = google::protobuf::FieldDescriptor::Type;
+    using OneofDescriptor = google::protobuf::OneofDescriptor;
+
+    /// Returns a mutable reference to a column that is borrowed from the caller.
+    /// Used in `ProtobufSerializer` where columns are passed for mutation during deserialization,
+    /// but the caller retains a reference for lifetime management, so `use_count > 1`.
+    /// The caller guarantees mutability by contract.
+    ///
+    /// We do not assert on `use_count` here: legitimate ownership in `ProtobufSerializer`
+    /// includes the caller's storage, the message-level `mutable_columns` cache, and
+    /// each leaf field serializer's stored `ColumnPtr` for the same column, which can
+    /// add up to more than two owners even on the happy path.
+    ///
+    /// Mutability is instead validated at the read-mode entry point in
+    /// `ProtobufSerializerMessage::setColumns(const MutableColumnPtr *)`: that overload
+    /// chasserts that each input column has `use_count() == 1`, which is the contract
+    /// of `MutableColumnPtr` (move-only, unique-ownership). Internal sharing past that
+    /// point is bounded by `ProtobufSerializer` itself and is safe to mutate through
+    /// this helper.
+    IColumn & borrowColumnRef(const ColumnPtr & col)
+    {
+        return const_cast<IColumn &>(*col);
+    }
+
+    /// Removes the last `n` rows of a column while a partially read row is rolled back.
+    /// The sub-columns of a composite column are also held by the serializers of its nested
+    /// fields, so `IColumn::popBack` of the composite column would reach them through the
+    /// non-const `WrappedPtr` dereference and fail its exclusive-ownership assertion.
+    /// Walk the composite columns through the borrowed sub-column pointers instead.
+    void popBackBorrowed(IColumn & column, size_t n)
+    {
+        if (n == 0)
+            return;
+
+        if (auto * column_array = typeid_cast<ColumnArray *>(&column))
+        {
+            const auto & const_array = std::as_const(*column_array);
+            const auto & offsets = const_array.getOffsets();
+            if (n > offsets.size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pop {} rows from {}: there are only {} rows", n, column.getName(), offsets.size());
+            size_t nested_n = offsets.back() - (n == offsets.size() ? 0 : offsets[offsets.size() - n - 1]);
+            popBackBorrowed(borrowColumnRef(const_array.getDataPtr()), nested_n);
+            borrowColumnRef(const_array.getOffsetsPtr()).popBack(n);
+        }
+        else if (auto * column_tuple = typeid_cast<ColumnTuple *>(&column))
+        {
+            /// A tuple without elements keeps its own length and has no sub-columns to borrow.
+            /// Otherwise its size is the size of its elements.
+            if (column_tuple->tupleSize() == 0)
+            {
+                column_tuple->popBack(n);
+                return;
+            }
+            for (const auto & element : std::as_const(*column_tuple).getColumns())
+                popBackBorrowed(borrowColumnRef(element), n);
+        }
+        else if (auto * column_map = typeid_cast<ColumnMap *>(&column))
+        {
+            popBackBorrowed(borrowColumnRef(std::as_const(*column_map).getNestedColumnPtr()), n);
+        }
+        else if (auto * column_nullable = typeid_cast<ColumnNullable *>(&column))
+        {
+            const auto & const_nullable = std::as_const(*column_nullable);
+            popBackBorrowed(borrowColumnRef(const_nullable.getNestedColumnPtr()), n);
+            borrowColumnRef(const_nullable.getNullMapColumnPtr()).popBack(n);
+        }
+        else
+        {
+            column.popBack(n);
+        }
+    }
+    enum class EnumWrapperDefault
+    {
+        TypeDefault,
+        Zero,
+        EmptyName,
+    };
+
+    /// Appends the value an empty Google wrapper stands for to an `Enum` column, if the `Enum` has it.
+    template <typename EnumType>
+    bool insertEnumWrapperDefault(const EnumType & enum_type, IColumn & column, EnumWrapperDefault enum_default)
+    {
+        typename EnumType::FieldType value{};
+        if (enum_default == EnumWrapperDefault::EmptyName ? !enum_type.tryGetValue(value, std::string_view{}) : !enum_type.hasValue(0))
+            return false;
+        assert_cast<ColumnVector<typename EnumType::FieldType> &>(column).insertValue(value);
+        return true;
+    }
+
+    /// Appends a default row to a column, walking composite columns through the borrowed
+    /// sub-column pointers for the same reason as `popBackBorrowed`: `IColumn::insertDefault`
+    /// of a composite column would reach sub-columns that are also held by the serializers
+    /// of its nested fields through the non-const `WrappedPtr` dereference.
+    /// Exception-safe: on failure, the already appended sub-columns are rolled back.
+    /// With `type`, a scalar gets the default of its type (e.g. the first element of an `Enum`), not the column's.
+    /// With `enum_default`, an `Enum` gets the value an empty wrapper stands for: 0 for a numeric wrapper, the element
+    /// named '' for a string or bytes wrapper. An `Enum` without that element gets its type default.
+    void insertDefaultBorrowed(IColumn & column, const IDataType * type = nullptr, EnumWrapperDefault enum_default = EnumWrapperDefault::TypeDefault)
+    {
+        if (auto * column_array = typeid_cast<ColumnArray *>(&column))
+        {
+            /// A default array is empty: only the offsets grow.
+            auto & offsets = assert_cast<ColumnArray::ColumnOffsets &>(borrowColumnRef(std::as_const(*column_array).getOffsetsPtr())).getData();
+            auto last_offset = offsets.back(); /// By value: `push_back` may reallocate.
+            offsets.push_back(last_offset);
+        }
+        else if (auto * column_tuple = typeid_cast<ColumnTuple *>(&column))
+        {
+            /// A tuple without elements keeps its own length and has no sub-columns to borrow.
+            if (column_tuple->tupleSize() == 0)
+            {
+                column_tuple->insertDefault();
+                return;
+            }
+            const auto & elements = std::as_const(*column_tuple).getColumns();
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type);
+            size_t i = 0;
+            try
+            {
+                for (; i < elements.size(); ++i)
+                    insertDefaultBorrowed(borrowColumnRef(elements[i]), tuple_type ? tuple_type->getElement(i).get() : nullptr, enum_default);
+            }
+            catch (...)
+            {
+                for (size_t rollback = 0; rollback < i; ++rollback)
+                    popBackBorrowed(borrowColumnRef(elements[rollback]), 1);
+                throw;
+            }
+        }
+        else if (auto * column_map = typeid_cast<ColumnMap *>(&column))
+        {
+            insertDefaultBorrowed(borrowColumnRef(std::as_const(*column_map).getNestedColumnPtr()));
+        }
+        else if (auto * column_nullable = typeid_cast<ColumnNullable *>(&column))
+        {
+            const auto & const_nullable = std::as_const(*column_nullable);
+            auto & nested_column = borrowColumnRef(const_nullable.getNestedColumnPtr());
+            insertDefaultBorrowed(nested_column);
+            try
+            {
+                assert_cast<ColumnUInt8 &>(borrowColumnRef(const_nullable.getNullMapColumnPtr())).getData().push_back(true);
+            }
+            catch (...)
+            {
+                popBackBorrowed(nested_column, 1);
+                throw;
+            }
+        }
+        else if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(type); enum_default != EnumWrapperDefault::TypeDefault && enum8 && insertEnumWrapperDefault(*enum8, column, enum_default))
+        {
+        }
+        else if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(type); enum_default != EnumWrapperDefault::TypeDefault && enum16 && insertEnumWrapperDefault(*enum16, column, enum_default))
+        {
+        }
+        else if (type)
+        {
+            type->insertDefaultInto(column);
+        }
+        else
+        {
+            column.insertDefault();
+        }
+    }
+
+    /// The maximum nesting depth of messages we process. The schema is provided by the user,
+    /// and a chain of distinct messages, each having a field of the type of the next one, is not limited
+    /// by the protobuf library, while the functions below process it recursively.
+    constexpr size_t MAX_PROTOBUF_MESSAGE_NESTING_DEPTH = 1000;
 
 
     /// Compares column's name with protobuf field's name.
@@ -99,7 +276,7 @@ namespace
 
         static char convertChar(char c)
         {
-            c = tolower(c);
+            c = static_cast<char>(tolower(c));
             if (c == '.')
                 c = '_';
             return c;
@@ -130,14 +307,16 @@ namespace
 
     std::string_view googleWrapperColumnName(const FieldDescriptor & field_descriptor)
     {
-        assert(isGoogleWrapperField(field_descriptor));
+        chassert(isGoogleWrapperField(field_descriptor));
         return field_descriptor.message_type()->field(0)->name();
     }
 
     // Should we omit null values (zero for numbers / empty string for strings) while storing them.
     bool shouldSkipZeroOrEmpty(const FieldDescriptor & field_descriptor, bool google_wrappers_special_treatment = false)
     {
-        if (!field_descriptor.is_optional())
+        /// `FieldDescriptor::is_optional` was removed along with the rest of the label accessors;
+        /// a singular field is one that is neither repeated nor required.
+        if (field_descriptor.is_repeated() || field_descriptor.is_required())
             return false;
         if (field_descriptor.containing_type()->options().map_entry())
             return false;
@@ -224,36 +403,42 @@ namespace
             column = columns[0]->getPtr();
         }
 
+        /// Returns a mutable reference to the column for deserialization.
+        /// The column is borrowed from the caller who guarantees mutability,
+        /// but it is stored as `ColumnPtr` (shared with the caller), so we cannot use `assumeMutableRef`.
+        /// Routed through `borrowColumnRef` so all single-value field serializers share the same helper.
+        [[nodiscard]] IColumn & columnRef() const { return borrowColumnRef(column); }
+
         template <typename NumberType>
         void writeInt(NumberType value)
         {
-            auto casted = castNumber<Int64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeInt(field_tag, casted);
+            auto cast = castNumber<Int64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeInt(field_tag, cast);
         }
 
         template <typename NumberType>
         void writeSInt(NumberType value)
         {
-            auto casted = castNumber<Int64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeSInt(field_tag, casted);
+            auto cast = castNumber<Int64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeSInt(field_tag, cast);
         }
 
         template <typename NumberType>
         void writeUInt(NumberType value)
         {
-            auto casted = castNumber<UInt64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeUInt(field_tag, casted);
+            auto cast = castNumber<UInt64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeUInt(field_tag, cast);
         }
 
         template <typename FieldType, typename NumberType>
         void writeFixed(NumberType value)
         {
-            auto casted = castNumber<FieldType>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeFixed(field_tag, casted);
+            auto cast = castNumber<FieldType>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeFixed(field_tag, cast);
         }
 
         Int64 readInt() { return reader->readInt(); }
@@ -276,27 +461,27 @@ namespace
         void readStrAndAppend(PaddedPODArray<UInt8> & str) { reader->readStringAndAppend(str); }
 
         template <typename DestType>
-        DestType parseFromStr(std::string_view str) const
+        [[nodiscard]] DestType parseFromStr(std::string_view str) const
         {
             try
             {
-                DestType result;
+                DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
                 readText(result, buf);
                 return result;
             }
-            catch (...)
+            catch (const Exception &)
             {
                 cannotConvertValue(str, "String", TypeName<DestType>);
             }
         }
 
         template <typename DestType, typename SrcType>
-        DestType castNumber(SrcType value) const
+        [[nodiscard]] DestType castNumber(SrcType value) const
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            DestType result;
+            DestType result{};
             try
             {
                 /// TODO: use accurate::convertNumeric() maybe?
@@ -370,7 +555,7 @@ namespace
         void readRow(size_t row_num) override
         {
             NumberType value = read_function();
-            auto & column_vector = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_vector.size())
                 column_vector.getElement(row_num) = value;
             else
@@ -379,7 +564,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_vector = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_vector.size())
                 return;
             column_vector.insertValue(getDefaultNumber());
@@ -510,8 +695,7 @@ namespace
                         UInt64 u64 = readUInt();
                         if (u64 < 2)
                             return castNumber<NumberType>(u64);
-                        else
-                            cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<NumberType>);
+                        cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<NumberType>);
                     };
 
                     default_function = [this]() -> NumberType { return static_cast<NumberType>(field_descriptor.default_value_bool()); };
@@ -523,9 +707,10 @@ namespace
                 {
                     write_function = [this](NumberType value)
                     {
-                        WriteBufferFromString buf{text_buffer};
-                        writeText(value, buf);
-                        buf.finalize();
+                        {
+                            WriteBufferFromString buf{text_buffer};
+                            writeText(value, buf);
+                        }
                         writeStr(text_buffer);
                     };
 
@@ -541,7 +726,7 @@ namespace
 
                 case FieldTypeId::TYPE_ENUM:
                 {
-                    if (std::is_floating_point_v<NumberType>)
+                    if (is_floating_point<NumberType>)
                         incompatibleColumnType(TypeName<NumberType>);
 
                     write_function = [this](NumberType value)
@@ -626,7 +811,7 @@ namespace
 
         void readRow(size_t row_num) override
         {
-            auto & column_string = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_string = assert_cast<ColumnType &>(columnRef());
             const size_t old_size = column_string.size();
             typename ColumnType::Chars & data = column_string.getChars();
             const size_t old_data_size = data.size();
@@ -669,7 +854,8 @@ namespace
                 }
                 try
                 {
-                    data.push_back(0 /* terminating zero */);
+                    if (row_num < old_size)
+                        data.insert(text_buffer.data(), text_buffer.data() + text_buffer.size());
                     column_string.getOffsets().push_back(data.size());
                 }
                 catch (...)
@@ -683,7 +869,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_string = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_string = assert_cast<ColumnType &>(columnRef());
             const size_t old_size = column_string.size();
             if (row_num < old_size)
                 return;
@@ -705,7 +891,6 @@ namespace
             {
                 try
                 {
-                    data.push_back(0 /* terminating zero */);
                     column_string.getOffsets().push_back(data.size());
                 }
                 catch (...)
@@ -861,7 +1046,7 @@ namespace
                 {
                     write_function = [this](std::string_view str) { writeStr(str); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { readStrAndAppend(str); };
-                    default_function = [this]() -> String { return field_descriptor.default_value_string(); };
+                    default_function = [this]() -> String { return std::string(field_descriptor.default_value_string()); };
                     break;
                 }
 
@@ -869,7 +1054,7 @@ namespace
                 {
                     write_function = [this](std::string_view str) { writeInt(stringToProtobufEnumValue(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { protobufEnumValueToStringAppend(static_cast<int>(readInt()), str); };
-                    default_function = [this]() -> String { return field_descriptor.default_value_enum()->name(); };
+                    default_function = [this]() -> String { return std::string(field_descriptor.default_value_enum()->name()); };
                     break;
                 }
 
@@ -895,7 +1080,7 @@ namespace
         template <typename NumberType>
         void toStringAppend(NumberType value, PaddedPODArray<UInt8> & str)
         {
-            WriteBufferFromVector buf{str, AppendModeTag{}};
+            auto buf = WriteBufferFromVector<PaddedPODArray<UInt8>>(str, AppendModeTag{});
             writeText(value, buf);
         }
 
@@ -939,7 +1124,7 @@ namespace
         std::function<void(std::string_view)> write_function;
         std::function<void(PaddedPODArray<UInt8> &)> read_function;
         std::function<String()> default_function;
-        std::unordered_map<std::string_view, int> string_to_protobuf_enum_value_map;
+        UnorderedMapWithMemoryTracking<std::string_view, int> string_to_protobuf_enum_value_map;
         PaddedPODArray<UInt8> text_buffer;
         std::optional<PaddedPODArray<UInt8>> default_string;
     };
@@ -963,7 +1148,7 @@ namespace
             const ProtobufReaderOrWriter & reader_or_writer_)
             : BaseClass(column_name_, field_descriptor_, reader_or_writer_), enum_data_type(enum_data_type_)
         {
-            assert(enum_data_type);
+            chassert(enum_data_type);
             setFunctions();
             prepareEnumMapping();
         }
@@ -1045,11 +1230,11 @@ namespace
 
         void checkEnumDataTypeValue(NumberType value)
         {
-            enum_data_type->findByValue(value); /// Throws an exception if the value isn't defined in the DataTypeEnum.
+            (void)enum_data_type->getNameForValue(value); /// Throws an exception if the value isn't defined in the DataTypeEnum.
         }
 
         std::string_view enumDataTypeValueToString(NumberType value) const { return std::string_view{enum_data_type->getNameForValue(value)}; }
-        NumberType stringToEnumDataTypeValue(const String & str) const { return enum_data_type->getValue(str); }
+        NumberType stringToEnumDataTypeValue(const absl::string_view & str) const { return enum_data_type->getValue(str); }
 
         void prepareEnumMapping()
         {
@@ -1078,7 +1263,7 @@ namespace
                 string_to_protobuf_enum_value_seq.emplace_back(enum_descriptor.value(i)->name(), enum_descriptor.value(i)->number());
             string_to_protobuf_enum_value_map.adopt_sequence(std::move(string_to_protobuf_enum_value_seq));
 
-            std::vector<NumberType> not_found_by_name_values;
+            VectorWithMemoryTracking<NumberType> not_found_by_name_values;
             not_found_by_name_values.reserve(enum_data_type->getValues().size());
 
             /// Find mapping between enum_data_type and protobuf_enum by name (case insensitively),
@@ -1141,8 +1326,8 @@ namespace
         [[noreturn]] void cannotConvertValue(std::string_view src_value, std::string_view src_type_name, std::string_view dest_type_name) const { ProtobufSerializerSingleValue::cannotConvertValue(src_value, src_type_name, dest_type_name); }
 
         const std::shared_ptr<const EnumDataType> enum_data_type;
-        std::unordered_map<NumberType, int> enum_data_type_value_to_protobuf_enum_value_map;
-        std::unordered_map<int, NumberType> protobuf_enum_value_to_enum_data_type_value_map;
+        UnorderedMapWithMemoryTracking<NumberType, int> enum_data_type_value_to_protobuf_enum_value_map;
+        UnorderedMapWithMemoryTracking<int, NumberType> protobuf_enum_value_to_enum_data_type_value_map;
     };
 
 
@@ -1175,7 +1360,7 @@ namespace
         void readRow(size_t row_num) override
         {
             DecimalType decimal = read_function();
-            auto & column_decimal = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_decimal = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_decimal.size())
                 column_decimal.getElement(row_num) = decimal;
             else
@@ -1184,7 +1369,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_decimal = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_decimal = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_decimal.size())
                 return;
             column_decimal.insertValue(getDefaultDecimal());
@@ -1308,7 +1493,8 @@ namespace
                         {
                             if (decimal.value == 0)
                                 writeInt(0);
-                            else if (DecimalComparison<DecimalType, int, EqualsOp>::compare(decimal, 1, scale, 0))
+                            else if (DecimalComparison<DecimalType, int, EqualsOp>::compare(
+                                         decimal, 1, scale, 0, /* check overflow */ true))
                                 writeInt(1);
                             else
                             {
@@ -1323,8 +1509,7 @@ namespace
                             UInt64 u64 = readUInt();
                             if (u64 < 2)
                                 return numberToDecimal(static_cast<UInt64>(u64 != 0));
-                            else
-                                cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<DecimalType>);
+                            cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<DecimalType>);
                         };
 
                         default_function = [this]() -> DecimalType
@@ -1387,7 +1572,7 @@ namespace
                 writeText(decimal, scale, buf, false);
         }
 
-        DecimalType stringToDecimal(const String & str) const
+        DecimalType stringToDecimal(const absl::string_view & str) const
         {
             ReadBufferFromString buf(str);
             DecimalType decimal{0};
@@ -1478,7 +1663,7 @@ namespace
             writeText(date, buf);
         }
 
-        static DayNum stringToDate(const String & str)
+        static DayNum stringToDate(const absl::string_view & str)
         {
             DayNum date;
             ReadBufferFromString buf{str};
@@ -1554,7 +1739,7 @@ namespace
             writeDateText(date, buf);
         }
 
-        static ExtendedDayNum stringToDate(const String & str)
+        static ExtendedDayNum stringToDate(const absl::string_view & str)
         {
             ExtendedDayNum date;
             ReadBufferFromString buf{str};
@@ -1630,7 +1815,7 @@ namespace
             writeIPv4Text(value, buf);
         }
 
-        static IPv4 stringToIPv4(const String & str)
+        static IPv4 stringToIPv4(const absl::string_view & str)
         {
             IPv4 value;
             ReadBufferFromString buf{str};
@@ -1698,7 +1883,7 @@ namespace
 
                     default_function = [this]() -> UInt32
                     {
-                        return static_cast<UInt32>(stringToDateTime(field_descriptor.default_value_string(), date_lut));
+                        return static_cast<UInt32>(stringToDateTime(std::string(field_descriptor.default_value_string()), date_lut));
                     };
                     break;
                 }
@@ -1746,7 +1931,7 @@ namespace
         void readRow(size_t row_num) override
         {
             UUID value = read_function();
-            auto & column_vector = assert_cast<ColumnVector<UUID> &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnVector<UUID> &>(columnRef());
             if (row_num < column_vector.size())
                 column_vector.getElement(row_num) = value;
             else
@@ -1755,7 +1940,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_vector = assert_cast<ColumnVector<UUID> &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnVector<UUID> &>(columnRef());
             if (row_num < column_vector.size())
                 return;
             column_vector.insertDefault();
@@ -1822,7 +2007,7 @@ namespace
         void readRow(size_t row_num) override
         {
             IPv6 value = read_function();
-            auto & column_vector = assert_cast<ColumnVector<IPv6> &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnVector<IPv6> &>(columnRef());
             if (row_num < column_vector.size())
                 column_vector.getElement(row_num) = value;
             else
@@ -1831,7 +2016,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_vector = assert_cast<ColumnVector<IPv6> &>(column->assumeMutableRef());
+            auto & column_vector = assert_cast<ColumnVector<IPv6> &>(columnRef());
             if (row_num < column_vector.size())
                 return;
             column_vector.insertDefault();
@@ -1906,9 +2091,9 @@ namespace
 
         void readRow(size_t row_num) override
         {
-            auto & column_af = assert_cast<ColumnAggregateFunction &>(column->assumeMutableRef());
+            auto & column_af = assert_cast<ColumnAggregateFunction &>(columnRef());
             Arena & arena = column_af.createOrGetArena();
-            AggregateDataPtr data;
+            AggregateDataPtr data = nullptr;
             readStr(text_buffer);
             data = stringToData(text_buffer, arena);
 
@@ -1918,18 +2103,18 @@ namespace
                 aggregate_function->destroy(old_data);
             }
             else
-                column_af.getData().push_back(data);
+                pushBackOrDestroy(column_af, data);
         }
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_af = assert_cast<ColumnAggregateFunction &>(column->assumeMutableRef());
+            auto & column_af = assert_cast<ColumnAggregateFunction &>(columnRef());
             if (row_num < column_af.size())
                 return;
 
             Arena & arena = column_af.createOrGetArena();
-            AggregateDataPtr data = stringToData(field_descriptor.default_value_string(), arena);
-            column_af.getData().push_back(data);
+            AggregateDataPtr data = stringToData(std::string(field_descriptor.default_value_string()), arena);
+            pushBackOrDestroy(column_af, data);
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -1939,6 +2124,21 @@ namespace
         }
 
     private:
+        /// `push_back` can throw, and until it succeeds nothing owns `data`: `destroy` walks only
+        /// the column container, so a stranded state could never be freed.
+        void pushBackOrDestroy(ColumnAggregateFunction & column_af, AggregateDataPtr data) const
+        {
+            try
+            {
+                column_af.getData().push_back(data);
+            }
+            catch (...)
+            {
+                aggregate_function->destroy(data);
+                throw;
+            }
+        }
+
         void dataToString(ConstAggregateDataPtr data, String & str) const
         {
             WriteBufferFromString buf{str};
@@ -1949,9 +2149,9 @@ namespace
         {
             size_t size_of_state = aggregate_function->sizeOfData();
             AggregateDataPtr data = arena.alignedAlloc(size_of_state, aggregate_function->alignOfData());
+            aggregate_function->create(data);
             try
             {
-                aggregate_function->create(data);
                 ReadBufferFromMemory buf(str.data(), str.length());
                 aggregate_function->deserialize(data, buf, std::nullopt, &arena);
                 return data;
@@ -1969,12 +2169,133 @@ namespace
     };
 
 
+    /// Wraps a protobuf `oneof` member and updates its presence column.
+    /// The nested serializer can be null for a known message branch whose payload
+    /// has no matching target columns. In that case the wrapper records presence,
+    /// and `ProtobufReader` skips the unread field payload before reading the next field.
+    class ProtobufSerializerOneOf : public ProtobufSerializer
+    {
+    public:
+        explicit ProtobufSerializerOneOf(std::unique_ptr<ProtobufSerializer> nested_serializer_, std::string_view oneof_column_name_, size_t presence_column_idx_, int presence_value_)
+            : nested_serializer(std::move(nested_serializer_))
+            , oneof_column_name(oneof_column_name_)
+            , presence_column_idx(presence_column_idx_)
+            , presence_value(presence_value_)
+        {
+        }
+
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
+        {
+            chassert(num_columns > presence_column_idx);
+
+            Columns cols;
+            cols.reserve(num_columns - 1);
+            for (size_t i : collections::range(num_columns))
+            {
+                if (i == presence_column_idx)
+                {
+                    presence_column = borrowColumnRef(columns[presence_column_idx]).getPtr();
+                }
+                else
+                {
+                    cols.push_back(columns[i]->getPtr());
+                }
+            }
+            if (nested_serializer)
+                nested_serializer->setColumns(cols.data(), cols.size());
+        }
+
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
+        {
+            Columns cols;
+            cols.reserve(num_columns);
+            for (size_t i : collections::range(num_columns))
+                cols.push_back(columns[i]->getPtr());
+            setColumns(cols.data(), cols.size());
+        }
+
+        void writeRow([[maybe_unused]] size_t row_num) override
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "OneOf is not implemented for writes");
+        }
+
+        void readRow(size_t row_num) override
+        {
+            bool presence_inserted = false;
+            if (presence_column)
+            {
+                if (row_num < presence_column->size())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid protobuf data: OneOf has more than one value to track via column `{}`", oneof_column_name);
+                presence_column->insert(presence_value);
+                presence_inserted = true;
+            }
+            if (nested_serializer)
+                readNestedWithRollback(presence_inserted, [&] { nested_serializer->readRow(row_num); });
+        }
+
+        void insertDefaults(size_t row_num) override
+        {
+            /// Sibling `oneof` wrappers share this column; another branch may have
+            /// already inserted the value for the current row.
+            bool presence_inserted = false;
+            if (row_num >= presence_column->size())
+            {
+                presence_column->insert(0);
+                presence_inserted = true;
+            }
+
+            if (nested_serializer)
+                readNestedWithRollback(presence_inserted, [&] { nested_serializer->insertDefaults(row_num); });
+        }
+
+        void resetState() override
+        {
+            if (nested_serializer)
+                nested_serializer->resetState();
+        }
+
+        /// The presence tag is published before the selected branch payload is read. If the nested
+        /// step throws, take the tag back so the presence column does not run one row ahead of the
+        /// branch columns (the same row-level rollback the `Nullable` and array serializers do).
+        template <typename F>
+        void readNestedWithRollback(bool presence_inserted, F && read_nested)
+        {
+            try
+            {
+                read_nested();
+            }
+            catch (...)
+            {
+                if (presence_inserted)
+                    presence_column->popBack(1);
+                throw;
+            }
+        }
+
+        void describeTree(WriteBuffer & out, size_t indent) const override
+        {
+            writeIndent(out, indent) << "ProtobufSerializerOneOf " << oneof_column_name << ", idx " << presence_column_idx << "->\n";
+            if (nested_serializer)
+                nested_serializer->describeTree(out, indent + 1);
+            else
+                writeIndent(out, indent + 1) << "No serializer\n";
+        }
+
+    private:
+        const std::unique_ptr<ProtobufSerializer> nested_serializer;
+        std::string_view oneof_column_name;
+        size_t presence_column_idx;
+        int presence_value;
+        MutableColumnPtr presence_column;
+    };
+
+
     /// Serializes a ColumnNullable.
     class ProtobufSerializerNullable : public ProtobufSerializer
     {
     public:
-        explicit ProtobufSerializerNullable(std::unique_ptr<ProtobufSerializer> nested_serializer_)
-            : nested_serializer(std::move(nested_serializer_))
+        ProtobufSerializerNullable(DataTypePtr nested_type_, std::unique_ptr<ProtobufSerializer> nested_serializer_)
+            : nested_type(std::move(nested_type_)), nested_serializer(std::move(nested_serializer_))
         {
         }
 
@@ -2006,9 +2327,13 @@ namespace
 
         void readRow(size_t row_num) override
         {
-            auto & column_nullable = assert_cast<ColumnNullable &>(column->assumeMutableRef());
-            auto & nested_column = column_nullable.getNestedColumn();
-            auto & null_map = column_nullable.getNullMapData();
+            auto & column_nullable = assert_cast<ColumnNullable &>(borrowColumnRef(column));
+            /// The nested column and null-map column are stored inside `ColumnNullable` as `WrappedPtr`s,
+            /// and the leaf serializer holds its own `ColumnPtr` to the nested column, so `use_count > 1`.
+            /// Bypass the `assumeMutableRef` assertion by borrowing through the column pointers directly.
+            auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
+            auto & null_map_column = assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr()));
+            auto & null_map = null_map_column.getData();
             size_t old_size = null_map.size();
 
             nested_serializer->readRow(row_num);
@@ -2028,7 +2353,7 @@ namespace
                 }
                 catch (...)
                 {
-                    nested_column.popBack(1);
+                    popBackBorrowed(nested_column, 1);
                     throw;
                 }
             }
@@ -2036,19 +2361,51 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_nullable = assert_cast<ColumnNullable &>(column->assumeMutableRef());
+            auto & column_nullable = assert_cast<ColumnNullable &>(borrowColumnRef(column));
             if (row_num < column_nullable.size())
                 return;
-            column_nullable.insertDefault();
+            /// `ColumnNullable::insertDefault` goes through `getNestedColumn()` non-const, which dereferences
+            /// the nested `WrappedPtr` and triggers the `use_count == 1` assertion; the nested serializer
+            /// holds an additional `ColumnPtr` to the same column, so we borrow through pointers instead.
+            /// The nested column can itself be composite (e.g. `Nullable(Tuple(...))`) with sub-columns
+            /// held by the nested serializers, so it is also filled through the borrowed pointers.
+            auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
+            insertDefaultBorrowed(nested_column);
+            /// Mirror `ColumnNullable::insertDefault`: keep the nested column and the null map
+            /// in sync even if appending to the null map throws (e.g. on a memory limit).
+            try
+            {
+                assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr())).getData().push_back(true);
+            }
+            catch (...)
+            {
+                popBackBorrowed(nested_column, 1);
+                throw;
+            }
         }
 
-        void insertNestedDefaults(size_t row_num)
+        void insertNestedDefaults(size_t row_num, EnumWrapperDefault enum_default)
         {
-            auto & column_nullable = assert_cast<ColumnNullable &>(column->assumeMutableRef());
+            auto & column_nullable = assert_cast<ColumnNullable &>(borrowColumnRef(column));
             if (row_num < column_nullable.size())
                 return;
-            column_nullable.getNestedColumn().insertDefault();
-            column_nullable.getNullMapData().push_back(0);
+            auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
+            insertDefaultBorrowed(nested_column, nested_type.get(), enum_default);
+            /// Same rollback contract as in `insertDefaults` above.
+            try
+            {
+                assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr())).getData().push_back(false);
+            }
+            catch (...)
+            {
+                popBackBorrowed(nested_column, 1);
+                throw;
+            }
+        }
+
+        void resetState() override
+        {
+            nested_serializer->resetState();
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2058,6 +2415,7 @@ namespace
         }
 
     private:
+        const DataTypePtr nested_type;
         const std::unique_ptr<ProtobufSerializer> nested_serializer;
         ColumnPtr column;
     };
@@ -2092,6 +2450,7 @@ namespace
         void writeRow(size_t row_num) override { nested_serializer->writeRow(row_num); }
         void readRow(size_t row_num) override { nested_serializer->readRow(row_num); }
         void insertDefaults(size_t row_num) override { nested_serializer->insertDefaults(row_num); }
+        void resetState() override { nested_serializer->resetState(); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -2141,7 +2500,7 @@ namespace
 
         void readRow(size_t row_num) override
         {
-            auto & column_lc = assert_cast<ColumnLowCardinality &>(column->assumeMutableRef());
+            auto & column_lc = assert_cast<ColumnLowCardinality &>(borrowColumnRef(column));
 
             if (!read_value_column_set)
             {
@@ -2154,7 +2513,7 @@ namespace
                 read_value_column_set = true;
             }
 
-            read_value_column->popBack(read_value_column->size());
+            popBackBorrowed(*read_value_column, read_value_column->size());
             nested_serializer->readRow(0);
 
             if (row_num < column_lc.size())
@@ -2169,7 +2528,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_lc = assert_cast<ColumnLowCardinality &>(column->assumeMutableRef());
+            auto & column_lc = assert_cast<ColumnLowCardinality &>(borrowColumnRef(column));
             if (row_num < column_lc.size())
                 return;
 
@@ -2183,6 +2542,11 @@ namespace
             }
 
             column_lc.insertFromFullColumn(*default_value_column, 0);
+        }
+
+        void resetState() override
+        {
+            nested_serializer->resetState();
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2231,13 +2595,13 @@ namespace
         {
             const auto & column_array = assert_cast<const ColumnArray &>(*column);
             const auto & offsets = column_array.getOffsets();
-            for (size_t i : collections::range(offsets[row_num - 1], offsets[row_num]))
+            for (size_t i : collections::range(offsets[static_cast<ssize_t>(row_num) - 1], offsets[row_num]))
                 element_serializer->writeRow(i);
         }
 
         void readRow(size_t row_num) override
         {
-            auto & column_array = assert_cast<ColumnArray &>(column->assumeMutableRef());
+            auto & column_array = assert_cast<ColumnArray &>(borrowColumnRef(column));
             auto & offsets = column_array.getOffsets();
             size_t old_size = offsets.size();
             if (row_num + 1 < old_size)
@@ -2260,7 +2624,7 @@ namespace
             catch (...)
             {
                 if (data_column->size() > old_data_size)
-                    data_column->assumeMutableRef().popBack(data_column->size() - old_data_size);
+                    popBackBorrowed(borrowColumnRef(data_column), data_column->size() - old_data_size);
                 if (offsets.size() > old_size)
                     column_array.getOffsetsColumn().popBack(offsets.size() - old_size);
                 throw;
@@ -2269,10 +2633,15 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_array = assert_cast<ColumnArray &>(column->assumeMutableRef());
+            auto & column_array = assert_cast<ColumnArray &>(borrowColumnRef(column));
             if (row_num < column_array.size())
                 return;
             column_array.insertDefault();
+        }
+
+        void resetState() override
+        {
+            element_serializer->resetState();
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2295,15 +2664,14 @@ namespace
             std::string_view column_name_,
             const std::shared_ptr<const DataTypeTuple> & tuple_data_type_,
             const FieldDescriptor & field_descriptor_,
-            std::vector<std::unique_ptr<ProtobufSerializer>> element_serializers_)
+            VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers_)
             : column_name(column_name_)
             , tuple_data_type(tuple_data_type_)
             , tuple_size(tuple_data_type->getElements().size())
             , field_descriptor(field_descriptor_)
             , element_serializers(std::move(element_serializers_))
         {
-            assert(tuple_size);
-            assert(tuple_size == element_serializers.size());
+            chassert(tuple_size == element_serializers.size());
         }
 
         void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
@@ -2336,7 +2704,7 @@ namespace
 
         void readRow(size_t row_num) override
         {
-            auto & column_tuple = assert_cast<ColumnTuple &>(column->assumeMutableRef());
+            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
 
             size_t old_size = column_tuple.size();
             if (row_num >= old_size)
@@ -2361,7 +2729,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_tuple = assert_cast<ColumnTuple &>(column->assumeMutableRef());
+            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
             size_t old_size = column_tuple.size();
 
             if (row_num > old_size)
@@ -2376,12 +2744,18 @@ namespace
             {
                 for (size_t i : collections::range(tuple_size))
                 {
-                    auto element_column = column_tuple.getColumnPtr(i)->assumeMutable();
-                    if (element_column->size() > old_size)
-                        element_column->popBack(element_column->size() - old_size);
+                    auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
+                    if (element_column.size() > old_size)
+                        popBackBorrowed(element_column, element_column.size() - old_size);
                 }
                 throw;
             }
+        }
+
+        void resetState() override
+        {
+            for (const auto & element_serializer : element_serializers)
+                element_serializer->resetState();
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2398,7 +2772,7 @@ namespace
         const std::shared_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
         const FieldDescriptor & field_descriptor;
-        const std::vector<std::unique_ptr<ProtobufSerializer>> element_serializers;
+        const VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers;
         ColumnPtr column;
         size_t current_element_index = 0;
     };
@@ -2410,13 +2784,13 @@ namespace
     public:
         struct FieldDesc
         {
-            std::vector<size_t> column_indices;
+            VectorWithMemoryTracking<size_t> column_indices;
             const FieldDescriptor * field_descriptor;
             std::unique_ptr<ProtobufSerializer> field_serializer;
         };
 
         ProtobufSerializerMessage(
-            std::vector<FieldDesc> && field_descs_,
+            VectorWithMemoryTracking<FieldDesc> && field_descs_,
             const FieldDescriptor * parent_field_descriptor_,
             bool with_length_delimiter_,
             bool google_wrappers_special_treatment_,
@@ -2433,7 +2807,7 @@ namespace
         {
             field_infos.reserve(field_descs_.size());
             for (auto & desc : field_descs_)
-                field_infos.emplace_back(std::move(desc.column_indices), *desc.field_descriptor, std::move(desc.field_serializer));
+                field_infos.emplace_back(std::move(desc.column_indices), desc.field_descriptor, std::move(desc.field_serializer));
 
             ::sort(field_infos.begin(), field_infos.end(),
                       [](const FieldInfo & lhs, const FieldInfo & rhs) { return lhs.field_tag < rhs.field_tag; });
@@ -2452,27 +2826,34 @@ namespace
             if (!num_columns_)
                 wrongNumberOfColumns(num_columns_, ">0");
 
-            std::vector<ColumnPtr> field_columns;
+            Columns field_columns;
             for (const FieldInfo & info : field_infos)
             {
-                field_columns.clear();
-                field_columns.reserve(info.column_indices.size());
-                for (size_t column_index : info.column_indices)
+                if (info.field_serializer)
                 {
-                    if (column_index >= num_columns_)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column index {}, expected column indices <{}", column_index, num_columns_);
-                    field_columns.emplace_back(columns_[column_index]);
+                    field_columns.clear();
+                    field_columns.reserve(info.column_indices.size());
+                    for (size_t column_index : info.column_indices)
+                    {
+                        if (column_index >= num_columns_)
+                            throw Exception(
+                                ErrorCodes::LOGICAL_ERROR,
+                                "Wrong column index {}, expected column indices <{}",
+                                column_index,
+                                num_columns_);
+                        field_columns.emplace_back(columns_[column_index]);
+                    }
+                    info.field_serializer->setColumns(field_columns.data(), field_columns.size());
                 }
-                info.field_serializer->setColumns(field_columns.data(), field_columns.size());
             }
 
             if (reader || (google_wrappers_special_treatment && isGoogleWrapperField(parent_field_descriptor)))
             {
                 mutable_columns.resize(num_columns_);
                 for (size_t i : collections::range(num_columns_))
-                    mutable_columns[i] = columns_[i]->assumeMutable();
+                    mutable_columns[i] = borrowColumnRef(columns_[i]).getPtr();
 
-                std::vector<UInt8> column_is_missing;
+                VectorWithMemoryTracking<UInt8> column_is_missing;
                 column_is_missing.resize(num_columns_, true);
                 for (const FieldInfo & info : field_infos)
                     for (size_t i : info.column_indices)
@@ -2484,6 +2865,19 @@ namespace
 
         void setColumns(const MutableColumnPtr * columns_, size_t num_columns_) override
         {
+            /// This is the read-mode entry point. `MutableColumnPtr` is move-only and represents
+            /// unique ownership, so the caller's mutability claim is equivalent to `use_count() == 1`
+            /// at this exact moment (before we add any references of our own via `getPtr()`).
+            ///
+            /// Validating here gives us a debug ownership check for the entire read path without
+            /// false-positives from `ProtobufSerializer`-internal sharing (the message-level
+            /// `mutable_columns` cache and each leaf field serializer's stored `ColumnPtr`), which
+            /// only accrue after this point.
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+            for (size_t i : collections::range(num_columns_))
+                chassert(columns_[i]->use_count() == 1);
+#endif
+
             Columns cols;
             cols.reserve(num_columns_);
             for (size_t i : collections::range(num_columns_))
@@ -2528,15 +2922,15 @@ namespace
             else
                 reader->startMessage(with_length_delimiter);
 
-            if (!field_infos.empty())
+            size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
+            try
             {
-                last_field_index = 0;
-                last_field_tag = field_infos[0].field_tag;
-                size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
-
-                try
+                if (!field_infos.empty())
                 {
-                    int field_tag;
+                    last_field_index = 0;
+                    last_field_tag = field_infos[0].field_tag;
+
+                    int field_tag = 0;
                     while (reader->readFieldNumber(field_tag))
                     {
                         size_t field_index = findFieldIndexByFieldTag(field_tag);
@@ -2549,6 +2943,9 @@ namespace
 
                     for (auto & info : field_infos)
                     {
+                        if (!info.field_descriptor)
+                            continue;
+
                         if (info.field_read)
                             info.field_read = false;
                         else
@@ -2556,7 +2953,8 @@ namespace
                             if (google_wrappers_special_treatment && isNullableGoogleWrapper())
                             {
                                 auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable*>(info.field_serializer.get());
-                                nullable_ser->insertNestedDefaults(row_num);
+                                const bool is_string_wrapper = info.field_descriptor->type() == FieldTypeId::TYPE_STRING || info.field_descriptor->type() == FieldTypeId::TYPE_BYTES;
+                                nullable_ser->insertNestedDefaults(row_num, is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero);
                             }
                             else
                             {
@@ -2565,30 +2963,55 @@ namespace
                         }
                     }
                 }
-                catch (...)
-                {
-                    for (auto & column : mutable_columns)
-                    {
-                        if (column->size() > old_size)
-                            column->popBack(column->size() - old_size);
-                    }
-                    throw;
-                }
+
+                if (parent_field_descriptor || has_envelope_as_parent)
+                    reader->endNestedMessage();
+                else
+                    reader->endMessage(false);
+
+                addDefaultsToMissingColumns(row_num);
             }
-
-            if (parent_field_descriptor || has_envelope_as_parent)
-                reader->endNestedMessage();
-            else
-                reader->endMessage(false);
-
-            addDefaultsToMissingColumns(row_num);
+            catch (...)
+            {
+                popRowsAddedSince(old_size);
+                resetState();
+                throw;
+            }
         }
 
         void insertDefaults(size_t row_num) override
         {
-            for (const FieldInfo & info : field_infos)
-                info.field_serializer->insertDefaults(row_num);
-            addDefaultsToMissingColumns(row_num);
+            size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
+            try
+            {
+                for (const FieldInfo & info : field_infos)
+                {
+                    if (info.field_serializer)
+                    {
+                        info.field_serializer->insertDefaults(row_num);
+                    }
+                }
+
+                addDefaultsToMissingColumns(row_num);
+            }
+            catch (...)
+            {
+                popRowsAddedSince(old_size);
+                throw;
+            }
+        }
+
+        void resetState() override
+        {
+            for (auto & info : field_infos)
+            {
+                info.field_read = false;
+                if (info.field_serializer)
+                    info.field_serializer->resetState();
+            }
+
+            last_field_tag = 0;
+            last_field_index = static_cast<size_t>(-1);
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2612,11 +3035,20 @@ namespace
                     out << field_info.column_indices[j];
                 }
                 out << " ->\n";
-                field_info.field_serializer->describeTree(out, indent + 2);
+                if (field_info.field_serializer)
+                {
+                    out << " ->\n";
+                    field_info.field_serializer->describeTree(out, indent + 2);
+                }
+                else
+                {
+                    out << " -> No serializer";
+                }
             }
         }
 
     private:
+        NO_SANITIZE_UNSIGNED_OVERFLOW
         size_t findFieldIndexByFieldTag(int field_tag)
         {
             while (true)
@@ -2644,6 +3076,15 @@ namespace
                 missing_columns_filler->addDefaults(mutable_columns, row_num);
         }
 
+        void popRowsAddedSince(size_t old_size)
+        {
+            for (auto & column : mutable_columns)
+            {
+                if (column->size() > old_size)
+                    popBackBorrowed(*column, column->size() - old_size);
+            }
+        }
+
         bool isNullGoogleWrapper(size_t row_num)
         {
             return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
@@ -2657,17 +3098,17 @@ namespace
         struct FieldInfo
         {
             FieldInfo(
-                std::vector<size_t> && column_indices_,
-                const FieldDescriptor & field_descriptor_,
+                VectorWithMemoryTracking<size_t> && column_indices_,
+                const FieldDescriptor * field_descriptor_,
                 std::unique_ptr<ProtobufSerializer> field_serializer_)
                 : column_indices(std::move(column_indices_))
-                , field_descriptor(&field_descriptor_)
-                , field_tag(field_descriptor_.number())
-                , should_pack_repeated(shouldPackRepeated(field_descriptor_))
+                , field_descriptor(field_descriptor_)
+                , field_tag(field_descriptor_ ? field_descriptor_->number() : -1)
+                , should_pack_repeated(field_descriptor_ ? shouldPackRepeated(*field_descriptor_) : false)
                 , field_serializer(std::move(field_serializer_))
             {
             }
-            std::vector<size_t> column_indices;
+            VectorWithMemoryTracking<size_t> column_indices;
             const FieldDescriptor * field_descriptor;
             int field_tag;
             bool should_pack_repeated;
@@ -2683,8 +3124,8 @@ namespace
         const bool should_skip_if_empty;
         ProtobufReader * const reader;
         ProtobufWriter * const writer;
-        std::vector<FieldInfo> field_infos;
-        std::unordered_map<int, size_t> field_index_by_field_tag;
+        VectorWithMemoryTracking<FieldInfo> field_infos;
+        UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
         int last_field_tag = 0;
@@ -2698,9 +3139,10 @@ namespace
     {
     public:
         ProtobufSerializerEnvelope(
-            std::unique_ptr<ProtobufSerializerMessage>&& serializer_,
+            std::unique_ptr<ProtobufSerializer>&& serializer_,
             const ProtobufReaderOrWriter & reader_or_writer_)
-            : serializer(std::move(serializer_))
+            : serializer_message(std::move(serializer_))
+            , serializer(assert_cast<ProtobufSerializerMessage*>(serializer_message.get()))
             , reader(reader_or_writer_.reader)
             , writer(reader_or_writer_.writer)
         {
@@ -2736,25 +3178,36 @@ namespace
 
         void finalizeWrite() override
         {
-            writer->endMessage(/*with_length_delimiter = */ true);
+            /// Only write the envelope message if we actually wrote any rows.
+            /// Otherwise we would write a zero-length message (a single 0x00 byte),
+            /// which when read back would be interpreted as a message with default values.
+            if (!first_call_of_write_row)
+                writer->endMessage(/*with_length_delimiter = */ true);
         }
 
-        void reset() override
+        void resetState() override
         {
             first_call_of_write_row = true;
+            first_call_of_read_row = true;
+            serializer->resetState();
         }
 
-        void readRow(size_t row_num) override
+        void startReading() override
         {
             if (first_call_of_read_row)
             {
                 reader->startMessage(/*with_length_delimiter = */ true);
                 first_call_of_read_row = false;
             }
+        }
 
-            int field_tag;
-            [[maybe_unused]] bool ret = reader->readFieldNumber(field_tag);
-            assert(ret);
+        void readRow(size_t row_num) override
+        {
+            startReading();
+
+            int field_tag = 0;
+            if (!reader->readFieldNumber(field_tag))
+                throw Exception(ErrorCodes::PROTOBUF_BAD_CAST, "Unexpected end of ProtobufList message");
 
             serializer->readRow(row_num);
         }
@@ -2770,7 +3223,8 @@ namespace
             serializer->describeTree(out, indent + 1);
         }
 
-        std::unique_ptr<ProtobufSerializerMessage> serializer;
+        std::unique_ptr<ProtobufSerializer> serializer_message; // just for ownerhip
+        ProtobufSerializerMessage * serializer;
         ProtobufReader * const reader;
         ProtobufWriter * const writer;
         bool first_call_of_write_row = true;
@@ -2781,7 +3235,7 @@ namespace
     class ProtobufSerializerTupleAsNestedMessage : public ProtobufSerializer
     {
     public:
-        explicit ProtobufSerializerTupleAsNestedMessage(std::unique_ptr<ProtobufSerializerMessage> message_serializer_)
+        explicit ProtobufSerializerTupleAsNestedMessage(std::unique_ptr<ProtobufSerializer> message_serializer_)
             : message_serializer(std::move(message_serializer_))
         {
         }
@@ -2792,7 +3246,7 @@ namespace
                 wrongNumberOfColumns(num_columns, "1");
             const auto & column_tuple = assert_cast<const ColumnTuple &>(*columns[0]);
             size_t tuple_size = column_tuple.tupleSize();
-            assert(tuple_size);
+            chassert(tuple_size);
             Columns element_columns;
             element_columns.reserve(tuple_size);
             for (size_t i : collections::range(tuple_size))
@@ -2811,6 +3265,7 @@ namespace
         void writeRow(size_t row_num) override { message_serializer->writeRow(row_num); }
         void readRow(size_t row_num) override { message_serializer->readRow(row_num); }
         void insertDefaults(size_t row_num) override { message_serializer->insertDefaults(row_num); }
+        void resetState() override { message_serializer->resetState(); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -2819,7 +3274,7 @@ namespace
         }
 
     private:
-        const std::unique_ptr<ProtobufSerializerMessage> message_serializer;
+        const std::unique_ptr<ProtobufSerializer> message_serializer;
     };
 
 
@@ -2829,9 +3284,9 @@ namespace
     {
     public:
         explicit ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages(
-            const std::vector<std::string_view> & column_names_,
+            const VectorWithMemoryTracking<std::string_view> & column_names_,
             const FieldDescriptor * parent_field_descriptor_,
-            std::unique_ptr<ProtobufSerializerMessage> message_serializer_,
+            std::unique_ptr<ProtobufSerializer> message_serializer_,
             const std::function<String(size_t)> & get_root_desc_function_)
             : parent_field_descriptor(parent_field_descriptor_)
             , message_serializer(std::move(message_serializer_))
@@ -2893,7 +3348,7 @@ namespace
         void writeRow(size_t row_num) override
         {
             const auto & offset_column0 = assert_cast<const ColumnArray::ColumnOffsets &>(*offset_columns[0]);
-            size_t start_offset = offset_column0.getElement(row_num - 1);
+            size_t start_offset = row_num ? offset_column0.getElement(row_num - 1) : 0;
             size_t end_offset = offset_column0.getElement(row_num);
             for (size_t i : collections::range(start_offset, end_offset))
                 message_serializer->writeRow(i);
@@ -2917,12 +3372,12 @@ namespace
                 if (row_num < old_size)
                 {
                     for (auto & offset_column : offset_columns)
-                        assert_cast<ColumnArray::ColumnOffsets &>(offset_column->assumeMutableRef()).getData().back() = data_size;
+                        assert_cast<ColumnArray::ColumnOffsets &>(const_cast<IColumn &>(*offset_column)).getData().back() = data_size;
                 }
                 else
                 {
                     for (auto & offset_column : offset_columns)
-                        assert_cast<ColumnArray::ColumnOffsets &>(offset_column->assumeMutableRef()).getData().push_back(data_size);
+                        assert_cast<ColumnArray::ColumnOffsets &>(const_cast<IColumn &>(*offset_column)).getData().push_back(data_size);
                 }
             }
             catch (...)
@@ -2930,12 +3385,12 @@ namespace
                 for (auto & data_column : data_columns)
                 {
                     if (data_column->size() > old_data_size)
-                        data_column->assumeMutableRef().popBack(data_column->size() - old_data_size);
+                        popBackBorrowed(borrowColumnRef(data_column), data_column->size() - old_data_size);
                 }
                 for (auto & offset_column : offset_columns)
                 {
                     if (offset_column->size() > old_size)
-                        offset_column->assumeMutableRef().popBack(offset_column->size() - old_size);
+                        const_cast<IColumn &>(*offset_column).popBack(offset_column->size() - old_size);
                 }
                 throw;
             }
@@ -2951,17 +3406,22 @@ namespace
             {
                 size_t data_size = data_columns[0]->size();
                 for (auto & offset_column : offset_columns)
-                    assert_cast<ColumnArray::ColumnOffsets &>(offset_column->assumeMutableRef()).getData().push_back(data_size);
+                    assert_cast<ColumnArray::ColumnOffsets &>(const_cast<IColumn &>(*offset_column)).getData().push_back(data_size);
             }
             catch (...)
             {
                 for (auto & offset_column : offset_columns)
                 {
                     if (offset_column->size() > old_size)
-                        offset_column->assumeMutableRef().popBack(offset_column->size() - old_size);
+                        const_cast<IColumn &>(*offset_column).popBack(offset_column->size() - old_size);
                 }
                 throw;
             }
+        }
+
+        void resetState() override
+        {
+            message_serializer->resetState();
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -2982,7 +3442,7 @@ namespace
     private:
         Strings column_names;
         const FieldDescriptor * parent_field_descriptor;
-        const std::unique_ptr<ProtobufSerializerMessage> message_serializer;
+        const std::unique_ptr<ProtobufSerializer> message_serializer;
         const std::function<String(size_t)> get_root_desc_function;
         Columns data_columns;
         Columns offset_columns;
@@ -2998,11 +3458,12 @@ namespace
         std::unique_ptr<ProtobufSerializer> buildMessageSerializer(
             const Strings & column_names,
             const DataTypes & data_types,
-            std::vector<size_t> & missing_column_indices,
+            VectorWithMemoryTracking<size_t> & missing_column_indices,
             const MessageDescriptor & message_descriptor,
             bool with_length_delimiter,
             bool with_envelope,
-            bool google_wrappers_special_treatment)
+            bool google_wrappers_special_treatment,
+            bool oneof_presence)
         {
             root_serializer_ptr = std::make_shared<ProtobufSerializer *>();
             get_root_desc_function = [my_root_serializer_ptr = root_serializer_ptr](size_t indent) -> String
@@ -3012,7 +3473,7 @@ namespace
                 return buf.str();
             };
 
-            std::vector<size_t> used_column_indices;
+            VectorWithMemoryTracking<size_t> used_column_indices;
             auto message_serializer = buildMessageSerializerImpl(
                 /* num_columns = */ column_names.size(),
                 column_names.data(),
@@ -3020,6 +3481,7 @@ namespace
                 message_descriptor,
                 with_length_delimiter,
                 google_wrappers_special_treatment,
+                oneof_presence,
                 /* parent_field_descriptor = */ nullptr,
                 used_column_indices,
                 /* columns_are_reordered_outside = */ false,
@@ -3034,6 +3496,7 @@ namespace
             }
 
             missing_column_indices.clear();
+            chassert(column_names.size() >= used_column_indices.size());
             missing_column_indices.reserve(column_names.size() - used_column_indices.size());
             auto used_column_indices_sorted = std::move(used_column_indices);
             ::sort(used_column_indices_sorted.begin(), used_column_indices_sorted.end());
@@ -3048,15 +3511,13 @@ namespace
 #endif
                 return message_serializer;
             }
-            else
-            {
-                auto envelope_serializer = std::make_unique<ProtobufSerializerEnvelope>(std::move(message_serializer), reader_or_writer);
-                *root_serializer_ptr = envelope_serializer.get();
-#if 0
+
+            auto envelope_serializer = std::make_unique<ProtobufSerializerEnvelope>(std::move(message_serializer), reader_or_writer);
+            *root_serializer_ptr = envelope_serializer.get();
+#    if 0
                 LOG_INFO(getLogger("ProtobufSerializer"), "Serialization tree:\n{}", get_root_desc_function(0));
-#endif
-                return envelope_serializer;
-            }
+#    endif
+            return envelope_serializer;
         }
 
     private:
@@ -3079,7 +3540,7 @@ namespace
         /// Checks if a passed column's name starts with a specified field's name.
         /// The function also assigns `suffix` to the rest part of the column's name
         /// which doesn't match to the field's name.
-        /// The function requires that rest part of the column's name to be started with a dot '.' or underline '_',
+        /// The function requires that rest part of the column's name to be started with a dot '.' or underscore '_',
         /// but doesn't include those '.' or '_' characters into `suffix`.
         static bool columnNameStartsWithFieldName(std::string_view column_name, const FieldDescriptor & field_descriptor, std::string_view & suffix)
         {
@@ -3119,6 +3580,7 @@ namespace
             return true;
         }
 
+
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3126,7 +3588,7 @@ namespace
         static bool findFieldsByColumnName(
             std::string_view column_name,
             const MessageDescriptor & message_descriptor,
-            std::vector<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
             bool google_wrappers_special_treatment)
         {
             out_field_descriptors_with_suffixes.clear();
@@ -3176,10 +3638,10 @@ namespace
         /// Removes TypeIndex::Array from the specified vector of data types,
         /// and also removes corresponding elements from two other vectors.
         template <typename T1, typename T2>
-        static void removeNonArrayElements(DataTypes & data_types, std::vector<T1> & elements1, std::vector<T2> & elements2)
+        static void removeNonArrayElements(DataTypes & data_types, VectorWithMemoryTracking<T1> & elements1, VectorWithMemoryTracking<T2> & elements2)
         {
             size_t initial_size = data_types.size();
-            assert(initial_size == elements1.size() && initial_size == elements2.size());
+            chassert(initial_size == elements1.size() && initial_size == elements2.size());
             data_types.reserve(initial_size * 2);
             elements1.reserve(initial_size * 2);
             elements2.reserve(initial_size * 2);
@@ -3199,7 +3661,7 @@ namespace
 
         /// Treats specified column indices as indices in another vector of column indices.
         /// Useful for handling of nested messages.
-        static void transformColumnIndices(std::vector<size_t> & column_indices, const std::vector<size_t> & outer_indices)
+        static void transformColumnIndices(VectorWithMemoryTracking<size_t> & column_indices, const VectorWithMemoryTracking<size_t> & outer_indices)
         {
             for (size_t & idx : column_indices)
                 idx = outer_indices[idx];
@@ -3216,19 +3678,20 @@ namespace
         /// Set `columns_are_reordered_outside` to true if you're going to reorder columns
         /// according to `used_column_indices` returned and pass to
         /// ProtobufSerializerMessage::setColumns() only the columns which are actually used.
-        std::unique_ptr<ProtobufSerializerMessage> buildMessageSerializerImpl(
+        std::unique_ptr<ProtobufSerializer> buildMessageSerializerImpl(
             size_t num_columns,
             const String * column_names,
             const DataTypePtr * data_types,
             const MessageDescriptor & message_descriptor,
             bool with_length_delimiter,
             bool google_wrappers_special_treatment,
+            bool oneof_presence,
             const FieldDescriptor * parent_field_descriptor,
-            std::vector<size_t> & used_column_indices,
+            VectorWithMemoryTracking<size_t> & used_column_indices,
             bool columns_are_reordered_outside,
             bool check_nested_while_filling_missing_columns)
         {
-            std::vector<std::string_view> column_names_sv;
+            VectorWithMemoryTracking<std::string_view> column_names_sv;
             column_names_sv.reserve(num_columns);
             for (size_t i = 0; i != num_columns; ++i)
                 column_names_sv.emplace_back(column_names[i]);
@@ -3240,25 +3703,39 @@ namespace
                 message_descriptor,
                 with_length_delimiter,
                 google_wrappers_special_treatment,
+                oneof_presence,
                 parent_field_descriptor,
                 used_column_indices,
                 columns_are_reordered_outside,
                 check_nested_while_filling_missing_columns);
         }
 
-        std::unique_ptr<ProtobufSerializerMessage> buildMessageSerializerImpl(
+        std::unique_ptr<ProtobufSerializer> buildMessageSerializerImpl(
             size_t num_columns,
             const std::string_view * column_names,
             const DataTypePtr * data_types,
             const MessageDescriptor & message_descriptor,
             bool with_length_delimiter,
             bool google_wrappers_special_treatment,
+            bool oneof_presence,
             const FieldDescriptor * parent_field_descriptor,
-            std::vector<size_t> & used_column_indices,
+            VectorWithMemoryTracking<size_t> & used_column_indices,
             bool columns_are_reordered_outside,
             bool check_nested_while_filling_missing_columns)
         {
-            std::vector<ProtobufSerializerMessage::FieldDesc> field_descs;
+            checkStackSize();
+
+            if (message_nesting_depth >= MAX_PROTOBUF_MESSAGE_NESTING_DEPTH)
+                throw Exception(
+                    ErrorCodes::TOO_DEEP_RECURSION,
+                    "Protobuf messages are nested too deeply (more than {} levels) at the message {}",
+                    MAX_PROTOBUF_MESSAGE_NESTING_DEPTH,
+                    quoteString(message_descriptor.full_name()));
+
+            ++message_nesting_depth;
+            SCOPE_EXIT({ --message_nesting_depth; });
+
+            VectorWithMemoryTracking<ProtobufSerializerMessage::FieldDesc> field_descs;
             boost::container::flat_map<const FieldDescriptor *, std::string_view> field_descriptors_in_use;
 
             used_column_indices.clear();
@@ -3268,38 +3745,159 @@ namespace
             size_t sequential_column_index = 0;
 
             auto add_field_serializer = [&](std::string_view column_name_,
-                                            std::vector<size_t> && column_indices_,
+                                            VectorWithMemoryTracking<size_t> && column_indices_,
                                             const FieldDescriptor & field_descriptor_,
                                             std::unique_ptr<ProtobufSerializer> field_serializer_)
             {
+                chassert(&field_descriptor_);
                 auto it = field_descriptors_in_use.find(&field_descriptor_);
                 if (it != field_descriptors_in_use.end())
                 {
-                    throw Exception(ErrorCodes::MULTIPLE_COLUMNS_SERIALIZED_TO_SAME_PROTOBUF_FIELD,
+                    throw Exception(
+                        ErrorCodes::MULTIPLE_COLUMNS_SERIALIZED_TO_SAME_PROTOBUF_FIELD,
                         "Multiple columns ({}, {}) cannot be serialized to a single protobuf field {}",
-                        backQuote(StringRef{it->second}), backQuote(StringRef{column_name_}), quoteString(field_descriptor_.full_name()));
+                        backQuote(std::string_view{it->second}),
+                        backQuote(std::string_view{column_name_}),
+                        quoteString(field_descriptor_.full_name()));
                 }
 
-                used_column_indices.insert(used_column_indices.end(), column_indices_.begin(), column_indices_.end());
-                used_column_indices_sorted.insert(column_indices_.begin(), column_indices_.end());
+                if (oneof_presence)
+                {
+                    for (const auto & an_index : column_indices_)
+                    {
+                        if (used_column_indices_sorted.insert(an_index).second)
+                        {
+                            used_column_indices.push_back(an_index);
+                        }
+                    }
+                }
+                else
+                {
+                    used_column_indices.insert(used_column_indices.end(), column_indices_.begin(), column_indices_.end());
+                    used_column_indices_sorted.insert(column_indices_.begin(), column_indices_.end());
+                }
 
                 auto column_indices_to_pass_to_message_serializer = std::move(column_indices_);
-                if (columns_are_reordered_outside)
+                if (columns_are_reordered_outside && !oneof_presence)
                 {
                     for (auto & index : column_indices_to_pass_to_message_serializer)
                         index = sequential_column_index++;
                 }
 
-                field_descs.push_back({std::move(column_indices_to_pass_to_message_serializer), &field_descriptor_, std::move(field_serializer_)});
+                field_descs.push_back(
+                    {std::move(column_indices_to_pass_to_message_serializer), &field_descriptor_, std::move(field_serializer_)});
                 field_descriptors_in_use.emplace(&field_descriptor_, column_name_);
             };
 
-            std::vector<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            /// transform passed indexes to used indexes
+            auto oneof_adjust_column_nums = [&]()
+            {
+                for (auto & a_field_desc : field_descs)
+                {
+                    for (auto & index : a_field_desc.column_indices)
+                    {
+                        auto itused = used_column_indices_sorted.find(index);
+
+                        chassert(itused != used_column_indices_sorted.end());
+                        index = std::distance(used_column_indices_sorted.begin(), itused);
+                    }
+                }
+            };
+
+
+            auto throw_incompatible_oneof = [](std::string_view oneof_name)
+            {
+                throw Exception(
+                    ErrorCodes::DATA_TYPE_INCOMPATIBLE_WITH_PROTOBUF_FIELD,
+                    "Column `{}` is not suitable as OneOf presence indicator. Ensure that the Enum contains the value 0 "
+                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column.",
+                    oneof_name);
+            };
+
+            /// A materialized branch must have both its tag and the omitted marker 0 in
+            /// the presence Enum. An unmaterialized message branch may omit its tag: it
+            /// preserves the tag when available and otherwise records 0. Extra Enum
+            /// values are allowed to keep the table schema independent of the full
+            /// protobuf `oneof` definition.
+            auto check_enum
+                = [&throw_incompatible_oneof](const auto * data_type_enum, int field_tag, std::string_view oneof_name, bool strict_oneof_presence_check) -> int
+            {
+                bool has_omitted_marker = false;
+                bool has_field_tag = false;
+                for (const auto & elem : data_type_enum->getValues())
+                {
+                    has_omitted_marker |= (elem.second == 0);
+                    has_field_tag |= (elem.second == field_tag);
+
+                    if (has_omitted_marker && has_field_tag)
+                        return field_tag;
+                }
+
+                if (!has_omitted_marker || strict_oneof_presence_check)
+                    throw_incompatible_oneof(oneof_name);
+
+                return 0;
+            };
+
+            auto check_int_type_suitable_for_oneof_presence
+                = [&throw_incompatible_oneof](TypeIndex data_type_id, std::string_view oneof_name)
+            {
+                if (!leastDecimalPrecisionFor(data_type_id))
+                    throw_incompatible_oneof(oneof_name);
+            };
+
+            auto maybe_add_oneof_wrapper = [&](std::unique_ptr<ProtobufSerializer> & serializer_ptr_ref,
+                                               const OneofDescriptor * oneof_descriptor,
+                                               int field_tag,
+                                               size_t num_columns_,
+                                               const std::string_view * column_names_,
+                                               const DataTypePtr * data_types_,
+                                               VectorWithMemoryTracking<size_t> & used_columns_for_field) -> bool
+            {
+                if (oneof_presence && oneof_descriptor)
+                {
+                    auto expected_name = oneof_descriptor->name();
+
+                    for (size_t idx : collections::range(num_columns_))
+                    {
+                        auto name = column_names_[idx];
+                        auto data_type_id = data_types_[idx]->getTypeId();
+
+                        if (ColumnNameWithProtobufFieldNameComparator::equals(name, expected_name))
+                        {
+                            bool strict_oneof_presence_check = (serializer_ptr_ref != nullptr);
+                            int oneof_presence_value = field_tag;
+                            if (data_type_id == TypeIndex::Enum8)
+                            {
+                                const auto * data_type_enum8 = assert_cast<const DataTypeEnum8 *>(data_types_[idx].get());
+                                oneof_presence_value = check_enum(data_type_enum8, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
+                            }
+                            else if (data_type_id == TypeIndex::Enum16)
+                            {
+                                const auto * data_type_enum16 = assert_cast<const DataTypeEnum16 *>(data_types_[idx].get());
+                                oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
+                            }
+                            else
+                                check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
+
+                            serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
+                                std::move(serializer_ptr_ref), oneof_descriptor->name(), used_columns_for_field.size(), oneof_presence_value);
+
+                            used_columns_for_field.push_back(idx);
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            };
+
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
             {
-                if (used_column_indices_sorted.count(column_idx))
+                if (used_column_indices_sorted.contains(column_idx))
                     continue;
 
                 const auto & column_name = column_names[column_idx];
@@ -3313,134 +3911,220 @@ namespace
                     /// Simple case: one column is serialized as one field.
                     const auto & field_descriptor = *field_descriptors_with_suffixes[0].first;
                     auto field_serializer = buildFieldSerializer(column_name, data_type,
-                        field_descriptor, field_descriptor.is_repeated(), google_wrappers_special_treatment);
+                        field_descriptor, field_descriptor.is_repeated(), google_wrappers_special_treatment, oneof_presence);
 
                     if (field_serializer)
                     {
-                        add_field_serializer(column_name, {column_idx}, field_descriptor, std::move(field_serializer));
+                        VectorWithMemoryTracking<size_t> idxs = {column_idx};
+
+                        maybe_add_oneof_wrapper(
+                            field_serializer,
+                            field_descriptor.containing_oneof(),
+                            field_descriptor.number(),
+                            num_columns,
+                            column_names,
+                            data_types,
+                            idxs);
+
+                        add_field_serializer(column_name, std::move(idxs), field_descriptor, std::move(field_serializer));
                         continue;
                     }
                 }
 
+                /// Complex case: one or more columns are serialized as a nested message.
                 for (const auto & [field_descriptor, suffix] : field_descriptors_with_suffixes)
                 {
-                    if (!suffix.empty())
+                    if (suffix.empty())
+                        continue;
+
+                    VectorWithMemoryTracking<size_t> nested_column_indices;
+                    VectorWithMemoryTracking<std::string_view> nested_column_names;
+                    nested_column_indices.reserve(num_columns - used_column_indices.size());
+                    nested_column_names.reserve(num_columns - used_column_indices.size());
+                    nested_column_indices.push_back(column_idx);
+                    nested_column_names.push_back(suffix);
+
+                    for (size_t j : collections::range(column_idx + 1, num_columns))
                     {
-                        /// Complex case: one or more columns are serialized as a nested message.
-                        std::vector<size_t> nested_column_indices;
-                        std::vector<std::string_view> nested_column_names;
-                        nested_column_indices.reserve(num_columns - used_column_indices.size());
-                        nested_column_names.reserve(num_columns - used_column_indices.size());
-                        nested_column_indices.push_back(column_idx);
-                        nested_column_names.push_back(suffix);
+                        if (used_column_indices_sorted.contains(j))
+                            continue;
+                        std::string_view other_suffix;
+                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
+                            continue;
+                        nested_column_indices.push_back(j);
+                        nested_column_names.push_back(other_suffix);
+                    }
 
-                        for (size_t j : collections::range(column_idx + 1, num_columns))
+                    DataTypes nested_data_types;
+                    nested_data_types.reserve(nested_column_indices.size());
+                    for (size_t j : nested_column_indices)
+                        nested_data_types.push_back(data_types[j]);
+
+                    /// Now we have up to `nested_column_names.size()` columns
+                    /// which can be serialized as one or many nested message(s)
+
+                    /// If the field is repeated, and ALL matching columns are array, we serialize as an array of nested messages.
+                    /// Otherwise, we first try to serialize those columns as one nested message,
+                    /// then, if failed, as an array of nested messages (on condition if those columns are array).
+
+                    bool repeated_field_matching_nested_columns_are_all_arrays = false;
+                    bool repeated_field_matching_nested_columns_have_some_arrays = false;
+                    if (field_descriptor->is_repeated())
+                    {
+                        repeated_field_matching_nested_columns_are_all_arrays = true;
+                        for (const auto & nested_data_type : nested_data_types)
                         {
-                            if (used_column_indices_sorted.count(j))
-                                continue;
-                            std::string_view other_suffix;
-                            if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
-                                continue;
-                            nested_column_indices.push_back(j);
-                            nested_column_names.push_back(other_suffix);
-                        }
-
-                        DataTypes nested_data_types;
-                        nested_data_types.reserve(nested_column_indices.size());
-                        for (size_t j : nested_column_indices)
-                            nested_data_types.push_back(data_types[j]);
-
-                        /// Now we have up to `nested_message_column_names.size()` columns
-                        /// which can be serialized as a nested message.
-
-                        /// We will try to serialize those columns as one nested message,
-                        /// then, if failed, as an array of nested messages (on condition if those columns are array).
-                        bool has_fallback_to_array_of_nested_messages = false;
-                        if (field_descriptor->is_repeated())
-                        {
-                            bool has_arrays
-                                = boost::range::find_if(
-                                      nested_data_types, [](const DataTypePtr & dt) { return (dt->getTypeId() == TypeIndex::Array); })
-                                != nested_data_types.end();
-                            if (has_arrays)
-                                has_fallback_to_array_of_nested_messages = true;
-                        }
-
-                        /// Try to serialize those columns as one nested message.
-                        try
-                        {
-                            std::vector<size_t> used_column_indices_in_nested;
-                            auto nested_message_serializer = buildMessageSerializerImpl(
-                                nested_column_names.size(),
-                                nested_column_names.data(),
-                                nested_data_types.data(),
-                                *field_descriptor->message_type(),
-                                /* with_length_delimiter = */ false,
-                                google_wrappers_special_treatment,
-                                field_descriptor,
-                                used_column_indices_in_nested,
-                                /* columns_are_reordered_outside = */ true,
-                                /* check_nested_while_filling_missing_columns = */ false);
-
-                            /// `columns_are_reordered_outside` is true because column indices are
-                            /// going to be transformed and then written to the outer message,
-                            /// see add_field_serializer() below.
-
-                            if (nested_message_serializer)
-                            {
-                                transformColumnIndices(used_column_indices_in_nested, nested_column_indices);
-                                add_field_serializer(
-                                    column_name,
-                                    std::move(used_column_indices_in_nested),
-                                    *field_descriptor,
-                                    std::move(nested_message_serializer));
-                                break;
-                            }
-                        }
-                        catch (Exception & e)
-                        {
-                            if ((e.code() != ErrorCodes::PROTOBUF_FIELD_NOT_REPEATED) || !has_fallback_to_array_of_nested_messages)
-                                throw;
-                        }
-
-                        if (has_fallback_to_array_of_nested_messages)
-                        {
-                            /// Try to serialize those columns as an array of nested messages.
-                            removeNonArrayElements(nested_data_types, nested_column_names, nested_column_indices);
-                            for (DataTypePtr & dt : nested_data_types)
-                                dt = assert_cast<const DataTypeArray &>(*dt).getNestedType();
-
-                            std::vector<size_t> used_column_indices_in_nested;
-                            auto nested_message_serializer = buildMessageSerializerImpl(
-                                nested_column_names.size(),
-                                nested_column_names.data(),
-                                nested_data_types.data(),
-                                *field_descriptor->message_type(),
-                                /* with_length_delimiter = */ false,
-                                google_wrappers_special_treatment,
-                                field_descriptor,
-                                used_column_indices_in_nested,
-                                /* columns_are_reordered_outside = */ true,
-                                /* check_nested_while_filling_missing_columns = */ false);
-
-                            /// `columns_are_reordered_outside` is true because column indices are
-                            /// going to be transformed and then written to the outer message,
-                            /// see add_field_serializer() below.
-
-                            if (nested_message_serializer)
-                            {
-                                std::vector<std::string_view> column_names_used;
-                                column_names_used.reserve(used_column_indices_in_nested.size());
-                                for (size_t i : used_column_indices_in_nested)
-                                    column_names_used.emplace_back(nested_column_names[i]);
-                                auto field_serializer = std::make_unique<ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages>(
-                                    std::move(column_names_used), field_descriptor, std::move(nested_message_serializer), get_root_desc_function);
-                                transformColumnIndices(used_column_indices_in_nested, nested_column_indices);
-                                add_field_serializer(column_name, std::move(used_column_indices_in_nested), *field_descriptor, std::move(field_serializer));
-                                break;
-                            }
+                            if (nested_data_type->getTypeId() == TypeIndex::Array)
+                                repeated_field_matching_nested_columns_have_some_arrays = true;
+                            else
+                                repeated_field_matching_nested_columns_are_all_arrays = false;
                         }
                     }
+
+                    VectorWithMemoryTracking<size_t> used_column_indices_in_nested;
+                    auto attempt_build_serializer = [&](const DataTypes & passed_nested_data_types)
+                    {
+                        std::unique_ptr<ProtobufSerializer> message_serializer =  buildMessageSerializerImpl(
+                            nested_column_names.size(),
+                            nested_column_names.data(),
+                            passed_nested_data_types.data(),
+                            *field_descriptor->message_type(),
+                            /* with_length_delimiter = */ false,
+                            google_wrappers_special_treatment,
+                            oneof_presence,
+                            field_descriptor,
+                            used_column_indices_in_nested,
+                            /* columns_are_reordered_outside = */ true,
+                            /* check_nested_while_filling_missing_columns = */ false);
+
+                        /// `columns_are_reordered_outside` is true because column indices are
+                        /// going to be transformed and then written to the outer message,
+                        /// see next calls to add_field_serializer() further below.
+
+                        bool wrapped = maybe_add_oneof_wrapper(
+                            message_serializer,
+                            field_descriptor->containing_oneof(),
+                            field_descriptor->number(),
+                            num_columns,
+                            column_names,
+                            data_types,
+                            nested_column_indices
+                        );
+                        if (wrapped)
+                        {
+                            // If presence column is added, it is the latest one
+                            used_column_indices_in_nested.push_back(nested_column_indices.size() - 1);
+                        }
+
+                        return message_serializer;
+                    };
+
+                    auto attempt_unwrap_and_build_array_serializer = [&]()
+                    {
+                        DataTypes unwrapped_nested_data_types;
+                        unwrapped_nested_data_types.reserve(nested_data_types.size());
+
+                        for (DataTypePtr & dt : nested_data_types)
+                            unwrapped_nested_data_types.push_back(assert_cast<const DataTypeArray &>(*dt).getNestedType());
+
+                        if (auto serializer = attempt_build_serializer(unwrapped_nested_data_types))
+                        {
+                            VectorWithMemoryTracking<std::string_view> column_names_used;
+                            column_names_used.reserve(used_column_indices_in_nested.size());
+                            for (const size_t i : used_column_indices_in_nested)
+                                column_names_used.emplace_back(nested_column_names[i]);
+
+                            auto array_serializer = std::make_unique<ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages>(
+                            std::move(column_names_used), field_descriptor, std::move(serializer), get_root_desc_function);
+
+                            transformColumnIndices(used_column_indices_in_nested, nested_column_indices);
+                            add_field_serializer(column_name, std::move(used_column_indices_in_nested), *field_descriptor, std::move(array_serializer));
+
+                            return true;
+                        }
+
+                        return false;
+                    };
+
+                    /// if the protobuf field has the repeated label,
+                    /// for ALL matching nested cols, since they are all of type array
+                    /// try as ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages
+                    if (repeated_field_matching_nested_columns_are_all_arrays)
+                    {
+                        if (attempt_unwrap_and_build_array_serializer())
+                            break;
+                    }
+
+                    /// for ALL matching nested cols
+                    /// try as ProtobufSerializerMessage
+                    try
+                    {
+                        if (auto serializer = attempt_build_serializer(nested_data_types))
+                        {
+                            transformColumnIndices(used_column_indices_in_nested, nested_column_indices);
+                            add_field_serializer(column_name, std::move(used_column_indices_in_nested), *field_descriptor, std::move(serializer));
+                            break;
+                        }
+                    }
+
+                    catch (Exception & e)
+                    {
+                        if ((e.code() != ErrorCodes::PROTOBUF_FIELD_NOT_REPEATED) || !repeated_field_matching_nested_columns_have_some_arrays)
+                            throw;
+                    }
+
+                    /// if the protobuf field has the repeated label,
+                    /// only for the SUBSET of matching nested cols that are of type Array,
+                    /// try as ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages
+                    if (repeated_field_matching_nested_columns_have_some_arrays)
+                    {
+                        removeNonArrayElements(nested_data_types, nested_column_names, nested_column_indices);
+                        if (attempt_unwrap_and_build_array_serializer())
+                            break;
+                    }
+                }
+            }
+
+            if (oneof_presence)
+            {
+                /// Synthesize a oneof-presence-only branch only when this message field has no
+                /// remaining nested columns to materialize its payload. Otherwise the normal
+                /// nested-serializer path must handle the branch.
+                auto field_has_matching_nested_columns = [&](const FieldDescriptor & field_descriptor)
+                {
+                    for (size_t idx : collections::range(num_columns))
+                    {
+                        if (used_column_indices_sorted.contains(idx))
+                            continue;
+
+                        std::string_view suffix;
+                        if (columnNameStartsWithFieldName(column_names[idx], field_descriptor, suffix) && !suffix.empty())
+                            return true;
+                    }
+
+                    return false;
+                };
+
+                for (int i : collections::range(message_descriptor.field_count()))
+                {
+                    const auto & field_descriptor = *message_descriptor.field(i);
+                    const auto * oneof_descriptor = field_descriptor.containing_oneof();
+
+                    if (!oneof_descriptor || field_descriptors_in_use.contains(&field_descriptor)
+                        || field_descriptor.type() != FieldTypeId::TYPE_MESSAGE
+                        || !field_descriptor.message_type()
+                        || field_has_matching_nested_columns(field_descriptor))
+                    {
+                        continue;
+                    }
+
+                    std::unique_ptr<ProtobufSerializer> field_serializer;
+                    VectorWithMemoryTracking<size_t> idxs;
+                    bool wrapped = maybe_add_oneof_wrapper(
+                        field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs);
+
+                    if (wrapped)
+                        add_field_serializer(field_descriptor.name(), std::move(idxs), field_descriptor, std::move(field_serializer));
                 }
             }
 
@@ -3450,7 +4134,7 @@ namespace
                 for (int i : collections::range(message_descriptor.field_count()))
                 {
                     const auto & field_descriptor = *message_descriptor.field(i);
-                    if (field_descriptor.is_required() && !field_descriptors_in_use.count(&field_descriptor))
+                    if (field_descriptor.is_required() && !field_descriptors_in_use.contains(&field_descriptor))
                         throw Exception(
                             ErrorCodes::NO_COLUMN_SERIALIZED_TO_REQUIRED_PROTOBUF_FIELD,
                             "Field {} is required to be set",
@@ -3464,15 +4148,22 @@ namespace
             std::unique_ptr<RowInputMissingColumnsFiller> missing_columns_filler;
             if (reader_or_writer.reader)
             {
-                if (check_nested_while_filling_missing_columns)
-                    missing_columns_filler = std::make_unique<RowInputMissingColumnsFiller>(num_columns, column_names, data_types);
-                else
-                    missing_columns_filler = std::make_unique<RowInputMissingColumnsFiller>();
+                missing_columns_filler = std::make_unique<RowInputMissingColumnsFiller>(
+                    num_columns, column_names, data_types, check_nested_while_filling_missing_columns);
+                if (columns_are_reordered_outside && oneof_presence)
+                {
+                    ::sort(used_column_indices.begin(), used_column_indices.end());
+                    oneof_adjust_column_nums();
+                }
             }
 
             return std::make_unique<ProtobufSerializerMessage>(
-                std::move(field_descs), parent_field_descriptor, with_length_delimiter, google_wrappers_special_treatment,
-                std::move(missing_columns_filler), reader_or_writer);
+                std::move(field_descs),
+                parent_field_descriptor,
+                with_length_delimiter,
+                google_wrappers_special_treatment,
+                std::move(missing_columns_filler),
+                reader_or_writer);
         }
 
         /// Builds a serializer for one-to-one match:
@@ -3482,7 +4173,23 @@ namespace
             const DataTypePtr & data_type,
             const FieldDescriptor & field_descriptor,
             bool allow_repeat,
-            bool google_wrappers_special_treatment)
+            bool google_wrappers_special_treatment,
+            bool oneof_presence)
+        {
+            auto serializer_ptr = buildFieldSerializerImpl(
+                column_name, data_type, field_descriptor, allow_repeat, google_wrappers_special_treatment, oneof_presence);
+            return serializer_ptr;
+        }
+
+        /// Builds a serializer for one-to-one match:
+        /// one column is serialized as one field in the protobuf message.
+        std::unique_ptr<ProtobufSerializer> buildFieldSerializerImpl(
+            std::string_view column_name,
+            const DataTypePtr & data_type,
+            const FieldDescriptor & field_descriptor,
+            bool allow_repeat,
+            bool google_wrappers_special_treatment,
+            bool oneof_presence)
         {
             auto data_type_id = data_type->getTypeId();
             switch (data_type_id)
@@ -3522,19 +4229,28 @@ namespace
                 case TypeIndex::Nullable:
                 {
                     const auto & nullable_data_type = assert_cast<const DataTypeNullable &>(*data_type);
-                    auto nested_serializer = buildFieldSerializer(column_name, nullable_data_type.getNestedType(),
-                        field_descriptor, allow_repeat, google_wrappers_special_treatment);
+                    auto nested_serializer = buildFieldSerializer(
+                        column_name,
+                        nullable_data_type.getNestedType(),
+                        field_descriptor,
+                        allow_repeat,
+                        google_wrappers_special_treatment,
+                        oneof_presence);
                     if (!nested_serializer)
                         return nullptr;
-                    return std::make_unique<ProtobufSerializerNullable>(std::move(nested_serializer));
+                    return std::make_unique<ProtobufSerializerNullable>(nullable_data_type.getNestedType(), std::move(nested_serializer));
                 }
 
                 case TypeIndex::LowCardinality:
                 {
                     const auto & low_cardinality_data_type = assert_cast<const DataTypeLowCardinality &>(*data_type);
-                    auto nested_serializer
-                        = buildFieldSerializer(column_name, low_cardinality_data_type.getDictionaryType(),
-                        field_descriptor, allow_repeat, google_wrappers_special_treatment);
+                    auto nested_serializer = buildFieldSerializer(
+                        column_name,
+                        low_cardinality_data_type.getDictionaryType(),
+                        field_descriptor,
+                        allow_repeat,
+                        google_wrappers_special_treatment,
+                        oneof_presence);
                     if (!nested_serializer)
                         return nullptr;
                     return std::make_unique<ProtobufSerializerLowCardinality>(std::move(nested_serializer));
@@ -3543,8 +4259,13 @@ namespace
                 case TypeIndex::Map:
                 {
                     const auto & map_data_type = assert_cast<const DataTypeMap &>(*data_type);
-                    auto nested_serializer = buildFieldSerializer(column_name, map_data_type.getNestedType(),
-                        field_descriptor, allow_repeat, google_wrappers_special_treatment);
+                    auto nested_serializer = buildFieldSerializer(
+                        column_name,
+                        map_data_type.getNestedType(),
+                        field_descriptor,
+                        allow_repeat,
+                        google_wrappers_special_treatment,
+                        oneof_presence);
                     if (!nested_serializer)
                         return nullptr;
                     return std::make_unique<ProtobufSerializerMap>(std::move(nested_serializer));
@@ -3567,10 +4288,10 @@ namespace
                         /// }
                         if (field_descriptor.message_type() && field_descriptor.message_type()->field_count() == 1)
                         {
-                            Names column_names = {field_descriptor.message_type()->field(0)->name()};
+                            Names column_names = {std::string(field_descriptor.message_type()->field(0)->name())};
                             DataTypes data_types = {data_type};
                             /// Try to serialize as a nested message.
-                            std::vector<size_t> used_column_indices;
+                            VectorWithMemoryTracking<size_t> used_column_indices;
                             auto message_serializer = buildMessageSerializerImpl(
                                 1,
                                 column_names.data(),
@@ -3578,6 +4299,7 @@ namespace
                                 *field_descriptor.message_type(),
                                 /* with_length_delimiter = */ false,
                                 google_wrappers_special_treatment,
+                                oneof_presence,
                                 &field_descriptor,
                                 used_column_indices,
                                 /* columns_are_reordered_outside = */ false,
@@ -3592,9 +4314,13 @@ namespace
                         throwFieldNotRepeated(field_descriptor, column_name);
                     }
 
-                    auto nested_serializer = buildFieldSerializer(column_name, array_data_type.getNestedType(), field_descriptor,
-                                                                  /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
-                                                                  google_wrappers_special_treatment);
+                    auto nested_serializer = buildFieldSerializer(
+                        column_name,
+                        array_data_type.getNestedType(),
+                        field_descriptor,
+                        /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
+                        google_wrappers_special_treatment,
+                        oneof_presence);
                     if (!nested_serializer)
                         return nullptr;
                     return std::make_unique<ProtobufSerializerArray>(std::move(nested_serializer));
@@ -3610,9 +4336,9 @@ namespace
 
                     if (const auto * message_type = field_descriptor.message_type())
                     {
-                        bool have_explicit_names = tuple_data_type.haveExplicitNames();
+                        bool has_explicit_names = tuple_data_type.hasExplicitNames();
                         Names element_names;
-                        if (have_explicit_names)
+                        if (has_explicit_names)
                         {
                             element_names = tuple_data_type.getElementNames();
                         }
@@ -3627,11 +4353,11 @@ namespace
                                     field_count,
                                     size_of_tuple);
                             for (size_t i = 0; i != field_count; ++i)
-                                element_names.push_back(message_type->field(static_cast<int>(i))->name());
+                                element_names.push_back(std::string(message_type->field(static_cast<int>(i))->name()));
                         }
 
                         /// Try to serialize as a nested message.
-                        std::vector<size_t> used_column_indices;
+                        VectorWithMemoryTracking<size_t> used_column_indices;
                         auto message_serializer = buildMessageSerializerImpl(
                             size_of_tuple,
                             element_names.data(),
@@ -3639,6 +4365,7 @@ namespace
                             *message_type,
                             /* with_length_delimiter = */ false,
                             google_wrappers_special_treatment,
+                            oneof_presence,
                             &field_descriptor,
                             used_column_indices,
                             /* columns_are_reordered_outside = */ false,
@@ -3661,12 +4388,17 @@ namespace
                     if (!allow_repeat && (size_of_tuple > 1))
                         throwFieldNotRepeated(field_descriptor, column_name);
 
-                    std::vector<std::unique_ptr<ProtobufSerializer>> nested_serializers;
+                    VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> nested_serializers;
                     for (const auto & nested_data_type : tuple_data_type.getElements())
                     {
-                        auto nested_serializer = buildFieldSerializer(column_name, nested_data_type, field_descriptor,
-                                                                      /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
-                                                                      google_wrappers_special_treatment);
+                        auto nested_serializer = buildFieldSerializer(
+                            column_name,
+                            nested_data_type,
+                            field_descriptor,
+                            /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
+                            google_wrappers_special_treatment,
+                            oneof_presence);
+
                         if (!nested_serializer)
                             break;
                         nested_serializers.push_back(std::move(nested_serializer));
@@ -3692,24 +4424,27 @@ namespace
             if (!field_descriptor.is_repeated())
                 throw Exception(ErrorCodes::PROTOBUF_FIELD_NOT_REPEATED,
                                 "The field {} must be repeated in the protobuf schema to match the column {}",
-                                quoteString(field_descriptor.full_name()), backQuote(StringRef{column_name}));
+                                quoteString(field_descriptor.full_name()), backQuote(column_name));
 
             throw Exception(ErrorCodes::PROTOBUF_FIELD_NOT_REPEATED,
                             "The field {} is repeated but the level of repeatedness is not enough "
                             "to serialize a multidimensional array from the column {}. "
                             "It's recommended to make the parent field repeated as well.",
-                            quoteString(field_descriptor.full_name()), backQuote(StringRef{column_name}));
+                            quoteString(field_descriptor.full_name()), backQuote(column_name));
         }
 
         const ProtobufReaderOrWriter reader_or_writer;
         std::function<String(size_t)> get_root_desc_function;
         std::shared_ptr<ProtobufSerializer *> root_serializer_ptr;
+
+        /// The current depth of recursion of `buildMessageSerializerImpl`.
+        size_t message_nesting_depth = 0;
     };
 
     template <typename Type>
     DataTypePtr getEnumDataType(const google::protobuf::EnumDescriptor * enum_descriptor)
     {
-        std::vector<std::pair<String, Type>> values;
+        typename EnumValues<Type>::Values values;
         for (int i = 0; i != enum_descriptor->value_count(); ++i)
         {
             const auto * enum_value_descriptor = enum_descriptor->value(i);
@@ -3725,29 +4460,39 @@ namespace
         const google::protobuf::FieldDescriptor * field_descriptor,
         bool skip_unsupported_fields,
         bool allow_repeat,
-        std::unordered_set<const google::protobuf::FieldDescriptor *> & pending_resolution)
+        UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> & unresolved_descriptors)
     {
-        if (pending_resolution.contains(field_descriptor))
-        {
-            if (skip_unsupported_fields)
-                return std::nullopt;
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "ClickHouse doesn't support type recursion ({})", field_descriptor->full_name());
-        }
-        pending_resolution.emplace(field_descriptor);
-        SCOPE_EXIT({ pending_resolution.erase(field_descriptor); });
+        checkStackSize();
 
+        chassert(unresolved_descriptors.contains(field_descriptor));
+
+        /// `unresolved_descriptors` contains the chain of fields of nested messages leading to the current field.
+        /// It protects only from recursive types, but not from long chains of distinct messages.
+        if (unresolved_descriptors.size() > MAX_PROTOBUF_MESSAGE_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Protobuf messages are nested too deeply (more than {} levels) at the field {}",
+                MAX_PROTOBUF_MESSAGE_NESTING_DEPTH,
+                quoteString(field_descriptor->full_name()));
         if (allow_repeat && field_descriptor->is_map())
         {
-            auto name_and_type = getNameAndDataTypeFromField(field_descriptor, skip_unsupported_fields, false);
+            /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under a Tuple
+            auto name_and_type
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(name_and_type->type.get());
+            /// The key or the value of the map entry was skipped as unsupported, so the map is skipped as a whole.
+            if (tuple_type->getElements().size() != 2)
+                return std::nullopt;
             return NameAndTypePair{name_and_type->name, std::make_shared<DataTypeMap>(tuple_type->getElements())};
         }
 
         if (allow_repeat && field_descriptor->is_repeated())
         {
-            auto name_and_type = getNameAndDataTypeFromField(field_descriptor, skip_unsupported_fields, false);
+            /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under an Array
+            auto name_and_type
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             return NameAndTypePair{name_and_type->name, std::make_shared<DataTypeArray>(name_and_type->type)};
@@ -3758,26 +4503,26 @@ namespace
             case FieldTypeId::TYPE_SFIXED32:
             case FieldTypeId::TYPE_SINT32:
             case FieldTypeId::TYPE_INT32:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeInt32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeInt32>()};
             case FieldTypeId::TYPE_SFIXED64:
             case FieldTypeId::TYPE_SINT64:
             case FieldTypeId::TYPE_INT64:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeInt64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeInt64>()};
             case FieldTypeId::TYPE_BOOL:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeUInt8>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt8>()};
             case FieldTypeId::TYPE_FLOAT:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeFloat32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeFloat32>()};
             case FieldTypeId::TYPE_DOUBLE:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeFloat64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeFloat64>()};
             case FieldTypeId::TYPE_UINT32:
             case FieldTypeId::TYPE_FIXED32:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeUInt32>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt32>()};
             case FieldTypeId::TYPE_UINT64:
             case FieldTypeId::TYPE_FIXED64:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeUInt64>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeUInt64>()};
             case FieldTypeId::TYPE_BYTES:
             case FieldTypeId::TYPE_STRING:
-                return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeString>()};
+                return NameAndTypePair{std::string(field_descriptor->name()), std::make_shared<DataTypeString>()};
             case FieldTypeId::TYPE_ENUM:
             {
                 const auto * enum_descriptor = field_descriptor->enum_type();
@@ -3791,15 +4536,13 @@ namespace
                 for (int i = 1; i != enum_descriptor->value_count(); ++i)
                     max_abs = std::max(std::abs(enum_descriptor->value(i)->number()), max_abs);
                 if (max_abs < 128)
-                    return NameAndTypePair{field_descriptor->name(), getEnumDataType<Int8>(enum_descriptor)};
-                else if (max_abs < 32768)
-                    return NameAndTypePair{field_descriptor->name(), getEnumDataType<Int16>(enum_descriptor)};
-                else
-                {
-                    if (skip_unsupported_fields)
-                        return std::nullopt;
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "ClickHouse supports only 8-bit and 16-bit enums");
-                }
+                    return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int8>(enum_descriptor)};
+                if (max_abs < 32768)
+                    return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int16>(enum_descriptor)};
+
+                if (skip_unsupported_fields)
+                    return std::nullopt;
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "ClickHouse supports only 8-bit and 16-bit enums");
             }
             case FieldTypeId::TYPE_GROUP:
             case FieldTypeId::TYPE_MESSAGE:
@@ -3811,33 +4554,60 @@ namespace
                         return std::nullopt;
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty messages are not supported");
                 }
-                else if (message_descriptor->field_count() == 1)
+                if (message_descriptor->field_count() == 1)
                 {
                     const auto * nested_field_descriptor = message_descriptor->field(0);
-                    auto nested_name_and_type
-                        = getNameAndDataTypeFromFieldRecursive(nested_field_descriptor, skip_unsupported_fields, true, pending_resolution);
-                    if (!nested_name_and_type)
-                        return std::nullopt;
-                    return NameAndTypePair{field_descriptor->name() + "_" + nested_name_and_type->name, nested_name_and_type->type};
-                }
-                else
-                {
-                    DataTypes nested_types;
-                    Strings nested_names;
-                    for (int i = 0; i != message_descriptor->field_count(); ++i)
+                    if (auto p = unresolved_descriptors.emplace(nested_field_descriptor); !p.second)
                     {
-                        auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
-                            message_descriptor->field(i), skip_unsupported_fields, true, pending_resolution);
-                        if (!nested_name_and_type)
-                            continue;
-                        nested_types.push_back(nested_name_and_type->type);
-                        nested_names.push_back(nested_name_and_type->name);
+                        if (skip_unsupported_fields)
+                            return std::nullopt;
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "ClickHouse doesn't support type recursion ({})",
+                            nested_field_descriptor->full_name());
                     }
 
-                    if (nested_types.empty())
+                    /// Remove the descriptor on every exit, including skipping an unsupported field,
+                    /// so that `unresolved_descriptors` contains only the chain of fields leading to the current one.
+                    SCOPE_EXIT({ unresolved_descriptors.erase(nested_field_descriptor); });
+
+                    auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
+                        nested_field_descriptor, skip_unsupported_fields, true, unresolved_descriptors);
+                    if (!nested_name_and_type)
                         return std::nullopt;
-                    return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names))};
+                    return NameAndTypePair{fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name), nested_name_and_type->type};
                 }
+
+                DataTypes nested_types;
+                Strings nested_names;
+                for (int i = 0; i != message_descriptor->field_count(); ++i)
+                {
+                    if (auto p = unresolved_descriptors.emplace(message_descriptor->field(i)); !p.second)
+                    {
+                        if (skip_unsupported_fields)
+                            continue;
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "ClickHouse doesn't support type recursion ({})",
+                            message_descriptor->field(i)->full_name());
+                    }
+                    SCOPE_EXIT({ unresolved_descriptors.erase(message_descriptor->field(i)); });
+
+                    auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
+                        message_descriptor->field(i), skip_unsupported_fields, true, unresolved_descriptors);
+                    if (!nested_name_and_type)
+                        continue;
+                    nested_types.push_back(nested_name_and_type->type);
+                    nested_names.push_back(nested_name_and_type->name);
+                }
+
+                if (nested_types.empty())
+                    return std::nullopt;
+
+                return NameAndTypePair{
+                    std::string(field_descriptor->name()),
+                    std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names))
+                };
             }
         }
 
@@ -3848,49 +4618,106 @@ namespace
         const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat = true)
     {
         /// Keep track of the fields that are pending resolution to avoid recursive types, which are unsupported
-        std::unordered_set<const google::protobuf::FieldDescriptor *> pending_resolution{};
-        return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, allow_repeat, pending_resolution);
+        UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> unresolved_descriptors{};
+        unresolved_descriptors.emplace(field_descriptor);
+        return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, allow_repeat, unresolved_descriptors);
     }
 }
 
 std::unique_ptr<ProtobufSerializer> ProtobufSerializer::create(
     const Strings & column_names,
     const DataTypes & data_types,
-    std::vector<size_t> & missing_column_indices,
-    const google::protobuf::Descriptor & message_descriptor,
+    VectorWithMemoryTracking<size_t> & missing_column_indices,
+    const ProtobufSchemas::DescriptorHolder & descriptor,
     bool with_length_delimiter,
     bool with_envelope,
     bool flatten_google_wrappers,
+    bool oneof_presence,
     ProtobufReader & reader)
 {
-    return ProtobufSerializerBuilder(reader).buildMessageSerializer(column_names, data_types, missing_column_indices, message_descriptor, with_length_delimiter, with_envelope, flatten_google_wrappers);
+    return ProtobufSerializerBuilder(reader).buildMessageSerializer(
+        column_names,
+        data_types,
+        missing_column_indices,
+        *descriptor.message_descriptor,
+        with_length_delimiter,
+        with_envelope,
+        flatten_google_wrappers,
+        oneof_presence);
 }
 
 std::unique_ptr<ProtobufSerializer> ProtobufSerializer::create(
     const Strings & column_names,
     const DataTypes & data_types,
-    const google::protobuf::Descriptor & message_descriptor,
+    const ProtobufSchemas::DescriptorHolder & descriptor,
     bool with_length_delimiter,
     bool with_envelope,
     bool defaults_for_nullable_google_wrappers,
     ProtobufWriter & writer)
 {
-    std::vector<size_t> missing_column_indices;
-    return ProtobufSerializerBuilder(writer).buildMessageSerializer(column_names, data_types, missing_column_indices, message_descriptor, with_length_delimiter, with_envelope, defaults_for_nullable_google_wrappers);
+    VectorWithMemoryTracking<size_t> missing_column_indices;
+    return ProtobufSerializerBuilder(writer).buildMessageSerializer(
+        column_names, data_types, missing_column_indices,
+        *descriptor.message_descriptor,
+        with_length_delimiter, with_envelope, defaults_for_nullable_google_wrappers, false);
 }
 
-NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * message_descriptor, bool skip_unsupported_fields)
+NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * message_descriptor, bool skip_unsupported_fields, bool oneof_presence)
 {
     NamesAndTypesList schema;
+    NamesAndTypesList oneofs;
+
+    SetWithMemoryTracking<std::string_view> known_oneofs;
+
+    auto add_oneof_column = [&](const OneofDescriptor * oneof_descriptor)
+    {
+        if (known_oneofs.contains(oneof_descriptor->name()))
+            return;
+
+        EnumValues<Int8>::Values values;
+        values.emplace_back("omitted", 0);
+
+        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
+        {
+            /// collect set of values with their tags
+            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
+            values.emplace_back(field_descriptor->name(), field_descriptor->number());
+        }
+        oneofs.push_back({String(oneof_descriptor->name()), std::make_shared<DataTypeEnum<Int8>>(std::move(values))});
+        known_oneofs.insert(oneof_descriptor->name());
+    };
+
     for (int i = 0; i != message_descriptor->field_count(); ++i)
     {
+        const FieldDescriptor * field_descriptor = message_descriptor->field(i);
+        const OneofDescriptor * oneof_descriptor = oneof_presence ? field_descriptor->containing_oneof() : nullptr;
+        if (oneof_descriptor)
+        {
+            if (field_descriptor->type() == FieldTypeId::TYPE_MESSAGE)
+            {
+                const auto * message_type = field_descriptor->message_type();
+                if (message_type && message_type->field_count() == 0)
+                {
+                    add_oneof_column(oneof_descriptor);
+                    continue;
+                }
+            }
+        }
+
         if (auto name_and_type = getNameAndDataTypeFromField(message_descriptor->field(i), skip_unsupported_fields))
+        {
             schema.push_back(*name_and_type);
+            if (oneof_descriptor)
+            {
+                add_oneof_column(oneof_descriptor);
+            }
+        }
     }
+    if (!oneofs.empty())
+        schema.splice(schema.end(), oneofs);
     if (schema.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot convert Protobuf schema to ClickHouse table schema, all fields have unsupported types");
     return schema;
 }
-
 }
 #endif

@@ -1,70 +1,27 @@
-from random import randint
 import pytest
-import os.path
-import time
-import concurrent
+
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import TSV, assert_eq_with_retry
-import re
+from helpers.test_tools import assert_eq_with_retry
+
+from .concurrency_helper import (
+    add_nodes_to_cluster,
+    create_test_table,
+    generate_cluster_def,
+)
 
 cluster = ClickHouseCluster(__file__)
 
 num_nodes = 2
 
 
-def generate_cluster_def():
-    path = os.path.join(
-        os.path.dirname(os.path.realpath(__file__)),
-        "./_gen/cluster_for_test_disallow_concurrency.xml",
-    )
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(
-            """
-        <clickhouse>
-            <remote_servers>
-                <cluster>
-                    <shard>
-        """
-        )
-        for i in range(num_nodes):
-            f.write(
-                """
-                        <replica>
-                            <host>node"""
-                + str(i)
-                + """</host>
-                            <port>9000</port>
-                        </replica>
-            """
-            )
-        f.write(
-            """
-                    </shard>
-                </cluster>
-            </remote_servers>
-        </clickhouse>
-        """
-        )
-    return path
-
-
-main_configs = ["configs/disallow_concurrency.xml", generate_cluster_def()]
+main_configs = [
+    "configs/backups_disk.xml",
+    generate_cluster_def(__file__, num_nodes),
+]
 # No [Zoo]Keeper retries for tests with concurrency
 user_configs = ["configs/allow_database_types.xml"]
 
-nodes = []
-for i in range(num_nodes):
-    nodes.append(
-        cluster.add_instance(
-            f"node{i}",
-            main_configs=main_configs,
-            user_configs=user_configs,
-            external_dirs=["/backups/"],
-            macros={"replica": f"node{i}", "shard": "shard1"},
-            with_zookeeper=True,
-        )
-    )
+nodes = add_nodes_to_cluster(cluster, num_nodes, main_configs, user_configs, cpu_limit=10)
 
 node0 = nodes[0]
 
@@ -94,21 +51,16 @@ def drop_after_test():
 backup_id_counter = 0
 
 
+def create_and_fill_table() -> None:
+    create_test_table(node0)
+    for node in nodes:
+        node.query("INSERT INTO tbl SELECT number FROM numbers(40000000)")
+
+
 def new_backup_name():
     global backup_id_counter
     backup_id_counter += 1
     return f"Disk('backups', '{backup_id_counter}')"
-
-
-def create_and_fill_table():
-    node0.query(
-        "CREATE TABLE tbl ON CLUSTER 'cluster' ("
-        "x UInt64"
-        ") ENGINE=ReplicatedMergeTree('/clickhouse/tables/tbl/', '{replica}')"
-        "ORDER BY x"
-    )
-    for i in range(num_nodes):
-        nodes[i].query(f"INSERT INTO tbl SELECT number FROM numbers(40000000)")
 
 
 def get_status_and_error(node, backup_or_restore_id):
@@ -143,7 +95,7 @@ def wait_for_restore(node, restore_id):
 
 def check_backup_error(error):
     expected_errors = [
-        "Concurrent backups not supported",
+        "Concurrent backups are not allowed",
         "BACKUP_ALREADY_EXISTS",
     ]
     assert any([expected_error in error for expected_error in expected_errors])
@@ -151,7 +103,7 @@ def check_backup_error(error):
 
 def check_restore_error(error):
     expected_errors = [
-        "Concurrent restores not supported",
+        "Concurrent restores are not allowed",
         "Cannot restore the table default.tbl because it already contains some data",
     ]
     assert any([expected_error in error for expected_error in expected_errors])
@@ -193,9 +145,7 @@ def wait_for_restore_failure(node, restore_id):
         assert False, "Concurrent restores both passed, when one is expected to fail"
 
 
-# All the tests have concurrent backup/restores with same backup names
-# The same works with different backup names too. Since concurrency
-# check comes before backup name check, separate tests are not added for different names
+# The four tests below reuse one backup name or one restore target, so they also accept the resulting name/target errors.
 
 
 def test_concurrent_backups_on_same_node():
@@ -229,7 +179,7 @@ def test_concurrent_backups_on_same_node():
     # This restore part is added to confirm creating an internal backup & restore work
     # even when a concurrent backup is stopped
     nodes[0].query(
-        f"DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
+        "DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
         settings={
             "distributed_ddl_task_timeout": 360,
         },
@@ -268,7 +218,7 @@ def test_concurrent_backups_on_different_nodes():
     # This restore part is added to confirm creating an internal backup & restore work
     # even when a concurrent backup is stopped
     nodes[0].query(
-        f"DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
+        "DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
         settings={
             "distributed_ddl_task_timeout": 360,
         },
@@ -284,7 +234,7 @@ def test_concurrent_restores_on_same_node():
     nodes[0].query(f"BACKUP TABLE tbl ON CLUSTER 'cluster' TO {backup_name}")
 
     nodes[0].query(
-        f"DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
+        "DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
         settings={
             "distributed_ddl_task_timeout": 360,
         },
@@ -322,7 +272,7 @@ def test_concurrent_restores_on_different_node():
     nodes[0].query(f"BACKUP TABLE tbl ON CLUSTER 'cluster' TO {backup_name}")
 
     nodes[0].query(
-        f"DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
+        "DROP TABLE tbl ON CLUSTER 'cluster' SYNC",
         settings={
             "distributed_ddl_task_timeout": 360,
         },
@@ -350,3 +300,101 @@ def test_concurrent_restores_on_different_node():
     else:
         # Restore #2 was successful, restore #1 should fail.
         wait_for_restore_failure(nodes[0], restore_id)
+
+
+# Distinct destinations and restore targets, so the only possible rejection is the concurrency check.
+# The first operation is held inside its coordination by a failpoint.
+def test_concurrent_backup_and_restore_rejected_by_default():
+    try:
+        node0.query("CREATE TABLE tbl_local (x UInt64) ENGINE = MergeTree ORDER BY x")
+        node0.query("INSERT INTO tbl_local SELECT number FROM numbers(10)")
+
+        backup_name = new_backup_name()
+        try:
+            node0.query(
+                "SYSTEM ENABLE FAILPOINT backups_pause_before_publishing_progress"
+            )
+            backup_id = node0.query(
+                f"BACKUP TABLE tbl_local TO {backup_name} ASYNC"
+            ).split("\t")[0]
+            node0.query(
+                "SYSTEM WAIT FAILPOINT backups_pause_before_publishing_progress PAUSE",
+                timeout=60,
+            )
+            error = node0.query_and_get_error(
+                f"BACKUP TABLE tbl_local TO {new_backup_name()}"
+            )
+            assert (
+                "Concurrent backups are not allowed, turn on the server setting 'backups.allow_concurrent_backups'"
+                in error
+            )
+        finally:
+            node0.query(
+                "SYSTEM DISABLE FAILPOINT backups_pause_before_publishing_progress"
+            )
+        wait_for_backup(node0, backup_id)
+
+        try:
+            node0.query(
+                "SYSTEM ENABLE FAILPOINT restore_pause_before_data_restore_tasks"
+            )
+            restore_id = node0.query(
+                f"RESTORE TABLE tbl_local AS tbl_local_1 FROM {backup_name} ASYNC"
+            ).split("\t")[0]
+            node0.query(
+                "SYSTEM WAIT FAILPOINT restore_pause_before_data_restore_tasks PAUSE",
+                timeout=60,
+            )
+            error = node0.query_and_get_error(
+                f"RESTORE TABLE tbl_local AS tbl_local_2 FROM {backup_name}"
+            )
+            assert (
+                "Concurrent restores are not allowed, turn on the server setting 'backups.allow_concurrent_restores'"
+                in error
+            )
+        finally:
+            node0.query(
+                "SYSTEM DISABLE FAILPOINT restore_pause_before_data_restore_tasks"
+            )
+        wait_for_restore(node0, restore_id)
+    finally:
+        node0.query("DROP TABLE IF EXISTS tbl_local SYNC")
+        node0.query("DROP TABLE IF EXISTS tbl_local_1 SYNC")
+        node0.query("DROP TABLE IF EXISTS tbl_local_2 SYNC")
+
+
+# Disjoint replicas, so only the cluster-wide check in Keeper can reject the second backup.
+def test_concurrent_on_cluster_backups_on_different_replicas_rejected_by_default():
+    try:
+        for node in nodes:
+            node.query(
+                "CREATE TABLE tbl_local (x UInt64) ENGINE = MergeTree ORDER BY x"
+            )
+            node.query("INSERT INTO tbl_local SELECT number FROM numbers(10)")
+
+        try:
+            node0.query(
+                "SYSTEM ENABLE FAILPOINT backups_pause_before_publishing_progress"
+            )
+            backup_id = node0.query(
+                f"BACKUP TABLE tbl_local ON CLUSTER 'cluster' TO {new_backup_name()} SETTINGS replica_num = 1 ASYNC"
+            ).split("\t")[0]
+            node0.query(
+                "SYSTEM WAIT FAILPOINT backups_pause_before_publishing_progress PAUSE",
+                timeout=60,
+            )
+            error = nodes[1].query_and_get_error(
+                f"BACKUP TABLE tbl_local ON CLUSTER 'cluster' TO {new_backup_name()} SETTINGS replica_num = 2"
+            )
+            assert (
+                "Concurrent backups are not allowed, turn on the server setting 'backups.allow_concurrent_backups'"
+                in error
+            )
+        finally:
+            node0.query(
+                "SYSTEM DISABLE FAILPOINT backups_pause_before_publishing_progress"
+            )
+        wait_for_backup(node0, backup_id)
+    finally:
+        for node in nodes:
+            node.query("DROP TABLE IF EXISTS tbl_local SYNC")

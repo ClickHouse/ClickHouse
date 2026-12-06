@@ -28,7 +28,7 @@ public:
     String getID(char delim) const override { return "AlterQuery" + (delim + database) + delim + table; }
 
 protected:
-    void formatImpl(const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
+    void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTAlterQuery.");
     }
@@ -37,7 +37,7 @@ protected:
 class ParserAlterQuery : public IParserBase
 {
 protected:
-    const char * getName() const override { return "alter query"; }
+    [[nodiscard]] const char * getName() const override { return "alter query"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

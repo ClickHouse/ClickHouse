@@ -13,13 +13,11 @@
 # limitations under the License.
 import os
 import pty
-import time
-import sys
 import re
-
-from threading import Thread, Event
+import time
+from queue import Empty, Queue
 from subprocess import Popen
-from queue import Queue, Empty
+from threading import Event, Thread
 
 
 class TimeoutError(Exception):
@@ -42,7 +40,6 @@ class ExpectTimeoutError(Exception):
             s += "for %s " % repr(self.pattern.pattern)
         if self.buffer:
             s += "buffer %s" % repr(self.buffer[:])
-            # s += ' or \'%s\'' % ','.join(['%x' % ord(c) for c in self.buffer[:]])
         return s
 
 

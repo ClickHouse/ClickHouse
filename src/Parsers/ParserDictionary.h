@@ -2,8 +2,6 @@
 
 #include <Parsers/IParserBase.h>
 
-#include <Parsers/ParserSetQuery.h>
-
 namespace DB
 {
 
@@ -13,7 +11,7 @@ namespace DB
 class ParserDictionaryLifetime : public IParserBase
 {
 protected:
-    const char * getName() const override { return "lifetime definition"; }
+    [[nodiscard]] const char * getName() const override { return "lifetime definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -23,7 +21,7 @@ protected:
 class ParserDictionaryRange : public IParserBase
 {
 protected:
-    const char * getName() const override { return "range definition"; }
+    [[nodiscard]] const char * getName() const override { return "range definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -34,14 +32,14 @@ protected:
 class ParserDictionaryLayout : public IParserBase
 {
 protected:
-    const char * getName() const override { return "layout definition"; }
+    [[nodiscard]] const char * getName() const override { return "layout definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
 class ParserDictionarySettings: public IParserBase
 {
 protected:
-    const char * getName() const override { return "settings definition"; }
+    [[nodiscard]] const char * getName() const override { return "settings definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -59,7 +57,7 @@ protected:
 class ParserDictionary : public IParserBase
 {
 protected:
-    const char * getName() const override { return "dictionary definition"; }
+    [[nodiscard]] const char * getName() const override { return "dictionary definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

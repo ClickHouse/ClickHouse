@@ -1,16 +1,13 @@
 #pragma once
 
 #include <memory>
-#include <string>
 #include <vector>
 
+#include <Parsers/IAST_fwd.h>
+#include <Common/Exception.h>
 #include <Common/TypePromotion.h>
 
-#include <DataTypes/IDataType.h>
-
-#include <Parsers/IAST_fwd.h>
-
-#include <Analyzer/Identifier.h>
+#include <city.h>
 
 class SipHash;
 
@@ -19,8 +16,12 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int UNSUPPORTED_METHOD;
+extern const int UNSUPPORTED_METHOD;
+extern const int LOGICAL_ERROR;
 }
+
+class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class WriteBuffer;
 
@@ -35,6 +36,7 @@ enum class QueryTreeNodeType : uint8_t
     FUNCTION,
     COLUMN,
     LAMBDA,
+    LAMBDA_ARGS,
     SORT,
     INTERPOLATE,
     WINDOW,
@@ -42,8 +44,9 @@ enum class QueryTreeNodeType : uint8_t
     TABLE_FUNCTION,
     QUERY,
     ARRAY_JOIN,
+    CROSS_JOIN,
     JOIN,
-    UNION
+    UNION,
 };
 
 /// Convert query tree node type to string
@@ -63,8 +66,33 @@ const char * toString(QueryTreeNodeType type);
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 using QueryTreeNodes = std::vector<QueryTreeNodePtr>;
-using QueryTreeNodeWeakPtr = std::weak_ptr<IQueryTreeNode>;
-using QueryTreeWeakNodes = std::vector<QueryTreeNodeWeakPtr>;
+
+class ITableExpressionNode;
+using TableExpressionNodePtr = std::shared_ptr<ITableExpressionNode>;
+using TableExpressionNodeWeakPtr = std::weak_ptr<ITableExpressionNode>;
+using TableExpressionNodes = std::vector<TableExpressionNodePtr>;
+
+struct ConvertToASTOptions
+{
+    /// Add _CAST if constant literal type is different from column type
+    bool add_cast_for_constants = true;
+
+    /// Render a `DateTime` constant as its raw Unix timestamp instead of local date-time text, which two
+    /// instants share across a DST overlap. Valid wherever the consumer re-applies the literal's declared
+    /// type; clear it for a consumer that parses the text itself, such as an external database.
+    bool date_time_constants_as_numbers = true;
+
+    bool use_source_expression_for_constants = false;
+
+    /// Identifiers are fully qualified (`database.table.column`), otherwise names are just column names (`column`)
+    bool fully_qualified_identifiers = true;
+
+    /// Identifiers are qualified but database name is not added (`table.column`) if set to false.
+    bool qualify_indentifiers_with_database = true;
+
+    /// Set CTE name in ASTSubquery field.
+    bool set_subquery_cte_name = true;
+};
 
 class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
 {
@@ -72,10 +100,10 @@ public:
     virtual ~IQueryTreeNode() = default;
 
     /// Get query tree node type
-    virtual QueryTreeNodeType getNodeType() const = 0;
+    [[nodiscard]] virtual QueryTreeNodeType getNodeType() const = 0;
 
     /// Get query tree node type name
-    const char * getNodeTypeName() const
+    [[nodiscard]] const char * getNodeTypeName() const
     {
         return toString(getNodeType());
     }
@@ -84,20 +112,22 @@ public:
       * If node does not support this method exception is thrown.
       * TODO: Maybe this can be a part of ExpressionQueryTreeNode.
       */
-    virtual DataTypePtr getResultType() const
+    [[nodiscard]] virtual DataTypePtr getResultType() const
     {
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Method getResultType is not supported for {} query node", getNodeTypeName());
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Method getResultType is not supported for {} query tree node", getNodeTypeName());
     }
 
     virtual void convertToNullable()
     {
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Method convertToNullable is not supported for {} query node", getNodeTypeName());
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Method convertToNullable is not supported for {} query tree node", getNodeTypeName());
     }
 
     struct CompareOptions
     {
         bool compare_aliases = true;
-        bool compare_types = true;
+        /// Do not compare the cte name or check the is_cte flag for the query node.
+        /// Calculate a hash as if is_cte is false and cte_name is empty.
+        bool ignore_cte = false;
     };
 
     /** Is tree equal to other tree with node root.
@@ -105,7 +135,21 @@ public:
       * With default compare options aliases of query tree nodes are compared during isEqual call.
       * Original ASTs of query tree nodes are not compared during isEqual call.
       */
-    bool isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .compare_types = true }) const;
+    [[nodiscard]] bool isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+
+    /** Is tree equal to other tree with node root, when both trees are parts of the same query tree.
+      *
+      * `isEqual` compares the column sources by content, so it does not distinguish two table expressions
+      * with the same content, for example, the two sides of a join of a table with itself.
+      * It is the right comparison for trees that belong to different query trees.
+      *
+      * `isEqualLocal` compares the column sources by identity: two columns are equal only if they refer
+      * to the same table expression node. The exception is a column source that is inside of the compared trees
+      * (the arguments of a lambda, or a table expression of a subquery that is used as an expression).
+      * Such column sources are different nodes in the two trees, and they are equal if they are
+      * at the same position of the trees. The comparison does not go from a column to its column source.
+      */
+    [[nodiscard]] bool isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
 
     using Hash = CityHash_v1_0_2::uint128;
     using HashState = SipHash;
@@ -114,37 +158,54 @@ public:
       *
       * Alias of query tree node is part of query tree hash.
       * Original AST is not part of query tree hash.
+      *
+      * The result is not cached (except for a tree rooted at a `ConstantNode`): every call traverses the whole subtree, so the cost is
+      * proportional to the subtree size. Nodes referenced through weak pointers are hashed too:
+      * for example, hashing a `ColumnNode` also hashes its column source (a `TableNode` or
+      * `QueryNode` with all its columns). Because of that, computing the hash per node — e.g.
+      * looking up each projection node in a container keyed by tree hash, such as
+      * `QueryTreeNodePtrWithHashSet` — can make query analysis quadratic in the number of
+      * columns for queries over wide tables. When such a container is usually empty, skip
+      * the lookup explicitly for the empty case (see `QueryAnalyzer::resolveExpressionNode`
+      * and `PlannerActionsVisitorImpl::visitColumn`).
       */
-    Hash getTreeHash(CompareOptions compare_options = { .compare_aliases = true, .compare_types = true }) const;
+    [[nodiscard]] Hash getTreeHash(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+
+    /** Get tree hash that is consistent with `isEqualLocal`: equal trees have equal hashes.
+      *
+      * The column sources are not hashed, so it is cheaper than `getTreeHash`.
+      * The hash must be used only together with `isEqualLocal`.
+      */
+    [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
 
     /// Get a deep copy of the query tree
-    QueryTreeNodePtr clone() const;
+    [[nodiscard]] QueryTreeNodePtr clone() const;
 
     /** Get a deep copy of the query tree.
       * If node to clone is key in replacement map, then instead of clone it
       * use value node from replacement map.
       */
-    using ReplacementMap = std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr>;
-    QueryTreeNodePtr cloneAndReplace(const ReplacementMap & replacement_map) const;
+    using ReplacementMap = std::unordered_map<const ITableExpressionNode *, TableExpressionNodePtr>;
+    [[nodiscard]] QueryTreeNodePtr cloneAndReplace(const ReplacementMap & replacement_map) const;
 
     /** Get a deep copy of the query tree.
       * If node to clone is node to replace, then instead of clone it use replacement node.
       */
-    QueryTreeNodePtr cloneAndReplace(const QueryTreeNodePtr & node_to_replace, QueryTreeNodePtr replacement_node) const;
+    [[nodiscard]] QueryTreeNodePtr cloneAndReplace(const TableExpressionNodePtr & node_to_replace, TableExpressionNodePtr replacement_node) const;
 
     /// Returns true if node has alias, false otherwise
-    bool hasAlias() const
+    [[nodiscard]] bool hasAlias() const
     {
         return !alias.empty();
     }
 
     /// Get node alias
-    const String & getAlias() const
+    [[nodiscard]] const String & getAlias() const
     {
         return alias;
     }
 
-    const String & getOriginalAlias() const
+    [[nodiscard]] const String & getOriginalAlias() const
     {
         return original_alias.empty() ? alias : original_alias;
     }
@@ -164,14 +225,26 @@ public:
         alias = {};
     }
 
+    /// Returns true if the expression was parenthesized in the original query
+    [[nodiscard]] bool isParenthesized() const
+    {
+        return parenthesized;
+    }
+
+    /// Set parenthesized flag
+    void setParenthesized(bool value)
+    {
+        parenthesized = value;
+    }
+
     /// Returns true if query tree node has original AST, false otherwise
-    bool hasOriginalAST() const
+    [[nodiscard]] bool hasOriginalAST() const
     {
         return original_ast != nullptr;
     }
 
     /// Get query tree node original AST
-    const ASTPtr & getOriginalAST() const
+    [[nodiscard]] const ASTPtr & getOriginalAST() const
     {
         return original_ast;
     }
@@ -187,31 +260,19 @@ public:
     /** If query tree has original AST format it for error message.
       * Otherwise exception is thrown.
       */
-    String formatOriginalASTForErrorMessage() const;
-
-    struct ConvertToASTOptions
-    {
-        /// Add _CAST if constant literal type is different from column type
-        bool add_cast_for_constants = true;
-
-        /// Identifiers are fully qualified (`database.table.column`), otherwise names are just column names (`column`)
-        bool fully_qualified_identifiers = true;
-
-        /// Identifiers are qualified but database name is not added (`table.column`) if set to false.
-        bool qualify_indentifiers_with_database = true;
-    };
+    [[nodiscard]] String formatOriginalASTForErrorMessage() const;
 
     /// Convert query tree to AST
-    ASTPtr toAST(const ConvertToASTOptions & options = { .add_cast_for_constants = true, .fully_qualified_identifiers = true, .qualify_indentifiers_with_database = true }) const;
+    [[nodiscard]] ASTPtr toAST(const ConvertToASTOptions & options = {}) const;
 
     /// Convert query tree to AST and then format it for error message.
-    String formatConvertedASTForErrorMessage() const;
+    [[nodiscard]] String formatConvertedASTForErrorMessage() const;
 
     /** Format AST for error message.
       * If original AST exists use `formatOriginalASTForErrorMessage`.
       * Otherwise use `formatConvertedASTForErrorMessage`.
       */
-    String formatASTForErrorMessage() const
+    [[nodiscard]] String formatASTForErrorMessage() const
     {
         if (original_ast)
             return formatOriginalASTForErrorMessage();
@@ -220,7 +281,7 @@ public:
     }
 
     /// Dump query tree to string
-    String dumpTree() const;
+    [[nodiscard]] String dumpTree() const;
 
     /// Dump query tree to buffer
     void dumpTree(WriteBuffer & buffer) const;
@@ -247,25 +308,30 @@ public:
     }
 
     /// Get query tree node children
-    const QueryTreeNodes & getChildren() const
+    [[nodiscard]] const QueryTreeNodes & getChildren() const
     {
         return children;
     }
 
-protected:
-    /** Construct query tree node.
-      * Resize children to children size.
-      * Resize weak pointers to weak pointers size.
-      */
-    explicit IQueryTreeNode(size_t children_size, size_t weak_pointers_size);
+    [[nodiscard]] virtual const ITableExpressionNode * asTableExpression() const { return nullptr; }
 
+    const ITableExpressionNode & assertTableExpression() const /// NOLINT(modernize-use-nodiscard): often called only for its side effect
+    {
+        const auto * ptr = asTableExpression();
+        if (!ptr)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "{} is not a table expression", getNodeTypeName());
+
+        return *ptr;
+    }
+
+protected:
     /// Construct query tree node and resize children to children size
     explicit IQueryTreeNode(size_t children_size);
 
     /** Subclass must compare its internal state with rhs node internal state and do not compare children or weak pointers to other
       * query tree nodes.
       */
-    virtual bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const = 0;
+    [[nodiscard]] virtual bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const = 0;
 
     /** Subclass must update tree hash with its internal state and do not update tree hash for children or weak pointers to other
       * query tree nodes.
@@ -275,20 +341,39 @@ protected:
     /** Subclass must clone its internal state and do not clone children or weak pointers to other
       * query tree nodes.
       */
-    virtual QueryTreeNodePtr cloneImpl() const = 0;
+    [[nodiscard]] virtual QueryTreeNodePtr cloneImpl() const = 0;
 
     /// Subclass must convert its internal state and its children to AST
-    virtual ASTPtr toASTImpl(const ConvertToASTOptions & options) const = 0;
+    [[nodiscard]] virtual ASTPtr toASTImpl(const ConvertToASTOptions & options) const = 0;
 
     QueryTreeNodes children;
-    QueryTreeWeakNodes weak_pointers;
 
 private:
+    /// How the column sources are compared in `isEqual` / `isEqualLocal` and hashed in `getTreeHash` / `getTreeHashLocal`.
+    enum class ColumnSourcesComparison : uint8_t
+    {
+        ByContent,
+        ByIdentity,
+    };
+
+    [[nodiscard]] bool isEqualWithColumnSources(const IQueryTreeNode & rhs, CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const;
+    [[nodiscard]] Hash getTreeHashWithColumnSources(CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const;
+
     String alias;
     /// An alias from query. Alias can be replaced by query passes,
     /// but we need to keep the original one to support additional_table_filters.
     String original_alias;
     ASTPtr original_ast;
+    /// If the expression has extra parentheses around it in the original query
+    bool parenthesized = false;
+};
+
+class ITableExpressionNode : public IQueryTreeNode
+{
+public:
+    using IQueryTreeNode::IQueryTreeNode;
+
+    [[nodiscard]] const ITableExpressionNode * asTableExpression() const final { return this; }
 };
 
 }

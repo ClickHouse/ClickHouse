@@ -14,7 +14,7 @@ namespace DB::QueryPlanOptimizations
 ///          - Aggregating/MergingAggregated
 ///
 /// and enable memory bound merging for remote steps if it was enabled for local aggregation.
-void enableMemoryBoundMerging(QueryPlan::Node & node, QueryPlan::Nodes &)
+void enableMemoryBoundMerging(QueryPlan::Node & node)
 {
     auto * root_mergine_aggeregated = typeid_cast<MergingAggregatedStep *>(node.step.get());
     if (!root_mergine_aggeregated)
@@ -25,8 +25,8 @@ void enableMemoryBoundMerging(QueryPlan::Node & node, QueryPlan::Nodes &)
     if (!union_step)
         return;
 
-    std::vector<ReadFromRemote *> reading_steps;
-    std::vector<ReadFromParallelRemoteReplicasStep *> async_reading_steps;
+    VectorWithMemoryTracking<ReadFromRemote *> reading_steps;
+    VectorWithMemoryTracking<ReadFromParallelRemoteReplicasStep *> async_reading_steps;
     IQueryPlanStep * local_plan = nullptr;
 
     reading_steps.reserve((union_node.children.size()));
@@ -54,20 +54,22 @@ void enableMemoryBoundMerging(QueryPlan::Node & node, QueryPlan::Nodes &)
 
     SortDescription sort_description;
     bool enforce_aggregation_in_order = false;
+    bool use_explicit_sorting = false;
 
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(local_plan))
     {
         if (aggregating_step->memoryBoundMergingWillBeUsed())
         {
-            sort_description = aggregating_step->getOutputStream().sort_description;
+            sort_description = aggregating_step->getSortDescription();
             enforce_aggregation_in_order = true;
+            use_explicit_sorting = aggregating_step->explicitSortingRequired();
         }
     }
-    else if (auto * mergine_aggeregated = typeid_cast<MergingAggregatedStep *>(local_plan))
+    else if (auto * merging_aggeregated = typeid_cast<MergingAggregatedStep *>(local_plan))
     {
-        if (mergine_aggeregated->memoryBoundMergingWillBeUsed())
+        if (merging_aggeregated->memoryBoundMergingWillBeUsed())
         {
-            sort_description = mergine_aggeregated->getOutputStream().sort_description;
+            sort_description = merging_aggeregated->getGroupBySortDescription();
         }
     }
 
@@ -76,19 +78,19 @@ void enableMemoryBoundMerging(QueryPlan::Node & node, QueryPlan::Nodes &)
 
     for (auto & reading : reading_steps)
     {
-        reading->enforceSorting(sort_description);
-        if (enforce_aggregation_in_order)
-            reading->enforceAggregationInOrder();
+        reading->enableMemoryBoundMerging();
+        if (enforce_aggregation_in_order || reading->hasSerializedPlan())
+            reading->enforceAggregationInOrder(sort_description, use_explicit_sorting);
     }
 
     for (auto & reading : async_reading_steps)
     {
-        reading->enforceSorting(sort_description);
+        reading->enableMemoryBoundMerging();
         if (enforce_aggregation_in_order)
-            reading->enforceAggregationInOrder();
+            reading->enforceAggregationInOrder(sort_description, use_explicit_sorting);
     }
 
-    root_mergine_aggeregated->applyOrder(sort_description, DataStream::SortScope::Stream);
+    root_mergine_aggeregated->applyOrder(sort_description);
 }
 
 }

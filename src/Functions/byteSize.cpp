@@ -13,7 +13,7 @@ namespace
 
 /** byteSize() - get the value size in number of bytes for accounting purposes.
   */
-class FunctionByteSize : public IFunction
+class FunctionByteSize final : public IFunction
 {
 public:
     static constexpr auto name = "byteSize";
@@ -22,21 +22,21 @@ public:
         return std::make_shared<FunctionByteSize>();
     }
 
-    String getName() const override { return name; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForSparseColumns() const override { return false; }
-    bool isVariadic() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return "(...) -> UInt64";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         size_t num_args = arguments.size();
 
@@ -82,7 +82,45 @@ public:
 
 REGISTER_FUNCTION(ByteSize)
 {
-    factory.registerFunction<FunctionByteSize>();
+    FunctionDocumentation::Description description = R"(
+Returns an estimation of the uncompressed byte size of its arguments in memory.
+For `String` arguments, the function returns the string length + 8 (length).
+If the function has multiple arguments, the function accumulates their byte sizes.
+    )";
+    FunctionDocumentation::Syntax syntax = "byteSize(arg1[, arg2, ...])";
+    FunctionDocumentation::Arguments arguments = {
+        {"arg1[, arg2, ...]", "Values of any data type for which to estimate the uncompressed byte size.", {"Any"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an estimation of the byte size of the arguments in memory.", {"UInt64"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "Usage example",
+        R"(
+SELECT byteSize('string')
+        )",
+        R"(
+┌─byteSize('string')─┐
+│                 14 │
+└────────────────────┘
+        )"
+    },
+    {
+        "Multiple arguments",
+        R"(
+SELECT byteSize(NULL, 1, 0.3, '')
+        )",
+        R"(
+┌─byteSize(NULL, 1, 0.3, '')─┐
+│                         18 │
+└────────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {21, 1};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction<FunctionByteSize>(documentation);
 }
 
 }

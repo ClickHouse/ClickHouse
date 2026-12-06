@@ -8,11 +8,18 @@ namespace DB
 class ReadNothingStep : public ISourceStep
 {
 public:
-    explicit ReadNothingStep(Block output_header);
+    explicit ReadNothingStep(SharedHeader output_header);
 
-    String getName() const override { return "ReadNothing"; }
+    [[nodiscard]] String getName() const override { return "ReadNothing"; }
+
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
+
+    void serialize(Serialization & ctx) const override;
+    [[nodiscard]] bool isSerializable() const override { return true; }
+
+    static QueryPlanStepPtr deserialize(Deserialization & ctx);
 };
 
 }

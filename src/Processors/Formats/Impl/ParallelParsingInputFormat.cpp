@@ -8,17 +8,21 @@
 namespace DB
 {
 
-void ParallelParsingInputFormat::segmentatorThreadFunction(ThreadGroupPtr thread_group)
+/// Set to the running format's `parsing_finished` only while this thread is inside
+/// `segmentUnit`. A `FileSegmentationEngine` that may read far past `min_bytes` in one
+/// call -- Avro reads a whole OCF block, which cannot be split across segments -- polls it to stop
+/// mid-read when the pipeline finishes (LIMIT, `timeout_overflow_mode='break'`, a background exception);
+/// the between-calls `while (!parsing_finished)` check is too coarse for it. Null on other threads and
+/// for every other format (they return near `min_bytes`, so the coarse check already stops them).
+static thread_local const std::atomic<bool> * segmentator_parsing_finished = nullptr;
+
+bool isSegmentatorParsingFinished()
 {
-    SCOPE_EXIT_SAFE(
-        if (thread_group)
-            CurrentThread::detachFromGroupIfNotDetached();
-    );
-    if (thread_group)
-        CurrentThread::attachToGroup(thread_group);
+    return segmentator_parsing_finished && segmentator_parsing_finished->load();
+}
 
-    setThreadName("Segmentator");
-
+void ParallelParsingInputFormat::segmentatorThreadFunction()
+{
     try
     {
         while (!parsing_finished)
@@ -34,21 +38,9 @@ void ParallelParsingInputFormat::segmentatorThreadFunction(ThreadGroupPtr thread
             if (parsing_finished)
                 break;
 
-            assert(unit.status == READY_TO_INSERT);
+            chassert(unit.status == READY_TO_INSERT);
 
-            // Segmentating the original input.
-            unit.segment.resize(0);
-
-            size_t segment_start = getDataOffsetMaybeCompressed(*in);
-            auto file_segmentation_engine = file_segmentation_engine_creator(format_settings);
-            auto [have_more_data, currently_read_rows] = file_segmentation_engine(*in, unit.segment, min_chunk_bytes, max_block_size);
-
-            unit.original_segment_size = getDataOffsetMaybeCompressed(*in) - segment_start;
-            unit.offset = successfully_read_rows_count;
-            successfully_read_rows_count += currently_read_rows;
-
-            unit.is_last = !have_more_data;
-            unit.status = READY_TO_PARSE;
+            bool have_more_data = segmentUnit(unit);
             scheduleParserThreadForUnitWithNumber(segmentator_ticket_number);
             ++segmentator_ticket_number;
 
@@ -65,33 +57,47 @@ void ParallelParsingInputFormat::segmentatorThreadFunction(ThreadGroupPtr thread
     }
 }
 
-void ParallelParsingInputFormat::parserThreadFunction(ThreadGroupPtr thread_group, size_t current_ticket_number)
+bool ParallelParsingInputFormat::segmentUnit(ProcessingUnit & unit)
 {
-    SCOPE_EXIT_SAFE(
-        if (thread_group)
-            CurrentThread::detachFromGroupIfNotDetached();
-    );
-    if (thread_group)
-        CurrentThread::attachToGroupIfDetached(thread_group);
+    segmentator_parsing_finished = &parsing_finished;
+    SCOPE_EXIT({ segmentator_parsing_finished = nullptr; });
 
+    unit.segment.resize(0);
+
+    size_t segment_start = getDataOffsetMaybeCompressed(*in);
+    auto [have_more_data, currently_read_rows] = file_segmentation_engine(*in, unit.segment, min_chunk_bytes, max_block_size);
+
+    unit.original_segment_size = getDataOffsetMaybeCompressed(*in) - segment_start;
+    unit.offset = successfully_read_rows_count;
+    successfully_read_rows_count += currently_read_rows;
+
+    unit.is_last = !have_more_data;
+    unit.status = READY_TO_PARSE;
+    return have_more_data;
+}
+
+void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_number)
+{
     const auto parser_unit_number = current_ticket_number % processing_units.size();
     auto & unit = processing_units[parser_unit_number];
 
     try
     {
-        setThreadName("ChunkParser");
-
         /*
          * This is kind of suspicious -- the input_process_creator contract with
          * respect to multithreaded use is not clear, but we hope that it is
          * just a 'normal' factory class that doesn't have any state, and so we
          * can use it from multiple threads simultaneously.
          */
+
         ReadBuffer read_buffer(unit.segment.data(), unit.segment.size(), 0);
 
         InputFormatPtr input_format = internal_parser_creator(read_buffer);
         input_format->setRowsReadBefore(unit.offset);
         input_format->setErrorsLogger(errors_logger);
+        input_format->setSerializationHints(serialization_hints);
+        input_format->setColumnMapper(column_mapper);
+
         InternalParser parser(input_format);
 
         unit.chunk_ext.chunk.clear();
@@ -110,11 +116,16 @@ void ParallelParsingInputFormat::parserThreadFunction(ThreadGroupPtr thread_grou
             /// Variable chunk is moved, but it is not really used in the next iteration.
             /// NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved)
             unit.chunk_ext.chunk.emplace_back(std::move(chunk));
-            unit.chunk_ext.block_missing_values.emplace_back(parser.getMissingValues());
+
+            if (const auto * block_missing_values = parser.getMissingValues())
+                unit.chunk_ext.block_missing_values.emplace_back(*block_missing_values);
+            else
+                unit.chunk_ext.block_missing_values.emplace_back(chunk.getNumColumns());
+
             size_t approx_chunk_size = input_format->getApproxBytesReadForChunk();
             /// We could decompress data during file segmentation.
             /// Correct chunk size using original segment size.
-            approx_chunk_size = static_cast<size_t>(std::ceil(static_cast<double>(approx_chunk_size) / unit.segment.size() * unit.original_segment_size));
+            approx_chunk_size = static_cast<size_t>(std::ceil(static_cast<double>(approx_chunk_size) / static_cast<double>(unit.segment.size()) * static_cast<double>(unit.original_segment_size)));
             unit.chunk_ext.approx_chunk_sizes.push_back(approx_chunk_size);
         }
 
@@ -123,7 +134,6 @@ void ParallelParsingInputFormat::parserThreadFunction(ThreadGroupPtr thread_grou
         {
             column_mapping = input_format->getColumnMapping();
             column_mapping->is_set = true;
-            first_parser_finished.set();
         }
 
         std::lock_guard<std::mutex> lock(mutex);
@@ -147,7 +157,6 @@ void ParallelParsingInputFormat::onBackgroundException()
         tryLogCurrentException(__PRETTY_FUNCTION__);
 
     parsing_finished = true;
-    first_parser_finished.set();
     reader_condvar.notify_all();
     segmentator_condvar.notify_all();
 }
@@ -157,14 +166,27 @@ Chunk ParallelParsingInputFormat::read()
     /// Delayed launching of segmentator thread
     if (unlikely(!parsing_started.exchange(true)))
     {
-        /// Lock 'finish_and_wait_mutex' to avoid recreation of
-        /// 'segmentator_thread' after it was joined.
-        std::lock_guard finish_and_wait_lock(finish_and_wait_mutex);
-        if (finish_and_wait_called)
-            return {};
+        {
+            std::lock_guard finish_and_wait_lock(finish_and_wait_mutex);
+            if (finish_and_wait_called)
+                return {};
+        }
 
-        segmentator_thread = ThreadFromGlobalPool(
-            &ParallelParsingInputFormat::segmentatorThreadFunction, this, CurrentThread::getGroup());
+        file_segmentation_engine = file_segmentation_engine_creator(format_settings);
+
+        /// Unit 0 must be parsed before any other parser starts: they need its column mapping.
+        bool have_more_data = segmentUnit(processing_units[0]);
+        ++segmentator_ticket_number;
+        parserThreadFunction(0);
+
+        if (have_more_data && !parsing_finished)
+        {
+            /// Lock 'finish_and_wait_mutex' to avoid recreation of
+            /// 'segmentator_thread' after it was joined.
+            std::lock_guard finish_and_wait_lock(finish_and_wait_mutex);
+            if (!finish_and_wait_called)
+                segmentator_thread = ThreadFromGlobalPool(attachedJob(ThreadName::PARALLEL_PARSING_SEGMENTATOR, [this] { segmentatorThreadFunction(); }));
+        }
     }
 
     if (isCancelled() || parsing_finished)
@@ -174,11 +196,7 @@ Chunk ParallelParsingInputFormat::read()
           */
         std::unique_lock<std::mutex> lock(mutex);
         if (background_exception)
-        {
-            lock.unlock();
-            onCancel();
             std::rethrow_exception(background_exception);
-        }
 
         return {};
     }
@@ -208,7 +226,7 @@ Chunk ParallelParsingInputFormat::read()
                 return {};
             }
 
-            assert(unit->status == READY_TO_READ);
+            chassert(unit->status == READY_TO_READ);
 
             if (!unit->chunk_ext.chunk.empty())
                 break;
@@ -234,7 +252,7 @@ Chunk ParallelParsingInputFormat::read()
         next_block_in_current_unit = 0;
     }
 
-    assert(next_block_in_current_unit.value() < unit->chunk_ext.chunk.size());
+    chassert(next_block_in_current_unit.value() < unit->chunk_ext.chunk.size());
 
     Chunk res = std::move(unit->chunk_ext.chunk.at(*next_block_in_current_unit));
     last_block_missing_values = std::move(unit->chunk_ext.block_missing_values[*next_block_in_current_unit]);

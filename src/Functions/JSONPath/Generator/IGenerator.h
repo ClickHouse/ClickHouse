@@ -2,7 +2,6 @@
 
 #include <Functions/JSONPath/Generator/IGenerator_fwd.h>
 #include <Functions/JSONPath/Generator/VisitorStatus.h>
-#include <Parsers/IAST.h>
 
 namespace DB
 {
@@ -13,7 +12,7 @@ class IGenerator
 public:
     IGenerator() = default;
 
-    virtual const char * getName() const = 0;
+    [[nodiscard]] virtual const char * getName() const = 0;
 
     /**
      * Used to yield next non-ignored element describes by JSONPath query.

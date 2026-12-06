@@ -11,12 +11,13 @@ namespace DB
 /// SHOW [CURRENT|ENABLED] ROLES
 /// SHOW [SETTINGS] PROFILES
 /// SHOW [ROW] POLICIES [name | ON [database.]table]
+/// SHOW MASKING POLICIES [name | ON [database.]table]
 /// SHOW QUOTAS
 /// SHOW [CURRENT] QUOTA
 class ASTShowAccessEntitiesQuery : public ASTQueryWithOutput
 {
 public:
-    AccessEntityType type;
+    AccessEntityType type{};
 
     bool all = false;
     bool current_quota = false;
@@ -27,14 +28,20 @@ public:
     std::optional<std::pair<String, String>> database_and_table_name;
 
     String getID(char) const override;
-    ASTPtr clone() const override { return std::make_shared<ASTShowAccessEntitiesQuery>(*this); }
+    ASTPtr clone() const override
+    {
+        auto res = make_intrusive<ASTShowAccessEntitiesQuery>(*this);
+        res->children.clear();
+        cloneOutputOptions(*res);
+        return res;
+    }
 
     void replaceEmptyDatabase(const String & current_database);
 
     QueryKind getQueryKind() const override { return QueryKind::Show; }
 
 protected:
-    void formatQueryImpl(const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+    void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
 private:
     String getKeyword() const;

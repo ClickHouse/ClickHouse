@@ -7,6 +7,7 @@
 #include <Poco/AutoPtr.h>
 
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeString.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/randomSeed.h>
 
@@ -14,18 +15,16 @@
 
 #include <Interpreters/TableJoin.h>
 
-#include <Processors/Executors/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sinks/NullSink.h>
 #include <Processors/Sources/SourceFromChunks.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
-
-#include <Processors/Formats/Impl/PrettyCompactBlockOutputFormat.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 
 
 #include <QueryPipeline/QueryPipeline.h>
+#include <base/sanitizer_defs.h>
 
 using namespace DB;
 
@@ -40,14 +39,14 @@ QueryPipeline buildJoinPipeline(
     JoinStrictness strictness = JoinStrictness::All,
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None)
 {
-    Blocks inputs;
-    inputs.emplace_back(left_source->getPort().getHeader());
-    inputs.emplace_back(right_source->getPort().getHeader());
+    SharedHeaders inputs;
+    inputs.emplace_back(left_source->getPort().getSharedHeader());
+    inputs.emplace_back(right_source->getPort().getSharedHeader());
 
     Block out_header;
     for (const auto & input : inputs)
     {
-        for (ColumnWithTypeAndName column : input)
+        for (ColumnWithTypeAndName column : *input)
         {
             if (&input == &inputs.front())
                 column.name = "t1." + column.name;
@@ -60,15 +59,15 @@ QueryPipeline buildJoinPipeline(
     TableJoin::JoinOnClause on_clause;
     for (size_t i = 0; i < key_length; ++i)
     {
-        on_clause.key_names_left.emplace_back(inputs[0].getByPosition(i).name);
-        on_clause.key_names_right.emplace_back(inputs[1].getByPosition(i).name);
+        on_clause.key_names_left.emplace_back(inputs[0]->getByPosition(i).name);
+        on_clause.key_names_right.emplace_back(inputs[1]->getByPosition(i).name);
     }
 
     auto joining = std::make_shared<MergeJoinTransform>(
         kind,
         strictness,
         on_clause,
-        inputs, out_header, /* max_block_size = */ 0);
+        inputs, std::make_shared<const Block>(out_header), /* max_block_size = */ 0);
 
     if (asof_inequality != ASOFJoinInequality::None)
         joining->setAsofInequality(asof_inequality);
@@ -112,7 +111,7 @@ std::shared_ptr<ISource> oneColumnSource(const std::vector<std::vector<UInt64>> 
         }
         chunks.emplace_back(Chunk(Columns{std::move(key_column), std::move(idx_column)}, chunk_values.size()));
     }
-    return std::make_shared<SourceFromChunks>(header, std::move(chunks));
+    return std::make_shared<SourceFromChunks>(std::make_shared<const Block>(header), std::move(chunks));
 }
 
 class SourceChunksBuilder
@@ -129,7 +128,7 @@ public:
     void setBreakProbability(pcg64 & rng_)
     {
         /// random probability with possibility to have exact 0.0 and 1.0 values
-        break_prob = std::uniform_int_distribution<size_t>(0, 5)(rng_) / static_cast<double>(5);
+        break_prob = static_cast<double>(std::uniform_int_distribution<size_t>(0, 5)(rng_)) / static_cast<double>(5);
         rng = &rng_;
     }
 
@@ -162,7 +161,7 @@ public:
         chunks_copy.reserve(chunks.size());
         for (const auto & chunk : chunks)
             chunks_copy.emplace_back(chunk.clone());
-        return std::make_shared<SourceFromChunks>(header, std::move(chunks_copy));
+        return std::make_shared<SourceFromChunks>(std::make_shared<const Block>(header), std::move(chunks_copy));
     }
 
 private:
@@ -684,6 +683,12 @@ catch (Exception & e)
     throw;
 }
 
+/// The attribute column carries the two's complement of `-10 * t`; the wrap is the encoding.
+static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW negativeAttribute(UInt64 t)
+{
+    return -10 * t;
+}
+
 TEST_F(FullSortingJoinTest, AsofGreaterGeneratedTestData)
 try
 {
@@ -729,10 +734,10 @@ try
         for (size_t i = 0; i < num_left_rows; ++i)
         {
             left_t += std::uniform_int_distribution<>(1, 10)(rng);
-            left_source_builder.addRow({k1, k2, left_t, -10 * left_t});
+            left_source_builder.addRow({k1, k2, left_t, negativeAttribute(left_t)});
 
             if (join_kind == JoinKind::Left)
-                expected.push_back(-10 * left_t);
+                expected.push_back(negativeAttribute(left_t));
         }
 
         if (std::bernoulli_distribution(0.1)(rng))

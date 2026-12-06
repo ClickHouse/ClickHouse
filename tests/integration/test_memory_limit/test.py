@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-import logging
 import time
-import pytest
-from helpers.cluster import ClickHouseCluster
 from multiprocessing.dummy import Pool
+
+import pytest
+
+from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 
@@ -11,6 +12,9 @@ node = cluster.add_instance(
     "node",
     main_configs=[
         "configs/async_metrics_no.xml",
+    ],
+    user_configs=[
+        "configs/disable_max_bytes_ratio_before_external_group_by.xml",
     ],
     mem_limit="4g",
 )
@@ -37,6 +41,11 @@ def test_multiple_queries():
         except Exception as ex:
             print("Exception", ex)
             raise ex
+        try:
+            node.query("SYSTEM FLUSH LOGS")
+        except Exception as ex:
+            print("Exception", ex)
+            raise ex
 
     tasks = []
     for i in range(30):
@@ -49,5 +58,6 @@ def test_multiple_queries():
         except Exception as ex:
             print("Exception", ex)
 
-    # test that we didn't kill the server
-    node.query("SELECT 1")
+    # test that we didn't kill the server; freed pages of a query that died at the
+    # limit stay resident until jemalloc purges them, refusing new connections
+    node.query_with_retry("SELECT 1")

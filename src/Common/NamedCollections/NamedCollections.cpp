@@ -1,10 +1,16 @@
-#include "NamedCollections.h"
+#include <Common/NamedCollections/NamedCollections.h>
 
 #include <Interpreters/Context.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
+#include <Common/SecretString.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Common/FieldVisitorToString.h>
+#include <Parsers/ParserCreateQuery.h>
+#include <Parsers/parseQuery.h>
+
+#include <fmt/ranges.h>
 
 
 namespace DB
@@ -14,6 +20,7 @@ namespace ErrorCodes
 {
     extern const int NAMED_COLLECTION_IS_IMMUTABLE;
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace Configuration = NamedCollectionConfiguration;
@@ -41,17 +48,17 @@ public:
         return std::unique_ptr<Impl>(new Impl(collection_config, keys));
     }
 
-    bool has(const Key & key) const
+    [[nodiscard]] bool has(const Key & key) const
     {
         return Configuration::hasConfigValue(*config, key);
     }
 
-    template <typename T> T get(const Key & key) const
+    template <typename T> [[nodiscard]] T get(const Key & key) const
     {
         return Configuration::getConfigValue<T>(*config, key);
     }
 
-    template <typename T> T getOrDefault(const Key & key, const T & default_value) const
+    template <typename T> [[nodiscard]] T getOrDefault(const Key & key, const T & default_value) const
     {
         return Configuration::getConfigValueOrDefault<T>(*config, key, &default_value);
     }
@@ -72,7 +79,7 @@ public:
         return default_value;
     }
 
-    ImplPtr createCopy(const std::string & collection_name_) const
+    [[nodiscard]] ImplPtr createCopy(const std::string & collection_name_) const
     {
         return create(*config, collection_name_, "", keys);
     }
@@ -81,10 +88,10 @@ public:
     {
         Configuration::removeConfigValue(*config, key);
         [[maybe_unused]] auto removed = keys.erase(key);
-        assert(removed);
+        chassert(removed);
     }
 
-    Keys getKeys(ssize_t depth, const std::string & prefix) const
+    [[nodiscard]] Keys getKeys(ssize_t depth, const std::string & prefix) const
     {
         std::queue<std::string> enumerate_input;
 
@@ -109,17 +116,17 @@ public:
         return result;
     }
 
-    Keys::const_iterator begin() const
+    [[nodiscard]] Keys::const_iterator begin() const
     {
         return keys.begin();
     }
 
-    Keys::const_iterator end() const
+    [[nodiscard]] Keys::const_iterator end() const
     {
         return keys.end();
     }
 
-    std::string dumpStructure() const
+    [[nodiscard]] std::string dumpStructure() const
     {
         /// Convert a collection config like
         /// <collection>
@@ -138,10 +145,10 @@ public:
         ///     key3:
         ///        key4: value3"
         WriteBufferFromOwnString wb;
-        Strings prev_key_parts;
+        std::vector<std::string_view> prev_key_parts;
         for (const auto & key : keys)
         {
-            Strings key_parts;
+            std::vector<std::string_view> key_parts;
             splitInto<'.'>(key_parts, key);
             size_t tab_cnt = 0;
 
@@ -174,27 +181,16 @@ public:
 NamedCollection::NamedCollection(
     ImplPtr pimpl_,
     const std::string & collection_name_,
-    SourceId source_id_,
-    bool is_mutable_)
+    const bool is_mutable_,
+    const SourceId source_id_)
     : pimpl(std::move(pimpl_))
     , collection_name(collection_name_)
-    , source_id(source_id_)
     , is_mutable(is_mutable_)
+    , source_id(source_id_)
 {
 }
 
-MutableNamedCollectionPtr NamedCollection::create(
-    const Poco::Util::AbstractConfiguration & config,
-    const std::string & collection_name,
-    const std::string & collection_path,
-    const Keys & keys,
-    SourceId source_id,
-    bool is_mutable)
-{
-    auto impl = Impl::create(config, collection_name, collection_path, keys);
-    return std::unique_ptr<NamedCollection>(
-        new NamedCollection(std::move(impl), collection_name, source_id, is_mutable));
-}
+NamedCollection::~NamedCollection() = default;
 
 bool NamedCollection::has(const Key & key) const
 {
@@ -271,6 +267,27 @@ bool NamedCollection::isOverridable(const Key & key, bool default_value) const
     return pimpl->isOverridable(key, default_value);
 }
 
+void NamedCollection::markQueryOverridden(const Key & key)
+{
+    std::lock_guard lock(mutex);
+    if (query_overridden_keys.insert(key).second && pimpl->has(key))
+        values_before_query_override.emplace(key, pimpl->get<String>(key));
+}
+
+bool NamedCollection::isQueryOverridden(const Key & key) const
+{
+    std::lock_guard lock(mutex);
+    return query_overridden_keys.contains(key);
+}
+
+std::optional<String> NamedCollection::getValueBeforeQueryOverride(const Key & key) const
+{
+    std::lock_guard lock(mutex);
+    if (auto it = values_before_query_override.find(key); it != values_before_query_override.end())
+        return it->second;
+    return std::nullopt;
+}
+
 template <bool Locked> void NamedCollection::remove(const Key & key)
 {
     assertMutable();
@@ -295,8 +312,7 @@ MutableNamedCollectionPtr NamedCollection::duplicate() const
     std::lock_guard lock(mutex);
     auto impl = pimpl->createCopy(collection_name);
     return std::unique_ptr<NamedCollection>(
-        new NamedCollection(
-            std::move(impl), collection_name, SourceId::NONE, true));
+        new NamedCollection(std::move(impl), collection_name, true, source_id));
 }
 
 NamedCollection::Keys NamedCollection::getKeys(ssize_t depth, const std::string & prefix) const
@@ -332,13 +348,156 @@ std::unique_lock<std::mutex> NamedCollection::lock()
     return std::unique_lock(mutex);
 }
 
+
+void NamedCollection::update(const ASTAlterNamedCollectionQuery & /*query*/)
+{
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "update() not implemented for NamedCollection base class.");
+}
+
+NamedCollectionFromConfig::NamedCollectionFromConfig(
+    const Poco::Util::AbstractConfiguration & config_,
+    const std::string & collection_name_,
+    const std::string & collection_path_,
+    const Keys & keys_)
+    : NamedCollection(
+        Impl::create(config_, collection_name_, collection_path_, keys_), collection_name_, /* is_mutable */ false, SourceId::CONFIG)
+{
+}
+
+MutableNamedCollectionPtr NamedCollectionFromConfig::create(
+    const Poco::Util::AbstractConfiguration & config_,
+    const std::string & collection_name_,
+    const std::string & collection_path_,
+    const Keys & keys_)
+{
+    return std::unique_ptr<NamedCollection>(
+        new NamedCollectionFromConfig(config_, collection_name_, collection_path_, keys_));
+}
+
+
+MutableNamedCollectionPtr NamedCollectionFromSQL::create(const ASTCreateNamedCollectionQuery & query)
+{
+    return std::unique_ptr<NamedCollection>(new NamedCollectionFromSQL(query));
+}
+
+static ASTCreateNamedCollectionQuery parseCreateQuery(std::string_view create_query)
+{
+    ParserCreateNamedCollectionQuery parser;
+    auto ast = parseQueryFromText(parser, create_query);
+    return ast->as<ASTCreateNamedCollectionQuery &>();
+}
+
+NamedCollectionFromSQL::NamedCollectionFromSQL(const ASTCreateNamedCollectionQuery & query_)
+    : NamedCollection(nullptr, query_.collection_name, true, SourceId::SQL)
+    , create_query(query_.formatWithSecretsOneLine<SecretString>())
+{
+    const auto config = NamedCollectionConfiguration::createConfiguration(collection_name, query_.changes, query_.overridability);
+
+    std::set<std::string, std::less<>> keys;
+    for (const auto & change : query_.changes)
+        keys.insert(change.name);
+
+    pimpl = Impl::create(*config, collection_name, "", keys);
+}
+
+String NamedCollectionFromSQL::getCreateStatement(bool show_secrects)
+{
+    auto create_query_ast = parseCreateQuery(create_query);
+    auto & changes = create_query_ast.changes;
+    std::sort(
+        changes.begin(), changes.end(),
+        [](const SettingChange & lhs, const SettingChange & rhs) { return lhs.name < rhs.name; });
+
+    return create_query_ast.formatWithPossiblyHidingSensitiveData(
+        /*max_length=*/0,
+        /*one_line=*/true,
+        /*show_secrets=*/show_secrects,
+        /*print_pretty_type_names=*/false,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
+}
+
+void NamedCollectionFromSQL::update(const ASTAlterNamedCollectionQuery & alter_query)
+{
+    std::lock_guard lock(mutex);
+
+    auto create_query_ast = parseCreateQuery(create_query);
+    std::unordered_map<std::string, Field> result_changes_map;
+    for (const auto & [name, value, _] : alter_query.changes)
+    {
+        auto [it, inserted] = result_changes_map.emplace(name, value);
+        if (!inserted)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Value with key `{}` is used twice in the SET query (collection name: {})",
+                name, alter_query.collection_name);
+        }
+    }
+
+    for (const auto & [name, value, _] : create_query_ast.changes)
+        result_changes_map.emplace(name, value);
+
+    std::unordered_map<std::string, bool> result_overridability_map;
+    for (const auto & [name, value] : alter_query.overridability)
+        result_overridability_map.emplace(name, value);
+    for (const auto & [name, value] : create_query_ast.overridability)
+        result_overridability_map.emplace(name, value);
+
+    for (const auto & delete_key : alter_query.delete_keys)
+    {
+        auto it = result_changes_map.find(delete_key);
+        if (it == result_changes_map.end())
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot delete key `{}` because it does not exist in collection",
+                delete_key);
+        }
+
+        result_changes_map.erase(it);
+        auto it_override = result_overridability_map.find(delete_key);
+        if (it_override != result_overridability_map.end())
+            result_overridability_map.erase(it_override);
+    }
+
+    create_query_ast.changes.clear();
+    for (const auto & [name, value] : result_changes_map)
+        create_query_ast.changes.emplace_back(name, value);
+    create_query_ast.overridability = std::move(result_overridability_map);
+
+    if (create_query_ast.changes.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Named collection cannot be empty (collection name: {})",
+            collection_name);
+
+    chassert(create_query_ast.collection_name == alter_query.collection_name);
+    create_query = create_query_ast.formatWithSecretsOneLine<SecretString>();
+    for (const auto & [name, value, _] : alter_query.changes)
+    {
+        auto it_override = alter_query.overridability.find(name);
+        if (it_override != alter_query.overridability.end())
+            setOrUpdate<String, true>(name, convertFieldToString(value), it_override->second);
+        else
+            setOrUpdate<String, true>(name, convertFieldToString(value), {});
+    }
+
+    for (const auto & key : alter_query.delete_keys)
+        remove<true>(key);
+}
+
 template String NamedCollection::get<String>(const NamedCollection::Key & key) const;
+template SecretString NamedCollection::get<SecretString>(const NamedCollection::Key & key) const;
 template UInt64 NamedCollection::get<UInt64>(const NamedCollection::Key & key) const;
 template Int64 NamedCollection::get<Int64>(const NamedCollection::Key & key) const;
 template Float64 NamedCollection::get<Float64>(const NamedCollection::Key & key) const;
 template bool NamedCollection::get<bool>(const NamedCollection::Key & key) const;
 
 template String NamedCollection::getOrDefault<String>(const NamedCollection::Key & key, const String & default_value) const;
+template SecretString NamedCollection::getOrDefault<SecretString>(const NamedCollection::Key & key, const SecretString & default_value) const;
 template UInt64 NamedCollection::getOrDefault<UInt64>(const NamedCollection::Key & key, const UInt64 & default_value) const;
 template Int64 NamedCollection::getOrDefault<Int64>(const NamedCollection::Key & key, const Int64 & default_value) const;
 template Float64 NamedCollection::getOrDefault<Float64>(const NamedCollection::Key & key, const Float64 & default_value) const;
@@ -355,6 +514,7 @@ template UInt64 NamedCollection::getAnyOrDefault<UInt64>(const std::initializer_
 template Int64 NamedCollection::getAnyOrDefault<Int64>(const std::initializer_list<NamedCollection::Key> & key, const Int64 & default_value) const;
 template Float64 NamedCollection::getAnyOrDefault<Float64>(const std::initializer_list<NamedCollection::Key> & key, const Float64 & default_value) const;
 template bool NamedCollection::getAnyOrDefault<bool>(const std::initializer_list<NamedCollection::Key> & key, const bool & default_value) const;
+template SecretString NamedCollection::getAnyOrDefault<SecretString>(const std::initializer_list<NamedCollection::Key> & key, const SecretString & default_value) const;
 
 template void
 NamedCollection::set<String, true>(const NamedCollection::Key & key, const String & value, const std::optional<bool> is_overridable);

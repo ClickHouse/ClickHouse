@@ -26,7 +26,7 @@ public:
     String getID(char /*delimiter*/) const override { return "constraint declaration"; }
 
 protected:
-    void formatImpl(const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
+    void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareConstraint.");
     }
@@ -35,7 +35,7 @@ protected:
 class ParserDeclareConstraint : public IParserBase
 {
 protected:
-    const char * getName() const override { return "constraint declaration"; }
+    [[nodiscard]] const char * getName() const override { return "constraint declaration"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

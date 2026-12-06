@@ -5,10 +5,16 @@
 #include <unordered_map>
 #include <unordered_set>
 
+namespace Poco
+{
+class Logger;
+}
+
 
 namespace DB
 {
 using TableNamesSet = std::unordered_set<QualifiedTableName>;
+using LoggerPtr = std::shared_ptr<Poco::Logger>;
 
 /// Represents dependencies of some tables on other tables or dictionaries.
 ///
@@ -55,7 +61,7 @@ public:
     /// Removes a single dependency of "table_id" on "dependency".
     /// If "remove_isolated_tables" is set the function will also remove tables with no dependencies and no dependents
     /// from the graph.
-    bool removeDependency(const StorageID & table_id, const StorageID & dependency, bool remove_isolated_tables = false);
+    bool removeDependency(const StorageID & table_id, const StorageID & dependency, bool remove_isolated_tables = true);
 
     /// Removes all dependencies of "table_id", returns those dependencies.
     std::vector<StorageID> removeDependencies(const StorageID & table_id, bool remove_isolated_tables = false);
@@ -75,7 +81,8 @@ public:
     /// Returns a list of all tables in the graph.
     std::vector<StorageID> getTables() const;
 
-    /// Adds tables and dependencies with another graph.
+    /// Adds tables and dependencies from another graph. A table without dependencies in `other` keeps the ones it has here,
+    /// because `other` may know it only as a dependency of another table.
     void mergeWith(const TablesDependencyGraph & other);
 
     /// Returns a list of dependencies of a specified table.

@@ -5,11 +5,10 @@
 #include <variant>
 #include <optional>
 
-#include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnString.h>
+#include <Core/Block_fwd.h>
+#include <Common/ArenaUtils.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/IntervalTree.h>
-#include <Common/ArenaUtils.h>
 
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
@@ -19,16 +18,9 @@
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDate32.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 
 #include <Columns/ColumnNullable.h>
 
-#include <Functions/FunctionHelpers.h>
 #include <Interpreters/castColumn.h>
 
 namespace DB
@@ -40,7 +32,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DICTIONARY_IS_EMPTY;
     extern const int UNSUPPORTED_METHOD;
-    extern const int TYPE_MISMATCH;
 }
 
 enum class RangeHashedDictionaryLookupStrategy : uint8_t
@@ -57,11 +48,59 @@ struct RangeHashedDictionaryConfiguration
     bool use_async_executor = false;
 };
 
+namespace impl
+{
+    /** The bounds of the ranges are stored as values of one of a few types, so that the code of the dictionary
+      * is compiled for each of these types and not for every type that a range can have:
+      * - `Int32`, if the values of the range have 32 bits or fewer;
+      * - a signed integer of the same size, if they have more;
+      * - the same type, if they are floating point numbers.
+      *
+      * The order of the values is the same in the stored type. For that an unsigned integer of the size
+      * of the stored type has its highest bit flipped, so zero is the least value of the stored type.
+      *
+      * The dictionary does not take more memory with it: an interval is stored along with an index of 8 bytes,
+      * so its two bounds are padded to 8 bytes if they are shorter.
+      *
+      * This is an array of the stored values of a column of the range.
+      */
+    using RangeStorageValues = std::variant<
+        PaddedPODArray<Int32>,
+        PaddedPODArray<Int64>,
+        PaddedPODArray<Int128>,
+        PaddedPODArray<Int256>,
+        PaddedPODArray<Float32>,
+        PaddedPODArray<Float64>>;
+
+    /// An empty array of the type that the values of `range_type` are stored as.
+    /// Throws if a range cannot be of this type.
+    RangeStorageValues createRangeStorageValues(const DataTypePtr & range_type);
+
+    /// The stored values of a column of `range_type`. A NULL of `null_map` is the least value of `range_type`,
+    /// or the greatest one if `null_is_greatest`: it is a bound of a range that is open.
+    /// `column_description` is for the message of the exception, as well as `dictionary`.
+    RangeStorageValues toRangeStorageValues(
+        const IColumn & column,
+        const NullMap * null_map,
+        bool null_is_greatest,
+        const DataTypePtr & range_type,
+        const IDictionary & dictionary,
+        std::string_view column_description);
+
+    /// The reverse: fills an empty column of `range_type` with the values that are stored as `values`.
+    void fillColumnFromRangeStorageValues(
+        IColumn & column,
+        const RangeStorageValues & values,
+        const DataTypePtr & range_type,
+        const IDictionary & dictionary,
+        std::string_view column_description);
+}
+
 template <DictionaryKeyType dictionary_key_type>
 class RangeHashedDictionary final : public IDictionary
 {
 public:
-    using KeyType = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, UInt64, StringRef>;
+    using KeyType = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, UInt64, std::string_view>;
 
     RangeHashedDictionary(
         const StorageID & dict_id_,
@@ -88,14 +127,14 @@ public:
         size_t queries = query_count.load();
         if (!queries)
             return 0;
-        return std::min(1.0, static_cast<double>(found_count.load()) / queries);
+        return std::min(1.0, static_cast<double>(found_count.load()) / static_cast<double>(queries));
     }
 
     double getHitRate() const override { return 1.0; }
 
     size_t getElementCount() const override { return element_count; }
 
-    double getLoadFactor() const override { return static_cast<double>(element_count) / bucket_count; }
+    double getLoadFactor() const override { return static_cast<double>(element_count) / static_cast<double>(bucket_count); }
 
     std::shared_ptr<IExternalLoadable> clone() const override
     {
@@ -145,14 +184,14 @@ private:
     using KeyAttributeContainerType = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
         HashMap<UInt64, IntervalMap<RangeStorageType>, DefaultHash<UInt64>>,
-        HashMapWithSavedHash<StringRef, IntervalMap<RangeStorageType>, DefaultHash<StringRef>>>;
+        HashMapWithSavedHash<std::string_view, IntervalMap<RangeStorageType>, DefaultHash<std::string_view>>>;
 
     template <typename Value>
-    using AttributeContainerType = std::conditional_t<std::is_same_v<Value, Array>, std::vector<Value>, PaddedPODArray<Value>>;
+    using AttributeContainerType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeContainer<Value>, PaddedPODArray<Value>>;
 
     struct Attribute final
     {
-        AttributeUnderlyingType type;
+        AttributeUnderlyingType type{};
 
         std::variant<
             AttributeContainerType<UInt8>,
@@ -172,16 +211,20 @@ private:
             AttributeContainerType<Decimal128>,
             AttributeContainerType<Decimal256>,
             AttributeContainerType<DateTime64>,
+            AttributeContainerType<Time64>,
             AttributeContainerType<Float32>,
             AttributeContainerType<Float64>,
             AttributeContainerType<UUID>,
             AttributeContainerType<IPv4>,
             AttributeContainerType<IPv6>,
-            AttributeContainerType<StringRef>,
-            AttributeContainerType<Array>>
+            AttributeContainerType<std::string_view>,
+            AttributeContainerType<Array>,
+            AttributeContainerType<Map>,
+            AttributeContainerType<Object>>
             container;
 
-        std::optional<std::vector<bool>> is_value_nullable;
+        /// `VectorWithMemoryTracking<bool>` instantiates the bit-packed `std::vector<bool>` specialization.
+        std::optional<VectorWithMemoryTracking<bool>> is_value_nullable;
     };
 
     template <typename RangeStorageType>
@@ -195,30 +238,19 @@ private:
     template <typename RangeStorageType>
     using InvalidIntervalsContainerType = PaddedPODArray<InvalidIntervalWithKey<RangeStorageType>>;
 
+    /// See `impl::RangeStorageValues` for these types.
     template <template<typename> typename ContainerType>
     using RangeStorageTypeContainer = std::variant<
-        ContainerType<UInt8>,
-        ContainerType<UInt16>,
-        ContainerType<UInt32>,
-        ContainerType<UInt64>,
-        ContainerType<UInt128>,
-        ContainerType<UInt256>,
-        ContainerType<Int8>,
-        ContainerType<Int16>,
         ContainerType<Int32>,
         ContainerType<Int64>,
         ContainerType<Int128>,
         ContainerType<Int256>,
-        ContainerType<Decimal32>,
-        ContainerType<Decimal64>,
-        ContainerType<Decimal128>,
-        ContainerType<Decimal256>,
-        ContainerType<DateTime64>,
         ContainerType<Float32>,
-        ContainerType<Float64>,
-        ContainerType<UUID>,
-        ContainerType<IPv4>,
-        ContainerType<IPv6>>;
+        ContainerType<Float64>>;
+
+    /// The type of the bounds of the ranges of a `KeyAttributeContainerType`.
+    template <typename Container>
+    using RangeStorageTypeOfContainer = typename std::decay_t<Container>::mapped_type::IntervalStorageType;
 
     struct KeyAttribute final
     {
@@ -235,30 +267,50 @@ private:
     static Attribute createAttribute(const DictionaryAttribute & dictionary_attribute);
 
     template <typename ValueType>
-    using ValueSetterFunc = std::function<void(size_t, const ValueType &, bool)>;
+    using ValueSetterFunc = std::function<void(size_t, const AttributeLookupValue<ValueType> &, bool)>;
 
+    /// The loops over the keys take the container of the attribute, which the caller gets from `Attribute::container`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The caller also finds the values (`findValueIndexes`): a function that owns an array has code to destroy it
+    /// when an exception is thrown, and the linker does not fold functions with such code.
     template <typename ValueType, bool is_nullable, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
-        const Columns & key_columns,
+        const AttributeContainerType<ValueType> & attribute_container,
+        const PaddedPODArray<UInt64> & value_indexes,
+        size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename ValueType, bool is_nullable>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
-        const Columns & key_columns,
+        const AttributeContainerType<ValueType> & attribute_container,
+        const PaddedPODArray<UInt64> & value_indexes,
+        size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         IColumn::Filter & default_mask) const;
+
+    static constexpr UInt64 value_index_not_found = std::numeric_limits<UInt64>::max();
+
+    /// For each key, the index of its value in the attribute containers, or `value_index_not_found`. Returns the number of keys found.
+    size_t findValueIndexes(const Columns & key_columns, PaddedPODArray<UInt64> & value_indexes) const;
 
     ColumnPtr getColumnInternal(
         const std::string & attribute_name,
         const DataTypePtr & result_type,
         const PaddedPODArray<UInt64> & key_to_index) const;
 
+    /// Not in the loop of `getItemsInternalImpl`, because the message needs a temporary string, see above.
+    [[noreturn]] NO_INLINE void throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const;
+
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsInternalImpl(
+    NO_INLINE void getItemsInternalImpl(
         const Attribute & attribute,
+        const AttributeContainerType<AttributeType> & container,
         const PaddedPODArray<UInt64> & key_to_index,
         ValueSetter && set_value) const;
 
@@ -274,7 +326,7 @@ private:
     const RangeHashedDictionaryConfiguration configuration;
     BlockPtr update_field_loaded_block;
 
-    std::vector<Attribute> attributes;
+    VectorWithMemoryTracking<Attribute> attributes;
     KeyAttribute key_attribute;
 
     size_t bytes_allocated = 0;
@@ -287,38 +339,6 @@ private:
 
 extern template class RangeHashedDictionary<DictionaryKeyType::Simple>;
 extern template class RangeHashedDictionary<DictionaryKeyType::Complex>;
-
-namespace impl
-{
-    template <typename F>
-    void callOnRangeType(const DataTypePtr & range_type, F && func)
-    {
-        auto call = [&](const auto & types)
-        {
-            using Types = std::decay_t<decltype(types)>;
-            using DataType = typename Types::LeftType;
-
-            if constexpr (IsDataTypeDecimalOrNumber<DataType> || IsDataTypeDateOrDateTime<DataType> || IsDataTypeEnum<DataType>)
-            {
-                using ColumnType = typename DataType::ColumnType;
-                func(TypePair<ColumnType, void>());
-                return true;
-            }
-
-            return false;
-        };
-
-        auto type_index = range_type->getTypeId();
-        if (!callOnIndexAndDataType<void>(type_index, call))
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Dictionary structure type of 'range_min' and 'range_max' should "
-                            "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum."
-                            " Actual 'range_min' and 'range_max' type is {}",
-                            range_type->getName());
-        }
-    }
-}
 
 template <DictionaryKeyType dictionary_key_type>
 RangeHashedDictionary<dictionary_key_type>::RangeHashedDictionary(
@@ -372,38 +392,55 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
 
         auto column = ColumnProvider::getColumn(dictionary_attribute, keys_size);
 
-        if constexpr (std::is_same_v<ValueType, Array>)
-        {
-            auto * out = column.get();
+        /// The type of the attribute is checked here and not in the loops over the keys, see the declaration of the loops.
+        const auto & attribute_container = std::get<AttributeContainerType<ValueType>>(attribute.container);
 
-            getItemsInternalImpl<ValueType, false>(
-                attribute,
-                key_to_index,
-                [&](size_t, const Array & value, bool)
-                {
-                    out->insert(value);
-                });
-        }
-        else if constexpr (std::is_same_v<ValueType, StringRef>)
+        if constexpr (is_column_attribute_value<ValueType>)
         {
             auto * out = column.get();
 
             if (is_attribute_nullable)
                 getItemsInternalImpl<ValueType, true>(
                     attribute,
+                    attribute_container,
                     key_to_index,
-                    [&](size_t row, StringRef value, bool is_null)
+                    [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                     {
                         (*vec_null_map_to)[row] = is_null;
-                        out->insertData(value.data, value.size);
+                        value.insertInto(*out);
                     });
             else
                 getItemsInternalImpl<ValueType, false>(
                     attribute,
+                    attribute_container,
                     key_to_index,
-                    [&](size_t, StringRef value, bool)
+                    [&](size_t, const ColumnAttributeValue<ValueType> & value, bool)
                     {
-                        out->insertData(value.data, value.size);
+                        value.insertInto(*out);
+                    });
+        }
+        else if constexpr (std::is_same_v<ValueType, std::string_view>)
+        {
+            auto * out = column.get();
+
+            if (is_attribute_nullable)
+                getItemsInternalImpl<ValueType, true>(
+                    attribute,
+                    attribute_container,
+                    key_to_index,
+                    [&](size_t row, std::string_view value, bool is_null)
+                    {
+                        (*vec_null_map_to)[row] = is_null;
+                        out->insertData(value.data(), value.size());
+                    });
+            else
+                getItemsInternalImpl<ValueType, false>(
+                    attribute,
+                    attribute_container,
+                    key_to_index,
+                    [&](size_t, std::string_view value, bool)
+                    {
+                        out->insertData(value.data(), value.size());
                     });
         }
         else
@@ -413,6 +450,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             if (is_attribute_nullable)
                 getItemsInternalImpl<ValueType, true>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, const auto value, bool is_null)
                     {
@@ -422,6 +460,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             else
                 getItemsInternalImpl<ValueType, false>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, const auto value, bool)
                     {
@@ -465,21 +504,13 @@ ColumnUInt8::Ptr RangeHashedDictionary<dictionary_key_type>::hasKeys(const Colum
     auto & out = result->getData();
     size_t keys_found = 0;
 
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    const auto range_values = impl::toRangeStorageValues(
+        *range_column_updated, nullptr, false, dict_struct.range_min->type, *this, "range");
+
+    std::visit([&](const auto & key_attribute_container)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
-
-        const auto * range_column_typed = typeid_cast<const RangeColumnType *>(range_column_updated.get());
-        if (!range_column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} range column type should be equal to {}",
-                getFullName(),
-                dict_struct.range_min->type->getName());
-        const auto & range_column_data = range_column_typed->getData();
-
-        const auto & key_attribute_container = std::get<KeyAttributeContainerType<RangeStorageType>>(key_attribute.container);
+        using RangeStorageType = RangeStorageTypeOfContainer<decltype(key_attribute_container)>;
+        const auto & range_column_data = std::get<PaddedPODArray<RangeStorageType>>(range_values);
 
         for (size_t key_index = 0; key_index < keys_size; ++key_index)
         {
@@ -500,12 +531,91 @@ ColumnUInt8::Ptr RangeHashedDictionary<dictionary_key_type>::hasKeys(const Colum
 
             keys_extractor.rollbackCurrentKey();
         }
-    });
+    }, key_attribute.container);
 
     query_count.fetch_add(keys_size, std::memory_order_relaxed);
     found_count.fetch_add(keys_found, std::memory_order_relaxed);
 
     return result;
+}
+
+template <DictionaryKeyType dictionary_key_type>
+size_t RangeHashedDictionary<dictionary_key_type>::findValueIndexes(const Columns & key_columns, PaddedPODArray<UInt64> & value_indexes) const
+{
+    size_t keys_found = 0;
+
+    const ColumnPtr & range_column = key_columns.back();
+    auto key_columns_copy = key_columns;
+    key_columns_copy.pop_back();
+
+    DictionaryKeysArenaHolder<dictionary_key_type> arena_holder;
+    DictionaryKeysExtractor<dictionary_key_type> keys_extractor(key_columns_copy, arena_holder.getComplexKeyArena());
+    const size_t keys_size = keys_extractor.getKeysSize();
+    value_indexes.resize(keys_size);
+
+    const auto range_values = impl::toRangeStorageValues(*range_column, nullptr, false, dict_struct.range_min->type, *this, "range");
+
+    std::visit(
+        [&](const auto & key_attribute_container)
+        {
+            using RangeStorageType = RangeStorageTypeOfContainer<decltype(key_attribute_container)>;
+            using RangeInterval = Interval<RangeStorageType>;
+            const auto & range_column_data = std::get<PaddedPODArray<RangeStorageType>>(range_values);
+
+            for (size_t key_index = 0; key_index < keys_size; ++key_index)
+            {
+                auto key = keys_extractor.extractCurrentKey();
+                const auto it = key_attribute_container.find(key);
+                UInt64 found_value_index = value_index_not_found;
+
+                if (it)
+                {
+                    const auto date = range_column_data[key_index];
+                    const auto & interval_tree = it->getMapped();
+
+                    size_t value_index = 0;
+                    std::optional<RangeInterval> range;
+
+                    interval_tree.find(
+                        date,
+                        [&](auto & interval, auto & interval_value_index)
+                        {
+                            if (range)
+                            {
+                                if (likely(configuration.lookup_strategy == RangeHashedDictionaryLookupStrategy::min) && interval < *range)
+                                {
+                                    range = interval;
+                                    value_index = interval_value_index;
+                                }
+                                else if (configuration.lookup_strategy == RangeHashedDictionaryLookupStrategy::max && interval > *range)
+                                {
+                                    range = interval;
+                                    value_index = interval_value_index;
+                                }
+                            }
+                            else
+                            {
+                                range = interval;
+                                value_index = interval_value_index;
+                            }
+
+                            return true;
+                        });
+
+                    if (range.has_value())
+                    {
+                        ++keys_found;
+                        found_value_index = value_index;
+                    }
+                }
+
+                value_indexes[key_index] = found_value_index;
+                keys_extractor.rollbackCurrentKey();
+            }
+        },
+        key_attribute.container);
+
+    return keys_found;
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -523,15 +633,13 @@ void RangeHashedDictionary<dictionary_key_type>::createAttributes()
                             getDictionaryID().getNameForLogs());
     }
 
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    std::visit([&](const auto & values)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
+        using RangeStorageType = typename std::decay_t<decltype(values)>::value_type;
 
         key_attribute.container = KeyAttributeContainerType<RangeStorageType>();
         key_attribute.invalid_intervals_container = InvalidIntervalsContainerType<RangeStorageType>();
-    });
+    }, impl::createRangeStorageValues(dict_struct.range_min->type));
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -539,31 +647,30 @@ void RangeHashedDictionary<dictionary_key_type>::loadData()
 {
     if (!source_ptr->hasUpdateField())
     {
-        QueryPipeline pipeline(source_ptr->loadAll());
-        DictionaryPipelineExecutor executor(pipeline, configuration.use_async_executor);
-        Block block;
+        BlockIO io = source_ptr->loadAll();
 
-        while (executor.pull(block))
+        io.executeWithCallbacks([&]()
         {
-            blockToAttributes(block);
-        }
+            DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
+            io.pipeline.setConcurrencyControl(false);
+
+            Block block;
+            while (executor.pull(block))
+            {
+                blockToAttributes(block);
+            }
+        });
     }
     else
     {
         updateData();
     }
 
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    std::visit([](auto & key_attribute_container)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
-
-        auto & key_attribute_container = std::get<KeyAttributeContainerType<RangeStorageType>>(key_attribute.container);
-
         for (auto & [_, intervals] : key_attribute_container)
             intervals.build();
-    });
+    }, key_attribute.container);
 
     if (configuration.require_nonempty && 0 == element_count)
         throw Exception(ErrorCodes::DICTIONARY_IS_EMPTY,
@@ -573,20 +680,14 @@ void RangeHashedDictionary<dictionary_key_type>::loadData()
 template <DictionaryKeyType dictionary_key_type>
 void RangeHashedDictionary<dictionary_key_type>::calculateBytesAllocated()
 {
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    std::visit([&](auto & key_attribute_container)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
-
-        auto & key_attribute_container = std::get<KeyAttributeContainerType<RangeStorageType>>(key_attribute.container);
-
         bucket_count = key_attribute_container.getBufferSizeInCells();
         bytes_allocated += key_attribute_container.getBufferSizeInBytes();
 
         for (auto & [_, intervals] : key_attribute_container)
             bytes_allocated += intervals.getSizeInBytes();
-    });
+    }, key_attribute.container);
 
     bytes_allocated += attributes.size() * sizeof(attributes.front());
     for (const auto & attribute : attributes)
@@ -599,10 +700,13 @@ void RangeHashedDictionary<dictionary_key_type>::calculateBytesAllocated()
 
             const auto & container = std::get<AttributeContainerType<ValueType>>(attribute.container);
 
-            bytes_allocated += container.size() * sizeof(ValueType);
+            if constexpr (is_column_attribute_value<ValueType>)
+                bytes_allocated += container.allocatedBytes();
+            else
+                bytes_allocated += container.size() * sizeof(ValueType);
 
             if (attribute.is_value_nullable)
-                bytes_allocated += (*attribute.is_value_nullable).size() * sizeof(bool);
+                bytes_allocated += ((*attribute.is_value_nullable).capacity() + 7) / 8;
         };
 
         callOnDictionaryAttributeType(attribute.type, type_call);
@@ -617,10 +721,10 @@ void RangeHashedDictionary<dictionary_key_type>::calculateBytesAllocated()
 template <DictionaryKeyType dictionary_key_type>
 typename RangeHashedDictionary<dictionary_key_type>::Attribute RangeHashedDictionary<dictionary_key_type>::createAttribute(const DictionaryAttribute & dictionary_attribute)
 {
-    std::optional<std::vector<bool>> is_value_nullable;
+    std::optional<VectorWithMemoryTracking<bool>> is_value_nullable;
 
     if (dictionary_attribute.is_nullable)
-        is_value_nullable.emplace(std::vector<bool>());
+        is_value_nullable.emplace(VectorWithMemoryTracking<bool>());
 
     Attribute attribute{dictionary_attribute.underlying_type, {}, std::move(is_value_nullable)};
 
@@ -630,7 +734,10 @@ typename RangeHashedDictionary<dictionary_key_type>::Attribute RangeHashedDictio
         using AttributeType = typename Type::AttributeType;
         using ValueType = DictionaryValueType<AttributeType>;
 
-        attribute.container = AttributeContainerType<ValueType>();
+        if constexpr (is_column_attribute_value<ValueType>)
+            attribute.container = AttributeContainerType<ValueType>(dictionary_attribute);
+        else
+            attribute.container = AttributeContainerType<ValueType>();
     };
 
     callOnDictionaryAttributeType(dictionary_attribute.underlying_type, type_call);
@@ -639,15 +746,24 @@ typename RangeHashedDictionary<dictionary_key_type>::Attribute RangeHashedDictio
 }
 
 template <DictionaryKeyType dictionary_key_type>
+void RangeHashedDictionary<dictionary_key_type>::throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR,
+        "Dictionary {} expected attribute container index {} must be less than attribute container size {}",
+        getFullName(),
+        container_index,
+        container_size);
+}
+
+template <DictionaryKeyType dictionary_key_type>
 template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         const Attribute & attribute,
+        const AttributeContainerType<AttributeType> & container,
         const PaddedPODArray<UInt64> & key_to_index,
         ValueSetter && set_value) const
 {
     size_t keys_size = key_to_index.size();
-
-    const auto & container = std::get<AttributeContainerType<AttributeType>>(attribute.container);
     size_t container_size = container.size();
 
     for (size_t key_index = 0; key_index < keys_size; ++key_index)
@@ -655,16 +771,9 @@ void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         UInt64 container_index = key_to_index[key_index];
 
         if (unlikely(container_index >= container_size))
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Dictionary {} expected attribute container index {} must be less than attribute container size {}",
-                getFullName(),
-                container_index,
-                container_size
-            );
-        }
+            throwContainerIndexOutOfBounds(container_index, container_size);
 
-        AttributeType value = container[container_index];
+        AttributeLookupValue<AttributeType> value = container[container_index];
 
         if constexpr (is_nullable)
         {
@@ -688,43 +797,47 @@ void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
 template <DictionaryKeyType dictionary_key_type>
 void RangeHashedDictionary<dictionary_key_type>::updateData()
 {
+    BlockIO io = source_ptr->loadUpdatedAll();
+
     if (!update_field_loaded_block || update_field_loaded_block->rows() == 0)
     {
-        QueryPipeline pipeline(source_ptr->loadUpdatedAll());
-        DictionaryPipelineExecutor executor(pipeline, configuration.use_async_executor);
         update_field_loaded_block.reset();
-        Block block;
 
-        while (executor.pull(block))
+        io.executeWithCallbacks([&]()
         {
-            if (!block.rows())
-                continue;
+            DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
+            io.pipeline.setConcurrencyControl(false);
 
-            convertToFullIfSparse(block);
-
-            /// We are using this to keep saved data if input stream consists of multiple blocks
-            if (!update_field_loaded_block)
-                update_field_loaded_block = std::make_shared<DB::Block>(block.cloneEmpty());
-
-            for (size_t attribute_index = 0; attribute_index < block.columns(); ++attribute_index)
+            Block block;
+            while (executor.pull(block))
             {
-                const IColumn & update_column = *block.getByPosition(attribute_index).column.get();
-                MutableColumnPtr saved_column = update_field_loaded_block->getByPosition(attribute_index).column->assumeMutable();
-                saved_column->insertRangeFrom(update_column, 0, update_column.size());
+                if (!block.rows())
+                    continue;
+
+                removeSpecialColumnRepresentations(block);
+
+                /// We are using this to keep saved data if input stream consists of multiple blocks
+                if (!update_field_loaded_block)
+                    update_field_loaded_block = std::make_shared<Block>(block.cloneEmpty());
+
+                for (size_t attribute_index = 0; attribute_index < block.columns(); ++attribute_index)
+                {
+                    const IColumn & update_column = *block.getByPosition(attribute_index).column.get();
+                    MutableColumnPtr saved_column = update_field_loaded_block->getByPosition(attribute_index).column->assumeMutable();
+                    saved_column->insertRangeFrom(update_column, 0, update_column.size());
+                }
             }
-        }
+        });
     }
     else
     {
         static constexpr size_t range_columns_size = 2;
 
-        auto pipe = source_ptr->loadUpdatedAll();
-
         /// Use complex dictionary key type to count range columns as part of complex primary key during update
-        mergeBlockWithPipe<DictionaryKeyType::Complex>(
+        update_field_loaded_block = std::make_shared<Block>(mergeBlockWithPipe<DictionaryKeyType::Complex>(
             dict_struct.getKeysSize() + range_columns_size,
             *update_field_loaded_block,
-            std::move(pipe));
+            std::move(io)));
     }
 
     if (update_field_loaded_block)
@@ -783,30 +896,19 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
         max_range_null_map = &max_range_column_nullable->getNullMapColumn().getData();
     }
 
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    /// A bound that is NULL is the least or the greatest value of the type of the range here: the range is open.
+    /// The two bounds have the same type (see `DictionaryStructure`), which is the type of `key_attribute.container`.
+    const auto & range_type = dict_struct.range_min->type;
+    const auto lower_bounds = impl::toRangeStorageValues(*min_range_column, min_range_null_map, false, range_type, *this, "range min");
+    const auto upper_bounds = impl::toRangeStorageValues(*max_range_column, max_range_null_map, true, range_type, *this, "range max");
+
+    std::visit([&](auto & key_attribute_container)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
+        using RangeStorageType = RangeStorageTypeOfContainer<decltype(key_attribute_container)>;
 
-        const auto * min_range_column_typed = typeid_cast<const RangeColumnType *>(min_range_column);
-        if (!min_range_column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} range min column type should be equal to {}",
-                getFullName(),
-                dict_struct.range_min->type->getName());
+        const auto & min_range_column_data = std::get<PaddedPODArray<RangeStorageType>>(lower_bounds);
+        const auto & max_range_column_data = std::get<PaddedPODArray<RangeStorageType>>(upper_bounds);
 
-        const auto * max_range_column_typed = typeid_cast<const RangeColumnType *>(max_range_column);
-        if (!max_range_column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} range max column type should be equal to {}",
-                getFullName(),
-                dict_struct.range_max->type->getName());
-
-        const auto & min_range_column_data = min_range_column_typed->getData();
-        const auto & max_range_column_data = max_range_column_typed->getData();
-
-        auto & key_attribute_container = std::get<KeyAttributeContainerType<RangeStorageType>>(key_attribute.container);
         auto & invalid_intervals_container = std::get<InvalidIntervalsContainerType<RangeStorageType>>(key_attribute.invalid_intervals_container);
 
         block_attributes_skip_offset += 2;
@@ -817,22 +919,11 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
         {
             auto key = keys_extractor.extractCurrentKey();
 
-            RangeStorageType lower_bound = min_range_column_data[key_index];
-            RangeStorageType upper_bound = max_range_column_data[key_index];
+            const RangeStorageType lower_bound = min_range_column_data[key_index];
+            const RangeStorageType upper_bound = max_range_column_data[key_index];
 
-            bool invalid_range = false;
-
-            if (unlikely(min_range_null_map && (*min_range_null_map)[key_index]))
-            {
-                lower_bound = std::numeric_limits<RangeStorageType>::min();
-                invalid_range = true;
-            }
-
-            if (unlikely(max_range_null_map && (*max_range_null_map)[key_index]))
-            {
-                upper_bound = std::numeric_limits<RangeStorageType>::max();
-                invalid_range = true;
-            }
+            const bool invalid_range = (min_range_null_map && (*min_range_null_map)[key_index])
+                || (max_range_null_map && (*max_range_null_map)[key_index]);
 
             if (unlikely(!configuration.convert_null_range_bound_to_open && invalid_range))
             {
@@ -840,7 +931,7 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
                 continue;
             }
 
-            if constexpr (std::is_same_v<KeyType, StringRef>)
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
                 key = copyStringInArena(string_arena, key);
 
             for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
@@ -878,7 +969,7 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
             ++element_count;
             keys_extractor.rollbackCurrentKey();
         }
-    });
+    }, key_attribute.container);
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -891,31 +982,27 @@ void RangeHashedDictionary<dictionary_key_type>::setAttributeValue(Attribute & a
         using ValueType = DictionaryValueType<AttributeType>;
 
         auto & container = std::get<AttributeContainerType<ValueType>>(attribute.container);
-        container.emplace_back();
 
+        bool value_is_null = value.isNull();
         if (unlikely(attribute.is_value_nullable.has_value()))
-        {
-            bool value_is_null = value.isNull();
             attribute.is_value_nullable->emplace_back(value_is_null);
 
-            if (unlikely(value_is_null))
-                return;
-        }
-
-        ValueType value_to_insert;
-
-        if constexpr (std::is_same_v<AttributeType, String>)
+        if constexpr (is_column_attribute_value<ValueType>)
         {
-            const auto & string = value.safeGet<String>();
-            StringRef string_ref = copyStringInArena(string_arena, string);
-            value_to_insert = string_ref;
+            container.insert(value);
         }
         else
         {
-            value_to_insert = static_cast<ValueType>(value.safeGet<ValueType>());
-        }
+            container.emplace_back();
 
-        container.back() = value_to_insert;
+            if (unlikely(value_is_null))
+                return;
+
+            if constexpr (std::is_same_v<AttributeType, String>)
+                container.back() = copyStringInArena(string_arena, value.safeGet<String>());
+            else
+                container.back() = static_cast<ValueType>(value.safeGet<ValueType>());
+        }
     };
 
     callOnDictionaryAttributeType(attribute.type, type_call);
@@ -930,31 +1017,17 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
 
     PaddedPODArray<KeyType> keys;
 
-    impl::callOnRangeType(dict_struct.range_min->type, [&](const auto & types)
+    impl::RangeStorageValues range_min_values;
+    impl::RangeStorageValues range_max_values;
+
+    std::visit([&](const auto & container)
     {
-        using Types = std::decay_t<decltype(types)>;
-        using RangeColumnType = typename Types::LeftType;
-        using RangeStorageType = typename RangeColumnType::ValueType;
-
-        auto * range_min_column_typed = typeid_cast<RangeColumnType *>(range_min_column.get());
-        if (!range_min_column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} range min column type should be equal to {}",
-                getFullName(),
-                dict_struct.range_min->type->getName());
-
-        auto * range_max_column_typed = typeid_cast<RangeColumnType *>(range_max_column.get());
-        if (!range_max_column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} range max column type should be equal to {}",
-                getFullName(),
-                dict_struct.range_max->type->getName());
+        using RangeStorageType = RangeStorageTypeOfContainer<decltype(container)>;
 
         auto & key_to_index_column_data = key_to_index_column->getData();
-        auto & range_min_column_data = range_min_column_typed->getData();
-        auto & range_max_column_data = range_max_column_typed->getData();
+        auto & range_min_column_data = range_min_values.template emplace<PaddedPODArray<RangeStorageType>>();
+        auto & range_max_column_data = range_max_values.template emplace<PaddedPODArray<RangeStorageType>>();
 
-        const auto & container = std::get<KeyAttributeContainerType<RangeStorageType>>(key_attribute.container);
         const auto & invalid_intervals_container = std::get<InvalidIntervalsContainerType<RangeStorageType>>(key_attribute.invalid_intervals_container);
 
         keys.reserve(element_count);
@@ -980,7 +1053,14 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
             range_min_column_data.push_back(invalid_interval_with_key.interval.left);
             range_max_column_data.push_back(invalid_interval_with_key.interval.right);
         }
-    });
+    }, key_attribute.container);
+
+    /// The two bounds have the same type (see `DictionaryStructure`), which is the type of `key_attribute.container`.
+    /// The stored values are as large as the columns, so they are freed as soon as they are in a column.
+    impl::fillColumnFromRangeStorageValues(*range_min_column, range_min_values, dict_struct.range_min->type, *this, "range min");
+    range_min_values = {};
+    impl::fillColumnFromRangeStorageValues(*range_max_column, range_max_values, dict_struct.range_min->type, *this, "range max");
+    range_max_values = {};
 
     auto range_min_column_with_type = ColumnWithTypeAndName{std::move(range_min_column), dict_struct.range_min->type, dict_struct.range_min->name};
     auto range_max_column_with_type = ColumnWithTypeAndName{std::move(range_max_column), dict_struct.range_max->type, dict_struct.range_max->name};
@@ -990,10 +1070,6 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
     {
         auto keys_column = getColumnFromPODArray(std::move(keys));
         key_columns = {ColumnWithTypeAndName(std::move(keys_column), std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
-    }
-    else
-    {
-        key_columns = deserializeColumnsWithTypeAndNameFromKeys(dict_struct, keys, 0, keys.size());
     }
 
     key_columns.emplace_back(ColumnWithTypeAndName{std::move(key_to_index_column), std::make_shared<DataTypeUInt64>(), ""});
@@ -1044,6 +1120,8 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
         std::move(data_columns),
         max_block_size,
         std::move(read_keys_func));
+    if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
+        coordinator->setSerializedKeys(std::move(keys));
     auto result = coordinator->read(num_streams);
 
     return result;

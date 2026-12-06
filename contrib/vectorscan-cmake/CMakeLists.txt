@@ -1,5 +1,5 @@
 # Vectorscan is drop-in replacement for Hyperscan.
-if ((ARCH_AMD64 AND NOT NO_SSE3_OR_HIGHER) OR ARCH_AARCH64)
+if ((ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 2) OR ARCH_AARCH64)
     option (ENABLE_VECTORSCAN "Enable vectorscan" ${ENABLE_LIBRARIES})
 endif()
 
@@ -7,6 +7,8 @@ if (NOT ENABLE_VECTORSCAN)
     message (STATUS "Not using vectorscan")
     return()
 endif()
+
+set (CMAKE_CXX_STANDARD 17)
 
 set (LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/vectorscan")
 
@@ -35,8 +37,8 @@ set (SRCS
     "${LIBRARY_DIR}/src/fdr/fdr_confirm_compile.cpp"
     "${LIBRARY_DIR}/src/fdr/fdr_engine_description.cpp"
     "${LIBRARY_DIR}/src/fdr/flood_compile.cpp"
-    "${LIBRARY_DIR}/src/fdr/teddy.c"
-    "${LIBRARY_DIR}/src/fdr/teddy_avx2.c"
+    "${LIBRARY_DIR}/src/fdr/teddy.cpp"
+    "${LIBRARY_DIR}/src/fdr/teddy_fat.cpp"
     "${LIBRARY_DIR}/src/fdr/teddy_compile.cpp"
     "${LIBRARY_DIR}/src/fdr/teddy_engine_description.cpp"
 
@@ -236,6 +238,11 @@ set (SRCS
 # weird reasons different constants in the output.
 #
 # Also, please use upstream versions of colm and ragel, the packages in Ubuntu 22.04 seem to produce wrong output on ARM.
+#
+# The scanners read the input through `const char *` but compare it against `unsigned char` tables (`alphtype unsigned char`). Upstream
+# compiles them with `-funsigned-char`; our .rl files read every byte as `unsigned char` instead (`getkey`, casts), so they are compiled
+# with the `char` of the platform. A TU with another `char` breaks Clang CFI: its checks on `char` types such as `std::ostream` expect
+# type ids that no vtable has. Generated with ragel 7.0.0.12 (`nixpkgs#ragelDev`): `ragel Parser.rl -o Parser.cpp`.
 if (ARCH_AMD64)
     list (APPEND SRCS
         "${LIBRARY_DIR}/../vectorscan-cmake/rageled_files/amd64/Parser.cpp"
@@ -273,7 +280,7 @@ add_library (_vectorscan ${SRCS})
 
 # library has too much debug information
 if (OMIT_HEAVY_DEBUG_SYMBOLS)
-    target_compile_options (_vectorscan PRIVATE -g0)
+    target_compile_options (_vectorscan PRIVATE -g1)
 endif()
 
 target_include_directories (_vectorscan SYSTEM PUBLIC "${LIBRARY_DIR}/src")

@@ -42,7 +42,7 @@ const std::string HTTPResponse::HTTP_REASON_PROCESSING                      = "P
 const std::string HTTPResponse::HTTP_REASON_OK                              = "OK";
 const std::string HTTPResponse::HTTP_REASON_CREATED                         = "Created";
 const std::string HTTPResponse::HTTP_REASON_ACCEPTED                        = "Accepted";
-const std::string HTTPResponse::HTTP_REASON_NONAUTHORITATIVE                = "Non-Authoritative Information";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_NONAUTHORITATIVE                = "Non-Authoritative Information";
 const std::string HTTPResponse::HTTP_REASON_NO_CONTENT                      = "No Content";
 const std::string HTTPResponse::HTTP_REASON_RESET_CONTENT                   = "Reset Content";
 const std::string HTTPResponse::HTTP_REASON_PARTIAL_CONTENT                 = "Partial Content";
@@ -64,16 +64,16 @@ const std::string HTTPResponse::HTTP_REASON_FORBIDDEN                       = "F
 const std::string HTTPResponse::HTTP_REASON_NOT_FOUND                       = "Not Found";
 const std::string HTTPResponse::HTTP_REASON_METHOD_NOT_ALLOWED              = "Method Not Allowed";
 const std::string HTTPResponse::HTTP_REASON_NOT_ACCEPTABLE                  = "Not Acceptable";
-const std::string HTTPResponse::HTTP_REASON_PROXY_AUTHENTICATION_REQUIRED   = "Proxy Authentication Required";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_PROXY_AUTHENTICATION_REQUIRED   = "Proxy Authentication Required";
 const std::string HTTPResponse::HTTP_REASON_REQUEST_TIMEOUT                 = "Request Time-out";
 const std::string HTTPResponse::HTTP_REASON_CONFLICT                        = "Conflict";
 const std::string HTTPResponse::HTTP_REASON_GONE                            = "Gone";
 const std::string HTTPResponse::HTTP_REASON_LENGTH_REQUIRED                 = "Length Required";
 const std::string HTTPResponse::HTTP_REASON_PRECONDITION_FAILED             = "Precondition Failed";
-const std::string HTTPResponse::HTTP_REASON_REQUEST_ENTITY_TOO_LARGE        = "Request Entity Too Large";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_REQUEST_ENTITY_TOO_LARGE        = "Request Entity Too Large";
 const std::string HTTPResponse::HTTP_REASON_REQUEST_URI_TOO_LONG            = "Request-URI Too Large";
 const std::string HTTPResponse::HTTP_REASON_UNSUPPORTED_MEDIA_TYPE          = "Unsupported Media Type";
-const std::string HTTPResponse::HTTP_REASON_REQUESTED_RANGE_NOT_SATISFIABLE = "Requested Range Not Satisfiable";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_REQUESTED_RANGE_NOT_SATISFIABLE = "Requested Range Not Satisfiable";
 const std::string HTTPResponse::HTTP_REASON_EXPECTATION_FAILED              = "Expectation Failed";
 const std::string HTTPResponse::HTTP_REASON_IM_A_TEAPOT                     = "I'm a Teapot";
 const std::string HTTPResponse::HTTP_REASON_ENCHANCE_YOUR_CALM              = "Enchance Your Calm";
@@ -84,19 +84,19 @@ const std::string HTTPResponse::HTTP_REASON_FAILED_DEPENDENCY               = "F
 const std::string HTTPResponse::HTTP_REASON_UPGRADE_REQUIRED                = "Upgrade Required";
 const std::string HTTPResponse::HTTP_REASON_PRECONDITION_REQUIRED           = "Precondition Required";
 const std::string HTTPResponse::HTTP_REASON_TOO_MANY_REQUESTS               = "Too Many Requests";
-const std::string HTTPResponse::HTTP_REASON_REQUEST_HEADER_FIELDS_TOO_LARGE = "Request Header Fields Too Large";
-const std::string HTTPResponse::HTTP_REASON_UNAVAILABLE_FOR_LEGAL_REASONS   = "Unavailable For Legal Reasons";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_REQUEST_HEADER_FIELDS_TOO_LARGE = "Request Header Fields Too Large";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_UNAVAILABLE_FOR_LEGAL_REASONS   = "Unavailable For Legal Reasons";
 const std::string HTTPResponse::HTTP_REASON_INTERNAL_SERVER_ERROR           = "Internal Server Error";
 const std::string HTTPResponse::HTTP_REASON_NOT_IMPLEMENTED                 = "Not Implemented";
 const std::string HTTPResponse::HTTP_REASON_BAD_GATEWAY                     = "Bad Gateway";
 const std::string HTTPResponse::HTTP_REASON_SERVICE_UNAVAILABLE             = "Service Unavailable";
 const std::string HTTPResponse::HTTP_REASON_GATEWAY_TIMEOUT                 = "Gateway Time-Out";
-const std::string HTTPResponse::HTTP_REASON_VERSION_NOT_SUPPORTED           = "HTTP Version Not Supported";
-const std::string HTTPResponse::HTTP_REASON_VARIANT_ALSO_NEGOTIATES         = "Variant Also Negotiates";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_VERSION_NOT_SUPPORTED           = "HTTP Version Not Supported";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_VARIANT_ALSO_NEGOTIATES         = "Variant Also Negotiates";
 const std::string HTTPResponse::HTTP_REASON_INSUFFICIENT_STORAGE            = "Insufficient Storage";
 const std::string HTTPResponse::HTTP_REASON_LOOP_DETECTED                   = "Loop Detected";
 const std::string HTTPResponse::HTTP_REASON_NOT_EXTENDED                    = "Not Extended";
-const std::string HTTPResponse::HTTP_REASON_NETWORK_AUTHENTICATION_REQUIRED = "Network Authentication Required";
+[[clang::no_destroy]] const std::string HTTPResponse::HTTP_REASON_NETWORK_AUTHENTICATION_REQUIRED = "Network Authentication Required";
 const std::string HTTPResponse::HTTP_REASON_UNKNOWN                         = "???";
 const std::string HTTPResponse::DATE       = "Date";
 const std::string HTTPResponse::SET_COOKIE = "Set-Cookie";
@@ -108,7 +108,7 @@ HTTPResponse::HTTPResponse():
 {
 }
 
-	
+
 HTTPResponse::HTTPResponse(HTTPStatus status, const std::string& reason):
 	_status(status),
 	_reason(reason)
@@ -116,7 +116,7 @@ HTTPResponse::HTTPResponse(HTTPStatus status, const std::string& reason):
 }
 
 
-	
+
 HTTPResponse::HTTPResponse(const std::string& version, HTTPStatus status, const std::string& reason):
 	HTTPMessage(version),
 	_status(status),
@@ -124,7 +124,7 @@ HTTPResponse::HTTPResponse(const std::string& version, HTTPStatus status, const 
 {
 }
 
-	
+
 HTTPResponse::HTTPResponse(HTTPStatus status):
 	_status(status),
 	_reason(getReasonForStatus(status))
@@ -151,12 +151,18 @@ void HTTPResponse::setStatus(HTTPStatus status)
 }
 
 
+bool HTTPResponse::isInterim() const
+{
+	return _status >= 100 && _status < 200 && _status != HTTP_SWITCHING_PROTOCOLS;
+}
+
+
 void HTTPResponse::setStatus(const std::string& status)
 {
 	setStatus((HTTPStatus) NumberParser::parse(status));
 }
-	
-	
+
+
 void HTTPResponse::setReason(const std::string& reason)
 {
 	_reason = reason;
@@ -169,7 +175,7 @@ void HTTPResponse::setStatusAndReason(HTTPStatus status, const std::string& reas
 	_reason = reason;
 }
 
-	
+
 void HTTPResponse::setStatusAndReason(HTTPStatus status)
 {
 	setStatusAndReason(status, getReasonForStatus(status));
@@ -181,7 +187,7 @@ void HTTPResponse::setDate(const Poco::Timestamp& dateTime)
 	set(DATE, DateTimeFormatter::format(dateTime, DateTimeFormat::HTTP_FORMAT));
 }
 
-	
+
 Poco::Timestamp HTTPResponse::getDate() const
 {
 	const std::string& dateTime = get(DATE);
@@ -240,7 +246,7 @@ void HTTPResponse::read(std::istream& istr)
 	std::string version;
 	std::string status;
 	std::string reason;
-	
+
 	int ch =  istr.get();
 	if (istr.bad()) throw NetException("Error reading HTTP response header");
 	if (ch == eof) throw NoMessageException();
@@ -260,9 +266,17 @@ void HTTPResponse::read(std::istream& istr)
 	HTTPMessage::read(istr);
 	ch = istr.get();
 	while (ch != '\n' && ch != eof) { ch = istr.get(); }
-	setVersion(version);
-	setStatus(status);
-	setReason(reason);
+
+	try
+	{
+		setVersion(version);
+		setStatus(status);
+		setReason(reason);
+	}
+	catch (SyntaxException & e)
+	{
+		throw SyntaxException(e.message(), ", while reading HTTP response: version='" + version + "', status='" + status + "', reason='" + reason + "'");
+	}
 }
 
 
@@ -282,7 +296,7 @@ const std::string& HTTPResponse::getReasonForStatus(HTTPStatus status)
 		return HTTP_REASON_CREATED;
 	case HTTP_ACCEPTED:
 		return HTTP_REASON_ACCEPTED;
-	case HTTP_NONAUTHORITATIVE:	
+	case HTTP_NONAUTHORITATIVE:
 		return HTTP_REASON_NONAUTHORITATIVE;
 	case HTTP_NO_CONTENT:
 		return HTTP_REASON_NO_CONTENT;

@@ -2,12 +2,13 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
 #include <Common/FieldVisitorConvertToNumber.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/NaNUtils.h>
 
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -25,6 +26,7 @@
 #include <queue>
 #include <cmath>
 #include <cstddef>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -76,17 +78,12 @@ private:
     Mean lower_bound;
     Mean upper_bound;
 
+    // Variables to track patterns in points[]
+    UInt32 sorted_prefix;
+    Mean last_inserted;
+
     // Weighted values representation of histogram.
     WeightedValue points[0];
-
-    void sort()
-    {
-        ::sort(points, points + size,
-            [](const WeightedValue & first, const WeightedValue & second)
-            {
-                return first.mean < second.mean;
-            });
-    }
 
     template <typename T>
     struct PriorityQueueStorage
@@ -107,10 +104,10 @@ private:
 
         void pop_back() { --size; } /// NOLINT
         T * begin() { return data_ptr; }
-        T * end() const { return data_ptr + size; }
-        bool empty() const { return size == 0; }
+        [[nodiscard]] T * end() const { return data_ptr + size; }
+        [[nodiscard]] bool empty() const { return size == 0; }
         T & front() { return *data_ptr; }
-        const T & front() const { return *data_ptr; }
+        [[nodiscard]] const T & front() const { return *data_ptr; }
 
         using value_type = T;
         using reference = T&;
@@ -121,19 +118,33 @@ private:
     /**
      * Repeatedly fuse most close values until max_bins bins left
      */
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void compress(UInt32 max_bins)
     {
-        sort();
-        auto new_size = size;
+        auto cmp = [](const WeightedValue & a, const WeightedValue & b){ return a.mean < b.mean; };
+        if (sorted_prefix == 0)
+        {
+            ::sort(points, points + size, cmp);
+        }
+        else if (sorted_prefix < size)
+        {
+            // If part of array is already sorted: we need only to sort the tail and then merge
+            ::sort(points + sorted_prefix, points + size, cmp);
+            std::inplace_merge(points, points + sorted_prefix, points + size, cmp);
+        }
+        sorted_prefix = size;
+        last_inserted = (size ? points[size - 1].mean : std::numeric_limits<Mean>::lowest());
+
         if (size <= max_bins)
             return;
 
+        auto new_size = size;
+
         // Maintain doubly-linked list of "active" points
         // and store neighbour pairs in priority queue by distance
-        UInt32 previous[size + 1];
-        UInt32 next[size + 1];
-        bool active[size + 1];
-        std::fill(active, active + size, true);
+        VectorWithMemoryTracking<UInt32> previous(size + 1);
+        VectorWithMemoryTracking<UInt32> next(size + 1);
+        VectorWithMemoryTracking<bool> active(size + 1, true);
         active[size] = false;
 
         auto delete_node = [&](UInt32 i)
@@ -154,14 +165,10 @@ private:
 
         using QueueItem = std::pair<Mean, UInt32>;
 
-        QueueItem storage[2 * size - max_bins];
+        VectorWithMemoryTracking<QueueItem> storage(2 * size - max_bins);
 
-        std::priority_queue<
-            QueueItem,
-            PriorityQueueStorage<QueueItem>,
-            std::greater<>>
-                queue{std::greater<>(),
-                        PriorityQueueStorage<QueueItem>(storage)};
+        std::priority_queue<QueueItem, PriorityQueueStorage<QueueItem>, std::greater<>> queue{
+            std::greater<>(), PriorityQueueStorage<QueueItem>(storage.data())};
 
         auto quality = [&](UInt32 i) { return points[next[i]].mean - points[i].mean; };
 
@@ -199,6 +206,8 @@ private:
             }
         }
         size = new_size;
+        sorted_prefix = size;
+        last_inserted = (size ? points[size - 1].mean : std::numeric_limits<Mean>::lowest());
     }
 
     /***
@@ -234,6 +243,8 @@ public:
         : size(0)
         , lower_bound(std::numeric_limits<Mean>::max())
         , upper_bound(std::numeric_limits<Mean>::lowest())
+        , sorted_prefix(0)
+        , last_inserted(std::numeric_limits<Mean>::lowest())
     {
         static_assert(offsetof(AggregateFunctionHistogramData, points) == sizeof(AggregateFunctionHistogramData), "points should be last member");
     }
@@ -269,6 +280,10 @@ public:
 
         points[size] = {value, weight};
         ++size;
+        // check if the input sequence is monotonic increasing, which is a commonly occurring pattern
+        if (sorted_prefix == size - 1 && last_inserted <= value)
+            ++sorted_prefix;
+        last_inserted = value;
         lower_bound = std::min(lower_bound, value);
         upper_bound = std::max(upper_bound, value);
 
@@ -307,6 +322,8 @@ public:
                             "Too large array size in histogram (maximum: {})", max_size);
 
         buf.readStrict(reinterpret_cast<char *>(points), size * sizeof(WeightedValue));
+        sorted_prefix = 0;
+        last_inserted = std::numeric_limits<Mean>::lowest();
     }
 };
 
@@ -325,7 +342,7 @@ public:
     {
     }
 
-    size_t sizeOfData() const override
+    [[nodiscard]] size_t sizeOfData() const override
     {
         return Data::structSize(max_bins);
     }
@@ -346,7 +363,7 @@ public:
         return std::make_shared<DataTypeArray>(tuple);
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -354,7 +371,7 @@ public:
         this->data(place).add(static_cast<Data::Mean>(val), 1, max_bins);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).merge(this->data(rhs), max_bins);
     }
@@ -385,7 +402,7 @@ public:
         offsets_to.push_back(to_tuple.size());
     }
 
-    String getName() const override { return "histogram"; }
+    [[nodiscard]] String getName() const override { return "histogram"; }
 };
 
 
@@ -418,9 +435,10 @@ AggregateFunctionPtr createAggregateFunctionHistogram(const std::string & name, 
 
 }
 
+void registerAggregateFunctionHistogram(AggregateFunctionFactory & factory);
 void registerAggregateFunctionHistogram(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("histogram", createAggregateFunctionHistogram);
+    factory.registerFunction("histogram", {createAggregateFunctionHistogram, {.description = R"DOC(Calculates an adaptive histogram with up to the specified number of bins over the input values, returning an array of (lower, upper, height) tuples.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }

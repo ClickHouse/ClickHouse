@@ -1,17 +1,17 @@
 #pragma once
 
+#include <Core/Types.h>
+
 #include <optional>
 #include <vector>
 
 #include <fmt/format.h>
-
-#include <Core/Types.h>
-#include <Common/Exception.h>
-
+#include <fmt/ranges.h>
 
 namespace DB
 {
 
+class Exception;
 class Lexer;
 
 /// Checks expected server and client error codes.
@@ -54,11 +54,11 @@ class TestHint
 {
 public:
     using ErrorVector = std::vector<int>;
-    explicit TestHint(const String & query_);
+    explicit TestHint(const std::string_view & query);
 
-    const auto & serverErrors() const { return server_errors; }
-    const auto & clientErrors() const { return client_errors; }
-    std::optional<bool> echoQueries() const { return echo; }
+    [[nodiscard]] const auto & serverErrors() const { return server_errors; }
+    [[nodiscard]] const auto & clientErrors() const { return client_errors; }
+    [[nodiscard]] std::optional<bool> echoQueries() const { return echo; }
 
     bool hasClientErrors() { return !client_errors.empty(); }
     bool hasServerErrors() { return !server_errors.empty(); }
@@ -69,7 +69,6 @@ public:
     bool needRetry(const std::unique_ptr<Exception> & server_exception, size_t * retries_counter);
 
 private:
-    const String & query;
     ErrorVector server_errors{};
     ErrorVector client_errors{};
     std::optional<bool> echo;
@@ -79,7 +78,7 @@ private:
 
     void parse(Lexer & comment_lexer, bool is_leading_hint);
 
-    bool allErrorsExpected(int actual_server_error, int actual_client_error) const
+    [[nodiscard]] bool allErrorsExpected(int actual_server_error, int actual_client_error) const
     {
         if (actual_server_error && std::find(server_errors.begin(), server_errors.end(), actual_server_error) == server_errors.end())
             return false;
@@ -94,7 +93,7 @@ private:
         return true;
     }
 
-    bool lostExpectedError(int actual_server_error, int actual_client_error) const
+    [[nodiscard]] bool lostExpectedError(int actual_server_error, int actual_client_error) const
     {
         return (!server_errors.empty() && !actual_server_error) || (!client_errors.empty() && !actual_client_error);
     }
@@ -122,9 +121,8 @@ struct fmt::formatter<DB::TestHint::ErrorVector>
     {
         if (ErrorVector.empty())
             return fmt::format_to(ctx.out(), "{}", 0);
-        else if (ErrorVector.size() == 1)
+        if (ErrorVector.size() == 1)
             return fmt::format_to(ctx.out(), "{}", ErrorVector[0]);
-        else
-            return fmt::format_to(ctx.out(), "[{}]", fmt::join(ErrorVector, ", "));
+        return fmt::format_to(ctx.out(), "[{}]", fmt::join(ErrorVector, ", "));
     }
 };

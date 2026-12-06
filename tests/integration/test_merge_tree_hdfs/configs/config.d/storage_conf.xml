@@ -6,6 +6,7 @@
                 <endpoint>hdfs://hdfs1:9000/clickhouse/</endpoint>
                 <!-- FIXME: chicken and egg problem with current cluster.py -->
                 <skip_access_check>true</skip_access_check>
+                <persistent_removal_log>true</persistent_removal_log>
             </hdfs>
             <hdd>
                 <type>local</type>
@@ -29,6 +30,11 @@
     <merge_tree>
         <min_bytes_for_wide_part>0</min_bytes_for_wide_part>
         <ratio_of_defaults_for_sparse_serialization>1.0</ratio_of_defaults_for_sparse_serialization>
+        <!-- Keep the per-part file set matching the FILES_OVERHEAD_* constants:
+             no `serialization.json` and no `.size` substreams for String columns,
+             like in the `test_merge_tree_s3` counterpart. -->
+        <serialization_info_version>basic</serialization_info_version>
+        <min_bytes_for_full_part_storage>0</min_bytes_for_full_part_storage>
     </merge_tree>
     <allow_remove_stale_moving_parts>true</allow_remove_stale_moving_parts>
 </clickhouse>

@@ -1,3 +1,9 @@
+
+-- Specific value doesn't matter, we just need it to be fixed, because it is a part of `EXPLAIN PIPELINE` output.
+SET max_threads = 8;
+-- The free-memory limiter would lower `max_threads` under load.
+SET max_threads_min_free_memory_per_thread = 0;
+
 DROP TABLE IF EXISTS grouping_sets;
 
 CREATE TABLE grouping_sets(fact_1_id Int32, fact_2_id Int32, fact_3_id Int32, fact_4_id Int32, sales_value Int32) ENGINE = Memory;

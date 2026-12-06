@@ -1,102 +1,147 @@
 #pragma once
-#include <vector>
+#include <functional>
+#include <optional>
 #include <Storages/MergeTree/MarkRange.h>
 
 namespace DB
 {
 
-/// Class contains information about index granularity in rows of IMergeTreeDataPart
-/// Inside it contains vector of partial sums of rows after mark:
-/// |-----|---|----|----|
-/// |  5  | 8 | 12 | 16 |
-/// If user doesn't specify setting adaptive_index_granularity_bytes for MergeTree* table
-/// all values in inner vector would have constant stride (default 8192).
+class Block;
+
+enum class MergeTreeIndexGranularityType
+{
+    ADAPTIVE = 0,
+    CONSTANT = 1,
+};
+
+/// Class that contains information about index granularity in rows of IMergeTreeDataPart
 class MergeTreeIndexGranularity
 {
-private:
-    std::vector<size_t> marks_rows_partial_sums;
-    bool initialized = false;
+protected:
+    virtual void writeDataImpl(WriteBuffer & out) const = 0;
+    virtual void readDataImpl(ReadBuffer & in) = 0;
 
 public:
+    friend std::shared_ptr<MergeTreeIndexGranularity> readIndexGranularity(ReadBuffer & in);
+    friend void writeIndexGranularity(std::shared_ptr<MergeTreeIndexGranularity> index_granularity, WriteBuffer & out);
+
     MergeTreeIndexGranularity() = default;
-    explicit MergeTreeIndexGranularity(const std::vector<size_t> & marks_rows_partial_sums_);
+    MergeTreeIndexGranularity(const MergeTreeIndexGranularity &) = default;
+    MergeTreeIndexGranularity & operator=(const MergeTreeIndexGranularity &) = default;
+    virtual ~MergeTreeIndexGranularity() = default;
 
+    [[nodiscard]] virtual MergeTreeIndexGranularityType getType() const = 0;
+
+    /// Returns granularity if it is constant for whole part (except last granule).
+    [[nodiscard]] virtual std::optional<size_t> getConstantGranularity() const = 0;
     /// Return count of rows between marks
-    size_t getRowsCountInRange(const MarkRange & range) const;
+    [[nodiscard]] virtual size_t getRowsCountInRange(size_t begin, size_t end) const = 0;
     /// Return count of rows between marks
-    size_t getRowsCountInRange(size_t begin, size_t end) const;
+    [[nodiscard]] size_t getRowsCountInRange(const MarkRange & range) const;
     /// Return sum of rows between all ranges
-    size_t getRowsCountInRanges(const MarkRanges & ranges) const;
+    [[nodiscard]] size_t getRowsCountInRanges(const MarkRanges & ranges) const;
 
-    /// Return amount of marks that contains amount of `number_of_rows` starting from
-    /// `from_mark` and possible some offset_in_rows from `from_mark`
+    /// Return number of marks, starting from `from_marks` that contain `number_of_rows`
+    [[nodiscard]] virtual size_t countMarksForRows(size_t from_mark, size_t number_of_rows) const = 0;
+
+    /// Return number of rows, starting from `from_mark`, that contains amount of `number_of_rows`
+    /// and possible some offset_in_rows from `from_mark`
     ///                                     1    2  <- answer
     /// |-----|---------------------------|----|----|
     ///       ^------------------------^-----------^
     ////  from_mark  offset_in_rows    number_of_rows
-    size_t countMarksForRows(size_t from_mark, size_t number_of_rows, size_t offset_in_rows, size_t min_marks_to_read) const;
+    [[nodiscard]] virtual size_t countRowsForRows(size_t from_mark, size_t number_of_rows, size_t offset_in_rows) const = 0;
 
     /// Total marks
-    size_t getMarksCount() const;
+    [[nodiscard]] virtual size_t getMarksCount() const = 0;
     /// Total rows
-    size_t getTotalRows() const;
+    [[nodiscard]] virtual size_t getTotalRows() const = 0;
 
     /// Total number marks without final mark if it exists
-    size_t getMarksCountWithoutFinal() const { return getMarksCount() - hasFinalMark(); }
+    [[nodiscard]] size_t getMarksCountWithoutFinal() const;
 
     /// Rows after mark to next mark
-    size_t getMarkRows(size_t mark_index) const;
+    [[nodiscard]] virtual size_t getMarkRows(size_t mark_index) const = 0;
 
     /// Return amount of rows before mark
-    size_t getMarkStartingRow(size_t mark_index) const;
+    [[nodiscard]] size_t getMarkStartingRow(size_t mark_index) const;
+
+    /// Return the mark associated with the target row offset.
+    [[nodiscard]] virtual MarkRange getMarkRangeForRowOffset(size_t row_offset) const = 0;
 
     /// Amount of rows after last mark
-    size_t getLastMarkRows() const
-    {
-        size_t last = marks_rows_partial_sums.size() - 1;
-        return getMarkRows(last);
-    }
+    [[nodiscard]] size_t getLastMarkRows() const;
 
-    size_t getLastNonFinalMarkRows() const
-    {
-        size_t last_mark_rows = getLastMarkRows();
-        if (last_mark_rows != 0)
-            return last_mark_rows;
-        return getMarkRows(marks_rows_partial_sums.size() - 2);
-    }
+    /// Amount of rows after last non-final mark
+    [[nodiscard]] size_t getLastNonFinalMarkRows() const;
 
-    bool hasFinalMark() const
-    {
-        return getLastMarkRows() == 0;
-    }
+    [[nodiscard]] virtual bool hasFinalMark() const = 0;
+    [[nodiscard]] bool empty() const { return getMarksCount() == 0; }
 
-    bool empty() const
-    {
-        return marks_rows_partial_sums.empty();
-    }
+    /// Add new mark with rows_count.
+    virtual void appendMark(size_t rows_count) = 0;
 
-    bool isInitialized() const
-    {
-        return initialized;
-    }
-
-    void setInitialized()
-    {
-        initialized = true;
-    }
-    /// Add new mark with rows_count
-    void appendMark(size_t rows_count);
-
-    /// Extends last mark by rows_count.
+    /// Sets last mark equal to rows_count.
+    virtual void adjustLastMark(size_t rows_count) = 0;
     void addRowsToLastMark(size_t rows_count);
+    [[nodiscard]] size_t getMarksCountForSkipIndex(size_t skip_index_granularity) const;
 
-    /// Drops last mark if any exists.
-    void popMark();
+    [[nodiscard]] virtual uint64_t getBytesSize() const = 0;
+    [[nodiscard]] virtual uint64_t getBytesAllocated() const = 0;
 
-    /// Add `size` of marks with `fixed_granularity` rows
-    void resizeWithFixedGranularity(size_t size, size_t fixed_granularity);
+    /// Possibly optimizes values in memory (for example, to constant value).
+    /// Returns new optimized index granularity structure or nullptr if no optimization is not applicable.
+    virtual std::shared_ptr<MergeTreeIndexGranularity> optimize() = 0;
+    [[nodiscard]] virtual std::string describe() const = 0;
 
-    std::string describe() const;
+    /// Deep-copy, so a written part's granularity can be re-homed into the dedicated MergeTree arena.
+    [[nodiscard]] virtual std::shared_ptr<MergeTreeIndexGranularity> clone() const = 0;
 };
+
+using MergeTreeIndexGranularityPtr = std::shared_ptr<MergeTreeIndexGranularity>;
+
+size_t computeIndexGranularity(
+    size_t rows,
+    size_t bytes_uncompressed,
+    size_t index_granularity_bytes,
+    size_t fixed_index_granularity_rows,
+    bool blocks_are_granules,
+    bool can_use_adaptive_index_granularity);
+
+/// the marks a writer appends for a block, the first `index_offset` rows go into the mark left open
+/// a wide part keeps its last mark open, a compact part closes it
+void fillIndexGranularityForWidePart(
+    MergeTreeIndexGranularity & index_granularity, size_t index_offset, size_t index_granularity_for_block, size_t rows_in_block);
+void fillIndexGranularityForCompactPart(
+    MergeTreeIndexGranularity & index_granularity, size_t index_offset, size_t index_granularity_for_block, size_t rows_in_block);
+
+/// Uncompressed size of the block as it will be written into a data part, used to choose the index
+/// granularity against index_granularity_bytes. Equal to Block::bytes() except for AggregateFunction
+/// state columns, whose true size Block::bytes() cannot report (their states live in shared arenas
+/// that ColumnAggregateFunction::byteSize() intentionally does not count).
+size_t getBlockSizeForGranularity(const Block & block);
+
+struct MergeTreeSettings;
+struct MergeTreeIndexGranularityInfo;
+
+/// get_bytes_uncompressed is called only when the constant-granularity path uses the size, since
+/// its sources are costly: the block size serializes AggregateFunction states, the size of the
+/// source parts of a merge reads their prefixes.
+MergeTreeIndexGranularityPtr createMergeTreeIndexGranularity(
+    size_t rows,
+    const std::function<size_t()> & get_bytes_uncompressed,
+    const MergeTreeSettings & settings,
+    const MergeTreeIndexGranularityInfo & info,
+    bool blocks_are_granules);
+
+/// Overload for the write path, sized by getBlockSizeForGranularity.
+MergeTreeIndexGranularityPtr createMergeTreeIndexGranularity(
+    const Block & block,
+    const MergeTreeSettings & settings,
+    const MergeTreeIndexGranularityInfo & info,
+    bool blocks_are_granules);
+
+MergeTreeIndexGranularityPtr readIndexGranularity(ReadBuffer & in);
+void writeIndexGranularity(MergeTreeIndexGranularityPtr index_granularity, WriteBuffer & out);
 
 }

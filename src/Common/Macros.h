@@ -9,16 +9,18 @@
 
 namespace Poco
 {
-    namespace Util
-    {
-        class AbstractConfiguration;
-    }
-    class Logger;
+namespace Util
+{
+    class AbstractConfiguration;
+}
+class Logger;
 }
 
 
 namespace DB
 {
+
+using LoggerPtr = std::shared_ptr<Poco::Logger>;
 
 /** Apply substitutions from the macros in config to the string.
   */
@@ -28,7 +30,7 @@ public:
     Macros() = default;
     Macros(const Poco::Util::AbstractConfiguration & config, const String & key, LoggerPtr log = nullptr);
     Macros(const Poco::Util::AbstractConfiguration & config, const String & key, Poco::Logger * log = nullptr);
-    explicit Macros(std::map<String, String> map);
+    explicit Macros(std::map<String, String, std::less<>> map);
 
     struct MacroExpansionInfo
     {
@@ -36,6 +38,7 @@ public:
         StorageID table_id = StorageID::createEmpty();
         bool ignore_unknown = false;
         bool expand_special_macros_only = false;
+        bool expand_for_database = false;
         std::optional<String> shard = {};
         std::optional<String> replica = {};
 
@@ -55,17 +58,18 @@ public:
     String expand(const String & s,
                   MacroExpansionInfo & info) const;
 
-    String expand(const String & s) const;
+    [[nodiscard]] String expand(const String & s) const;
 
 
     /** Apply expand for the list.
       */
-    Names expand(const Names & source_names, size_t level = 0) const;
+    [[nodiscard]] Names expand(const Names & source_names, size_t level = 0) const;
 
-    using MacroMap = std::map<String, String>;
-    MacroMap getMacroMap() const { return macros; }
+    using MacroMap = std::map<String, String, std::less<>>;
+    [[nodiscard]] MacroMap getMacroMap() const { return macros; }
 
-    String getValue(const String & key) const;
+    [[nodiscard]] String getValue(std::string_view key) const;
+    [[nodiscard]] std::optional<String> tryGetValue(std::string_view key) const;
 
 private:
     MacroMap macros;

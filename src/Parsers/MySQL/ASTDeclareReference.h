@@ -33,18 +33,18 @@ public:
         SET_DEFAULT
     };
 
-    MatchKind kind;
+    MatchKind kind{};
     String reference_table_name;
     ASTPtr reference_expression;
-    ReferenceOption on_delete_option;
-    ReferenceOption on_update_option;
+    ReferenceOption on_delete_option{};
+    ReferenceOption on_update_option{};
 
     ASTPtr clone() const override;
 
     String getID(char /*delimiter*/) const override { return "subpartition declaration"; }
 
 protected:
-    void formatImpl(const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
+    void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareReference.");
     }
@@ -53,7 +53,7 @@ protected:
 class ParserDeclareReference : public IParserBase
 {
 protected:
-    const char * getName() const override { return "reference declaration"; }
+    [[nodiscard]] const char * getName() const override { return "reference declaration"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

@@ -1,32 +1,49 @@
 #pragma once
 
-#include <cstdint>
+#include <optional>
+#include <Common/FiberLocal.h>
 #include <Common/VariableContext.h>
 
-/// To be able to temporarily stop memory tracking from current thread.
+namespace DB
+{
+class PageCache;
+class TraceCollector;
+}
+
+/// Temporarily stop memory tracking for the current thread at a level and above.
+///
+/// For memory that belongs to the server and not to the query, use `ServerOwnedMemoryScope` or `makeServerOwned`
+/// from `Common/ServerOwnedMemory.h`. To only avoid `MEMORY_LIMIT_EXCEEDED`, use `LockMemoryExceptionInThread`.
+/// Use this directly at `VariableContext::Global`, for the internals of the tracker and of logging.
 struct MemoryTrackerBlockerInThread
 {
 private:
-    static thread_local uint64_t counter;
-    static thread_local VariableContext level;
+    static constinit FiberLocal<VariableContext, FiberLocalSlot::MEMORY_TRACKER_BLOCKER_LEVEL, /* default_value = */ VariableContext::Max> level;
 
-    VariableContext previous_level;
-
-    /// level_ - block in level and above
-    explicit MemoryTrackerBlockerInThread(VariableContext level_);
+    std::optional<VariableContext> previous_level;
 
 public:
-    explicit MemoryTrackerBlockerInThread();
-    ~MemoryTrackerBlockerInThread();
+    /// level_ - block in level and above. A blocker nested in a stronger one keeps the stronger level.
+    explicit MemoryTrackerBlockerInThread(VariableContext level_ = VariableContext::User);
 
-    MemoryTrackerBlockerInThread(const MemoryTrackerBlockerInThread &) = delete;
-    MemoryTrackerBlockerInThread & operator=(const MemoryTrackerBlockerInThread &) = delete;
+    /// Sets exactly `level_`, also when it is weaker than the current one: to flush memory collected under that level.
+    struct ExactLevel {};
+    MemoryTrackerBlockerInThread(VariableContext level_, ExactLevel);
+
+    MemoryTrackerBlockerInThread(MemoryTrackerBlockerInThread &&) noexcept;
+    MemoryTrackerBlockerInThread & operator=(MemoryTrackerBlockerInThread &&) noexcept;
+
+    void reset();
+
+    ~MemoryTrackerBlockerInThread();
 
     static bool isBlocked(VariableContext current_level)
     {
-        return counter > 0 && current_level >= level;
+        return current_level >= level;
     }
 
-    friend class MemoryTracker;
-    friend struct AllocationTrace;
+    static VariableContext getLevel()
+    {
+        return level;
+    }
 };

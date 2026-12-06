@@ -11,9 +11,16 @@
 
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/IDataType.h>
+
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool optimize_injective_functions_inside_uniq;
+}
 
 namespace
 {
@@ -36,11 +43,11 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (!getSettings().optimize_injective_functions_inside_uniq)
+        if (!getSettings()[Setting::optimize_injective_functions_inside_uniq])
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction() || !isUniqFunction(function_node->getFunctionName()))
+        if (!function_node || !function_node->isAggregationCall() || !isUniqFunction(function_node->getFunctionName()))
             return;
 
         bool replaced_argument = false;
@@ -50,7 +57,7 @@ public:
         auto remove_injective_function = [&replaced_argument](QueryTreeNodePtr & arg) -> bool
         {
             auto * arg_typed = arg->as<FunctionNode>();
-            if (!arg_typed || !arg_typed->isOrdinaryFunction())
+            if (!arg_typed || !arg_typed->isOrdinaryCall())
                 return false;
 
             /// Do not apply optimization if injective function contains multiple arguments
@@ -59,7 +66,15 @@ public:
                 return false;
 
             const auto & arg_function = arg_typed->getFunction();
-            if (!arg_function->isInjective({}))
+            /// Pass the argument types: whether a function is injective can depend on them, as it
+            /// does for `toString` of a date-time in a time zone with a fall-back transition.
+            if (!arg_function->isInjective(arg_typed->getArgumentColumns()))
+                return false;
+
+            /// The null adapters make `uniq*` skip rows where an argument is `NULL`: `uniq(tuple(x))`
+            /// counts the tuple containing `NULL` while `uniq(x)` skips it. This applies to both
+            /// `Nullable` and types such as `Variant` and `Dynamic` that store `NULL` internally.
+            if (canContainNull(*arg->getResultType()) != canContainNull(*arg_arguments_nodes[0]->getResultType()))
                 return false;
 
             arg = arg_arguments_nodes[0];
@@ -80,6 +95,13 @@ public:
 
         for (const auto & function_node_argument : replaced_uniq_function_arguments_nodes)
             replaced_argument_types.emplace_back(function_node_argument->getResultType());
+
+        /// `uniq(tuple(state))` is the number of distinct states, while `uniq(state)` for a state of `uniq` merges the states
+        /// where the function is resolved again by its name, such as on a shard of a distributed query
+        /// (see the setting `implicit_merge_of_aggregate_function_states`).
+        if (AggregateFunctionFactory::instance().tryGetNameWithMergeOfStates(
+                function_node->getFunctionName(), NullsAction::EMPTY, replaced_argument_types))
+            return;
 
         auto current_aggregate_function = function_node->getAggregateFunction();
         AggregateFunctionProperties properties;

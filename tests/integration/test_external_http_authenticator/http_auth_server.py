@@ -1,7 +1,7 @@
 import base64
 import http.server
 import json
-
+from typing import List
 
 GOOD_PASSWORD = "good_password"
 USER_RESPONSES = {
@@ -10,10 +10,21 @@ USER_RESPONSES = {
     "test_user_3": "",
     "test_user_4": "not json string",
 }
+# The responses to this user start with an interim `103 Early Hints` response.
+EARLY_HINTS_USER = "early_hints_user"
+# The client rejects the first response to each user with this prefix.
+RETRY_USER = "retry_user"
+# One more than the client accepts before the final response.
+TOO_MANY_INTERIM_RESPONSES = 101
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
-    def decode_basic(self, data):
+    # Keeps the connections alive, so that the client reuses them.
+    protocol_version = "HTTP/1.1"
+    retry_users_seen = set()
+
+    @classmethod
+    def decode_basic(cls, data: bytes) -> List[str]:
         decoded_data = base64.b64decode(data).decode("utf-8")
         return decoded_data.split(":", 1)
 
@@ -21,12 +32,11 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(http.HTTPStatus.UNAUTHORIZED)
         self.send_header("WWW-Authenticate", 'Basic realm="Test"')
         self.send_header("Content-type", "text/html")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_ACCESS_GRANTED(self, user: str) -> None:
         self.send_response(http.HTTPStatus.OK)
-        body = ""
-
         response = USER_RESPONSES.get(user)
 
         if isinstance(response, dict):
@@ -36,7 +46,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
         body_raw = body.encode("utf-8")
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", len(body_raw))
+        self.send_header("Content-Length", str(len(body_raw)))
         self.end_headers()
         self.wfile.write(body_raw)
 
@@ -44,6 +54,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             self.send_response(http.HTTPStatus.OK)
             self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"OK")
 
@@ -62,14 +73,36 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             user_name, password = self.decode_basic(data)
+            if user_name.startswith(RETRY_USER):
+                if user_name not in RequestHandler.retry_users_seen:
+                    RequestHandler.retry_users_seen.add(user_name)
+                    self.wfile.write(
+                        b"HTTP/1.1 103 Early Hints\r\n\r\n" * TOO_MANY_INTERIM_RESPONSES
+                    )
+                    self.close_connection = True
+                    return
+
+            if user_name == EARLY_HINTS_USER:
+                self.wfile.write(
+                    b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                )
+                self.wfile.flush()
+
             if password == GOOD_PASSWORD:
+                self.do_ACCESS_GRANTED(user_name)
+            elif self.headers.get("Custom-Header") == "ok" and not self.headers.get(
+                "User-Agent"
+            ):
                 self.do_ACCESS_GRANTED(user_name)
             else:
                 self.do_AUTHHEAD()
 
+        else:
+            self.send_error(http.HTTPStatus.NOT_FOUND)
+
 
 if __name__ == "__main__":
-    httpd = http.server.HTTPServer(
+    httpd = http.server.ThreadingHTTPServer(
         (
             "0.0.0.0",
             8000,

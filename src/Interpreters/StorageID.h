@@ -3,7 +3,8 @@
 #include <Core/UUID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Core/QualifiedTableName.h>
-#include <Common/Exception.h>
+
+#include <fmt/format.h>
 
 namespace Poco
 {
@@ -15,11 +16,6 @@ class AbstractConfiguration; // NOLINT(cppcoreguidelines-virtual-class-destructo
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int UNKNOWN_TABLE;
-}
 
 static constexpr char const * TABLE_WITH_UUID_NAME_PLACEHOLDER = "_";
 
@@ -45,67 +41,59 @@ struct StorageID
 
     explicit StorageID(const QualifiedTableName & qualified_name) : StorageID(qualified_name.database, qualified_name.table) { }
 
-    String getDatabaseName() const;
+    [[nodiscard]] String getDatabaseName() const;
 
-    String getTableName() const;
+    [[nodiscard]] String getTableName() const;
 
-    String getFullTableName() const;
-    String getFullNameNotQuoted() const;
+    [[nodiscard]] String getFullTableName() const;
+    [[nodiscard]] String getFullNameNotQuoted() const;
 
-    String getNameForLogs() const;
+    [[nodiscard]] String getNameForLogs() const;
 
     explicit operator bool () const
     {
         return !empty();
     }
 
-    bool empty() const
+    [[nodiscard]] bool empty() const
     {
         return table_name.empty() && !hasUUID();
     }
 
-    bool hasUUID() const
+    [[nodiscard]] bool hasUUID() const
     {
         return uuid != UUIDHelpers::Nil;
     }
 
-    bool hasDatabase() const { return !database_name.empty(); }
+    [[nodiscard]] bool hasDatabase() const { return !database_name.empty(); }
 
     bool operator==(const StorageID & rhs) const;
 
-    void assertNotEmpty() const
-    {
-        // Can be triggered by user input, e.g. SELECT joinGetOrNull('', 'num', 500)
-        if (empty())
-            throw Exception(ErrorCodes::UNKNOWN_TABLE, "Both table name and UUID are empty");
-        if (table_name.empty() && !database_name.empty())
-            throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table name is empty, but database name is not");
-    }
+    void assertNotEmpty() const;
 
     /// Avoid implicit construction of empty StorageID. However, it's needed for deferred initialization.
     static StorageID createEmpty() { return {}; }
 
-    QualifiedTableName getQualifiedName() const { return {database_name, getTableName()}; }
+    [[nodiscard]] QualifiedTableName getQualifiedName() const { return {database_name, getTableName()}; }
 
     static StorageID fromDictionaryConfig(const Poco::Util::AbstractConfiguration & config,
                                           const String & config_prefix);
 
     /// If dictionary has UUID, then use it as dictionary name in ExternalLoader to allow dictionary renaming.
     /// ExternalDictnariesLoader::resolveDictionaryName(...) should be used to access such dictionaries by name.
-    String getInternalDictionaryName() const { return getShortName(); }
+    [[nodiscard]] String getInternalDictionaryName() const { return getShortName(); }
     /// Get short, but unique, name.
-    String getShortName() const;
+    [[nodiscard]] String getShortName() const;
 
     /// Calculates hash using only the database and table name of a StorageID.
     struct DatabaseAndTableNameHash
     {
-        size_t operator()(const StorageID & storage_id) const
-        {
-            SipHash hash_state;
-            hash_state.update(storage_id.database_name.data(), storage_id.database_name.size());
-            hash_state.update(storage_id.table_name.data(), storage_id.table_name.size());
-            return hash_state.get64();
-        }
+        size_t operator()(const StorageID & storage_id) const;
+    };
+
+    struct DatabaseAndTableNameAndUUIDHash
+    {
+        size_t operator()(const StorageID & storage_id) const;
     };
 
     /// Checks if the database and table name of two StorageIDs are equal.
@@ -113,7 +101,15 @@ struct StorageID
     {
         bool operator()(const StorageID & left, const StorageID & right) const
         {
-            return (left.database_name == right.database_name) && (left.table_name == right.table_name);
+            return std::tie(left.database_name, left.table_name) == std::tie(right.database_name, right.table_name);
+        }
+    };
+
+    struct DatabaseAndTableNameAndUUIDEqual
+    {
+        bool operator()(const StorageID & left, const StorageID & right) const
+        {
+            return std::tie(left.database_name, left.table_name, left.uuid) == std::tie(right.database_name, right.table_name, right.uuid);
         }
     };
 

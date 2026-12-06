@@ -1,22 +1,20 @@
 #pragma once
 
-#include <Interpreters/Context.h>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/SelectQueryOptions.h>
+#include <Core/Block_fwd.h>
 #include <Parsers/IAST_fwd.h>
-#include <DataTypes/DataTypesNumber.h>
 
 namespace DB
 {
 
+class ASTSelectQuery;
+
 class IInterpreterUnionOrSelectQuery : public IInterpreter
 {
 public:
-    IInterpreterUnionOrSelectQuery(const ASTPtr & query_ptr_, const ContextPtr & context_, const SelectQueryOptions & options_)
-        : IInterpreterUnionOrSelectQuery(query_ptr_, Context::createCopy(context_), options_)
-    {
-    }
-
+    IInterpreterUnionOrSelectQuery(const ASTPtr & query_ptr_, const ContextPtr & context_, const SelectQueryOptions & options_);
     IInterpreterUnionOrSelectQuery(const ASTPtr & query_ptr_, const ContextMutablePtr & context_, const SelectQueryOptions & options_);
 
     virtual void buildQueryPlan(QueryPlan & query_plan) = 0;
@@ -27,9 +25,9 @@ public:
 
     ~IInterpreterUnionOrSelectQuery() override = default;
 
-    Block getSampleBlock() { return result_header; }
+    SharedHeader getSampleBlock() { return result_header; }
 
-    size_t getMaxStreams() const { return max_streams; }
+    [[nodiscard]] size_t getMaxStreams() const { return max_streams; }
 
     /// Returns whether the query uses the view source from the Context
     /// The view source is a virtual storage that currently only materialized views use to replace the source table
@@ -38,17 +36,17 @@ public:
     /// then we can cache the scalars forever (for any query that doesn't use the virtual storage either), but if it does use the virtual
     /// storage then we can only keep the scalar result around while we are working with that source block
     /// You can find more details about this under ExecuteScalarSubqueriesMatcher::visit
-    bool usesViewSource() const { return uses_view_source; }
+    [[nodiscard]] bool usesViewSource() const { return uses_view_source; }
 
     /// Add limits from external query.
     void addStorageLimits(const StorageLimitsList & limits);
 
-    ContextPtr getContext() const { return context; }
+    [[nodiscard]] ContextPtr getContext() const { return context; }
 
 protected:
     ASTPtr query_ptr;
     ContextMutablePtr context;
-    Block result_header;
+    SharedHeader result_header;
     SelectQueryOptions options;
     StorageLimitsList storage_limits;
 

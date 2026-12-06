@@ -5,6 +5,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 
+
+# Disable force_primary_key_reverse_order: tests query cancellation, creates MergeTree tables internally
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 function wait_query_started()
 {
     local query_id="$1"
@@ -48,5 +52,5 @@ wait_query_started "$sleep_query_id"
 echo "Cancelling query"
 kill_query "$sleep_query_id"
 
-$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS;"
-$CLICKHOUSE_CLIENT --query "SELECT exception FROM system.query_log WHERE query_id='$sleep_query_id' AND current_database = '$CLICKHOUSE_DATABASE'" | grep -oF "QUERY_WAS_CANCELLED"
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log;"
+$CLICKHOUSE_CLIENT --query "SELECT exception FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id='$sleep_query_id' AND current_database = '$CLICKHOUSE_DATABASE'" | grep -oF "QUERY_WAS_CANCELLED"

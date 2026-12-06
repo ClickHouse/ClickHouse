@@ -9,7 +9,6 @@
 #include <Common/Arena.h>
 #include <Common/ArenaWithFreeLists.h>
 #include <Common/ArenaUtils.h>
-#include <Common/HashTable/LRUHashMap.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>
 
@@ -42,7 +41,7 @@ class CacheDictionaryStorage final : public ICacheDictionaryStorage
     static constexpr size_t max_collision_length = 10;
 
 public:
-    using KeyType = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, UInt64, StringRef>;
+    using KeyType = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, UInt64, std::string_view>;
 
     explicit CacheDictionaryStorage(
         const DictionaryStructure & dictionary_structure,
@@ -58,17 +57,16 @@ public:
         createAttributes(dictionary_structure);
     }
 
-    bool returnsFetchedColumnsInOrderOfRequestedKeys() const override { return true; }
+    [[nodiscard]] bool returnsFetchedColumnsInOrderOfRequestedKeys() const override { return true; }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if (dictionary_key_type == DictionaryKeyType::Simple)
             return "Cache";
-        else
-            return "ComplexKeyCache";
+        return "ComplexKeyCache";
     }
 
-    bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
+    [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
         const PaddedPODArray<UInt64> & keys,
@@ -97,7 +95,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertDefaultKeysImpl is not supported for complex key storage");
     }
 
-    PaddedPODArray<UInt64> getCachedSimpleKeys() const override
+    [[nodiscard]] PaddedPODArray<UInt64> getCachedSimpleKeys() const override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             return getCachedKeysImpl();
@@ -105,10 +103,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getCachedSimpleKeys is not supported for complex key storage");
     }
 
-    bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
+    [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<StringRef> & keys,
+        const PaddedPODArray<std::string_view> & keys,
         const DictionaryStorageFetchRequest & column_fetch_requests,
         IColumn::Filter * const default_mask) override
     {
@@ -118,7 +116,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<StringRef> & keys, Columns columns) override
+    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertColumnsForKeysImpl(keys, columns);
@@ -126,7 +124,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<StringRef> & keys) override
+    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -134,7 +132,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertDefaultKeysImpl is not supported for simple key storage");
     }
 
-    PaddedPODArray<StringRef> getCachedComplexKeys() const override
+    [[nodiscard]] PaddedPODArray<std::string_view> getCachedComplexKeys() const override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             return getCachedKeysImpl();
@@ -142,11 +140,11 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getCachedComplexKeys is not supported for simple key storage");
     }
 
-    size_t getSize() const override { return size; }
+    [[nodiscard]] size_t getSize() const override { return size; }
 
-    double getLoadFactor() const override { return static_cast<double>(size) / configuration.max_size_in_cells; }
+    [[nodiscard]] double getLoadFactor() const override { return static_cast<double>(size) / static_cast<double>(configuration.max_size_in_cells); }
 
-    size_t getBytesAllocated() const override
+    [[nodiscard]] size_t getBytesAllocated() const override
     {
         size_t attributes_size_in_bytes = 0;
         size_t attributes_size = attributes.size();
@@ -264,13 +262,31 @@ private:
                                 [&](Array & value) { fetched_column.insert(value); },
                                 default_value_provider);
                         }
-                        else if constexpr (std::is_same_v<ValueType, StringRef>)
+                        else if constexpr (std::is_same_v<ValueType, Map>)
                         {
                             getItemsForFetchedKeys<ValueType>(
                                 attribute,
                                 fetched_columns_index,
                                 fetched_keys,
-                                [&](StringRef value) { fetched_column.insertData(value.data, value.size); },
+                                [&](Map & value) { fetched_column.insert(value); },
+                                default_value_provider);
+                        }
+                        else if constexpr (std::is_same_v<ValueType, Object>)
+                        {
+                            getItemsForFetchedKeys<ValueType>(
+                                attribute,
+                                fetched_columns_index,
+                                fetched_keys,
+                                [&](Object & value) { fetched_column.insert(value); },
+                                default_value_provider);
+                        }
+                        else if constexpr (std::is_same_v<ValueType, std::string_view>)
+                        {
+                            getItemsForFetchedKeys<ValueType>(
+                                attribute,
+                                fetched_columns_index,
+                                fetched_keys,
+                                [&](std::string_view value) { fetched_column.insertData(value.data(), value.size()); },
                                 default_value_provider);
                         }
                         else
@@ -321,13 +337,31 @@ private:
                                 [&](Array & value) { fetched_column.insert(value); },
                                 *default_mask);
                         }
-                        else if constexpr (std::is_same_v<ValueType, StringRef>)
+                        else if constexpr (std::is_same_v<ValueType, Map>)
                         {
                             getItemsForFetchedKeysShortCircuit<ValueType>(
                                 attribute,
                                 fetched_columns_index,
                                 fetched_keys,
-                                [&](StringRef value) { fetched_column.insertData(value.data, value.size); },
+                                [&](Map & value) { fetched_column.insert(value); },
+                                *default_mask);
+                        }
+                        else if constexpr (std::is_same_v<ValueType, Object>)
+                        {
+                            getItemsForFetchedKeysShortCircuit<ValueType>(
+                                attribute,
+                                fetched_columns_index,
+                                fetched_keys,
+                                [&](Object & value) { fetched_column.insert(value); },
+                                *default_mask);
+                        }
+                        else if constexpr (std::is_same_v<ValueType, std::string_view>)
+                        {
+                            getItemsForFetchedKeysShortCircuit<ValueType>(
+                                attribute,
+                                fetched_columns_index,
+                                fetched_keys,
+                                [&](std::string_view value) { fetched_column.insertData(value.data(), value.size()); },
                                 *default_mask);
                         }
                         else
@@ -371,7 +405,7 @@ private:
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, StringRef>)
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
                     cell.key = copyStringInArena(arena, key);
                 else
                     cell.key = key;
@@ -393,10 +427,10 @@ private:
                         {
                             container.back() = column_value;
                         }
-                        else if constexpr (std::is_same_v<ElementType, StringRef>)
+                        else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            StringRef inserted_value = copyStringInArena(arena, string_value);
+                            std::string_view inserted_value = copyStringInArena(arena, string_value);
                             container.back() = inserted_value;
                         }
                         else
@@ -412,10 +446,10 @@ private:
             {
                 if (cell.key != key)
                 {
-                    if constexpr (std::is_same_v<KeyType, StringRef>)
+                    if constexpr (std::is_same_v<KeyType, std::string_view>)
                     {
-                        char * data = const_cast<char *>(cell.key.data);
-                        arena.free(data, cell.key.size);
+                        char * data = const_cast<char *>(cell.key.data());
+                        arena.free(data, cell.key.size());
                         cell.key = copyStringInArena(arena, key);
                     }
                     else
@@ -439,15 +473,15 @@ private:
                         {
                             container[index_to_use] = column_value;
                         }
-                        else if constexpr (std::is_same_v<ElementType, StringRef>)
+                        else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            StringRef inserted_value = copyStringInArena(arena, string_value);
+                            std::string_view inserted_value = copyStringInArena(arena, string_value);
 
                             if (!cell_was_default)
                             {
-                                StringRef previous_value = container[index_to_use];
-                                arena.free(const_cast<char *>(previous_value.data), previous_value.size);
+                                std::string_view previous_value = container[index_to_use];
+                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
                             }
 
                             container[index_to_use] = inserted_value;
@@ -484,7 +518,7 @@ private:
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, StringRef>)
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
                     cell.key = copyStringInArena(arena, key);
                 else
                     cell.key = key;
@@ -508,12 +542,12 @@ private:
                     {
                         using ElementType = std::decay_t<decltype(container[0])>;
 
-                        if constexpr (std::is_same_v<ElementType, StringRef>)
+                        if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             if (!cell_was_default)
                             {
-                                StringRef previous_value = container[cell.element_index];
-                                arena.free(const_cast<char *>(previous_value.data), previous_value.size);
+                                std::string_view previous_value = container[cell.element_index];
+                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
                             }
                         }
                     });
@@ -521,10 +555,10 @@ private:
 
                 if (cell.key != key)
                 {
-                    if constexpr (std::is_same_v<KeyType, StringRef>)
+                    if constexpr (std::is_same_v<KeyType, std::string_view>)
                     {
-                        char * data = const_cast<char *>(cell.key.data);
-                        arena.free(data, cell.key.size);
+                        char * data = const_cast<char *>(cell.key.data());
+                        arena.free(data, cell.key.size());
                         cell.key = copyStringInArena(arena, key);
                     }
                     else
@@ -536,7 +570,7 @@ private:
         }
     }
 
-    PaddedPODArray<KeyType> getCachedKeysImpl() const
+    [[nodiscard]] PaddedPODArray<KeyType> getCachedKeysImpl() const
     {
         PaddedPODArray<KeyType> result;
         result.reserve(size);
@@ -585,19 +619,19 @@ private:
     template <typename GetContainerFunc>
     void getAttributeContainer(size_t attribute_index, GetContainerFunc && func) const
     {
-        return const_cast<std::decay_t<decltype(*this)> *>(this)->template getAttributeContainer(attribute_index, std::forward<GetContainerFunc>(func));
+        return const_cast<std::decay_t<decltype(*this)> *>(this)->getAttributeContainer(attribute_index, std::forward<GetContainerFunc>(func));
     }
 
     template<typename ValueType>
     using ContainerType = std::conditional_t<
-        std::is_same_v<ValueType, Field> || std::is_same_v<ValueType, Array>,
-        std::vector<ValueType>,
+        std::is_same_v<ValueType, Field> || std::is_same_v<ValueType, Array> || std::is_same_v<ValueType, Map> || std::is_same_v<ValueType, Object>,
+        VectorWithMemoryTracking<ValueType>,
         PaddedPODArray<ValueType>>;
 
     struct Attribute
     {
-        AttributeUnderlyingType type;
-        bool is_nullable;
+        AttributeUnderlyingType type{};
+        bool is_nullable{};
 
         std::variant<
             ContainerType<UInt8>,
@@ -622,8 +656,10 @@ private:
             ContainerType<UUID>,
             ContainerType<IPv4>,
             ContainerType<IPv6>,
-            ContainerType<StringRef>,
+            ContainerType<std::string_view>,
             ContainerType<Array>,
+            ContainerType<Map>,
+            ContainerType<Object>,
             ContainerType<Field>> attribute_container;
     };
 
@@ -649,7 +685,7 @@ private:
                 {
                     value_setter(default_value);
                 }
-                else if constexpr (std::is_same_v<ValueType, StringRef>)
+                else if constexpr (std::is_same_v<ValueType, std::string_view>)
                 {
                     auto & value = default_value.safeGet<String>();
                     value_setter(value);
@@ -749,7 +785,7 @@ private:
 
     ArenaWithFreeLists arena;
 
-    std::vector<Attribute> attributes;
+    VectorWithMemoryTracking<Attribute> attributes;
 
     void setCellDeadline(Cell & cell, TimePoint now)
     {
@@ -771,7 +807,7 @@ private:
         cell.deadline = std::chrono::system_clock::to_time_t(deadline);
     }
 
-    size_t getCellIndex(const KeyType key) const
+    [[nodiscard]] size_t getCellIndex(const KeyType key) const
     {
         const size_t hash = DefaultHash<KeyType>()(key);
         const size_t index = hash & size_overlap_mask;
@@ -780,7 +816,7 @@ private:
 
     using KeyStateAndCellIndex = std::pair<KeyState::State, size_t>;
 
-    KeyStateAndCellIndex getKeyStateAndCellIndex(const KeyType key, const time_t now) const
+    [[nodiscard]] KeyStateAndCellIndex getKeyStateAndCellIndex(const KeyType key, const time_t now) const
     {
         size_t place_value = getCellIndex(key);
         const size_t place_value_end = place_value + max_collision_length;
@@ -807,7 +843,7 @@ private:
         return std::make_pair(KeyState::not_found, place_value & size_overlap_mask);
     }
 
-    size_t getCellIndexForInsert(const KeyType & key) const
+    [[nodiscard]] size_t getCellIndexForInsert(const KeyType & key) const
     {
         size_t place_value = getCellIndex(key);
         const size_t place_value_end = place_value + max_collision_length;

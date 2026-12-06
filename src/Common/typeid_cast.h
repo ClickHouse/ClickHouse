@@ -2,20 +2,23 @@
 
 #include <type_traits>
 #include <typeinfo>
-#include <typeindex>
 #include <memory>
-#include <string>
 
-#include <Common/Exception.h>
-#include <base/demangle.h>
+#include <base/defines.h>
 
 
-namespace DB
+[[noreturn]] void throwBadTypeidCast(const std::type_info & from, const std::type_info & to);
+
+
+/// Whether `a` and `b` describe the same type. All C++ code, libc++ included, is linked into the `clickhouse` executable,
+/// also in glibc builds, where only the C library is a shared library (and the FIPS provider of OpenSSL, a C library too).
+/// So each type has one `std::type_info` object and their addresses are compared. `std::type_info::operator==` of libc++
+/// relies on the same uniqueness when it compares the addresses of the names (except on Apple arm64, where RTTI can come
+/// from several images).
+[[nodiscard]] inline bool typeidEquals(const std::type_info & a, const std::type_info & b) noexcept
 {
-    namespace ErrorCodes
-    {
-        extern const int LOGICAL_ERROR;
-    }
+    chassert((&a == &b) == (a == b), "Two `std::type_info` objects of the same type");
+    return &a == &b;
 }
 
 
@@ -27,11 +30,15 @@ template <typename To, typename From>
 requires std::is_reference_v<To>
 To typeid_cast(From & from) noexcept(false)
 {
-    if ((typeid(From) == typeid(To)) || (typeid(from) == typeid(To)))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cvref_t<To>>)
         return static_cast<To>(from);
+    else
+    {
+        if (typeidEquals(typeid(from), typeid(To)))
+            return static_cast<To>(from);
 
-    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Bad cast from type {} to {}",
-                        demangle(typeid(from).name()), demangle(typeid(To).name()));
+        throwBadTypeidCast(typeid(from), typeid(To));
+    }
 }
 
 
@@ -39,10 +46,14 @@ template <typename To, typename From>
 requires std::is_pointer_v<To>
 To typeid_cast(From * from) noexcept
 {
-    if ((typeid(From) == typeid(std::remove_pointer_t<To>)) || (from && typeid(*from) == typeid(std::remove_pointer_t<To>)))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<std::remove_pointer_t<To>>>)
         return static_cast<To>(from);
     else
+    {
+        if (from && typeidEquals(typeid(*from), typeid(std::remove_pointer_t<To>)))
+            return static_cast<To>(from);
         return nullptr;
+    }
 }
 
 namespace detail
@@ -67,8 +78,12 @@ template <typename To, typename From>
 requires detail::is_shared_ptr_v<To>
 To typeid_cast(const std::shared_ptr<From> & from) noexcept
 {
-    if ((typeid(From) == typeid(typename To::element_type)) || (from && typeid(*from) == typeid(typename To::element_type)))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<typename To::element_type>>)
         return std::static_pointer_cast<typename To::element_type>(from);
     else
+    {
+        if (from && typeidEquals(typeid(*from), typeid(typename To::element_type)))
+            return std::static_pointer_cast<typename To::element_type>(from);
         return nullptr;
+    }
 }

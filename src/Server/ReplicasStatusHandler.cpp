@@ -1,14 +1,18 @@
 #include <Server/ReplicasStatusHandler.h>
 
+#include <Common/FailPoint.h>
+#include <Common/quoteString.h>
 #include <Core/ServerSettings.h>
 #include <Databases/IDatabase.h>
 #include <IO/HTTPCommon.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Server/HTTP/HTMLForm.h>
 #include <Server/HTTPHandlerFactory.h>
-#include <Server/HTTPHandlerRequestFilter.h>
+#include <Server/HTTPResponseHeaderWriter.h>
 #include <Server/IServer.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Common/typeid_cast.h>
 
@@ -20,6 +24,23 @@
 namespace DB
 {
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 min_absolute_delay_to_close;
+    extern const MergeTreeSettingsUInt64 min_relative_delay_to_close;
+}
+
+namespace ErrorCodes
+{
+    extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
+    extern const int TABLE_IS_READ_ONLY;
+}
+
+namespace FailPoints
+{
+    extern const char replicas_status_replica_turns_readonly[];
+}
+
 ReplicasStatusHandler::ReplicasStatusHandler(IServer & server) : WithContext(server.context())
 {
 }
@@ -28,6 +49,8 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
 {
     try
     {
+        applyHTTPResponseHeaders(response, http_response_headers_override);
+
         HTMLForm params(getContext()->getSettingsRef(), request);
 
         const auto & config = getContext()->getConfigRef();
@@ -44,13 +67,13 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
         bool ok = true;
         WriteBufferFromOwnString message;
 
-        auto databases = DatabaseCatalog::instance().getDatabases();
+        auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
 
         /// Iterate through all the replicated tables.
         for (const auto & db : databases)
         {
             /// Check if database can contain replicated tables
-            if (!db.second->canContainMergeTreeTables())
+            if (db.second->isExternal())
                 continue;
 
             // Note that in case `async_load_databases = true` we do not want replica status handler to be hanging
@@ -58,24 +81,38 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
             // If they have some lag it will be reflected as soon as they are load.
             for (auto iterator = db.second->getTablesIterator(getContext(), {}, true); iterator->isValid(); iterator->next())
             {
-                const auto & table = iterator->table();
-                if (!table)
-                    continue;
-
-                StorageReplicatedMergeTree * table_replicated = dynamic_cast<StorageReplicatedMergeTree *>(table.get());
-
+                auto table_replicated = castStorage<StorageReplicatedMergeTree>(iterator->table(), DeferredTable::Skip);
                 if (!table_replicated)
                     continue;
 
                 time_t absolute_delay = 0;
                 time_t relative_delay = 0;
 
-                if (!table_replicated->isTableReadOnly())
+                bool is_readonly = table_replicated->isTableReadOnly();
+                if (!is_readonly)
                 {
-                    table_replicated->getReplicaDelays(absolute_delay, relative_delay);
+                    try
+                    {
+                        /// Stands for a replica shut down between the check above and the call below.
+                        fiu_do_on(FailPoints::replicas_status_replica_turns_readonly,
+                        {
+                            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (failpoint)");
+                        });
+                        table_replicated->getReplicaDelays(absolute_delay, relative_delay);
+                    }
+                    catch (const Exception & e)
+                    {
+                        /// The replica can turn read-only after the check above, e.g. on a concurrent `DROP TABLE`.
+                        if (e.code() != ErrorCodes::TABLE_IS_READ_ONLY && e.code() != ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY)
+                            throw;
+                        is_readonly = true;
+                    }
+                }
 
-                    if ((settings.min_absolute_delay_to_close && absolute_delay >= static_cast<time_t>(settings.min_absolute_delay_to_close))
-                        || (settings.min_relative_delay_to_close && relative_delay >= static_cast<time_t>(settings.min_relative_delay_to_close)))
+                if (!is_readonly)
+                {
+                    if ((settings[MergeTreeSetting::min_absolute_delay_to_close] && absolute_delay >= static_cast<time_t>(settings[MergeTreeSetting::min_absolute_delay_to_close]))
+                        || (settings[MergeTreeSetting::min_relative_delay_to_close] && relative_delay >= static_cast<time_t>(settings[MergeTreeSetting::min_relative_delay_to_close])))
                         ok = false;
 
                     message << backQuoteIfNeed(db.first) << "." << backQuoteIfNeed(iterator->name())
@@ -129,9 +166,16 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
 
 HTTPRequestHandlerFactoryPtr createReplicasStatusHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
-    const std::string & config_prefix)
+    const std::string & config_prefix,
+    std::unordered_map<String, String> & common_headers)
 {
-    auto factory = std::make_shared<HandlingRuleHTTPHandlerFactory<ReplicasStatusHandler>>(server);
+    std::unordered_map<String, String> http_response_headers_override
+        = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/plain; charset=UTF-8", common_headers);
+
+    auto creator = [&server, http_response_headers_override]() -> std::unique_ptr<ReplicasStatusHandler>
+    { return std::make_unique<ReplicasStatusHandler>(server, http_response_headers_override); };
+
+    auto factory = std::make_shared<HandlingRuleHTTPHandlerFactory<ReplicasStatusHandler>>(std::move(creator));
     factory->addFiltersFromConfig(config, config_prefix);
     return factory;
 }

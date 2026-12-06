@@ -1,4 +1,4 @@
-set(LIBUNWIND_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/libunwind")
+set(LIBUNWIND_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/libunwind")
 
 set(LIBUNWIND_CXX_SOURCES
     "${LIBUNWIND_SOURCE_DIR}/src/libunwind.cpp"
@@ -36,6 +36,11 @@ target_compile_definitions(unwind PUBLIC -D_LIBUNWIND_IS_NATIVE_ONLY)
 # We should enable optimizations (otherwise it will be too slow in debug)
 # and disable sanitizers (otherwise infinite loop may happen)
 target_compile_options(unwind PRIVATE -O3 -fno-exceptions -funwind-tables -fno-sanitize=all $<$<COMPILE_LANGUAGE:CXX>:-nostdinc++ -fno-rtti>)
+# CFI does not interfere with unwinding. Without it, the callbacks that libunwind passes through checked indirect calls,
+# such as `findUnwindSectionsByPhdr` to `dl_iterate_phdr`, carry no CFI type and fail the check.
+if (ENABLE_CFI)
+    target_compile_options(unwind PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=cfi>)
+endif ()
 
 target_compile_options(unwind PRIVATE -Wno-unused-but-set-variable)
 
@@ -43,9 +48,11 @@ target_compile_options(unwind PRIVATE -Wno-unused-but-set-variable)
 # Example: DwarfInstructions.hpp: register unsigned long long x16 __asm("x16") = cfa;
 target_compile_options(unwind PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-register>")
 
-install(
-    TARGETS unwind
-    EXPORT global
-    LIBRARY DESTINATION lib
-    ARCHIVE DESTINATION lib
-)
+if (USE_MUSL)
+    add_dependencies(unwind musl-headers)
+    # The arch dirs are not in the toolchain flags to avoid include order issues in musl's own build.
+    target_include_directories(unwind SYSTEM BEFORE PRIVATE
+        "${ClickHouse_SOURCE_DIR}/contrib/musl/arch/${MUSL_ARCH}"
+        "${ClickHouse_SOURCE_DIR}/contrib/musl/arch/generic"
+    )
+endif()

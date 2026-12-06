@@ -40,14 +40,16 @@ public:
     }
 
     bool executeStep() override;
+    void cancel() noexcept override;
+
     void onCompleted() override;
     StorageID getStorageID() const override;
     Priority getPriority() const override { return priority; }
     String getQueryId() const override { return getStorageID().getShortName() + "::" + merge_mutate_entry->future_part->name; }
 
 private:
-
     void prepare();
+    void finish();
 
     enum class State : uint8_t
     {
@@ -77,7 +79,8 @@ private:
     IExecutableTask::TaskResultCallback task_result_callback;
     MutateTaskPtr mutate_task;
 
-    ProfileEvents::Counters profile_counters;
+    /// Collects the counters and the memory of all threads of the task, from its first step.
+    ThreadGroupPtr thread_group;
 
     ContextMutablePtr task_context;
 

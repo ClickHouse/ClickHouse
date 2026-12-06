@@ -30,7 +30,7 @@ public:
     String getID(char /*delimiter*/) const override { return "partition options declaration"; }
 
 protected:
-    void formatImpl(const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
+    void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclarePartitionOptions.");
     }
@@ -39,7 +39,7 @@ protected:
 class ParserDeclarePartitionOptions : public IParserBase
 {
 protected:
-    const char * getName() const override { return "partition options declaration"; }
+    [[nodiscard]] const char * getName() const override { return "partition options declaration"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

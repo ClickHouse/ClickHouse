@@ -10,6 +10,9 @@
 #include <Common/StringUtils.h>
 #include <Common/randomSeed.h>
 #include <pcg_random.hpp>
+#include <IO/WriteHelpers.h>
+#include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -25,7 +28,7 @@ namespace ErrorCodes
 namespace
 {
 
-const std::unordered_map<TypeIndex, String> capn_proto_simple_type_names =
+[[clang::no_destroy]] const UnorderedMapWithMemoryTracking<TypeIndex, String> capn_proto_simple_type_names =
 {
     {TypeIndex::Int8, "Int8"},
     {TypeIndex::UInt8, "UInt8"},
@@ -220,7 +223,8 @@ String prepareAndGetCapnProtoTypeName(WriteBuffer & buf, const DataTypePtr & dat
 
 }
 
-void StructureToCapnProtoSchema::writeSchema(WriteBuffer & buf, const String & message_name, const NamesAndTypesList & names_and_types_)
+void StructureToCapnProtoSchema::writeSchema(
+    WriteBuffer & buf, const String & message_name, const NamesAndTypesList & names_and_types_, bool /* with_envelope */)
 {
     auto names_and_types = collectNested(names_and_types_, true, "CapnProto");
     writeCapnProtoHeader(buf);

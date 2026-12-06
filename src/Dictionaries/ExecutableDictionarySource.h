@@ -2,7 +2,7 @@
 
 
 #include <Core/Block.h>
-#include <Interpreters/Context.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryStructure.h>
@@ -20,7 +20,7 @@ public:
     struct Configuration
     {
         std::string command;
-        std::vector<std::string> command_arguments;
+        VectorWithMemoryTracking<std::string> command_arguments;
         std::string update_field;
         UInt64 update_lag;
         /// Implicit key means that the source script will return only values,
@@ -38,27 +38,27 @@ public:
     ExecutableDictionarySource(const ExecutableDictionarySource & other);
     ExecutableDictionarySource & operator=(const ExecutableDictionarySource &) = delete;
 
-    QueryPipeline loadAll() override;
+    BlockIO loadAll() override;
 
     /** The logic of this method is flawed, absolutely incorrect and ignorant.
       * It may lead to skipping some values due to clock sync or timezone changes.
       * The intended usage of "update_field" is totally different.
       */
-    QueryPipeline loadUpdatedAll() override;
+    BlockIO loadUpdatedAll() override;
 
-    QueryPipeline loadIds(const std::vector<UInt64> & ids) override;
+    BlockIO loadIds(const VectorWithMemoryTracking<UInt64> & ids) override;
 
-    QueryPipeline loadKeys(const Columns & key_columns, const std::vector<size_t> & requested_rows) override;
+    BlockIO loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows) override;
 
-    bool isModified() const override;
+    [[nodiscard]] bool isModified() const override;
 
-    bool supportsSelectiveLoad() const override;
+    [[nodiscard]] bool supportsSelectiveLoad() const override;
 
-    bool hasUpdateField() const override;
+    [[nodiscard]] bool hasUpdateField() const override;
 
-    DictionarySourcePtr clone() const override;
+    [[nodiscard]] DictionarySourcePtr clone() const override;
 
-    std::string toString() const override;
+    [[nodiscard]] std::string toString() const override;
 
     QueryPipeline getStreamForBlock(const Block & block);
 

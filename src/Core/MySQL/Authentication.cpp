@@ -1,16 +1,18 @@
+#include <Access/Credentials.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/PacketsConnection.h>
-#include <Poco/RandomStream.h>
-#include <Poco/SHA1Engine.h>
 #include <Interpreters/Session.h>
-#include <Access/Credentials.h>
 
-#include <Common/logger_useful.h>
 #include <Common/OpenSSLHelpers.h>
+#include <Common/logger_useful.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Poco/RandomStream.h>
+
+#include <openssl/sha.h>
 
 #include <base/scope_guard.h>
 #include <base/defines.h>
-#include <string_view>
 
 
 using namespace std::literals;
@@ -62,18 +64,13 @@ Native41::Native41(const String & password_, const String & scramble_)
 {
     /// https://dev.mysql.com/doc/internals/en/secure-password-authentication.html
     /// SHA1( password ) XOR SHA1( "20-bytes random data from server" <concat> SHA1( SHA1( password ) ) )
-    Poco::SHA1Engine engine1;
-    engine1.update(password_);
-    const Poco::SHA1Engine::Digest & password_sha1 = engine1.digest();
+    const std::string password_sha1 = encodeSHA1(password_);
+    const std::string password_double_sha1 = encodeSHA1(password_sha1);
 
-    Poco::SHA1Engine engine2;
-    engine2.update(password_sha1.data(), password_sha1.size());
-    const Poco::SHA1Engine::Digest & password_double_sha1 = engine2.digest();
-
-    Poco::SHA1Engine engine3;
-    engine3.update(scramble_.data(), scramble_.size());
-    engine3.update(password_double_sha1.data(), password_double_sha1.size());
-    const Poco::SHA1Engine::Digest & digest = engine3.digest();
+    MessageDigest engine(EVP_sha1());
+    engine.update(scramble_);
+    engine.update(password_double_sha1);
+    const std::string digest = engine.finalize();
 
     scramble.resize(SCRAMBLE_LENGTH);
     for (size_t i = 0; i < SCRAMBLE_LENGTH; ++i)
@@ -86,7 +83,7 @@ void Native41::authenticate(
 {
     if (!auth_response)
     {
-        packet_endpoint->sendPacket(AuthSwitchRequest(getName(), scramble), true);
+        packet_endpoint->sendPacket(AuthSwitchRequest(getName(), scramble));
         AuthSwitchResponse response;
         packet_endpoint->receivePacket(response);
         auth_response = response.value;
@@ -98,17 +95,17 @@ void Native41::authenticate(
         return;
     }
 
-    if (auth_response->size() != Poco::SHA1Engine::DIGEST_SIZE)
+    if (auth_response->size() != SHA_DIGEST_LENGTH)
         throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Wrong size of auth response. Expected: {} bytes, received: {} bytes.",
-            std::to_string(Poco::SHA1Engine::DIGEST_SIZE), std::to_string(auth_response->size()));
+            std::to_string(SHA_DIGEST_LENGTH), std::to_string(auth_response->size()));
 
     session.authenticate(MySQLNative41Credentials{user_name, scramble, *auth_response}, address);
 }
 
 #if USE_SSL
 
-Sha256Password::Sha256Password(RSA & public_key_, RSA & private_key_, LoggerPtr log_)
-    : public_key(public_key_), private_key(private_key_), log(log_)
+Sha256Password::Sha256Password(KeyPair & private_key_, LoggerPtr log_)
+    : private_key(private_key_), log(log_)
 {
     /** Native authentication sent 20 bytes + '\0' character = 21 bytes.
      *  This plugin must do the same to stay consistent with historical behavior if it is set to operate as a default plugin. [1]
@@ -123,7 +120,7 @@ void Sha256Password::authenticate(
 {
     if (!auth_response)
     {
-        packet_endpoint->sendPacket(AuthSwitchRequest(getName(), scramble), true);
+        packet_endpoint->sendPacket(AuthSwitchRequest(getName(), scramble));
 
         if (packet_endpoint->in->eof())
             throw Exception(ErrorCodes::MYSQL_CLIENT_INSUFFICIENT_CAPABILITIES,
@@ -141,25 +138,16 @@ void Sha256Password::authenticate(
         LOG_TRACE(log, "Authentication method match.");
     }
 
-    bool sent_public_key = false;
     if (auth_response == "\1")
     {
         LOG_TRACE(log, "Client requests public key.");
-        BIO * mem = BIO_new(BIO_s_mem());
-        SCOPE_EXIT(BIO_free(mem));
-        if (PEM_write_bio_RSA_PUBKEY(mem, &public_key) != 1)
-        {
-            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to write public key to memory. Error: {}", getOpenSSLErrors());
-        }
-        char * pem_buf = nullptr;
-        int64_t pem_size = BIO_get_mem_data(mem, &pem_buf);
-        String pem(pem_buf, pem_size);
+
+        std::string pem = private_key.publicKey();
 
         LOG_TRACE(log, "Key: {}", pem);
 
         AuthMoreData data(pem);
-        packet_endpoint->sendPacket(data, true);
-        sent_public_key = true;
+        packet_endpoint->sendPacket(data);
 
         AuthSwitchResponse response;
         packet_endpoint->receivePacket(response);
@@ -179,21 +167,37 @@ void Sha256Password::authenticate(
      */
     if (!is_secure_connection && !auth_response->empty() && auth_response != String("\0", 1))
     {
+        using EVP_PKEY_CTX_ptr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
+
         LOG_TRACE(log, "Received nonempty password.");
+
         const auto & unpack_auth_response = *auth_response;
         const auto * ciphertext = reinterpret_cast<const unsigned char *>(unpack_auth_response.data());
+        size_t ciphertext_len = unpack_auth_response.size();
 
-        unsigned char plaintext[RSA_size(&private_key)];
-        int plaintext_size = RSA_private_decrypt(static_cast<int>(unpack_auth_response.size()), ciphertext, plaintext, &private_key, RSA_PKCS1_OAEP_PADDING);
-        if (plaintext_size == -1)
+        EVP_PKEY * pkey = static_cast<EVP_PKEY*>(private_key);
+        EVP_PKEY_CTX_ptr ctx(EVP_PKEY_CTX_new(pkey, nullptr), &EVP_PKEY_CTX_free);
+        if (!ctx)
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to create EVP_PKEY_CTX");
+
+        if (EVP_PKEY_decrypt_init(ctx.get()) <= 0 ||
+            EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_OAEP_PADDING) <= 0)
         {
-            if (!sent_public_key)
-                LOG_WARNING(log, "Client could have encrypted password with different public key since it didn't request it from server.");
-            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to decrypt auth data. Error: {}", getOpenSSLErrors());
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to init EVP decrypt context: {}", getOpenSSLErrors());
         }
 
-        password.resize(plaintext_size);
-        for (int i = 0; i < plaintext_size; ++i)
+        size_t plaintext_length = 0;
+        if (EVP_PKEY_decrypt(ctx.get(), nullptr, &plaintext_length, ciphertext, ciphertext_len) <= 0)
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to get decrypted length: {}", getOpenSSLErrors());
+
+        VectorWithMemoryTracking<unsigned char> plaintext(plaintext_length);
+        if (EVP_PKEY_decrypt(ctx.get(), plaintext.data(), &plaintext_length, ciphertext, ciphertext_len) <= 0)
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to decrypt auth data: {}", getOpenSSLErrors());
+
+        plaintext.resize(plaintext_length);
+        password.resize(plaintext_length);
+
+        for (size_t i = 0; i < plaintext_length; ++i)
         {
             password[i] = plaintext[i] ^ static_cast<unsigned char>(scramble[i % SCRAMBLE_LENGTH]);
         }

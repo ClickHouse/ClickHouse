@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: tests row policies with MergeTree, output depends on key direction
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS 02131_rqtable;
 CREATE TABLE 02131_rqtable (x UInt8) ENGINE = MergeTree ORDER BY x;
 INSERT INTO 02131_rqtable VALUES (1), (2), (3), (4);
@@ -54,5 +57,5 @@ SELECT * FROM 02131_rqtable;
 DROP TABLE 02131_rqtable;
 
 SELECT 'Check system.query_log';
-SYSTEM FLUSH LOGS;
-SELECT query, used_row_policies FROM system.query_log WHERE current_database == currentDatabase() AND type == 'QueryStart' AND query_kind == 'Select' ORDER BY event_time_microseconds;
+SYSTEM FLUSH LOGS query_log;
+SELECT query, used_row_policies FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database == currentDatabase() AND type == 'QueryStart' AND query_kind == 'Select' ORDER BY event_time_microseconds;

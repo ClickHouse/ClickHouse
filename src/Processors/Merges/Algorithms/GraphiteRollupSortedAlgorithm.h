@@ -22,25 +22,30 @@ class GraphiteRollupSortedAlgorithm final : public IMergingAlgorithmWithSharedCh
 {
 public:
     GraphiteRollupSortedAlgorithm(
-        const Block & header,
+        SharedHeader header,
         size_t num_inputs,
         SortDescription description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
+        std::optional<size_t> max_dynamic_subcolumns_,
         Graphite::Params params_,
         time_t time_of_merge_);
 
-    const char * getName() const override { return "GraphiteRollupSortedAlgorithm"; }
+    /// Reset merged_data before params is destroyed, because GraphiteRollupMergedData
+    /// holds raw pointers into params.patterns and its destructor accesses them.
+    ~GraphiteRollupSortedAlgorithm() override;
+
+    [[nodiscard]] const char * getName() const override { return "GraphiteRollupSortedAlgorithm"; }
     Status merge() override;
 
-    MergedStats getMergedStats() const override { return merged_data->getMergedStats(); }
+    [[nodiscard]] MergedStats getMergedStats() const override { return merged_data->getMergedStats(); }
 
     struct ColumnsDefinition
     {
-        size_t path_column_num;
-        size_t time_column_num;
-        size_t value_column_num;
-        size_t version_column_num;
+        size_t path_column_num{};
+        size_t time_column_num{};
+        size_t value_column_num{};
+        size_t version_column_num{};
 
         DataTypePtr time_column_type;
 
@@ -61,9 +66,9 @@ public:
                             Graphite::RollupRule next_rule, ColumnsDefinition & def);
         void insertRow(time_t time, RowRef & row, ColumnsDefinition & def);
         void accumulateRow(RowRef & row, ColumnsDefinition & def);
-        bool wasGroupStarted() const { return was_group_started; }
+        [[nodiscard]] bool wasGroupStarted() const { return was_group_started; }
 
-        const Graphite::RollupRule & currentRule() const { return current_rule; }
+        [[nodiscard]] const Graphite::RollupRule & currentRule() const { return current_rule; }
         void allocMemForAggregates(size_t size, size_t alignment) { place_for_aggregate_state.reset(size, alignment); }
 
     private:
@@ -109,7 +114,7 @@ private:
     time_t current_time = 0;
     time_t current_time_rounded = 0;
 
-    UInt32 selectPrecision(const Graphite::Retentions & retentions, time_t time) const;
+    [[nodiscard]] UInt32 selectPrecision(const Graphite::Retentions & retentions, time_t time) const;
 
     /// Insert the values into the resulting columns, which will not be changed in the future.
     void startNextGroup(SortCursor & cursor, Graphite::RollupRule next_rule);

@@ -1,501 +1,453 @@
-#include "MongoDBSource.h"
+#include "config.h"
 
-#include <string>
-#include <vector>
-
-#include <Poco/MongoDB/Array.h>
-#include <Poco/MongoDB/Binary.h>
-#include <Poco/MongoDB/Database.h>
-#include <Poco/MongoDB/Connection.h>
-#include <Poco/MongoDB/Cursor.h>
-#include <Poco/MongoDB/OpMsgCursor.h>
-#include <Poco/MongoDB/ObjectId.h>
+#if USE_MONGODB
+#include <Processors/Sources/MongoDBSource.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <IO/ReadHelpers.h>
-#include <Common/assert_cast.h>
-#include <Common/quoteString.h>
-#include "base/types.h"
-#include <base/range.h>
-#include <Poco/URI.h>
-
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeArray.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <Common/assert_cast.h>
+#include <Common/Base64.h>
+#include <Common/DateLUTImpl.h>
+#include <Common/Exception.h>
+#include <Common/logger_useful.h>
+#include <base/TypeName.h>
+#include <base/range.h>
 
-// only after poco
-// naming conflict:
-// Poco/MongoDB/BSONWriter.h:54: void writeCString(const std::string & value);
-// src/IO/WriteHelpers.h:146 #define writeCString(s, buf)
-#include <IO/WriteHelpers.h>
+#include <cmath>
+#include <limits>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int TYPE_MISMATCH;
-    extern const int UNKNOWN_TYPE;
-    extern const int MONGODB_ERROR;
-    extern const int BAD_ARGUMENTS;
+extern const int TYPE_MISMATCH;
+extern const int NOT_IMPLEMENTED;
+extern const int TOO_DEEP_RECURSION;
+extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 namespace
 {
-    using ValueType = ExternalResultDescription::ValueType;
-    using ObjectId = Poco::MongoDB::ObjectId;
-    using MongoArray = Poco::MongoDB::Array;
-    using MongoUUID = Poco::MongoDB::Binary::Ptr;
 
+/// MongoDB itself does not store documents that are nested deeper than 100 levels.
+/// The limit keeps the recursion shallow whatever a server sends.
+constexpr size_t max_nesting_depth = 200;
 
-    UUID parsePocoUUID(const Poco::UUID & src)
+JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0)
+{
+    if (depth > max_nesting_depth)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A MongoDB document is nested deeper than {} levels", max_nesting_depth);
+
+    switch (value.type())
     {
-        UUID uuid;
+        case BSONType::STRING:
+            return std::make_unique<JSONBuilder::JSONString>(value.getString());
+        case BSONType::SYMBOL:
+            return std::make_unique<JSONBuilder::JSONString>(value.getSymbol());
+        case BSONType::OBJECT_ID:
+            return std::make_unique<JSONBuilder::JSONString>(value.getObjectId().toString());
+        case BSONType::BINARY:
+            return std::make_unique<JSONBuilder::JSONString>(base64Encode(String(value.getBinary().data)));
+        case BSONType::BOOL:
+            return std::make_unique<JSONBuilder::JSONBool>(value.getBool());
+        case BSONType::INT32:
+            return std::make_unique<JSONBuilder::JSONNumber<Int32>>(value.getInt32());
+        case BSONType::INT64:
+            return std::make_unique<JSONBuilder::JSONNumber<Int64>>(value.getInt64());
+        case BSONType::DOUBLE:
+            return std::make_unique<JSONBuilder::JSONNumber<Float64>>(value.getDouble());
+        case BSONType::DATETIME:
+            return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getDateTime() / 1000));
+        case BSONType::TIMESTAMP:
+            return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getTimestamp().seconds));
+        case BSONType::DOCUMENT:
+        {
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            for (const auto & elem : value.getDocument())
+                doc->add(String(elem.name()), elementAsJSON(elem, depth + 1));
+            return doc;
+        }
+        case BSONType::ARRAY:
+        {
+            auto arr = std::make_unique<JSONBuilder::JSONArray>();
+            for (const auto & elem : value.getArray())
+                arr->add(elementAsJSON(elem, depth + 1));
+            return arr;
+        }
+        case BSONType::REGEXP:
+        {
+            const auto regex = value.getRegex();
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add(String(regex.pattern), String(regex.options));
+            return doc;
+        }
+        case BSONType::DB_POINTER:
+        {
+            const auto pointer = value.getDBPointer();
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add(pointer.id.toString(), String(pointer.collection));
+            return doc;
+        }
+        case BSONType::NULL_VALUE:
+            return std::make_unique<JSONBuilder::JSONNull>();
 
-        std::array<Poco::UInt8, 6> src_node = src.getNode();
-        UInt64 node = 0;
-        node |= UInt64(src_node[0]) << 40;
-        node |= UInt64(src_node[1]) << 32;
-        node |= UInt64(src_node[2]) << 24;
-        node |= UInt64(src_node[3]) << 16;
-        node |= UInt64(src_node[4]) << 8;
-        node |= src_node[5];
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization BSON type '{}' is not supported", getBSONTypeName(value.type()));
+    }
+}
 
-        UUIDHelpers::getHighBytes(uuid) = UInt64(src.getTimeLow()) << 32 | UInt32(src.getTimeMid() << 16 | src.getTimeHiAndVersion());
-        UUIDHelpers::getLowBytes(uuid) = UInt64(src.getClockSeq()) << 48 | node;
+String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSettings & json_format_settings)
+{
+    switch (value.type())
+    {
+        case BSONType::STRING:
+            return String(value.getString());
+        case BSONType::OBJECT_ID:
+            return value.getObjectId().toString();
+        case BSONType::BINARY:
+            return String(value.getBinary().data);
+        case BSONType::BOOL:
+            return value.getBool() ? "true" : "false";
+        case BSONType::INT32:
+            return std::to_string(static_cast<Int64>(value.getInt32()));
+        case BSONType::INT64:
+            return std::to_string(value.getInt64());
+        case BSONType::DOUBLE:
+            return std::to_string(value.getDouble());
+        case BSONType::DECIMAL128:
+            return value.getDecimal128().toString();
+        case BSONType::DATETIME:
+            return DateLUT::instance().timeToString(value.getDateTime() / 1000);
+        case BSONType::TIMESTAMP:
+            return DateLUT::instance().timeToString(value.getTimestamp().seconds);
+        /// MongoDB's documents and arrays may not have strict types or be nested, so the most optimal solution is store their JSON representations.
+        /// The MongoDB Extended JSON would give something like "'number': {'$numberInt': '321'}", this is why the plain JSON is built here.
+        case BSONType::DOCUMENT:
+        case BSONType::ARRAY:
+        case BSONType::REGEXP:
+        case BSONType::DB_POINTER:
+        case BSONType::SYMBOL:
+        {
+            WriteBufferFromOwnString buf;
+            auto format_context = JSONBuilder::FormatContext{.out = buf};
+            elementAsJSON(value)->format(json_format_settings, format_context);
+            return buf.str();
+        }
+        case BSONType::UNDEFINED:
+            return "undefined";
+        case BSONType::NULL_VALUE:
+            return "null";
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BSON type {} is unserializable.", getBSONTypeName(value.type()));
+    }
+}
 
-        return uuid;
+template <typename T>
+T elementAsNumber(const BSON::Element & value, const String & name)
+{
+    switch (value.type())
+    {
+        case BSONType::BOOL:
+            return static_cast<T>(value.getBool());
+        case BSONType::INT32:
+            return static_cast<T>(value.getInt32());
+        case BSONType::INT64:
+            return static_cast<T>(value.getInt64());
+        case BSONType::DOUBLE:
+        {
+            const Float64 number = value.getDouble();
+            /// The conversion to an integer that cannot hold the value is undefined for the native integers and
+            /// gives an arbitrary value for the wide ones, so it is refused. The fraction is dropped, as it always was.
+            /// The bounds are powers of two, which `Float64` has exactly: the upper one is the first number that does not fit.
+            if constexpr (is_integer<T>)
+            {
+                const Float64 upper_bound = std::ldexp(1.0, std::numeric_limits<T>::digits);
+                const Float64 lower_bound = is_signed_v<T> ? -upper_bound : 0.0;
+                const Float64 truncated = std::trunc(number);
+                if (!(truncated >= lower_bound && truncated < upper_bound))
+                    throw Exception(
+                        ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                        "The value {} cannot be converted to the type {} of the column {}", number, TypeName<T>, name);
+            }
+            return static_cast<T>(number);
+        }
+        case BSONType::STRING:
+            return parse<T>(value.getString());
+        default:
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Type mismatch, {} cannot be converted to number for column {}.",
+                getBSONTypeName(value.type()),
+                name);
+    }
+}
+
+Int64 elementAsDateTime(const BSON::Element & value, const String & name)
+{
+    if (value.type() != BSONType::DATETIME)
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected date, got {} for column {}", getBSONTypeName(value.type()), name);
+    return value.getDateTime();
+}
+
+UUID elementAsUUID(const BSON::Element & value, const String & name)
+{
+    if (value.type() != BSONType::BINARY)
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected uuid(binary subtype 4), got {} for column {}", getBSONTypeName(value.type()), name);
+
+    const auto binary = value.getBinary();
+    if (binary.subtype != static_cast<UInt8>(BSONBinarySubtype::UUID) || binary.data.size() != 16)
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH, "Binary of subtype {} and size {} cannot be parsed to UUID for column {}",
+            static_cast<UInt32>(binary.subtype), binary.data.size(), name);
+
+    UInt128 uuid_number;
+    ReadBufferFromMemory buf(binary.data.data(), binary.data.size());
+    readBinaryBigEndian(uuid_number.items[0], buf);
+    readBinaryBigEndian(uuid_number.items[1], buf);
+    return UUID(uuid_number);
+}
+
+Array elementAsArray(
+    size_t dimensions,
+    const BSON::DocumentView & array,
+    const DataTypePtr & type,
+    const Field & default_value,
+    const String & name,
+    const JSONBuilder::FormatSettings & json_format_settings)
+{
+    Array arr;
+    if (dimensions > 0)
+    {
+        --dimensions;
+        for (const auto & elem : array)
+        {
+            if (elem.type() != BSONType::ARRAY)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Array {} have less dimensions then defined in the schema.", name);
+
+            arr.emplace_back(elementAsArray(dimensions, elem.getArray(), type, default_value, name, json_format_settings));
+        }
+        return arr;
     }
 
-    template <typename T>
-    Field getNumber(const Poco::MongoDB::Element & value, const std::string & name)
+    for (const auto & value : array)
     {
-        switch (value.type())
+        if (value.type() == BSONType::NULL_VALUE)
         {
-            case Poco::MongoDB::ElementTraits<Int32>::TypeId:
-                return static_cast<T>(static_cast<const Poco::MongoDB::ConcreteElement<Int32> &>(value).value());
-            case Poco::MongoDB::ElementTraits<Poco::Int64>::TypeId:
-                return static_cast<T>(static_cast<const Poco::MongoDB::ConcreteElement<Poco::Int64> &>(value).value());
-            case Poco::MongoDB::ElementTraits<Float64>::TypeId:
-                return static_cast<T>(static_cast<const Poco::MongoDB::ConcreteElement<Float64> &>(value).value());
-            case Poco::MongoDB::ElementTraits<bool>::TypeId:
-                return static_cast<T>(static_cast<const Poco::MongoDB::ConcreteElement<bool> &>(value).value());
-            case Poco::MongoDB::ElementTraits<Poco::MongoDB::NullValue>::TypeId:
-                return Field();
-            case Poco::MongoDB::ElementTraits<String>::TypeId:
-                return parse<T>(static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value());
+            arr.emplace_back(default_value);
+            continue;
+        }
+
+        switch (type->getTypeId())
+        {
+            case TypeIndex::Int8:
+                arr.emplace_back(elementAsNumber<Int8>(value, name));
+                break;
+            case TypeIndex::UInt8:
+                arr.emplace_back(elementAsNumber<UInt8>(value, name));
+                break;
+            case TypeIndex::Int16:
+                arr.emplace_back(elementAsNumber<Int16>(value, name));
+                break;
+            case TypeIndex::UInt16:
+                arr.emplace_back(elementAsNumber<UInt16>(value, name));
+                break;
+            case TypeIndex::Int32:
+                arr.emplace_back(elementAsNumber<Int32>(value, name));
+                break;
+            case TypeIndex::UInt32:
+                arr.emplace_back(elementAsNumber<UInt32>(value, name));
+                break;
+            case TypeIndex::Int64:
+                arr.emplace_back(elementAsNumber<Int64>(value, name));
+                break;
+            case TypeIndex::UInt64:
+                arr.emplace_back(elementAsNumber<UInt64>(value, name));
+                break;
+            case TypeIndex::Int128:
+                arr.emplace_back(elementAsNumber<Int128>(value, name));
+                break;
+            case TypeIndex::UInt128:
+                arr.emplace_back(elementAsNumber<UInt128>(value, name));
+                break;
+            case TypeIndex::Int256:
+                arr.emplace_back(elementAsNumber<Int256>(value, name));
+                break;
+            case TypeIndex::UInt256:
+                arr.emplace_back(elementAsNumber<UInt256>(value, name));
+                break;
+            case TypeIndex::Float32:
+                arr.emplace_back(elementAsNumber<Float32>(value, name));
+                break;
+            case TypeIndex::Float64:
+                arr.emplace_back(elementAsNumber<Float64>(value, name));
+                break;
+            case TypeIndex::Date:
+            case TypeIndex::Date32:
+                arr.emplace_back(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000).toUnderType());
+                break;
+            case TypeIndex::DateTime:
+                arr.emplace_back(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
+                break;
+            case TypeIndex::DateTime64:
+                arr.emplace_back(static_cast<Decimal64>(elementAsDateTime(value, name)));
+                break;
+            case TypeIndex::UUID:
+                arr.emplace_back(elementAsUUID(value, name));
+                break;
+            case TypeIndex::String:
+                arr.emplace_back(elementAsString(value, json_format_settings));
+                break;
             default:
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected a number, got type id = {} for column {}",
-                    toString(value.type()), name);
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Array {} has unsupported nested type {}.", name, type->getName());
         }
     }
+    return arr;
+}
 
-    void prepareMongoDBArrayInfo(
-        std::unordered_map<size_t, MongoDBArrayInfo> & array_info, size_t column_idx, const DataTypePtr data_type)
+}
+
+void MongoDBSource::insertDefaultValue(IColumn & column, const IColumn & sample_column) { column.insertFrom(sample_column, 0); }
+
+void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr & type, const String & name, const BSON::Element & value)
+{
+    switch (type->getTypeId())
     {
-        const auto * array_type = assert_cast<const DataTypeArray *>(data_type.get());
-        auto nested = array_type->getNestedType();
-
-        size_t count_dimensions = 1;
-        while (isArray(nested))
+        case TypeIndex::Int8:
+            assert_cast<ColumnInt8 &>(column).insertValue(elementAsNumber<Int8>(value, name));
+            break;
+        case TypeIndex::UInt8:
+            assert_cast<ColumnUInt8 &>(column).insertValue(elementAsNumber<UInt8>(value, name));
+            break;
+        case TypeIndex::Int16:
+            assert_cast<ColumnInt16 &>(column).insertValue(elementAsNumber<Int16>(value, name));
+            break;
+        case TypeIndex::UInt16:
+            assert_cast<ColumnUInt16 &>(column).insertValue(elementAsNumber<UInt16>(value, name));
+            break;
+        case TypeIndex::Int32:
+            assert_cast<ColumnInt32 &>(column).insertValue(elementAsNumber<Int32>(value, name));
+            break;
+        case TypeIndex::UInt32:
+            assert_cast<ColumnUInt32 &>(column).insertValue(elementAsNumber<UInt32>(value, name));
+            break;
+        case TypeIndex::Int64:
+            assert_cast<ColumnInt64 &>(column).insertValue(elementAsNumber<Int64>(value, name));
+            break;
+        case TypeIndex::UInt64:
+            assert_cast<ColumnUInt64 &>(column).insertValue(elementAsNumber<UInt64>(value, name));
+            break;
+        case TypeIndex::Int128:
+            assert_cast<ColumnInt128 &>(column).insertValue(elementAsNumber<Int128>(value, name));
+            break;
+        case TypeIndex::UInt128:
+            assert_cast<ColumnUInt128 &>(column).insertValue(elementAsNumber<UInt128>(value, name));
+            break;
+        case TypeIndex::Int256:
+            assert_cast<ColumnInt256 &>(column).insertValue(elementAsNumber<Int256>(value, name));
+            break;
+        case TypeIndex::UInt256:
+            assert_cast<ColumnUInt256 &>(column).insertValue(elementAsNumber<UInt256>(value, name));
+            break;
+        case TypeIndex::Float32:
+            assert_cast<ColumnFloat32 &>(column).insertValue(elementAsNumber<Float32>(value, name));
+            break;
+        case TypeIndex::Float64:
+            assert_cast<ColumnFloat64 &>(column).insertValue(elementAsNumber<Float64>(value, name));
+            break;
+        case TypeIndex::Date:
+            assert_cast<ColumnUInt16 &>(column).insertValue(
+                static_cast<UInt16>(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000)));
+            break;
+        case TypeIndex::Date32:
+            assert_cast<ColumnInt32 &>(column).insertValue(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000).toUnderType());
+            break;
+        case TypeIndex::DateTime:
+            assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
+            break;
+        case TypeIndex::DateTime64:
+            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(elementAsDateTime(value, name));
+            break;
+        case TypeIndex::UUID:
+            assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
+            break;
+        case TypeIndex::String:
+            assert_cast<ColumnString &>(column).insert(elementAsString(value, json_format_settings));
+            break;
+        case TypeIndex::Array:
         {
-            ++count_dimensions;
-            nested = assert_cast<const DataTypeArray *>(nested.get())->getNestedType();
+            if (value.type() != BSONType::ARRAY)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected array, got {} for column {}", getBSONTypeName(value.type()), name);
+
+            const auto & [dimensions, element_info] = arrays_info[idx];
+            assert_cast<ColumnArray &>(column).insert(
+                elementAsArray(dimensions, value.getArray(), element_info.first, element_info.second, name, json_format_settings));
+            break;
         }
-
-        Field default_value = nested->getDefault();
-        if (nested->isNullable())
-            nested = assert_cast<const DataTypeNullable *>(nested.get())->getNestedType();
-
-        WhichDataType which(nested);
-        std::function<Field(const Poco::MongoDB::Element & value, const std::string & name)> parser;
-
-        if (which.isUInt8())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<UInt8>(value, name); };
-        else if (which.isUInt16())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<UInt16>(value, name); };
-        else if (which.isUInt32())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<UInt32>(value, name); };
-        else if (which.isUInt64())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<UInt64>(value, name); };
-        else if (which.isInt8())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Int8>(value, name); };
-        else if (which.isInt16())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Int16>(value, name); };
-        else if (which.isInt32())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Int32>(value, name); };
-        else if (which.isInt64())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Int64>(value, name); };
-        else if (which.isFloat32())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Float32>(value, name); };
-        else if (which.isFloat64())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field { return getNumber<Float64>(value, name); };
-        else if (which.isString() || which.isFixedString())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field
-            {
-                if (value.type() == Poco::MongoDB::ElementTraits<ObjectId::Ptr>::TypeId)
-                {
-                    String string_id = value.toString();
-                    return Field(string_id.data(), string_id.size());
-                }
-                else if (value.type() == Poco::MongoDB::ElementTraits<String>::TypeId)
-                {
-                    String string = static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value();
-                    return Field(string.data(), string.size());
-                }
-
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected String, got type id = {} for column {}",
-                                toString(value.type()), name);
-            };
-        else if (which.isDate())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field
-            {
-                if (value.type() != Poco::MongoDB::ElementTraits<Poco::Timestamp>::TypeId)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected Timestamp, got type id = {} for column {}",
-                                    toString(value.type()), name);
-
-                return static_cast<UInt16>(DateLUT::instance().toDayNum(
-                    static_cast<const Poco::MongoDB::ConcreteElement<Poco::Timestamp> &>(value).value().epochTime()));
-            };
-        else if (which.isDateTime())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field
-            {
-                if (value.type() != Poco::MongoDB::ElementTraits<Poco::Timestamp>::TypeId)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected Timestamp, got type id = {} for column {}",
-                                    toString(value.type()), name);
-
-                return static_cast<UInt32>(static_cast<const Poco::MongoDB::ConcreteElement<Poco::Timestamp> &>(value).value().epochTime());
-            };
-        else if (which.isUUID())
-            parser = [](const Poco::MongoDB::Element & value, const std::string & name) -> Field
-            {
-                if (value.type() == Poco::MongoDB::ElementTraits<String>::TypeId)
-                {
-                    String string = static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value();
-                    return parse<UUID>(string);
-                }
-                else if (value.type() == Poco::MongoDB::ElementTraits<MongoUUID>::TypeId)
-                {
-                    const Poco::UUID & poco_uuid = static_cast<const Poco::MongoDB::ConcreteElement<MongoUUID> &>(value).value()->uuid();
-                    return parsePocoUUID(poco_uuid);
-                }
-                else
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected String/UUID, got type id = {} for column {}",
-                                        toString(value.type()), name);
-
-            };
-        else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Type conversion to {} is not supported", nested->getName());
-
-        array_info[column_idx] = {count_dimensions, default_value, parser};
-    }
-
-    template <typename T>
-    void insertNumber(IColumn & column, const Poco::MongoDB::Element & value, const std::string & name)
-    {
-        switch (value.type())
-        {
-            case Poco::MongoDB::ElementTraits<Int32>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().push_back(
-                    static_cast<const Poco::MongoDB::ConcreteElement<Int32> &>(value).value());
-                break;
-            case Poco::MongoDB::ElementTraits<Poco::Int64>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().push_back(
-                    static_cast<T>(static_cast<const Poco::MongoDB::ConcreteElement<Poco::Int64> &>(value).value()));
-                break;
-            case Poco::MongoDB::ElementTraits<Float64>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().push_back(static_cast<T>(
-                    static_cast<const Poco::MongoDB::ConcreteElement<Float64> &>(value).value()));
-                break;
-            case Poco::MongoDB::ElementTraits<bool>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().push_back(
-                    static_cast<const Poco::MongoDB::ConcreteElement<bool> &>(value).value());
-                break;
-            case Poco::MongoDB::ElementTraits<Poco::MongoDB::NullValue>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().emplace_back();
-                break;
-            case Poco::MongoDB::ElementTraits<String>::TypeId:
-                assert_cast<ColumnVector<T> &>(column).getData().push_back(
-                    parse<T>(static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value()));
-                break;
-            default:
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected a number, got type id = {} for column {}",
-                    toString(value.type()), name);
-        }
-    }
-
-    void insertValue(
-        IColumn & column,
-        const ValueType type,
-        const Poco::MongoDB::Element & value,
-        const std::string & name,
-        std::unordered_map<size_t, MongoDBArrayInfo> & array_info,
-        size_t idx)
-    {
-        switch (type)
-        {
-            case ValueType::vtUInt8:
-                insertNumber<UInt8>(column, value, name);
-                break;
-            case ValueType::vtUInt16:
-                insertNumber<UInt16>(column, value, name);
-                break;
-            case ValueType::vtUInt32:
-                insertNumber<UInt32>(column, value, name);
-                break;
-            case ValueType::vtUInt64:
-                insertNumber<UInt64>(column, value, name);
-                break;
-            case ValueType::vtInt8:
-                insertNumber<Int8>(column, value, name);
-                break;
-            case ValueType::vtInt16:
-                insertNumber<Int16>(column, value, name);
-                break;
-            case ValueType::vtInt32:
-                insertNumber<Int32>(column, value, name);
-                break;
-            case ValueType::vtInt64:
-                insertNumber<Int64>(column, value, name);
-                break;
-            case ValueType::vtFloat32:
-                insertNumber<Float32>(column, value, name);
-                break;
-            case ValueType::vtFloat64:
-                insertNumber<Float64>(column, value, name);
-                break;
-
-            case ValueType::vtEnum8:
-            case ValueType::vtEnum16:
-            case ValueType::vtString:
-            {
-                if (value.type() == Poco::MongoDB::ElementTraits<ObjectId::Ptr>::TypeId)
-                {
-                    std::string string_id = value.toString();
-                    assert_cast<ColumnString &>(column).insertData(string_id.data(), string_id.size());
-                    break;
-                }
-                else if (value.type() == Poco::MongoDB::ElementTraits<String>::TypeId)
-                {
-                    String string = static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value();
-                    assert_cast<ColumnString &>(column).insertData(string.data(), string.size());
-                    break;
-                }
-
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected String, got type id = {} for column {}",
-                                toString(value.type()), name);
-            }
-
-            case ValueType::vtDate:
-            {
-                if (value.type() != Poco::MongoDB::ElementTraits<Poco::Timestamp>::TypeId)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected Timestamp, got type id = {} for column {}",
-                                    toString(value.type()), name);
-
-                assert_cast<ColumnUInt16 &>(column).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(
-                    static_cast<const Poco::MongoDB::ConcreteElement<Poco::Timestamp> &>(value).value().epochTime())));
-                break;
-            }
-
-            case ValueType::vtDateTime:
-            {
-                if (value.type() != Poco::MongoDB::ElementTraits<Poco::Timestamp>::TypeId)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected Timestamp, got type id = {} for column {}",
-                                    toString(value.type()), name);
-
-                assert_cast<ColumnUInt32 &>(column).getData().push_back(
-                    static_cast<UInt32>(static_cast<const Poco::MongoDB::ConcreteElement<Poco::Timestamp> &>(value).value().epochTime()));
-                break;
-            }
-            case ValueType::vtUUID:
-            {
-                if (value.type() == Poco::MongoDB::ElementTraits<String>::TypeId)
-                {
-                    String string = static_cast<const Poco::MongoDB::ConcreteElement<String> &>(value).value();
-                    assert_cast<ColumnUUID &>(column).getData().push_back(parse<UUID>(string));
-                }
-                else if (value.type() == Poco::MongoDB::ElementTraits<MongoUUID>::TypeId)
-                {
-                    const Poco::UUID & poco_uuid = static_cast<const Poco::MongoDB::ConcreteElement<MongoUUID> &>(value).value()->uuid();
-                    UUID uuid = parsePocoUUID(poco_uuid);
-                    assert_cast<ColumnUUID &>(column).getData().push_back(uuid);
-                }
-                else
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected String/UUID, got type id = {} for column {}",
-                                        toString(value.type()), name);
-                break;
-            }
-            case ValueType::vtArray:
-            {
-                if (value.type() != Poco::MongoDB::ElementTraits<MongoArray::Ptr>::TypeId)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch, expected Array, got type id = {} for column {}",
-                                    toString(value.type()), name);
-
-                size_t expected_dimensions = array_info[idx].num_dimensions;
-                const auto parse_value = array_info[idx].parser;
-                std::vector<Row> dimensions(expected_dimensions + 1);
-
-                auto array = static_cast<const Poco::MongoDB::ConcreteElement<MongoArray::Ptr> &>(value).value();
-
-                std::vector<std::pair<const Poco::MongoDB::Element *, size_t>> arrays;
-                arrays.emplace_back(&value, 0);
-
-                while (!arrays.empty())
-                {
-                    size_t dimension_idx = arrays.size() - 1;
-
-                    if (dimension_idx + 1 > expected_dimensions)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Got more dimensions than expected");
-
-                    auto [parent_ptr, child_idx] = arrays.back();
-                    auto parent = static_cast<const Poco::MongoDB::ConcreteElement<MongoArray::Ptr> &>(*parent_ptr).value();
-
-                    if (child_idx >= parent->size())
-                    {
-                        arrays.pop_back();
-
-                        if (dimension_idx == 0)
-                            break;
-
-                        dimensions[dimension_idx].emplace_back(Array(dimensions[dimension_idx + 1].begin(), dimensions[dimension_idx + 1].end()));
-                        dimensions[dimension_idx + 1].clear();
-
-                        continue;
-                    }
-
-                    Poco::MongoDB::Element::Ptr child = parent->get(static_cast<int>(child_idx));
-                    arrays.back().second += 1;
-
-                    if (child->type() == Poco::MongoDB::ElementTraits<MongoArray::Ptr>::TypeId)
-                    {
-                        arrays.emplace_back(child.get(), 0);
-                    }
-                    else if (child->type() == Poco::MongoDB::ElementTraits<Poco::MongoDB::NullValue>::TypeId)
-                    {
-                        if (dimension_idx + 1 == expected_dimensions)
-                            dimensions[dimension_idx + 1].emplace_back(array_info[idx].default_value);
-                        else
-                            dimensions[dimension_idx + 1].emplace_back(Array());
-                    }
-                    else if (dimension_idx + 1 == expected_dimensions)
-                    {
-                        dimensions[dimension_idx + 1].emplace_back(parse_value(*child, name));
-                    }
-                    else
-                    {
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Got less dimensions than expected. ({} instead of {})", dimension_idx + 1, expected_dimensions);
-                    }
-                }
-
-                assert_cast<ColumnArray &>(column).insert(Array(dimensions[1].begin(), dimensions[1].end()));
-                break;
-
-            }
-            default:
-                throw Exception(ErrorCodes::UNKNOWN_TYPE, "Value of unsupported type: {}", column.getName());
-        }
-    }
-
-    void insertDefaultValue(IColumn & column, const IColumn & sample_column) { column.insertFrom(sample_column, 0); }
-}
-
-
-bool isMongoDBWireProtocolOld(Poco::MongoDB::Connection & connection_, const std::string & database_name_)
-{
-    Poco::MongoDB::Database db(database_name_);
-    Poco::MongoDB::Document::Ptr doc = db.queryServerHello(connection_, false);
-
-    if (doc->exists("maxWireVersion"))
-    {
-        auto wire_version = doc->getInteger("maxWireVersion");
-        return wire_version < Poco::MongoDB::Database::WireVersion::VER_36;
-    }
-
-    doc = db.queryServerHello(connection_, true);
-    if (doc->exists("maxWireVersion"))
-    {
-        auto wire_version = doc->getInteger("maxWireVersion");
-        return wire_version < Poco::MongoDB::Database::WireVersion::VER_36;
-    }
-
-    return true;
-}
-
-
-MongoDBCursor::MongoDBCursor(
-    const std::string & database,
-    const std::string & collection,
-    const Block & sample_block_to_select,
-    const Poco::MongoDB::Document & query,
-    Poco::MongoDB::Connection & connection)
-    : is_wire_protocol_old(isMongoDBWireProtocolOld(connection, database))
-{
-    Poco::MongoDB::Document projection;
-
-    /// Looks like selecting _id column is implicit by default.
-    if (!sample_block_to_select.has("_id"))
-        projection.add("_id", 0);
-
-    for (const auto & column : sample_block_to_select)
-        projection.add(column.name, 1);
-
-    if (is_wire_protocol_old)
-    {
-        old_cursor = std::make_unique<Poco::MongoDB::Cursor>(database, collection);
-        old_cursor->query().selector() = query;
-        old_cursor->query().returnFieldSelector() = projection;
-    }
-    else
-    {
-        new_cursor = std::make_unique<Poco::MongoDB::OpMsgCursor>(database, collection);
-        new_cursor->query().setCommandName(Poco::MongoDB::OpMsgMessage::CMD_FIND);
-        new_cursor->query().body().addNewDocument("filter") = query;
-        new_cursor->query().body().addNewDocument("projection") = projection;
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Column {} has unsupported type {}", name, type->getName());
     }
 }
-
-Poco::MongoDB::Document::Vector MongoDBCursor::nextDocuments(Poco::MongoDB::Connection & connection)
-{
-    if (is_wire_protocol_old)
-    {
-        auto response = old_cursor->next(connection);
-        cursor_id = response.cursorID();
-        return std::move(response.documents());
-    }
-    else
-    {
-        auto response = new_cursor->next(connection);
-        cursor_id = new_cursor->cursorID();
-        return std::move(response.documents());
-    }
-}
-
-Int64 MongoDBCursor::cursorID() const
-{
-    return cursor_id;
-}
-
 
 MongoDBSource::MongoDBSource(
-    std::shared_ptr<Poco::MongoDB::Connection> & connection_,
-    const String & database_name_,
+    std::shared_ptr<const MongoDB::URI> uri_,
     const String & collection_name_,
-    const Poco::MongoDB::Document & query_,
-    const Block & sample_block,
-    UInt64 max_block_size_)
-    : ISource(sample_block.cloneEmpty())
-    , connection(connection_)
-    , cursor(database_name_, collection_name_, sample_block, query_, *connection_)
+    BSON::Document query_,
+    MongoDB::FindOptions options_,
+    SharedHeader sample_block_,
+    UInt64 max_block_size_,
+    const RemoteHostFilter * remote_host_filter)
+    : ISource{std::make_shared<const Block>(sample_block_->cloneEmpty())}
+    , database{uri_->database}
+    , collection_name{collection_name_}
+    , query{std::move(query_)}
+    , options{std::move(options_)}
+    , client{std::move(uri_), remote_host_filter}
+    , sample_block{*sample_block_}
+    , filled(sample_block.columns())
     , max_block_size{max_block_size_}
+    , db_json_format_settings{.json= {.max_depth = 0, .quote_64bit_integers = false}}
+    , json_format_settings{db_json_format_settings, 0, true, true}
 {
-    description.init(sample_block);
+    for (const auto & idx : collections::range(0, sample_block.columns()))
+    {
+        auto & sample_column = sample_block.getByPosition(idx);
 
-    for (const auto idx : collections::range(0, description.sample_block.columns()))
-        if (description.types[idx].first == ExternalResultDescription::ValueType::vtArray)
-            prepareMongoDBArrayInfo(array_info, idx, description.sample_block.getByPosition(idx).type);
+        /// The name is owned by the block, which is not changed afterwards.
+        column_positions.emplace(sample_column.name, idx);
+
+        /// If default value for column was not provided, use default from data type.
+        if (sample_column.column->empty())
+            sample_column.column = sample_column.type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+
+        if (sample_column.type->getTypeId() == TypeIndex::Array)
+        {
+            auto type = assert_cast<const DataTypeArray &>(*sample_column.type).getNestedType();
+            size_t dimensions = 0;
+            while (type->getTypeId() == TypeIndex::Array)
+            {
+                type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+                ++dimensions;
+            }
+            if (type->isNullable())
+            {
+                type = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+                arrays_info[idx] = {std::move(dimensions), {std::move(type), Null()}};
+            }
+            else
+                arrays_info[idx] = {std::move(dimensions), {std::move(type), type->getDefault()}};
+        }
+    }
 }
 
 
@@ -503,69 +455,71 @@ MongoDBSource::~MongoDBSource() = default;
 
 Chunk MongoDBSource::generate()
 {
+    LOG_TEST(getLogger("MongoDBSource"), "Generate a chunk");
+
     if (all_read)
         return {};
 
-    MutableColumns columns(description.sample_block.columns());
-    const size_t size = columns.size();
+    /// The connection is made here and not in the constructor, which runs while the query is planned.
+    if (!cursor)
+        cursor = client.find(database, collection_name, query, options);
 
-    for (const auto i : collections::range(0, size))
-        columns[i] = description.sample_block.getByPosition(i).column->cloneEmpty();
+    auto columns = sample_block.cloneEmptyColumns();
+    const size_t size = columns.size();
 
     size_t num_rows = 0;
     while (num_rows < max_block_size)
     {
-        auto documents = cursor.nextDocuments(*connection);
-
-        for (auto & document : documents)
-        {
-            if (document->exists("ok") && document->exists("$err")
-                && document->exists("code") && document->getInteger("ok") == 0)
-            {
-                auto code = document->getInteger("code");
-                const Poco::MongoDB::Element::Ptr value = document->get("$err");
-                auto message = static_cast<const Poco::MongoDB::ConcreteElement<String> &>(*value).value();
-                throw Exception(ErrorCodes::MONGODB_ERROR, "Got error from MongoDB: {}, code: {}", message, code);
-            }
-            ++num_rows;
-
-            for (const auto idx : collections::range(0, size))
-            {
-                const auto & name = description.sample_block.getByPosition(idx).name;
-
-                bool exists_in_current_document = document->exists(name);
-                if (!exists_in_current_document)
-                {
-                    insertDefaultValue(*columns[idx], *description.sample_block.getByPosition(idx).column);
-                    continue;
-                }
-
-                const Poco::MongoDB::Element::Ptr value = document->get(name);
-
-                if (value.isNull() || value->type() == Poco::MongoDB::ElementTraits<Poco::MongoDB::NullValue>::TypeId)
-                {
-                    insertDefaultValue(*columns[idx], *description.sample_block.getByPosition(idx).column);
-                }
-                else
-                {
-                    bool is_nullable = description.types[idx].second;
-                    if (is_nullable)
-                    {
-                        ColumnNullable & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
-                        insertValue(column_nullable.getNestedColumn(), description.types[idx].first, *value, name, array_info, idx);
-                        column_nullable.getNullMapData().emplace_back(0);
-                    }
-                    else
-                        insertValue(*columns[idx], description.types[idx].first, *value, name, array_info, idx);
-                }
-            }
-        }
-
-        if (cursor.cursorID() == 0)
+        if (isCancelled())
         {
             all_read = true;
             break;
         }
+
+        const auto doc = cursor->next();
+        if (!doc)
+        {
+            all_read = true;
+            break;
+        }
+
+        /// One pass over the fields of the document. If a name is repeated, the first field wins.
+        std::fill(filled.begin(), filled.end(), 0);
+        for (const auto & value : *doc)
+        {
+            const auto position = column_positions.find(value.name());
+            if (position == column_positions.end())
+                continue;
+
+            const size_t idx = position->second;
+            if (filled[idx])
+                continue;
+            filled[idx] = 1;
+
+            /// A null gets the default value below, like a missing field.
+            if (value.type() == BSONType::NULL_VALUE)
+                continue;
+
+            const auto & sample_column = sample_block.getByPosition(idx);
+            if (sample_column.type->isNullable())
+            {
+                auto & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
+                const auto & type_nullable = assert_cast<const DataTypeNullable &>(*sample_column.type);
+
+                insertValue(column_nullable.getNestedColumn(), idx, type_nullable.getNestedType(), sample_column.name, value);
+                column_nullable.getNullMapData().emplace_back(false);
+            }
+            else
+                insertValue(*columns[idx], idx, sample_column.type, sample_column.name, value);
+
+            filled[idx] = 2;
+        }
+
+        for (auto idx : collections::range(0, size))
+            if (filled[idx] != 2)
+                insertDefaultValue(*columns[idx], *sample_block.getByPosition(idx).column);
+
+        ++num_rows;
     }
 
     if (num_rows == 0)
@@ -575,3 +529,4 @@ Chunk MongoDBSource::generate()
 }
 
 }
+#endif

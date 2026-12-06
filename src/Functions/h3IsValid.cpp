@@ -15,39 +15,36 @@ namespace DB
 {
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
 
 namespace
 {
 
-class FunctionH3IsValid : public IFunction
+class FunctionH3IsValid final : public IFunction
 {
 public:
     static constexpr auto name = "h3IsValid";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionH3IsValid>(); }
 
-    std::string getName() const override { return name; }
+    [[nodiscard]] std::string getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        const auto * arg = arguments[0].get();
-        if (!WhichDataType(arg).isUInt64())
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument {} of function {}. Must be UInt64",
-                arg->getName(), 1, getName());
+        return "(UInt64) -> UInt8";
+    }
 
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
         return std::make_shared<DataTypeUInt8>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto non_const_arguments = arguments;
         for (auto & argument : non_const_arguments)
@@ -85,7 +82,41 @@ public:
 
 REGISTER_FUNCTION(H3IsValid)
 {
-    factory.registerFunction<FunctionH3IsValid>();
+    FunctionDocumentation::Description description = R"(
+Verifies whether the number is a valid [H3](https://h3geo.org/docs/core-library/h3Indexing/) index.
+    )";
+    FunctionDocumentation::Syntax syntax = "h3IsValid(h3index)";
+    FunctionDocumentation::Arguments arguments = {
+        {"h3index", "Hexagon index number.", {"UInt64"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value = {
+        "Returns `1` if the number is a valid H3 index, `0` otherwise.",
+        {"UInt8"}
+    };
+    FunctionDocumentation::Examples examples = {
+        {
+            "Check valid H3 index",
+            "SELECT h3IsValid(630814730351855103) AS isValid",
+            R"(
+┌─isValid─┐
+│       1 │
+└─────────┘
+            )"
+        },
+        {
+            "Check invalid H3 index",
+            "SELECT h3IsValid(toUInt64(12345)) AS isValid",
+            R"(
+┌─isValid─┐
+│       0 │
+└─────────┘
+            )"
+        }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Geo;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+    factory.registerFunction<FunctionH3IsValid>(documentation);
 }
 
 }

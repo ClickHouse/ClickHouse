@@ -7,7 +7,10 @@
 #include <IO/HashingWriteBuffer.h>
 #include <IO/copyData.h>
 #include <IO/ConnectionTimeouts.h>
+#include <Common/SecretString.h>
 #include <Common/Throttler.h>
+#include <Common/ActionBlocker.h>
+#include <IO/ReadBuffer.h>
 
 
 namespace zkutil
@@ -36,7 +39,7 @@ public:
     Service & operator=(const Service &) = delete;
 
     std::string getId(const std::string & node_id) const override;
-    void processQuery(const HTMLForm & params, ReadBuffer & body, WriteBuffer & out, HTTPServerResponse & response) override;
+    void processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) override;
 
 private:
     MergeTreeData::DataPartPtr findPart(const String & name);
@@ -72,7 +75,7 @@ public:
         int port,
         const ConnectionTimeouts & timeouts,
         const String & user,
-        const String & password,
+        const SecretString & password,
         const String & interserver_scheme,
         ThrottlerPtr throttler,
         bool to_detached = false,

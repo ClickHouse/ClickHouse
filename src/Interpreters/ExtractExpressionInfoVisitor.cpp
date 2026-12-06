@@ -1,5 +1,5 @@
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
-#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/FunctionProperties.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Parsers/ASTFunction.h>
@@ -24,33 +24,41 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     {
         data.is_array_join = true;
     }
+    else if (ast_function.name == "untuple")
+    {
+        data.is_untuple = true;
+    }
     // "is_aggregate_function" is used to determine whether we can move a filter
     // (1) from HAVING to WHERE or (2) from WHERE of a parent query to HAVING of
     // a subquery.
     // For aggregate functions we can't do (1) but can do (2).
     // For window functions both don't make sense -- they are not allowed in
     // WHERE or HAVING.
-    else if (!ast_function.is_window_function
+    else if (!ast_function.isWindowFunction()
         && AggregateFunctionFactory::instance().isAggregateFunctionName(
             ast_function.name))
     {
         data.is_aggregate_function = true;
     }
-    else if (ast_function.is_window_function)
+    else if (ast_function.isWindowFunction())
     {
         data.is_window_function = true;
     }
     else
     {
-        const auto & function = FunctionFactory::instance().tryGet(ast_function.name, data.getContext());
-
+        /// User-defined functions are not registered in `FunctionFactory`, so they have to be resolved
+        /// through their own factories, the same way `ActionsVisitor` and `TreeOptimizer` do. Otherwise
+        /// a non-deterministic `EXECUTABLE` or `WASM` UDF looks like an unknown function here and is
+        /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
+        /// function evaluated twice per row.
+        ///
         /// Skip lambda, tuple and other special functions
-        if (function)
+        if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
         {
-            if (function->isStateful())
+            if (properties->is_stateful)
                 data.is_stateful_function = true;
 
-            if (!function->isDeterministicInScopeOfQuery())
+            if (!properties->is_deterministic_in_scope_of_query)
                 data.is_deterministic_function = false;
         }
     }
@@ -92,8 +100,13 @@ bool hasNonRewritableFunction(const ASTPtr & node, ContextPtr context)
         ExpressionInfoVisitor::Data expression_info{WithContext{context}, tables};
         ExpressionInfoVisitor(expression_info).visit(select_expression);
 
+        /// `untuple` expands at execution build time: its output names are not referenceable here.
+        /// A predicate over the result of a non-deterministic function must not be pushed down either:
+        /// the pushed copy refers to the function again and may see a different value than the outer one.
         if (expression_info.is_stateful_function
-            || expression_info.is_window_function)
+            || expression_info.is_window_function
+            || expression_info.is_untuple
+            || !expression_info.is_deterministic_function)
         {
             // If an outer query has a WHERE on window function, we can't move
             // it into the subquery, because window functions are not allowed in

@@ -18,7 +18,6 @@
 #define Foundation_Message_INCLUDED
 
 
-#include <map>
 #include <vector>
 #include "Poco/Foundation.h"
 #include "Poco/Timestamp.h"
@@ -55,7 +54,8 @@ public:
         PRIO_INFORMATION, /// An informational message, usually denoting the successful completion of an operation.
         PRIO_DEBUG, /// A debugging message.
         PRIO_TRACE, /// A tracing message. This is the lowest priority useful for production.
-        PRIO_TEST /// A message for test environment.
+        PRIO_TEST, /// A message for test environment.
+        PRIO_END
     };
 
     Message();
@@ -67,11 +67,23 @@ public:
     /// The thread and process ids are set.
 
     Message(
-        const std::string & source, const std::string & text, Priority prio, const char * file, int line,
-        std::string_view fmt_str = {}, const std::vector<std::string> & fmt_str_args = {});
+        const std::string & source,
+        const std::string & text,
+        Priority prio,
+        const char * file,
+        const char * function,
+        int line,
+        std::string_view fmt_str = {},
+        const std::vector<std::string> & fmt_str_args = {});
     Message(
-        std::string && source, std::string && text, Priority prio, const char * file, int line,
-        std::string_view fmt_str, std::vector<std::string> && fmt_str_args);
+        std::string && source,
+        std::string && text,
+        Priority prio,
+        const char * file,
+        const char * function,
+        int line,
+        std::string_view fmt_str,
+        std::vector<std::string> && fmt_str_args);
     /// Creates a Message with the given source, text, priority,
     /// source file path and line.
     ///
@@ -85,6 +97,9 @@ public:
 
     Message(const Message & msg);
     /// Creates a Message by copying another one.
+
+    Message(Message && msg) = default;
+    /// Creates a Message by moving another one.
 
     Message(const Message & msg, const std::string & text);
     /// Creates a Message by copying all but the text from another message.
@@ -152,7 +167,11 @@ public:
 
     const char * getSourceFile() const;
     /// Returns the source file path of the code creating
-    /// the message. May be 0 if not set.
+    /// the message. May be "" if not set.
+
+    const char * getSourceFunction() const;
+    /// Returns the function name of the code creating
+    /// the message. May be "" if not set.
 
     void setSourceLine(int line);
     /// Sets the source file line of the statement
@@ -172,37 +191,8 @@ public:
     /// generating the log message. May be 0
     /// if not set.
 
-    bool has(const std::string & param) const;
-    /// Returns true if a parameter with the given name exists.
-
-    const std::string & get(const std::string & param) const;
-    /// Returns a const reference to the value of the parameter
-    /// with the given name. Throws a NotFoundException if the
-    /// parameter does not exist.
-
-    const std::string & get(const std::string & param, const std::string & defaultValue) const;
-    /// Returns a const reference to the value of the parameter
-    /// with the given name. If the parameter with the given name
-    /// does not exist, then defaultValue is returned.
-
-    void set(const std::string & param, const std::string & value);
-    /// Sets the value for a parameter. If the parameter does
-    /// not exist, then it is created.
-
-    const std::string & operator[](const std::string & param) const;
-    /// Returns a const reference to the value of the parameter
-    /// with the given name. Throws a NotFoundException if the
-    /// parameter does not exist.
-
-    std::string & operator[](const std::string & param);
-    /// Returns a reference to the value of the parameter with the
-    /// given name. This can be used to set the parameter's value.
-    /// If the parameter does not exist, it is created with an
-    /// empty string value.
-
 protected:
     void init();
-    typedef std::map<std::string, std::string> StringMap;
 
 private:
     std::string _source;
@@ -212,9 +202,9 @@ private:
     long _tid;
     std::string _thread;
     mutable long _pid = -1;
-    const char * _file;
+    const char * _file = "";
+    const char * _function = "";
     int _line;
-    StringMap * _pMap;
     std::string_view _fmt_str;
     std::vector<std::string> _fmt_str_args;
 };
@@ -262,6 +252,12 @@ inline long Message::getTid() const
 inline const char * Message::getSourceFile() const
 {
     return _file;
+}
+
+
+inline const char * Message::getSourceFunction() const
+{
+    return _function;
 }
 
 

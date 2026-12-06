@@ -1,8 +1,13 @@
+-- Disable force_primary_key_reverse_order: Tests FINAL with *MergeTree engine sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
 SET joined_subquery_requires_alias = 0;
 SET max_threads = 1;
 -- It affects number of read rows and max_rows_to_read.
 SET max_bytes_before_external_sort = 0;
+SET max_bytes_ratio_before_external_sort = 0;
 SET max_bytes_before_external_group_by = 0;
+SET max_bytes_ratio_before_external_group_by = 0;
 
 -- incremental streaming usecase
 -- that has sense only if data filling order has guarantees of chronological order

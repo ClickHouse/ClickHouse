@@ -5,7 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CH_CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_dynamic_type=1 --allow_experimental_variant_type=1 --use_variant_as_common_type=1"
+CH_CLIENT="$CLICKHOUSE_CLIENT --use_variant_as_common_type=1"
 
 function run()
 {
@@ -26,7 +26,7 @@ function run()
     $CH_CLIENT -q "select x, y, d, d.String, d.UInt64, d.Date, d.\`Tuple(a UInt64)\`.a from test order by x"
 
     echo "check table"
-    $CH_CLIENT -q "check table test"
+    $CH_CLIENT -q "check table test settings check_query_single_value_result = 1"
 }
 
 $CH_CLIENT -q "drop table if exists test;"

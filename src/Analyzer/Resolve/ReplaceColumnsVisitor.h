@@ -2,6 +2,7 @@
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Utils.h>
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -52,7 +53,7 @@ public:
     }
 
     /// We want to re-run resolve for function _after_ its arguments are replaced
-    bool shouldTraverseTopToBottom() const { return false; }
+    [[nodiscard]] bool shouldTraverseTopToBottom() const { return false; }
 
     bool needChildVisit(QueryTreeNodePtr & /* parent */, QueryTreeNodePtr & child)
     {

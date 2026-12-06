@@ -1,27 +1,35 @@
 #pragma once
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/TableLockHolder.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
 
 namespace DB
 {
 
+class Context;
+
 /// Sink which is returned from Storage::write.
 class SinkToStorage : public ExceptionKeepingTransform
 {
 /// PartitionedSink owns nested sinks.
 friend class PartitionedSink;
+friend class DeltaLakePartitionedSink;
 
 public:
-    explicit SinkToStorage(const Block & header);
+    explicit SinkToStorage(SharedHeader header);
 
     const Block & getHeader() const { return inputs.front().getHeader(); }
     void addTableLock(const TableLockHolder & lock) { table_locks.push_back(lock); }
+    void addInterpreterContext(std::shared_ptr<const Context> context) { interpreter_context.emplace_back(std::move(context)); }
+
+    virtual void setHasDependentMaterializedViews(bool /*has_dependent_views*/) {}
 
 protected:
     virtual void consume(Chunk & chunk) = 0;
 
 private:
-    std::vector<TableLockHolder> table_locks;
+    VectorWithMemoryTracking<TableLockHolder> table_locks;
+    VectorWithMemoryTracking<std::shared_ptr<const Context>> interpreter_context;
 
     void onConsume(Chunk chunk) override;
     GenerateResult onGenerate() override;
@@ -32,7 +40,7 @@ private:
 using SinkToStoragePtr = std::shared_ptr<SinkToStorage>;
 
 
-class NullSinkToStorage : public SinkToStorage
+class NullSinkToStorage final : public SinkToStorage
 {
 public:
     using SinkToStorage::SinkToStorage;

@@ -16,10 +16,12 @@
 #include <Functions/IFunction.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 
 #include <Analyzer/Utils.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 
 namespace DB
 {
@@ -75,7 +77,7 @@ ColumnsWithTypeAndName FunctionNode::getArgumentColumns() const
             argument_column.type = argument->getResultType();
 
         if (constant && !isNotCreatable(argument_column.type))
-            argument_column.column = argument_column.type->createColumnConst(1, constant->getValue());
+            argument_column.column = constant->getColumn();
 
         argument_columns.push_back(std::move(argument_column));
     }
@@ -83,11 +85,26 @@ ColumnsWithTypeAndName FunctionNode::getArgumentColumns() const
     return argument_columns;
 }
 
+AggregateFunctionPtr  FunctionNode::getAggregateFunction() const
+{
+    if (kind != FunctionKind::AGGREGATE)
+        return {};
+    return std::static_pointer_cast<const IAggregateFunction>(function);
+}
+
+GeneralWindowFunctionPtr FunctionNode::getWindowFunction() const
+{
+    if (kind != FunctionKind::WINDOW)
+        return {};
+    return std::static_pointer_cast<const IGeneralWindowFunction>(function);
+}
+
 void FunctionNode::resolveAsFunction(FunctionBasePtr function_value)
 {
     function_name = function_value->getName();
     function = std::move(function_value);
     kind = FunctionKind::ORDINARY;
+    nulls_action = NullsAction::EMPTY;
 }
 
 void FunctionNode::resolveAsAggregateFunction(AggregateFunctionPtr aggregate_function_value)
@@ -95,15 +112,23 @@ void FunctionNode::resolveAsAggregateFunction(AggregateFunctionPtr aggregate_fun
     function_name = aggregate_function_value->getName();
     function = std::move(aggregate_function_value);
     kind = FunctionKind::AGGREGATE;
+    /**  When the function is resolved, we do not need the nulls action anymore.
+      * The only thing that the nulls action does is map from one function to another.
+      * Thus, the nulls action is encoded in the function name and does not make sense anymore.
+      * Keeping the nulls action may lead to incorrect comparison of functions, e.g., count() and count() IGNORE NULLS are the same function.
+      */
+    nulls_action = NullsAction::EMPTY;
 }
 
-void FunctionNode::resolveAsWindowFunction(AggregateFunctionPtr window_function_value)
+void FunctionNode::resolveAsWindowFunction(GeneralWindowFunctionPtr window_function_value)
 {
     if (!hasWindow())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Trying to resolve FunctionNode without window definition as a window function {}", window_function_value->getName());
-    resolveAsAggregateFunction(window_function_value);
+    function_name = window_function_value->getName();
+    function = std::move(window_function_value);
     kind = FunctionKind::WINDOW;
+    nulls_action = NullsAction::EMPTY;
 }
 
 void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
@@ -116,9 +141,9 @@ void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state
     buffer << ", function_name: " << function_name;
 
     std::string function_type = "ordinary";
-    if (isAggregateFunction())
+    if (isAggregationCall())
         function_type = "aggregate";
-    else if (isWindowFunction())
+    else if (isWindowCall())
         function_type = "window";
 
     buffer << ", function_type: " << function_type;
@@ -129,7 +154,11 @@ void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state
         buffer << ", nulls_action : IGNORE_NULLS";
 
     if (function)
+    {
         buffer << ", result_type: " + getResultType()->getName();
+        if (!isAggregationCall() && !isWindowCall() && getFunction()->isSpatialPredicate())
+            buffer << ", is_spatial_predicate: true";
+    }
 
     const auto & parameters = getParameters();
     if (!parameters.getNodes().empty())
@@ -152,16 +181,17 @@ void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state
     }
 }
 
-bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const
+bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*compare_options*/) const
 {
     const auto & rhs_typed = assert_cast<const FunctionNode &>(rhs);
-    if (function_name != rhs_typed.function_name || isAggregateFunction() != rhs_typed.isAggregateFunction()
-        || isOrdinaryFunction() != rhs_typed.isOrdinaryFunction() || isWindowFunction() != rhs_typed.isWindowFunction()
-        || nulls_action != rhs_typed.nulls_action)
+    if (function_name != rhs_typed.function_name || kind != rhs_typed.kind || nulls_action != rhs_typed.nulls_action)
         return false;
 
-    if (!compare_options.compare_types)
-        return true;
+    /// is_operator is ignored here because it affects only AST formatting, except for the function
+    /// composition operator `f | g`: the operator and an ordinary call to a function of the same
+    /// name are different expressions.
+    if (function_name == function_composition_name && is_operator != rhs_typed.is_operator)
+        return false;
 
     if (isResolved() != rhs_typed.isResolved())
         return false;
@@ -173,35 +203,33 @@ bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compar
 
     if (lhs_result_type && rhs_result_type && !lhs_result_type->equals(*rhs_result_type))
         return false;
-    else if (lhs_result_type && !rhs_result_type)
+    if (lhs_result_type && !rhs_result_type)
         return false;
-    else if (!lhs_result_type && rhs_result_type)
+    if (!lhs_result_type && rhs_result_type)
         return false;
 
     return true;
 }
 
-void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions compare_options) const
+void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
 {
     hash_state.update(function_name.size());
     hash_state.update(function_name);
-    hash_state.update(isOrdinaryFunction());
-    hash_state.update(isAggregateFunction());
-    hash_state.update(isWindowFunction());
+    hash_state.update(kind == FunctionKind::ORDINARY);
+    hash_state.update(kind == FunctionKind::AGGREGATE);
+    hash_state.update(kind == FunctionKind::WINDOW);
     hash_state.update(nulls_action);
 
-    if (!compare_options.compare_types)
-        return;
+    /// is_operator is ignored here because it affects only AST formatting, except for the function
+    /// composition operator, see `isEqualImpl`.
+    if (function_name == function_composition_name)
+        hash_state.update(is_operator);
 
     if (!isResolved())
         return;
 
     if (auto result_type = getResultType())
-    {
-        auto result_type_name = result_type->getName();
-        hash_state.update(result_type_name.size());
-        hash_state.update(result_type_name);
-    }
+        result_type->updateHash(hash_state);
 }
 
 QueryTreeNodePtr FunctionNode::cloneImpl() const
@@ -215,21 +243,24 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     result_function->kind = kind;
     result_function->nulls_action = nulls_action;
     result_function->wrap_with_nullable = wrap_with_nullable;
+    result_function->is_operator = is_operator;
 
     return result_function;
 }
 
 ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    auto function_ast = std::make_shared<ASTFunction>();
+    auto function_ast = make_intrusive<ASTFunction>();
 
     function_ast->name = function_name;
-    function_ast->nulls_action = nulls_action;
+    function_ast->setNullsAction(nulls_action);
+    /// Table functions are `TableFunctionNode`, so `not` here is boolean NOT
+    function_ast->setIsOperator(is_operator || function_name == "not");
 
-    if (isWindowFunction())
+    if (isWindowCall())
     {
-        function_ast->is_window_function = true;
-        function_ast->kind = ASTFunction::Kind::WINDOW_FUNCTION;
+        function_ast->setIsWindowFunction(true);
+        function_ast->setKind(ASTFunction::Kind::WINDOW_FUNCTION);
     }
 
     const auto & arguments = getArguments();
@@ -239,13 +270,6 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
     if (function_name == "_CAST" && !argument_nodes.empty() && argument_nodes[0]->getNodeType() == QueryTreeNodeType::CONSTANT)
         new_options.add_cast_for_constants = false;
 
-    /// Avoid cast for `IN tuple(...)` expression.
-    /// Tuples could be quite big, and adding a type may significantly increase query size.
-    /// It should be safe because set type for `column IN tuple` is deduced from `column` type.
-    if (isNameOfInFunction(function_name) && argument_nodes.size() > 1 && argument_nodes[1]->getNodeType() == QueryTreeNodeType::CONSTANT
-        && !static_cast<const ConstantNode *>(argument_nodes[1].get())->hasSourceExpression())
-        new_options.add_cast_for_constants = false;
-
     const auto & parameters = getParameters();
     if (!parameters.getNodes().empty())
     {
@@ -253,7 +277,26 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->parameters = function_ast->children.back();
     }
 
-    function_ast->children.push_back(arguments.toAST(new_options));
+    /// We have to avoid cast for second argument of `IN` functions - it can be a quite big
+    /// tuple, and adding a type may significantly increase query size.
+    /// It should be safe because set type for `column IN tuple` is deduced from `column` type.
+    if (isNameOfInFunction(function_name) && argument_nodes.size() > 1 && argument_nodes[1]->getNodeType() == QueryTreeNodeType::CONSTANT
+        && !static_cast<const ConstantNode *>(argument_nodes[1].get())->hasSourceExpression()
+        && !isArray(argument_nodes[1]->getResultType()))
+    {
+        auto expression_list_ast = make_intrusive<ASTExpressionList>();
+
+        expression_list_ast->children.push_back(argument_nodes[0]->toAST(new_options));
+
+        auto arg_options = new_options;
+        arg_options.add_cast_for_constants = false;
+        expression_list_ast->children.push_back(argument_nodes[1]->toAST(arg_options));
+
+        function_ast->children.push_back(expression_list_ast);
+    }
+    else
+        function_ast->children.push_back(arguments.toAST(new_options));
+
     function_ast->arguments = function_ast->children.back();
 
     auto window_node = getWindowNode();
@@ -262,7 +305,10 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         if (auto * identifier_node = window_node->as<IdentifierNode>())
             function_ast->window_name = identifier_node->getIdentifier().getFullName();
         else
-            function_ast->window_definition = window_node->toAST(new_options);
+        {
+            function_ast->children.push_back(window_node->toAST(new_options));
+            function_ast->window_definition = function_ast->children.back();
+        }
     }
 
     return function_ast;

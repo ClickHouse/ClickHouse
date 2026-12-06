@@ -3,9 +3,17 @@
 #include <memory>
 #include <string>
 
-#include <Compression/ICompressionCodec.h>
+#include <Common/Arena.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
+#include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
+#include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressionCodecEncrypted.h>
+#include <Compression/ICompressionCodec.h>
 #include <IO/BufferWithOwnMemory.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <Interpreters/Context.h>
 #include <Poco/DOM/AutoPtr.h>
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>
@@ -13,11 +21,30 @@
 #include <Poco/NumericString.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
-#include "Common/Exception.h"
 
 inline DB::CompressionCodecPtr getCompressionCodecEncrypted(DB::EncryptionMethod Method)
 {
     return std::make_shared<DB::CompressionCodecEncrypted>(Method);
+}
+
+using namespace DB;
+ContextMutablePtr context;
+
+extern "C" int LLVMFuzzerInitialize(int *, char ***);
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
+
+extern "C" int LLVMFuzzerInitialize(int *, char ***)
+{
+    if (context)
+        return true;
+
+    static SharedContextHolder shared_context = Context::createShared();
+    context = Context::createGlobal(shared_context.get());
+    context->makeGlobalContext();
+
+    MainThreadStatus::getInstance();
+
+    return 0;
 }
 
 namespace
@@ -172,14 +199,14 @@ ssize_t XMLGenerator::generateKey(std::string name, bool multiple)
         if (!next(8))
             return -1;
 
-        key_holder = xml_document->createElement("key[id=" + std::to_string(id) + "]");
+        key_holder = xml_document->createElement(Poco::XML::toXMLString("key[id=" + std::to_string(id) + "]"));
 
     }
     else
     {
         key_holder = xml_document->createElement("key");
     }
-    AutoPtr<Text> key(xml_document->createTextNode(std::string(data, data + size)));
+    AutoPtr<Text> key(xml_document->createTextNode(Poco::XML::toXMLString(std::string(data, data + size))));
     key_holder->appendChild(key);
     algo->appendChild(key_holder);
 
@@ -194,7 +221,7 @@ bool XMLGenerator::generateAlgorithmKeys(
     /// check if algorithm is enabled, then add multiple keys or single key
     if (first_byte & mask_for_algo)
     {
-        algo = xml_document->createElement(name);
+        algo = xml_document->createElement(Poco::XML::toXMLString(name));
         document_root->appendChild(algo);
 
         if (first_byte & mask_for_multiple_keys)
@@ -228,7 +255,7 @@ bool XMLGenerator::generateAlgorithmKeys(
         }
 
         AutoPtr<Poco::XML::Element> nonce_holder(xml_document->createElement("nonce"));
-        AutoPtr<Text> nonce(xml_document->createTextNode(std::string(data, data + nonce_size)));
+        AutoPtr<Text> nonce(xml_document->createTextNode(Poco::XML::toXMLString(std::string(data, data + nonce_size))));
         nonce_holder->appendChild(nonce);
         algo->appendChild(nonce_holder);
     }
@@ -241,7 +268,7 @@ bool XMLGenerator::generateAlgorithmKeys(
             return false;
 
         AutoPtr<Poco::XML::Element> cur_key_holder(xml_document->createElement("nonce"));
-        AutoPtr<Text> cur_key(xml_document->createTextNode(std::to_string(current_key)));
+        AutoPtr<Text> cur_key(xml_document->createTextNode(Poco::XML::toXMLString(std::to_string(current_key))));
         cur_key_holder->appendChild(cur_key);
         algo->appendChild(cur_key_holder);
     }
@@ -274,6 +301,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
     try
     {
+        total_memory_tracker.resetCounters();
+        total_memory_tracker.setHardLimit(1_GiB);
+        CurrentThread::get().memory_tracker.resetCounters();
+        CurrentThread::get().memory_tracker.setHardLimit(1_GiB);
+
         XMLGenerator generator(data, size);
 
         generator.generate();
@@ -299,6 +331,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (...)
     {
+        // Ok
     }
 
     return 0;

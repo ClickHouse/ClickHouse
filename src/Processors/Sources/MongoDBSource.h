@@ -1,87 +1,69 @@
 #pragma once
 
-#include <Poco/MongoDB/Element.h>
-#include <Poco/MongoDB/Array.h>
+#include "config.h"
 
-#include <Core/Block.h>
+#if USE_MONGODB
+#include <Common/JSONBuilder.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/MongoDB/BSON.h>
+#include <Core/MongoDB/Client.h>
+#include <Core/MongoDB/URI.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
-#include <Core/ExternalResultDescription.h>
-
-#include <Core/Field.h>
-
-
-namespace Poco
-{
-namespace MongoDB
-{
-    class Connection;
-    class Document;
-    class Cursor;
-    class OpMsgCursor;
-}
-}
 
 namespace DB
 {
 
-struct MongoDBArrayInfo
-{
-    size_t num_dimensions;
-    Field default_value;
-    std::function<Field(const Poco::MongoDB::Element & value, const std::string & name)> parser;
-};
+class RemoteHostFilter;
 
-void authenticate(Poco::MongoDB::Connection & connection, const std::string & database, const std::string & user, const std::string & password);
-
-bool isMongoDBWireProtocolOld(Poco::MongoDB::Connection & connection_, const std::string & database_name_);
-
-class MongoDBCursor
-{
-public:
-    MongoDBCursor(
-        const std::string & database,
-        const std::string & collection,
-        const Block & sample_block_to_select,
-        const Poco::MongoDB::Document & query,
-        Poco::MongoDB::Connection & connection);
-
-    Poco::MongoDB::Document::Vector nextDocuments(Poco::MongoDB::Connection & connection);
-
-    Int64 cursorID() const;
-
-private:
-    const bool is_wire_protocol_old;
-    std::unique_ptr<Poco::MongoDB::Cursor> old_cursor;
-    std::unique_ptr<Poco::MongoDB::OpMsgCursor> new_cursor;
-    Int64 cursor_id = 0;
-};
-
-/// Converts MongoDB Cursor to a stream of Blocks
+/// Reads the documents of a MongoDB collection that match a query, and converts them to blocks.
+/// The connection is made and the query is sent when the first block is requested.
 class MongoDBSource final : public ISource
 {
 public:
+    /// The remote host filter, if given, must outlive the source.
     MongoDBSource(
-        std::shared_ptr<Poco::MongoDB::Connection> & connection_,
-        const String & database_name_,
+        std::shared_ptr<const MongoDB::URI> uri_,
         const String & collection_name_,
-        const Poco::MongoDB::Document & query_,
-        const Block & sample_block,
-        UInt64 max_block_size_);
+        BSON::Document query_,
+        MongoDB::FindOptions options_,
+        SharedHeader sample_block_,
+        UInt64 max_block_size_,
+        const RemoteHostFilter * remote_host_filter = nullptr);
 
     ~MongoDBSource() override;
 
     String getName() const override { return "MongoDB"; }
 
 private:
+    static void insertDefaultValue(IColumn & column, const IColumn & sample_column);
+    void insertValue(IColumn & column, size_t idx, const DataTypePtr & type, const String & name, const BSON::Element & value);
+
     Chunk generate() override;
 
-    std::shared_ptr<Poco::MongoDB::Connection> connection;
-    MongoDBCursor cursor;
+    const String database;
+    const String collection_name;
+    const BSON::Document query;
+    const MongoDB::FindOptions options;
+
+    /// The cursor refers to the client, so it is declared after it and is destroyed before it.
+    MongoDB::Client client;
+    std::unique_ptr<MongoDB::Cursor> cursor;
+
+    Block sample_block;
+    /// The positions of the columns by the names of the fields of a document.
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> column_positions;
+    /// Whether a column has got a value from the current document.
+    VectorWithMemoryTracking<UInt8> filled;
+    /// For the columns of arrays: the number of nested dimensions, the type and the default value of the elements.
+    UnorderedMapWithMemoryTracking<size_t, std::pair<size_t, std::pair<DataTypePtr, Field>>> arrays_info;
     const UInt64 max_block_size;
-    ExternalResultDescription description;
     bool all_read = false;
 
-    std::unordered_map<size_t, MongoDBArrayInfo> array_info;
+    const DB::FormatSettings db_json_format_settings;
+    const JSONBuilder::FormatSettings json_format_settings;
 };
 
 }
+#endif

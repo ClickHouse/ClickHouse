@@ -20,18 +20,22 @@
 
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
+
 #include "Poco/Net/Context.h"
 #include "Poco/Net/NetSSL.h"
 #include "Poco/Net/Session.h"
 #include "Poco/Net/SocketImpl.h"
-#include "Poco/Net/X509Certificate.h"
 
+#include <memory>
 #include <mutex>
 
 namespace Poco
 {
 namespace Net
 {
+
+
+    class NonBlockingFilterBIO;
 
 
     class HostEntry;
@@ -141,6 +145,17 @@ namespace Net
         poco_socket_t sockfd();
         /// Returns the underlying socket descriptor.
 
+        SSL * ssl() const;
+        /// Returns the underlying OpenSSL SSL object, or null if the SSL handshake
+        /// has not been performed yet.
+        ///
+        /// The object is normally guarded by the socket's mutex; a caller that uses it
+        /// directly must ensure the socket is not accessed concurrently.
+
+        void markFatalError();
+        /// Records that an external operation on the underlying `SSL` object failed fatally.
+        /// An orderly SSL shutdown must not be attempted afterwards.
+
         X509 * peerCertificate() const;
         /// Returns the peer's certificate.
 
@@ -192,8 +207,42 @@ namespace Net
         /// This method will only work if the blocking modes of
         /// the socket are changed via the setBlocking method!
 
+        bool needHandshake() const { return _needHandshake; }
+        /// Returns true while the handshake is still owed, so that a caller
+        /// can tell that any I/O it starts would run the handshake first.
+
+        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        int sendNow(const void * buffer, int length);
+        int receiveNow(void * buffer, int length);
+        void throwHeldSendError();
+        /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
+        /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.
+        /// The wait also reports data that OpenSSL has decrypted (`SSL_pending`). The wait and a
+        /// blocking receive send the queued bytes while they wait for data.
+
+
+        void setBioMethod(const BIO_METHOD * method);
+        /// Optionally inject a custom BIO_METHOD for the SSL transport BIO.
+        /// Has no effect once the SSL handshake has been initiated (i.e. once
+        /// any I/O has happened). If never called, `BIO_s_socket()` is used.
+
+        struct RecursiveMutex
+        {
+            virtual ~RecursiveMutex() = default;
+            virtual void lock() = 0;
+            virtual void unlock() = 0;
+        };
+
+        void setMutex(std::unique_ptr<RecursiveMutex> mutex);
+        /// Replace the lock guarding SSL operations.
+
 
     protected:
+        int completeHandshakeImpl(bool verifyPeer);
+        /// Completes the SSL handshake, and, if verifyPeer is true, validates the
+        /// peer certificate as a part of the same handshake, so that a validation
+        /// failure is accounted as a handshake failure.
+
         void acceptSSL();
         /// Assume per-object mutex is locked.
         /// Performs a server-side SSL handshake and certificate verification.
@@ -209,7 +258,7 @@ namespace Net
         /// Returns true iff the given host name is the local host
         /// (either "localhost" or "127.0.0.1").
 
-        bool mustRetry(int rc, Poco::Timespan & remaining_time);
+        bool mustRetry(int rc, int sslError, int socketError, Poco::Timespan & remaining_time);
         /// Returns true if the last operation should be retried,
         /// otherwise false.
         ///
@@ -223,7 +272,24 @@ namespace Net
         /// not become readable or writable within the sockets
         /// receive or send timeout.
 
-        int handleError(int rc);
+        /// Whether waiting for the peer is this class's job rather than the caller's.
+        bool waitHere() const { return _drivingHandshake || _pSocket->getBlocking(); }
+
+        /// Makes the socket non-blocking for one handshake, so that OpenSSL yields instead of
+        /// reading in its own loop, and restores the mode afterwards. A socket that does its
+        /// own waiting is left alone.
+        class HandshakeDriver
+        {
+        public:
+            explicit HandshakeDriver(SecureSocketImpl & impl_);
+            ~HandshakeDriver();
+
+        private:
+            SecureSocketImpl & impl;
+            const bool drives;
+        };
+
+        int handleError(int rc, int sslError, int socketError, unsigned long errorCode);
         /// Handles an SSL error by throwing an appropriate exception.
 
         void reset();
@@ -239,18 +305,55 @@ namespace Net
         SecureSocketImpl(const SecureSocketImpl &);
         SecureSocketImpl & operator=(const SecureSocketImpl &);
 
-        mutable std::recursive_mutex _mutex;
+        const BIO_METHOD * getBioMethod() const;
+        /// Returns the BIO_METHOD to use for the SSL transport BIO.
+        /// Falls back to `BIO_s_socket()` when no custom method was set via `setBioMethod`.
+
+        struct StdRecursiveMutex final : RecursiveMutex
+        {
+            void lock() override { _m.lock(); }
+            void unlock() override { _m.unlock(); }
+            std::recursive_mutex _m;
+        };
+
+        using ScopedLock = std::lock_guard<RecursiveMutex>;
+
+        mutable std::unique_ptr<RecursiveMutex> _mutex{std::make_unique<StdRecursiveMutex>()};
         SSL * _pSSL; // GUARDED_BY _mutex
         Poco::AutoPtr<SocketImpl> _pSocket;
         Context::Ptr _pContext;
         bool _needHandshake;
+        bool _fatalError;
+        bool _pendingWrite = false;
+        /// Whether the last `SSL_write` returned `SSL_ERROR_WANT_WRITE`. OpenSSL keeps that record pending
+        /// until `SSL_write` is retried, even after other operations change what `SSL_get_error` reports.
+        bool _drivingHandshake = false;
+        /// Set while completeHandshakeImpl runs the handshake on a socket it made non-blocking, so
+        /// that waiting for the peer stays this class's job rather than the caller's.
         std::string _peerHostName;
         Session::Ptr _pSession;
+        const BIO_METHOD * _bioMethod = nullptr;
+        /// Contract: when set, store the `SocketImpl *` in the BIO's data.
 
         friend class SecureStreamSocketImpl;
 
         Poco::Timespan getMaxTimeoutOrLimit();
         //// Return max(send, receive) if non zero, otherwise maximum timeout
+
+        NonBlockingFilterBIO & nonBlockingFilter();
+        /// Installs the filter on the first call.
+
+        bool holdsSendError() const;
+
+        int readNow(NonBlockingFilterBIO & filter, void * buffer, int length);
+        /// `SSL_read` through the filter in the non-blocking mode, without the throttler.
+
+        NonBlockingFilterBIO * _nonBlockingFilter = nullptr;
+        /// Owned by the BIO of `_pSSL`.
+        int _nowWriteLength = 0;
+        /// The length of an `SSL_write` of `sendNow` that wants to read: OpenSSL needs it repeated.
+        /// Whether the write still needs data is `SSL_in_init`, not this length.
+        bool _nowReceiveEnded = false;
     };
 
 
@@ -260,6 +363,12 @@ namespace Net
     inline poco_socket_t SecureSocketImpl::sockfd()
     {
         return _pSocket->sockfd();
+    }
+
+
+    inline SSL * SecureSocketImpl::ssl() const
+    {
+        return _pSSL;
     }
 
 

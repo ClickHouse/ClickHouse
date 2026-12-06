@@ -1,23 +1,12 @@
-import os.path as p
-import random
-import threading
-import time
-import pytest
 import logging
+import time
+
+import pytest
+from kafka import KafkaProducer
 
 from helpers.cluster import ClickHouseCluster, is_arm
-from helpers.test_tools import TSV
-from helpers.client import QueryRuntimeException
 from helpers.network import PartitionManager
-
-import json
-import subprocess
-import kafka.errors
-from kafka import KafkaAdminClient, KafkaProducer, KafkaConsumer, BrokerConnection
-from kafka.admin import NewTopic
-from kafka.protocol.admin import DescribeGroupsResponse_v1, DescribeGroupsRequest_v1
-from kafka.protocol.group import MemberAssignment
-import socket
+from helpers.test_tools import TSV
 
 if is_arm():
     # skip due to no arm support for clickhouse/kerberos-kdc docker image
@@ -26,7 +15,7 @@ if is_arm():
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
-    main_configs=["configs/kafka.xml"],
+    main_configs=["configs/kafka.xml", "configs/named_collections.xml"],
     user_configs=["configs/users.xml"],
     with_kerberized_kafka=True,
     clickhouse_path_dir="clickhouse_path",
@@ -212,8 +201,9 @@ def test_kafka_json_as_string_no_kdc(kafka_cluster):
             source = node.ip_address
             destination = kafka_cluster.get_instance_ip(other_node)
             logging.debug(f"partitioning source {source}, destination {destination}")
-            pm._add_rule(
+            pm.add_rule(
                 {
+                    "instance": node,
                     "source": source,
                     "destination": destination,
                     "action": "REJECT",
@@ -240,12 +230,14 @@ def test_kafka_json_as_string_no_kdc(kafka_cluster):
     expected = ""
 
     assert TSV(result) == TSV(expected)
-    assert instance.contains_in_log("StorageKafka (kafka_no_kdc): Nothing to commit")
+    assert instance.contains_in_log("StorageKafka (test\.kafka_no_kdc): Nothing to commit")
     assert instance.contains_in_log("Ticket expired")
     assert instance.contains_in_log("KerberosInit failure:")
 
 
-def test_kafka_config_from_sql_named_collection(kafka_cluster):
+def test_kafka_config_from_named_collection(kafka_cluster):
+    # The named collection `kafka_config` is in `configs/named_collections.xml`: a named collection created with SQL
+    # cannot set `kafka.sasl_kerberos_keytab`, because it is a path on the server.
     kafka_produce(
         kafka_cluster,
         "kafka_json_as_string_named_collection",
@@ -257,26 +249,6 @@ def test_kafka_config_from_sql_named_collection(kafka_cluster):
         ],
     )
 
-    instance.query(
-        """
-        DROP NAMED COLLECTION IF EXISTS kafka_config;
-        CREATE NAMED COLLECTION kafka_config AS
-            kafka.security_protocol = 'SASL_PLAINTEXT',
-            kafka.sasl_mechanism = 'GSSAPI',
-            kafka.sasl_kerberos_service_name = 'kafka',
-            kafka.sasl_kerberos_keytab = '/tmp/keytab/clickhouse.keytab',
-            kafka.sasl_kerberos_principal = 'anotherkafkauser/instance@TEST.CLICKHOUSE.TECH',
-            kafka.debug = 'security',
-            kafka.api_version_request = 'false',
-
-            kafka_broker_list = 'kerberized_kafka1:19092',
-            kafka_topic_list = 'kafka_json_as_string_named_collection',
-            kafka_commit_on_select = 1,
-            kafka_group_name = 'kafka_json_as_string_named_collection',
-            kafka_format = 'JSONAsString',
-            kafka_flush_interval_ms=1000;
-        """
-    )
     instance.query(
         """
         CREATE TABLE test.kafka (field String)
