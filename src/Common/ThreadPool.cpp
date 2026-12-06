@@ -429,7 +429,7 @@ template <typename Thread>
 template <typename ReturnType>
 ReturnType ThreadPoolImpl<Thread>::scheduleImpl(DB::ThreadName name, Job job, Priority priority, std::optional<Int64> wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
-    /// A failed `trySchedule` must not allocate (it is `noexcept`), so the reason is built only to be thrown.
+    /// Builds the failure reason only for the throwing variant: reporting a `trySchedule` (`noexcept`) failure must not allocate.
     auto on_error = [&](auto && make_reason)
     {
         if constexpr (std::is_same_v<ReturnType, void>)
