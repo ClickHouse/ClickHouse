@@ -111,7 +111,7 @@ void serializeConfigSubtree(const Poco::Util::AbstractConfiguration & config, co
     {
         out += prefix;
         out += '=';
-        out += config.getRawString(prefix, "");
+        out += config.getString(prefix, "");
         out += '\n';
         return;
     }
