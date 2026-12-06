@@ -1680,13 +1680,59 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 3);
-        /// Mongo counts the offset from zero, ClickHouse from one.
-        auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
-        const char * function = name == "$substrCP" ? "substringUTF8" : "substring";
+        const auto is_negative_constant = [](const ASTPtr & value)
+        {
+            const auto * literal = value->as<ASTLiteral>();
+            return literal && literal->value.getType() == Field::Types::Int64 && literal->value.safeGet<Int64>() < 0;
+        };
+        const auto plus_one = [](const ASTPtr & value) { return makeASTFunction("plus", value, makeLiteral(Field(UInt64(1)))); };
+
+        if (name == "$substrCP")
+        {
+            /// Mongo requires both the index and the count of `$substrCP` to be non-negative, while
+            /// `substringUTF8` counts a negative offset from the end and treats a negative length
+            /// as the number of characters to leave out at the end.
+            if (is_negative_constant(arguments[1]) || is_negative_constant(arguments[2]))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The index and the count of '$substrCP' must not be negative");
+            const auto non_negative = [](const ASTPtr & value) -> ASTPtr
+            {
+                if (value->as<ASTLiteral>())
+                    return value;
+                return withValue(value, [](const ASTPtr & checked)
+                {
+                    auto guard = makeASTFunction(
+                        "throwIf",
+                        makeASTFunction(
+                            "ifNull", makeASTFunction("less", checked->clone(), makeLiteral(Field(Int64(0)))), makeLiteral(Field(false))),
+                        makeLiteral(Field(String("The index and the count of '$substrCP' must not be negative"))));
+                    return makeASTFunction(
+                        "tupleElement", makeASTFunction("tuple", checked->clone(), std::move(guard)), makeLiteral(Field(UInt64(1))));
+                });
+            };
+            /// Mongo counts the offset from zero, ClickHouse from one.
+            return makeASTFunction("substringUTF8", arguments[0], plus_one(non_negative(arguments[1])), non_negative(arguments[2]));
+        }
+
+        /// Mongo counts the offset from zero, ClickHouse from one. A negative offset means an empty
+        /// string to `$substr` and `$substrBytes`, while `substring` counts it from the end; it
+        /// returns an empty string for the offset zero.
+        ASTPtr offset;
+        if (is_negative_constant(arguments[1]))
+            offset = makeLiteral(Field(UInt64(0)));
+        else if (arguments[1]->as<ASTLiteral>())
+            offset = plus_one(arguments[1]);
+        else
+            offset = withValue(arguments[1], [&](const ASTPtr & start)
+            {
+                return makeASTFunction(
+                    "if",
+                    makeASTFunction("less", start->clone(), makeLiteral(Field(Int64(0)))),
+                    makeLiteral(Field(UInt64(0))),
+                    plus_one(start->clone()));
+            });
+        const char * function = "substring";
         /// A negative length means the rest of the string to `$substr` and `$substrBytes`, while to
         /// `substring` it is the number of characters to leave out at the end.
-        if (name == "$substrCP")
-            return makeASTFunction(function, arguments[0], offset, arguments[2]);
         const auto * length = arguments[2]->as<ASTLiteral>();
         if (length && length->value.getType() == Field::Types::Int64 && length->value.safeGet<Int64>() < 0)
             return makeASTFunction(function, arguments[0], offset);
