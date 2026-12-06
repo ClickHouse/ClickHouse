@@ -264,6 +264,14 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
+    /// a pass over the whole plan, so the local optimizations run again after it
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+            return;
+    }
+
     if (!optimization_settings.remove_unused_columns)
         return;
 
