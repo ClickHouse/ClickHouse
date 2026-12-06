@@ -47,6 +47,19 @@ $CLICKHOUSE_LOCAL --query "
             5579, 0, 0, 0, 0, 8270633197658268308, 20, 0, 0, 20, 0, 0))
     FORMAT Avro" > "$MANIFEST_LIST"
 
+# A copy in which `action`, the source column of a partition field, was dropped afterwards, and the table is unpartitioned.
+D="$TMP_DIR/dropped"
+cp -r "$T" "$D"
+python3 -c "
+import glob, json, sys
+path = max(glob.glob(sys.argv[1] + '/metadata/*.metadata.json'))
+metadata = json.load(open(path))
+metadata['schemas'][0]['fields'] = [field for field in metadata['schemas'][0]['fields'] if field['name'] != 'action']
+metadata['partition-specs'].append({'spec-id': 1, 'fields': []})
+metadata['default-spec-id'] = 1
+json.dump(metadata, open(path, 'w'))
+" "$D"
+
 # The count of manifests in the manifest list of the current snapshot.
 count_manifests()
 {
@@ -102,3 +115,23 @@ for path in glob.glob(sys.argv[1] + '/metadata/*.avro'):
     if header.get('content') == 'deletes':
         print('delete manifest schema-id', header['schema-id'])
 " "$T"
+
+# A delete manifest of `$D` gets its current schema, which has no `action`, and a reader would not apply it to the data files
+# of the kept manifest, so their DELETE and UPDATE are refused. A refused DELETE leaves no file behind, and other rows can be deleted.
+for command in "DELETE WHERE id = 1" "UPDATE user_name = 'X' WHERE id = 2"; do
+    $CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
+        CREATE TABLE t ENGINE = IcebergLocal('$D');
+        ALTER TABLE t $command SETTINGS mutations_sync = 1;
+    " < /dev/null 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+done
+$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
+    CREATE TABLE t ENGINE = IcebergLocal('$D');
+    INSERT INTO t VALUES (101, 'Zoe', '2020-01-01 09:00:00');
+    ALTER TABLE t DELETE WHERE id IN (1, 101) SETTINGS mutations_sync = 1;
+" < /dev/null 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+echo "parquet files: $(find "$D/data" -name '*.parquet' | wc -l)"
+$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
+    CREATE TABLE t ENGINE = IcebergLocal('$D');
+    ALTER TABLE t DELETE WHERE id = 101 SETTINGS mutations_sync = 1;
+    SELECT 'dropped source', count(), sum(id) FROM t;
+" < /dev/null

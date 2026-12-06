@@ -142,8 +142,16 @@ struct DataFilePartitionHasher
     }
 };
 
+struct LiveDataFile
+{
+    DataFilePartition partition;
+    /// A partition field of the data file whose source column the current schema lacks, set only when the schema of the data file
+    /// has no `schema-id`: its delete manifest then gets the current schema, under which a reader drops this field.
+    std::optional<String> partition_field_without_current_source;
+};
+
 /// Keyed by the `_iceberg_metadata_file_path` value of each live data file of the mutated snapshot.
-using DataFilePartitions = UnorderedMapWithMemoryTracking<String, DataFilePartition>;
+using DataFilePartitions = UnorderedMapWithMemoryTracking<String, LiveDataFile>;
 
 struct DeleteFileWriteResultWithStats
 {
@@ -679,7 +687,14 @@ static std::optional<DeleteFileWriteResultWithStats> writePositionDeleteFiles(
                     ErrorCodes::LOGICAL_ERROR,
                     "Iceberg data file `{}` of a mutated row is not a live data file of the mutated snapshot",
                     data_file_path);
-            auto & partition_files = delete_files.files_by_partition[partition_it->second];
+            if (const auto & field = partition_it->second.partition_field_without_current_source)
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Iceberg DELETE and UPDATE are not supported for data file `{}`: the schema of its manifest has no `schema-id`, "
+                    "and the current schema has no source column of its partition field `{}`, so a position delete would not apply to it",
+                    data_file_path,
+                    *field);
+            auto & partition_files = delete_files.files_by_partition[partition_it->second.partition];
 
             if (pending_uploads.size() == max_pending_uploads)
             {
@@ -1430,9 +1445,24 @@ void validateSnapshotForMutation(
             }
 
             if (data_file_partitions)
-                data_file_partitions->emplace(
-                    file_entry->parsed_entry->file_path_key.serialize(),
-                    DataFilePartition{manifest_list_entry.partition_spec_id, file_entry->resolved_schema_id, partition_value});
+            {
+                LiveDataFile live_file{
+                    .partition = DataFilePartition{manifest_list_entry.partition_spec_id, file_entry->resolved_schema_id, partition_value},
+                    .partition_field_without_current_source = std::nullopt};
+                if (IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(file_entry->resolved_schema_id))
+                {
+                    for (const auto & partition_field : *file_entry->common_partition_specification)
+                    {
+                        if (!persistent_table_components.schema_processor->tryGetFieldCharacteristics(
+                                current_schema_id, partition_field.source_id))
+                        {
+                            live_file.partition_field_without_current_source = partition_field.partition_name;
+                            break;
+                        }
+                    }
+                }
+                data_file_partitions->emplace(file_entry->parsed_entry->file_path_key.serialize(), std::move(live_file));
+            }
         }
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
