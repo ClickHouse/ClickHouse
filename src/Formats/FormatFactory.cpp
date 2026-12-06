@@ -257,6 +257,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.case_insensitive_column_matching = settings[Setting::input_format_parquet_case_insensitive_column_matching];
     format_settings.parquet.preserve_order = settings[Setting::input_format_parquet_preserve_order];
     format_settings.parquet.filter_push_down = settings[Setting::input_format_parquet_filter_push_down];
+    format_settings.parquet.skip_prewhere_for_matching_row_groups = settings[Setting::input_format_parquet_skip_prewhere_for_matching_row_groups];
     format_settings.parquet.bloom_filter_push_down = settings[Setting::input_format_parquet_bloom_filter_push_down];
     format_settings.parquet.dictionary_filter_push_down = settings[Setting::input_format_parquet_dictionary_filter_push_down];
     format_settings.parquet.footer_read_size = settings[Setting::input_format_parquet_footer_read_size];
@@ -1109,7 +1110,7 @@ void FormatFactory::registerFormatAlias(const String & alias, const String & for
     format_alias_groups[lowercased_format_name].insert(lowercased_alias);
 }
 
-std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
+VectorWithMemoryTracking<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
 {
     const auto lowercased_format_name = boost::to_lower_copy(format_name);
 
@@ -1124,13 +1125,13 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
         if (const auto it = format_aliases.find(name); it != format_aliases.end())
             canonical = it->second;
 
-        std::vector<String> spellings{canonical};
+        VectorWithMemoryTracking<String> spellings{canonical};
         if (const auto it = format_alias_groups.find(canonical); it != format_alias_groups.end())
             spellings.insert(spellings.end(), it->second.begin(), it->second.end());
         return spellings;
     };
 
-    std::vector<String> format_names = spellings_of(lowercased_format_name);
+    VectorWithMemoryTracking<String> format_names = spellings_of(lowercased_format_name);
 
     /// A format registered via registerWithNamesAndTypes reads the files of its base format:
     /// e.g. a lake of `.csv` files with a header row is read with the `CSVWithNames` format.
@@ -1151,7 +1152,7 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
 
     /// The format name itself is registered as a file extension for every input and output
     /// format, so the lowercased format name always ends up in the result.
-    std::set<String> extensions{lowercased_format_name};
+    SetWithMemoryTracking<String> extensions{lowercased_format_name};
     for (const auto & name : format_names)
     {
         if (const auto it = format_file_extensions.find(name); it != format_file_extensions.end())
@@ -1291,6 +1292,14 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
+void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
+{
+    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1411,6 +1420,12 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
     return target.is_tty_friendly;
 }
 
+bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.sanitizes_data_for_terminal;
+}
+
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
 {
     const auto & target = getCreators(name);
@@ -1448,9 +1463,9 @@ void FormatFactory::checkFormatName(const String & name) const
         throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown format {}", name);
 }
 
-std::vector<String> FormatFactory::getAllInputFormats() const
+VectorWithMemoryTracking<String> FormatFactory::getAllInputFormats() const
 {
-    std::vector<String> input_formats;
+    VectorWithMemoryTracking<String> input_formats;
     for (const auto & [format_name, creators] : dict)
     {
         if (creators.input_creator || creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)

@@ -770,9 +770,9 @@ public:
     /// The same as above but does not hold vector of data parts.
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
-    /// Removes the snapshot of this table from the query-scoped snapshot cache of
-    /// `enable_shared_storage_snapshot_in_query`, so that the next `getStorageSnapshot` in the query
-    /// takes a fresh one. Holders of the removed snapshot keep it.
+    /// Removes the snapshot and the metadata of this table from the query-scoped caches of
+    /// `enable_shared_storage_snapshot_in_query`, so that the next reads in the query take fresh ones.
+    /// Holders of the removed snapshot keep it.
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
@@ -1074,9 +1074,13 @@ public:
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout);
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
 
-    /// Removes all parts covered by drop_range from the working set parts.
+    /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
+    virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
+
+    /// Removes all parts covered by drop_range from the working set parts and returns the ones that were active.
     /// Used in REPLACE PARTITION command.
-    void removePartsInRangeFromWorkingSet(MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock);
+    DataPartsVector removePartsInRangeFromWorkingSet(
+        MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout);
 
     DataPartsVector grabActivePartsToRemoveForDropRange(
         MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, const DataPartsAnyLock & lock);
@@ -1128,8 +1132,14 @@ public:
     /// Same as above, but also returns list of parts to remove from ZooKeeper.
     /// It includes parts that have been just removed by these method
     /// and Outdated parts covered by drop_range that were removed earlier for any reason.
+    /// With clear_without_timeout all these parts are removed without waiting for old_parts_lifetime.
     PartsToRemoveFromZooKeeper removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
-        MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool create_empty_part = true, bool clone_to_detached = false);
+        MergeTreeTransaction * txn,
+        const MergeTreePartInfo & drop_range,
+        DataPartsLock & lock,
+        bool create_empty_part = true,
+        bool clone_to_detached = false,
+        bool clear_without_timeout = true);
 
     /// Restores Outdated part and adds it to working set
     void restoreAndActivatePart(const DataPartPtr & part);
@@ -1255,7 +1265,8 @@ public:
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
     /// which checks the user's access to their functions and rejects functions that are not executed in the background.
-    static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context);
+    /// Defaults reset by column TTLs are skipped if not `analyze_ttl_defaults`, like typed defaults on `RESTORE`.
+    static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
@@ -1439,8 +1450,23 @@ public:
     /// Extracts MergeTreeData of other *MergeTree* storage
     ///  and checks that their structure suitable for ALTER TABLE ATTACH PARTITION FROM
     /// Tables structure should be locked.
-    MergeTreeData & checkStructureAndGetMergeTreeData(const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const;
-    MergeTreeData & checkStructureAndGetMergeTreeData(IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const;
+    /// A different partition key is an error unless `allow_different_partition_key` is set. A caller that sets it
+    /// must check `hasSamePartitionKey`, and find the partition of every part with `getPartitionOfAdoptedParts`
+    /// if the partition keys are different.
+    MergeTreeData & checkStructureAndGetMergeTreeData(
+        const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+        bool allow_different_partition_key = false) const;
+    MergeTreeData & checkStructureAndGetMergeTreeData(
+        IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+        bool allow_different_partition_key = false) const;
+
+    /// Whether the partition keys of two tables have the same definition.
+    static bool hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs);
+
+    /// The partition in `ALTER TABLE ... ATTACH PARTITION ... FROM` is a partition of the source table. It matters
+    /// if the source table has a different partition key: its partitions are parsed with that key. Returns the
+    /// source table in this case, and nullptr if the command is another one or the partition keys are the same.
+    std::shared_ptr<const MergeTreeData> tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const;
 
     /// Level for a part adopted from `source_data` (ATTACH/REPLACE PARTITION FROM, CLONE AS,
     /// MOVE PARTITION TO TABLE). Preserve the source level only when this table merges parts
@@ -1451,6 +1477,8 @@ public:
         return merging_params.hasSameMergeSemantics(source_data.merging_params) ? source_level : 0;
     }
 
+    /// `adopted_partition` is the partition of this table for a part of a table with a different partition key
+    /// (see `getPartitionOfAdoptedParts`). It replaces the partition of the source part in the clone.
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> cloneAndLoadDataPart(
         const MergeTreeData::DataPartPtr & src_part,
         const String & tmp_part_prefix,
@@ -1459,7 +1487,8 @@ public:
         const IDataPartStorage::ClonePartParams & params,
         const ReadSettings & read_settings,
         const WriteSettings & write_settings,
-        bool must_on_same_disk);
+        bool must_on_same_disk,
+        const MergeTreePartition * adopted_partition = nullptr);
 
     /// Clone part for shared merge tree
     MergeTreeData::MutableDataPartPtr cloneAndLoadDataPartOnSameDiskTransacitonal(
@@ -1805,12 +1834,22 @@ public:
     PatchPartMetadata getPatchPartMetadata(const IMergeTreeDataPart & patch_part, ContextPtr local_context) const;
 
     /// Returns the effective sorting key for applying a v2 patch part:
-    /// the longest common prefix of the patch's persisted sorting key and the table's current sorting key.
-    std::shared_ptr<const KeyDescription> getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const;
+    /// the longest common prefix of the patch's persisted sorting key and the table's current sorting key,
+    /// and whether rows with equal values of that key are sorted by `(_block_number, _block_offset)` in the patch.
+    std::pair<std::shared_ptr<const KeyDescription>, bool> getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const;
 
     static MergingParams getMergingParamsForPatchParts();
 
+    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
+
+    /// Whether the table may have patch parts, according to the settings in effect.
+    std::expected<void, PreformattedMessage> supportsPatchParts() const;
+
+    /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
+    /// of the parts it patches, so it must not change a column that a TTL expression depends on.
+    static std::expected<void, PreformattedMessage> supportsLightweightUpdateOfColumns(
+        const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context);
 
     /// TODO: make enabled by default in the next release if no problems found.
     bool allowRemoveStaleMovingParts() const;
@@ -2114,7 +2153,7 @@ protected:
     void checkProperties(
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
-        bool attach,
+        bool is_stored_definition,
         bool allow_empty_sorting_key,
         bool allow_nullable_key_,
         ContextPtr local_context,
@@ -2131,7 +2170,7 @@ protected:
     void setProperties(
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
-        bool attach = false,
+        bool is_stored_definition = false,
         ContextPtr local_context = nullptr);
 
     /// The part of `setProperties` that runs after `new_metadata` is published.

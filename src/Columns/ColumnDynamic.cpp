@@ -1906,12 +1906,12 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     }
 }
 
-void ColumnDynamic::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
+void ColumnDynamic::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
 {
     variant_column_ptr->applyNullMap(null_map);
 }
 
-void ColumnDynamic::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnDynamic::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(
