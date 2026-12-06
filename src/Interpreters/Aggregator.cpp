@@ -1682,8 +1682,9 @@ void NO_INLINE Aggregator::executeImpl(
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
+    /// Only the hash path feeds the keys it inserts to `distinct_key_counter`.
     if constexpr (!for_sub_range && isDirectIndexMethod<Method>)
-        if (!direct_index_keys.empty() && !no_more_keys && !all_keys_are_const && !params.top_k
+        if (!direct_index_keys.empty() && !no_more_keys && !all_keys_are_const && !params.top_k && !distinct_key_counter
             && executeDirectIndexBlock(method, aggregates_pool, row_begin, row_end, key_columns, aggregate_instructions,
                 direct_index_backoff, direct_index_max_cells))
             return;
@@ -1944,7 +1945,7 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
         {
             /// Taken whole only when its new keys cannot pass the threshold that the slices would detect within the block.
             const size_t table_size = method.data.size();
-            if (!direct_index_keys.empty() && !params.top_k && table_size < threshold
+            if (!direct_index_keys.empty() && !params.top_k && !distinct_key_counter && table_size < threshold
                 && executeDirectIndexBlock(method, result.aggregates_pool, row_begin, row_end, key_columns, aggregate_instructions,
                     result.direct_index_backoff, std::min<UInt64>(direct_index_max_cells, threshold - table_size)))
                 return row_end;
