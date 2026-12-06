@@ -9,6 +9,8 @@ BAD_ARGUMENTS
 -- RabbitMQ: SQL SECURITY INVOKER removes the definer
 dropped
 -- RabbitMQ: DROP TABLE releases the definer
+1
+0
 dropped
 -- NATS: a definer cannot be dropped while a table uses it
 1
@@ -21,6 +23,8 @@ BAD_ARGUMENTS
 -- NATS: SQL SECURITY INVOKER removes the definer
 dropped
 -- NATS: DROP TABLE releases the definer
+1
+0
 dropped
 -- Pulsar: a definer cannot be dropped while a table uses it
 1
@@ -33,6 +37,8 @@ BAD_ARGUMENTS
 -- Pulsar: SQL SECURITY INVOKER removes the definer
 dropped
 -- Pulsar: DROP TABLE releases the definer
+1
+0
 dropped
 -- S3Queue: a definer cannot be dropped while a table uses it
 1
@@ -45,6 +51,8 @@ BAD_ARGUMENTS
 -- S3Queue: SQL SECURITY INVOKER removes the definer
 dropped
 -- S3Queue: DROP TABLE releases the definer
+1
+0
 dropped
 -- AzureQueue: a definer cannot be dropped while a table uses it
 1
@@ -57,6 +65,8 @@ BAD_ARGUMENTS
 -- AzureQueue: SQL SECURITY INVOKER removes the definer
 dropped
 -- AzureQueue: DROP TABLE releases the definer
+1
+0
 dropped
 -- RabbitMQ: a definer is refused with a schema from the named collection
 BAD_ARGUMENTS

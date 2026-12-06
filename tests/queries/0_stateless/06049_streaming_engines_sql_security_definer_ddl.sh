@@ -35,7 +35,7 @@ cleanup()
             $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${e}_${t} SYNC" 2>/dev/null
         done
         $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_${e}" 2>/dev/null
-        $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_${e}_1, ${u}_${e}_2, ${u}_${e}_3, ${u}_${e}_4" 2>/dev/null
+        $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_${e}_1, ${u}_${e}_2, ${u}_${e}_3, ${u}_${e}_4, '${u}_${e}_3:definer'" 2>/dev/null
     done
 }
 trap cleanup EXIT
@@ -85,7 +85,8 @@ create_table()
 
 for e in $engines; do
     t="${e}_t"
-    $CLICKHOUSE_CLIENT -q "CREATE USER ${u}_${e}_1, ${u}_${e}_2, ${u}_${e}_3, ${u}_${e}_4"
+    $CLICKHOUSE_CLIENT -q "CREATE USER ${u}_${e}_1, ${u}_${e}_2, ${u}_${e}_4"
+    $CLICKHOUSE_CLIENT -q "CREATE USER ${u}_${e}_3 IN memory"
 
     echo "-- $e: a definer cannot be dropped while a table uses it"
     $CLICKHOUSE_CLIENT --enable_pulsar 1 -q "$(create_table "$e" "$t" "" "${connection[$e]:+SETTINGS ${connection[$e]}} DEFINER = ${u}_${e}_1 SQL SECURITY DEFINER")"
@@ -105,8 +106,11 @@ for e in $engines; do
     $CLICKHOUSE_CLIENT -q "DROP USER ${u}_${e}_2" && echo "dropped"
 
     echo "-- $e: DROP TABLE releases the definer"
+    # The definer of an ephemeral user is stored as a copy, which is removed when no table uses it any more.
     $CLICKHOUSE_CLIENT -q "ALTER TABLE $t MODIFY SQL SECURITY DEFINER DEFINER = ${u}_${e}_3"
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.users WHERE name = '${u}_${e}_3:definer'"
     $CLICKHOUSE_CLIENT -q "DROP TABLE $t SYNC"
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.users WHERE name = '${u}_${e}_3:definer'"
     $CLICKHOUSE_CLIENT -q "DROP USER ${u}_${e}_3" && echo "dropped"
 done
 
