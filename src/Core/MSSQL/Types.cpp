@@ -514,12 +514,17 @@ DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name
         case TypeId::MONEY_N:
             return createDecimal<DataTypeDecimal>(type.size == 4 ? 10 : 19, 4);
 
+        /// A value without a time zone is the date and time that is written in it, whoever reads it. It is this
+        /// local time in UTC: the value is shown as it is in SQL Server and a string is compared with it as it is
+        /// written, with any time zone of the session and of the server. A type without a time zone would take
+        /// the time zone of the session that creates it, which is not in the definition of a table.
+        /// A `datetimeoffset` is a point in time, which is shown in UTC as well.
         case TypeId::DATETIME:
-            return std::make_shared<DataTypeDateTime64>(3);
+            return std::make_shared<DataTypeDateTime64>(3, "UTC");
         case TypeId::DATETIME4:
-            return std::make_shared<DataTypeDateTime64>(0);
+            return std::make_shared<DataTypeDateTime64>(0, "UTC");
         case TypeId::DATETIME_N:
-            return std::make_shared<DataTypeDateTime64>(type.size == 4 ? 0 : 3);
+            return std::make_shared<DataTypeDateTime64>(type.size == 4 ? 0 : 3, "UTC");
 
         case TypeId::DATE_N:
             return std::make_shared<DataTypeDate32>();
@@ -527,7 +532,7 @@ DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name
             return std::make_shared<DataTypeTime64>(type.scale);
         case TypeId::DATETIME2_N:
         case TypeId::DATETIMEOFFSET_N:
-            return std::make_shared<DataTypeDateTime64>(type.scale);
+            return std::make_shared<DataTypeDateTime64>(type.scale, "UTC");
 
         case TypeId::GUID:
             return std::make_shared<DataTypeUUID>();

@@ -15,12 +15,12 @@ c_decimal_38_10	Nullable(Decimal(38, 10))
 c_date	Nullable(Date32)
 c_time_0	Nullable(Time64(0))
 c_time_7	Nullable(Time64(7))
-c_datetime2_0	Nullable(DateTime64(0))
-c_datetime2_3	Nullable(DateTime64(3))
-c_datetime2_7	Nullable(DateTime64(7))
-c_datetimeoffset_7	Nullable(DateTime64(7))
-c_datetime	Nullable(DateTime64(3))
-c_smalldatetime	Nullable(DateTime64(0))
+c_datetime2_0	Nullable(DateTime64(0, \'UTC\'))
+c_datetime2_3	Nullable(DateTime64(3, \'UTC\'))
+c_datetime2_7	Nullable(DateTime64(7, \'UTC\'))
+c_datetimeoffset_7	Nullable(DateTime64(7, \'UTC\'))
+c_datetime	Nullable(DateTime64(3, \'UTC\'))
+c_smalldatetime	Nullable(DateTime64(0, \'UTC\'))
 c_guid	Nullable(UUID)
 --- The values, the types without a length prefix, strings: code pages, UTF-16, values in chunks, legacy large values
 Row 1:
@@ -172,8 +172,8 @@ hex(c_binary):        ᴺᵁᴸᴸ
 hex(c_varbinary_max): ᴺᵁᴸᴸ
 hex(c_image):         ᴺᵁᴸᴸ
 hex(c_udt):           ᴺᵁᴸᴸ
---- A local time is read in the time zone of the session or of the column, a time with an offset is a point in time
-2024-02-29 12:34:56.789	2024-02-29 12:34:56.997	2024-03-01 03:00:00.1234567
+--- A local time is shown as it is written with any time zone of the session, or read in the time zone of a declared column. A time with an offset is a point in time
+2024-02-29 12:34:56.789	2024-02-29 12:34:56.997	2024-02-29 18:00:00.1234567
 2024-02-29 12:34:56.789	2024-02-29 13:00:00.1234567
 --- Columns of other types: the values are converted. A NULL in a column that is not Nullable
 -2147483648	-9223372036854776000	2024-02-29	2024-02-29 12:34:56	-1234567	01234567-89ab-cdef-0123-456789abcdef	1
@@ -259,7 +259,7 @@ query: SELECT "id" FROM "numbers"
 query: SELECT "name" FROM "numbers"
 query: SELECT "c_int" FROM "types"
 query: SELECT "c_int" FROM "types" WHERE "c_int" IS NULL
---- Local times close to a change of the offset of the time zone: an equality is not sent, a bound is sent moved by two days
+--- Local times close to a change of the offset of the time zone of the column: an equality is not sent, a bound is sent moved by two days
 0
 -2147483648
 query: SELECT "c_datetime2_7" FROM "types"
