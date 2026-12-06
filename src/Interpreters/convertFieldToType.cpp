@@ -658,6 +658,11 @@ Field materializeIntegerAsDateOrTime(
 /// `DateTime`, the value of an `Enum` or an `Interval` - and reading it as a raw number would store a wrong value:
 /// `toDate32('2200-01-01')` would become a unix timestamp in 1970, and `toDateTime('2026-01-02 12:34:56')` a `Time`
 /// duration of 56 years. Such a source keeps the conversion it gets under the default `ignore` mode.
+///
+/// The `Field` of a `Dynamic` constant carries no type, so its integer is read as a plain number - the only reading
+/// available, and the one the range check of the default `ignore` mode already applies to it. A `Variant` constant
+/// does not carry its discriminator either: its integer is a plain number unless an alternative of the `Variant` is
+/// a typed value with an integer carrier (`Variant(Int64, Date32)` is ambiguous and keeps the conversion of `ignore`).
 bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
 {
     if (!from_type_hint)
@@ -671,6 +676,20 @@ bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
             hint = low_cardinality_hint->getDictionaryType().get();
         else
             break;
+    }
+    if (isDynamic(*hint))
+        return true;
+    if (const auto * variant_hint = typeid_cast<const DataTypeVariant *>(hint))
+    {
+        for (const auto & alternative : variant_hint->getVariants())
+        {
+            const auto carrier = alternative->getDefault().getType();
+            const bool integer_carrier
+                = carrier == Field::Types::UInt64 || carrier == Field::Types::Int64 || carrier == Field::Types::Bool;
+            if (integer_carrier && !isPlainIntegerSourceHint(alternative.get()))
+                return false;
+        }
+        return true;
     }
     const WhichDataType which_hint(*hint);
     return (which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool";

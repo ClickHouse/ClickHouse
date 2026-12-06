@@ -126,3 +126,18 @@ CREATE TABLE t_overflow_values_nested_dt (arr Array(DateTime('UTC'))) ENGINE = M
 INSERT INTO t_overflow_values_nested_dt VALUES ([toDate32('2200-01-01')]);
 SELECT * FROM t_overflow_values_nested_dt;
 DROP TABLE t_overflow_values_nested_dt;
+
+SELECT '-- an integer carried by Dynamic or Variant follows the setting like CAST';
+SET input_format_values_deduce_templates_of_expressions = 0;
+SET date_time_overflow_behavior = 'throw';
+CREATE TABLE t_overflow_values_dynamic (a Time) ENGINE = Memory;
+INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(4000000) AS Dynamic)); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(4000000) AS Variant(Int64, String))); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(100) AS Dynamic));
+SELECT toInt32(a) FROM t_overflow_values_dynamic;
+DROP TABLE t_overflow_values_dynamic;
+SELECT a FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Variant(Int64, String))]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SET date_time_overflow_behavior = 'saturate';
+SELECT arrayMap(x -> toInt32(x), a), a = CAST([CAST(toInt64(4000000) AS Variant(Int64, String))] AS Array(Time))
+FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Variant(Int64, String))]);
+SELECT arrayMap(x -> toInt32(x), a) FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Dynamic)]);
