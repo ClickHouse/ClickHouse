@@ -582,6 +582,12 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
     LOG_INFO(log, "Waiting for the mutation {}", mutation_id);
 
+    /// The replicas to wait for are the replicas that exist when the query starts waiting: a replica that is created later
+    /// is not required, so that a concurrent scale-out does not delay the query (the same as in `ReplicatedMergeTree`).
+    Strings replicas_to_wait;
+    if (mutations_sync >= 2)
+        replicas_to_wait = getZooKeeper()->getChildren(fs::path(zookeeper_path) / "replicas");
+
     /// Load the current list of mutations: an earlier mutation that has failed on this replica
     /// could have been killed on another replica, and then its failure must not be reported.
     {
@@ -646,8 +652,9 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
         Strings unfinished_replicas;
         Strings unfinished_inactive_replicas;
-        for (const auto & replica : zookeeper->getChildren(fs::path(zookeeper_path) / "replicas"))
+        for (const auto & replica : replicas_to_wait)
         {
+            /// A replica that is dropped meanwhile is not waited for.
             String pointer_str;
             if (!zookeeper->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", pointer_str))
                 continue;
