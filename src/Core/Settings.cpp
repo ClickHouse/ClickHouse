@@ -1101,7 +1101,7 @@ The number of read sessions, the number of streams and the size of the data that
     DECLARE(Bool, bigquery_storage_read_api_filter_push_down, true, R"(
 When reading from BigQuery through the Storage Read API (`bigquery_use_storage_read_api`), send the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse to BigQuery as the row restriction of the read session, so that BigQuery returns only the rows that satisfy them and skips the partitions and clustered blocks that have none.
 
-These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
+These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME` (declared in a time zone with a fixed offset, such as `UTC`), `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
 )", 0, \
         {"26.12", true, true, "New setting to push the filter of a query down to BigQuery when reading through the Storage Read API."}) \
     DECLARE(UInt64, hsts_max_age, 0, R"(
@@ -4873,6 +4873,14 @@ Possible values:
 
 - Any positive integer. Recommended range of values: \[1000, 100000\].
 )", 0) \
+    DECLARE(UInt64ZeroOrAtLeastTwo, max_external_merge_fan_in, 64, R"(
+Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
+
+Smaller nonzero values reduce the number of active readers but can require more disk I/O. This setting does not change the spill threshold or bound total query memory.
+
+Possible values are `0` for unlimited fan-in, or integers starting from `2`. With `0`, all temporary files enter the final merge directly, without intermediate merges.
+)", 0, \
+        {"26.12", 0, 64, "New setting to limit the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` JOINs, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. A value of `0` preserves unlimited fan-in."}) \
     DECLARE(UInt64, join_on_disk_max_files_to_merge, 64, R"(
 Limits the number of files allowed for parallel sorting in MergeJoin operations when they are executed on disk.
 
@@ -6086,7 +6094,7 @@ See also:
 )", 0) \
     \
     DECLARE(UInt64, min_free_disk_space_for_temporary_data, 0, R"(
-The minimum disk space to keep while writing temporary data used in external sorting and aggregation.
+The minimum free disk space, in bytes, to keep while writing temporary data for external sorting, `full_sorting_merge` joins, aggregation, `DISTINCT` and `LIMIT BY`.
 )", 0) \
     \
     DECLARE(DefaultTableEngine, default_temporary_table_engine, DefaultTableEngine::Memory, R"(
@@ -11251,6 +11259,20 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"25.12", false, true, "New setting. Add optimization to remove unused columns in query plan."}) \
+    DECLARE(Bool, query_plan_remove_unused_subcolumns, true, R"(
+Toggles a query-plan-level optimization which reads the subcolumns of a column in place of the whole column when the query uses nothing else of it. For example, `SELECT t.a FROM (SELECT * FROM tab)` reads only `t.a`.
+Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
+
+<Note>
+This is an expert-level setting which should only be used for debugging by developers. The setting may change in future in backward-incompatible ways or be removed.
+</Note>
+
+Possible values:
+
+- 0 - Disable
+- 1 - Enable
+)", 0, \
+        {"26.12", false, true, "New setting to read the subcolumns of a column in place of the whole column when the query uses nothing else of it."}) \
     DECLARE(Bool, kill_throw_if_noop, true, R"(
 Controls whether [`KILL QUERY`](/reference/statements/kill#kill-query) and [`KILL MUTATION`](/reference/statements/kill#kill-mutation) throw an exception when their `WHERE` clauses match no rows.
 
@@ -11614,9 +11636,9 @@ implementation.
 )", EXPERIMENTAL, \
         {"26.8", "auto", "auto", "New setting: selects the UNIQUE KEY probe implementation (currently only the simple baseline exists)"}) \
     DECLARE(UInt64, unique_key_sst_reader_cache_max_probe_rows, 128, R"(
-The largest `UNIQUE KEY` deduplication probe, in rows, that uses the cache of opened SST readers (server setting `unique_key_sst_reader_cache_size_bytes`). For an `INSERT`, a probe is one inserted block after the split by partition. `0` means the cache is never used.
+The largest `UNIQUE KEY` deduplication probe, in rows, that uses the cache of opened SST readers (server setting `unique_key_sst_reader_cache_size_bytes`). Applies only when the server has no `UNIQUE KEY` index block cache (server setting `unique_key_index_cache_size_bytes` is `0`); with it, every probe uses the cache. For an `INSERT`, a probe is one inserted block after the split by partition. `0` sends every probe to a reader of its own when the server has no block cache.
 
-A larger probe opens its own reader for each part: a cached reader opens a read buffer for every batch of keys it reads, which costs a large probe more than the cache saves.
+A larger probe opens its own reader for each part: without the block cache, a cached reader opens a read buffer for every batch of keys it reads, which costs a large probe more than the cache saves.
 )", EXPERIMENTAL, \
         {"26.12", 128, 128, "New setting: the largest UNIQUE KEY deduplication probe, in rows, that uses the cache of opened SST readers"}) \
     DECLARE_WITH_ALIAS(Bool, enable_unique_key, false, R"(
@@ -11644,6 +11666,10 @@ Allows using the experimental `Wallaby` compression codec.
 Enables the `GDeflate` compression codec.
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to enable the experimental `GDeflate` compression codec."}) \
+    DECLARE(Bool, enable_minlz_codec, false, R"(
+Enables the `MinLZ` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `MinLZ` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \
@@ -12112,6 +12138,10 @@ With `make_distributed_plan`, send join runtime filters built in one stage to th
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \
         {"26.10", 100000, 100000, "New setting bounding how many log lines a stateless-worker task buffers for forwarding to the coordinator between status polls; excess lines are dropped and counted. New feature, so the previous value equals the default."}) \
+    DECLARE(Bool, enable_mssql, false, R"(
+Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_engine, false, R"(
 Enable the `YTsaurus` table engine for integration with YTsaurus.
 )", EXPERIMENTAL, allow_experimental_ytsaurus_table_engine, \
@@ -12161,11 +12191,15 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
         {"25.10", 10000, 10000, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_bytes, 512_KiB, R"(
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_hash_functions, 3, R"(
 Number of hash functions in a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+It applies only to a runtime filter sent between servers (see `distributed_plan_join_runtime_filters`). Any other runtime filter sets one bit in each of the 8 words of a 32-byte block.
 )", 0, \
         {"26.9", 3, 3, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 3, 3, "New setting"}) \
@@ -12181,6 +12215,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
         {"26.1", 30, 30, "New setting"}) \
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, R"(
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
+
+A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \
