@@ -2020,11 +2020,12 @@ private:
 
     /// Decides the undecided rows of a comparison of arrays whose elements consist only of `String` and `FixedString`
     /// (inside `Array`, `Tuple`, `Nullable` and `LowCardinality`) where the arrays are equal after the cast to their
-    /// common type: `decide_equal(row)` is called for them, and the number of the remaining undecided rows is returned.
-    /// Values of these types that are equal after the cast are equal zero-padded too, and a NULL is equal only to
-    /// another NULL in both comparisons, so such arrays are equal for the element by element comparison as well.
-    /// A single comparison of the cast arrays, as for arrays of the same type, decides the common case of equal arrays
-    /// without gathering their elements.
+    /// common type with the trailing zero bytes of `FixedString` stripped: `decide_equal(row)` is called for them, and
+    /// the number of the remaining undecided rows is returned. A `FixedString` without its trailing zero bytes is equal
+    /// to a `String` or another `FixedString` only when they are equal zero-padded, and a NULL is equal only to another
+    /// NULL in both comparisons, so such arrays are equal for the element by element comparison as well. A single
+    /// comparison of the cast arrays, as for arrays of the same type, decides the common case of equal arrays (including
+    /// a `''` paired with a zero-filled `FixedString`, as `arrayResize` pads them) without gathering their elements.
     template <typename DecideEqual>
     static size_t decideEqualStringArrayRows(
         const ColumnWithTypeAndName & column_type_name0,
@@ -2048,8 +2049,8 @@ private:
         if (!common_type)
             return num_undecided;
 
-        ColumnPtr column0 = castColumn(column_type_name0, common_type);
-        ColumnPtr column1 = castColumn(column_type_name1, common_type);
+        ColumnPtr column0 = castColumn(column_type_name0, common_type, nullptr, /* fixed_string_to_string_strip_trailing_zeros= */ true);
+        ColumnPtr column1 = castColumn(column_type_name1, common_type, nullptr, /* fixed_string_to_string_strip_trailing_zeros= */ true);
         const bool is_const0 = isColumnConst(*column0);
         const bool is_const1 = isColumnConst(*column1);
         if (is_const0)
