@@ -702,12 +702,15 @@ public:
         return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (auto res = executeMap(arguments, result_type))
             return res;
 
         if (auto res = executeObject(arguments, result_type))
+            return res;
+
+        if (auto res = executeDynamicNeedleByActiveType(arguments, result_type, input_rows_count))
             return res;
 
         /// The dictionary of LowCardinality holds the text of a value, and several texts decode to the same bytes of a
@@ -736,6 +739,38 @@ private:
     using ResultColumnPtr = decltype(ResultColumnType::create());
 
     using NullMaps = std::pair<const NullMap *, const NullMap *>;
+
+    /// The type of a `Dynamic` needle does not tell the type of its value. A value that is a `FixedString(N, 'representation')` is compared with
+    /// the elements in its own type, as `equals` does: the elements that are a `String` are decoded to bytes, so every spelling of the bytes
+    /// is found. The needle is read row by row, in the active type of the row, and the rows that hold no such value keep the generic path.
+    [[nodiscard]] ColumnPtr executeDynamicNeedleByActiveType(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    {
+        const auto & needle = arguments[1];
+        if (!isDynamic(needle.type) || !checkAndGetDataType<DataTypeArray>(arguments[0].type.get())
+            || !columnHoldsRepresentedFixedString(*needle.column, needle.type))
+            return nullptr;
+
+        auto result = ResultColumnType::create();
+        result->reserve(input_rows_count);
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            ColumnsWithTypeAndName row_arguments = arguments;
+            row_arguments[0].column = arguments[0].column->cut(row, 1);
+            row_arguments[1].column = needle.column->cut(row, 1);
+
+            const DataTypePtr active_type = getActiveValueType(*row_arguments[1].column, 0, needle.type);
+            if (hasFixedStringWithTextRepresentation(*active_type))
+            {
+                row_arguments[1].column = castColumn(row_arguments[1], active_type);
+                row_arguments[1].type = active_type;
+            }
+
+            const ColumnPtr row_result = executeImpl(row_arguments, result_type, 1);
+            result->getData().push_back(static_cast<ResultType>(row_result->getUInt(0)));
+        }
+        return result;
+    }
 
     /// FixedString(N, 'representation') stores raw bytes, while String values are its text representation.
     /// The specialized implementations (e.g. for constant arrays) compare values as is, so the array elements and

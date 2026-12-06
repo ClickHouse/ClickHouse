@@ -289,3 +289,9 @@ SELECT multiIf(1, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT * FROM 
 
 SELECT '-- A date-time in a Variant of a parameter keeps its instant';
 SELECT arrayMap(x -> toUnixTimestamp(variantElement(x.2, $$DateTime('America/New_York')$$)), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), CAST(toDateTime(1636266600, 'America/New_York') AS Variant(DateTime('America/New_York'), UInt64))), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), CAST(toDateTime(1636266600, 'America/New_York') AS Variant(DateTime('America/New_York'), UInt64))), 1));
+
+SELECT '-- A Dynamic needle that holds a represented FixedString is searched by its bytes';
+SELECT 'ABCD' = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), has(['ABCD'], CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)), indexOf(['ABCD'], CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)), countEqual(['ABCD'], CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic));
+SELECT arrayExists(x -> x = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), ['ABCD']) SETTINGS optimize_rewrite_array_exists_to_has = 0;
+SELECT arrayExists(x -> x = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), ['ABCD']) SETTINGS optimize_rewrite_array_exists_to_has = 1;
+SELECT has(['ABCD', '0102'], d), indexOf(['0102', 'ABCD'], d), countEqual(['ABCD', 'abcd', '0102'], d) FROM (SELECT arrayJoin([CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), CAST('ABCD' AS Dynamic), CAST(1 AS Dynamic), NULL::Dynamic]) AS d) ORDER BY 1 DESC, 2 DESC, 3 DESC;

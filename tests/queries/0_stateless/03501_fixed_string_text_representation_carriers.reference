@@ -227,3 +227,11 @@ AKb	7A7A
 6162
 -- A date-time in a Variant of a parameter keeps its instant
 [1636266600,1636266600]
+-- A Dynamic needle that holds a represented FixedString is searched by its bytes
+1	1	1	1
+1
+1
+1	2	2
+1	2	1
+0	0	0
+0	0	0
