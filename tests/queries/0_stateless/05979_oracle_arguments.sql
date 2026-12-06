@@ -56,8 +56,11 @@ SELECT X FROM oracle_table; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 INSERT INTO oracle_table VALUES (1); -- { serverError INCORRECT_QUERY }
 DROP TABLE oracle_table;
 
--- The structure is asked from Oracle before the insert is refused.
-INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password') VALUES (1); -- { serverError ALL_CONNECTION_TRIES_FAILED }
+-- An insert into the table function with a query is refused before a connection is made: Oracle is not asked for the structure.
+INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password') VALUES (1); -- { serverError INCORRECT_QUERY }
+INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password') SELECT 1 AS x; -- { serverError INCORRECT_QUERY }
+-- An insert into a table connects.
+INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', 'employees', 'user', 'password') (ID) VALUES (1); -- { serverError ALL_CONNECTION_TRIES_FAILED }
 
 -- The settings of the table function are kept in the definition of a table that is created from it.
 CREATE TABLE oracle_table (X Int64) AS oracle('127.0.0.1:1', 'service', 'employees', 'user', 'password', SETTINGS connect_timeout = 3, fetch_size = 100);

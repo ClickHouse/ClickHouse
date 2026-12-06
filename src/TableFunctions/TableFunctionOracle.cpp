@@ -28,6 +28,7 @@ namespace OracleSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -66,9 +67,13 @@ private:
 StoragePtr TableFunctionOracle::executeImpl(
     const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
-    /// An insert into the result of a query passed to Oracle is refused by the storage when something is written.
-    /// It is not refused here by `is_insert_query`: `CREATE TABLE ... AS oracle(...)` sets it as well, and such a table is read.
-    UNUSED(is_insert_query);
+    /// `INSERT INTO FUNCTION` with a query is refused before the storage is created, so that Oracle is not asked for
+    /// the columns of the query only to refuse the insert. It is the only caller that sets `is_insert_query` and passes
+    /// no columns: `CREATE TABLE ... AS oracle(...)` sets it as well, with the columns of the table, and such a table
+    /// is read. An insert into it is refused by the storage.
+    if (is_insert_query && cached_columns.empty() && configuration->table_or_query.isQuery())
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "Cannot INSERT into the `oracle` table function: it represents the result of a query passed to Oracle, which is read-only");
 
     auto result = std::make_shared<StorageOracle>(
         StorageID(getDatabaseName(), table_name),
