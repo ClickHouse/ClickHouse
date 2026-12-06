@@ -249,6 +249,7 @@ private:
             std::optional<UInt64> ndv;
             UInt64 ndv_upper_bound = 0;
             bool ndv_from_metadata = false;
+            UInt64 rows_of_guessed_ndv = 0;
         };
         VectorWithMemoryTracking<VectorWithMemoryTracking<EquivMember>> equiv_classes; /// members of each distinct equivalence class
         VectorWithMemoryTracking<VectorWithMemoryTracking<TUInt>> rel_to_classes; /// relation id -> indices into equiv_classes
@@ -465,7 +466,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 if (!relation || *relation >= num_relations)
                     continue;
                 auto ndv = getColumnStats(query_graph, dp_table, sources, equiv_member.getColumnName());
-                members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound, ndv.from_metadata});
+                members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound, ndv.from_metadata, ndv.rows_of_guessed_ndv});
                 relations |= members.back().relation_bit;
                 columns.push_back(equiv_member);
             }
@@ -1135,7 +1136,8 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
                     has_right = true;
                 else
                     continue;
-                key_distinct_values.add(equiv_member.ndv, equiv_member.ndv_upper_bound, equiv_member.ndv_from_metadata);
+                key_distinct_values.add(
+                    equiv_member.ndv, equiv_member.ndv_upper_bound, equiv_member.ndv_from_metadata, equiv_member.rows_of_guessed_ndv);
             }
             if (has_left && has_right)
                 applyEquiKeyDistinctValues(estimate, key_distinct_values);

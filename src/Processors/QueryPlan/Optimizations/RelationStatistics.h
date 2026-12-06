@@ -51,16 +51,19 @@ struct KeyDistinctValues
 {
     UInt64 max_ndv = 0;
     UInt64 max_ndv_upper_bound = 0;
-    /// The largest row count of a key without a known number of distinct values.
+    /// The largest row count of a key without a known number of distinct values, or with a guessed one.
     UInt64 max_rows_without_ndv = 0;
     bool has_ndv_from_metadata = false;
 
-    void add(std::optional<UInt64> ndv, UInt64 upper_bound, bool from_metadata)
+    /// `rows_of_guessed_ndv` is the row count of the relation of a key whose `ndv` is a guess
+    /// (`ColumnStatsOrigin::SyntheticFallback`, e.g. a tenth of the rows for `basic` statistics), 0 otherwise.
+    void add(std::optional<UInt64> ndv, UInt64 upper_bound, bool from_metadata, UInt64 rows_of_guessed_ndv = 0)
     {
         max_ndv = std::max(max_ndv, ndv.value_or(0));
         max_ndv_upper_bound = std::max(max_ndv_upper_bound, upper_bound);
         if (!ndv)
             max_rows_without_ndv = std::max(max_rows_without_ndv, upper_bound);
+        max_rows_without_ndv = std::max(max_rows_without_ndv, rows_of_guessed_ndv);
         has_ndv_from_metadata |= ndv && from_metadata;
     }
 
@@ -70,6 +73,8 @@ struct KeyDistinctValues
     /// its relation of 10000 rows and without a known number of distinct values, would then make the join 100 times
     /// larger than its foreign key side. With the row count of that key as well, the join of a foreign key with its
     /// primary key stays as large as the foreign key side, as when no key has a known number of distinct values.
+    /// A guessed number of distinct values (`ColumnStatsOrigin::SyntheticFallback`) is not known either: a unique key
+    /// with `basic` statistics only gets a tenth of its rows, which would make the join ten times larger.
     [[nodiscard]] UInt64 getNumberOfDistinctValues() const
     {
         if (has_ndv_from_metadata)
@@ -106,8 +111,8 @@ ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats 
 
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
 /// Anti joins and full joins leave both inputs unchanged. An updated side that takes a minimum estimated from
-/// metadata takes its origin as well (`ColumnStatsOrigin::EstimatedFromMetadata`), so a measured key that gets an
-/// estimate from metadata is marked as such.
+/// metadata or guessed takes its origin as well (`ColumnStatsOrigin::EstimatedFromMetadata` or
+/// `ColumnStatsOrigin::SyntheticFallback`), so a measured key that gets such a number is not taken as known.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,

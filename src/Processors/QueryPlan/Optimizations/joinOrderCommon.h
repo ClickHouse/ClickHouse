@@ -41,7 +41,24 @@ struct ColumnDistinctValues
     UInt64 upper_bound = 0;
     /// `ndv` is estimated from the metadata of the data, see `ColumnStatsOrigin::EstimatedFromMetadata`.
     bool from_metadata = false;
+    /// The row count of the column's relation when `ndv` is a guess (`ColumnStatsOrigin::SyntheticFallback`), 0
+    /// otherwise, see `KeyDistinctValues::add`.
+    UInt64 rows_of_guessed_ndv = 0;
 };
+
+inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
+{
+    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata, values.rows_of_guessed_ndv);
+}
+
+inline ColumnDistinctValues makeColumnDistinctValues(UInt64 ndv, const ColumnStats & stats, std::optional<UInt64> rows)
+{
+    return {
+        ndv,
+        ndv,
+        stats.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata,
+        stats.ndv_provenance.origin == ColumnStatsOrigin::SyntheticFallback ? rows.value_or(0) : 0};
+}
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
@@ -53,11 +70,6 @@ inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UIn
         && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
         return *rows;
     return stats.num_distinct_values;
-}
-
-inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
-{
-    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata);
 }
 
 /// Number of distinct values of a join-key column.
@@ -78,7 +90,7 @@ inline ColumnDistinctValues getColumnStats(
             if (col_it != it->second->column_stats.end())
             {
                 const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
-                return {ndv, ndv, col_it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+                return makeColumnDistinctValues(ndv, col_it->second, it->second->estimated_rows);
             }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
@@ -89,7 +101,7 @@ inline ColumnDistinctValues getColumnStats(
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv, it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+        return makeColumnDistinctValues(ndv, it->second, relation_stat.estimated_rows);
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
