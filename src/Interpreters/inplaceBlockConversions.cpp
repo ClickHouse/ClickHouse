@@ -1,5 +1,6 @@
 #include <Interpreters/inplaceBlockConversions.h>
 
+#include <unordered_set>
 #include <functional>
 #include <utility>
 
@@ -15,6 +16,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTWithAlias.h>
 
@@ -69,8 +71,179 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+/// Finds the column of the table that owns the subcolumn `name`, and the name of the subcolumn inside it.
+/// Several columns may own a subcolumn with the same full name, e.g. `x.n.v` is a subcolumn of both
+/// `x Tuple(n Tuple(v UInt8))` and `` `x.n` Tuple(v UInt8) ``. The owner is chosen exactly as the analyzer does it
+/// (see `TableExpressionData::tryGetSubcolumnInfo`): the shortest prefix that names a column whose type has such
+/// a subcolumn. The choice must not depend on the set of columns in the block or on the order of the columns
+/// in the table, otherwise the same default expression would read different columns for different inserts.
+/// Like the analyzer, an `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed
+/// by its expression as any other missing column.
+std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(const ColumnsDescription & columns, const String & name)
+{
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
+        if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+            return std::pair{String(column_name), String(subcolumn_name)};
+    }
+    return {};
+}
+
 namespace
 {
+
+/// Names bound in a default expression itself, which shadow the columns of the table:
+/// aliases of expressions (visible in the whole expression) and parameters of lambdas (visible in their bodies).
+using BoundNames = std::unordered_set<String>;
+
+void collectExpressionAliases(const ASTPtr & ast, BoundNames & aliases)
+{
+    /// A subquery has its own scope.
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        return;
+
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(ast.get()))
+    {
+        String alias = with_alias->tryGetAlias();
+        if (!alias.empty())
+            aliases.insert(std::move(alias));
+    }
+
+    for (const auto & child : ast->children)
+        collectExpressionAliases(child, aliases);
+}
+
+/// Whether an identifier may be bound to a name of the expression rather than to a column of the table.
+/// An identifier is bound by its whole name or by its leading parts, e.g. `x.n.v` is bound to the lambda parameter `x`.
+bool isBoundInExpression(const ASTIdentifier & identifier, const BoundNames & bound_names)
+{
+    if (bound_names.empty())
+        return false;
+
+    String prefix;
+    for (const auto & part : identifier.name_parts)
+    {
+        if (!prefix.empty())
+            prefix += '.';
+        prefix += part;
+        if (bound_names.contains(prefix))
+            return true;
+    }
+    return bound_names.contains(identifier.name());
+}
+
+/// Returns the parameters of a lambda, or nullptr if the function is not a well-formed lambda.
+const ASTs * tryGetLambdaParameters(const ASTFunction & function)
+{
+    if (function.name != "lambda" || !function.arguments || function.arguments->children.size() != 2)
+        return nullptr;
+
+    const auto * parameters = function.arguments->children[0]->as<ASTFunction>();
+    if (!parameters || parameters->name != "tuple" || !parameters->arguments)
+        return nullptr;
+
+    return &parameters->arguments->children;
+}
+
+/// Calls `callback(ast, identifier)` for every identifier of a default expression that is not bound to an alias
+/// or to a lambda parameter of the expression itself, i.e. may reference a column of the table or its subcolumn.
+/// The callback may replace `ast`. Subqueries have their own scope and are not visited.
+template <typename Callback>
+void forEachUnboundIdentifier(ASTPtr & ast, const BoundNames & bound_names, Callback && callback)
+{
+    /// A subquery has its own scope.
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTTableIdentifier>())
+        return;
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (!isBoundInExpression(*identifier, bound_names))
+            callback(ast, *identifier);
+        return;
+    }
+
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (const auto * parameters = tryGetLambdaParameters(*function))
+        {
+            /// Do not visit the declarations of the parameters, and let them shadow the columns in the body.
+            BoundNames body_bound_names = bound_names;
+            for (const auto & parameter : *parameters)
+                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                    body_bound_names.insert(parameter_identifier->name());
+
+            forEachUnboundIdentifier(function->arguments->children[1], body_bound_names, callback);
+            return;
+        }
+    }
+
+    for (auto & child : ast->children)
+        forEachUnboundIdentifier(child, bound_names, callback);
+}
+
+template <typename Callback>
+void forEachUnboundIdentifier(ASTPtr & ast, Callback && callback)
+{
+    BoundNames aliases;
+    collectExpressionAliases(ast, aliases);
+    forEachUnboundIdentifier(ast, aliases, callback);
+}
+
+}
+
+std::vector<std::pair<String, String>> getReferencesToSubcolumns(const ASTPtr & expression, const ColumnsDescription & columns)
+{
+    std::vector<std::pair<String, String>> references;
+    auto ast = expression->clone();
+    forEachUnboundIdentifier(ast, [&](ASTPtr &, const ASTIdentifier & identifier)
+    {
+        /// An exact column name takes precedence over a subcolumn.
+        const String & name = identifier.name();
+        if (columns.has(name))
+            return;
+
+        if (auto owner = tryGetColumnOwningSubcolumn(columns, name))
+            references.emplace_back(name, std::move(owner->first));
+    });
+    return references;
+}
+
+namespace
+{
+
+/// A default expression may reference a subcolumn of another column, e.g. `c.n.x` of the column `c.n`.
+/// When that column is missing from the block, it is computed by its own default expression under its
+/// name as an alias. An identifier is bound to an alias by its first part, so `c.n.x` cannot be bound to
+/// the alias `c.n`. Rewrite such a reference as an explicit `getSubcolumn` of its column, which then is
+/// a required column of the default expression as well.
+/// A reference whose owning column is in the block is rewritten too: the column may be in the block only
+/// because the caller generated it, e.g. `addMissingDefaults` fills an omitted column without a default with
+/// the default value of its type before it evaluates the defaults. The analyzer would bind `c.n.x` to an input
+/// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
+/// Only a reference which is itself a column of the block is left as is.
+/// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
+void replaceReferencesToSubcolumnsOfMissingColumns(ASTPtr & ast, const Block & block, const ColumnsDescription & columns)
+{
+    forEachUnboundIdentifier(ast, [&](ASTPtr & identifier_ast, const ASTIdentifier & identifier)
+    {
+        const String & name = identifier.name();
+        if (block.has(name) || columns.has(name))
+            return;
+
+        auto owner = tryGetColumnOwningSubcolumn(columns, name);
+        if (!owner)
+            return;
+
+        auto subcolumn = makeASTFunction(
+            "getSubcolumn",
+            make_intrusive<ASTIdentifier>(owner->first),
+            make_intrusive<ASTLiteral>(owner->second));
+        subcolumn->setAlias(identifier.tryGetAlias());
+        identifier_ast = std::move(subcolumn);
+    });
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -98,6 +271,7 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
+        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -148,13 +322,12 @@ void addDefaultRequiredExpressionsRecursively(
         /// This column is required, but doesn't have default expression, so lets use "default default"
         const auto & column = columns.get(required_column_name);
         auto default_value = column.type->getDefault();
-        ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
+        /// CAST the default value to the type of the column: the type of a literal is deduced from its value, which loses
+        /// what the value does not carry, such as the element names of a `Tuple` (another default may read `c.a` of it),
+        /// and the result of ifNull function can be of a different type otherwise.
+        ASTPtr expr = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(default_value), make_intrusive<ASTLiteral>(column.type->getName()));
         if (is_column_in_query && convert_null_to_default)
-        {
-            /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
-            auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
-        }
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
