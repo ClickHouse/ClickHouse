@@ -6,8 +6,11 @@ SET apply_patch_parts = 1;
 
 DROP TABLE IF EXISTS t_lwu_default_tuple_subcolumn;
 
+-- A vertical merge is disabled: it reads `z` without `b` and cannot evaluate `b.x`, regardless of patches
+-- (a separate issue, it happens without a lightweight `UPDATE` as well).
 CREATE TABLE t_lwu_default_tuple_subcolumn (id UInt32) ENGINE = MergeTree ORDER BY id
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0;
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0,
+    vertical_merge_algorithm_min_columns_to_activate = 1000;
 
 INSERT INTO t_lwu_default_tuple_subcolumn VALUES (0), (1);
 SYSTEM STOP MERGES t_lwu_default_tuple_subcolumn;
