@@ -99,7 +99,7 @@ MutableColumnPtr ColumnFunction::cloneResized(size_t size) const
         shared_node);
 }
 
-ColumnPtr ColumnFunction::replicate(const Offsets & offsets) const
+ColumnPtr ColumnFunction::replicate(OffsetsView offsets) const
 {
     if (elements_size != offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets ({}) doesn't match size of column ({})",
@@ -283,7 +283,7 @@ bool ColumnFunction::structureEquals(const IColumn & rhs) const
     return true;
 }
 
-ColumnPtr ColumnFunction::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnFunction::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (elements_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
@@ -314,7 +314,7 @@ ColumnPtr ColumnFunction::filter(const Filter & filt, ssize_t result_size_hint) 
         shared_node);
 }
 
-void ColumnFunction::filter(const Filter & filt)
+void ColumnFunction::filter(FilterView filt)
 {
     if (elements_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
@@ -329,7 +329,7 @@ void ColumnFunction::filter(const Filter & filt)
         elements_size = captured_columns.front().column->size();
 }
 
-void ColumnFunction::expand(const Filter & mask, bool inverted)
+void ColumnFunction::expand(FilterView mask, bool inverted)
 {
     for (auto & column : captured_columns)
     {
@@ -340,7 +340,7 @@ void ColumnFunction::expand(const Filter & mask, bool inverted)
     elements_size = mask.size();
 }
 
-ColumnPtr ColumnFunction::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnFunction::permute(PermutationView perm, size_t limit) const
 {
     limit = getLimitForPermutation(size(), perm.size(), limit);
 
@@ -381,7 +381,7 @@ ColumnPtr ColumnFunction::index(const IColumn & indexes, size_t limit) const
 }
 
 VectorWithMemoryTracking<MutableColumnPtr> ColumnFunction::scatter(size_t num_columns,
-                                                      const IColumn::Selector & selector) const
+                                                      IColumn::SelectorView selector) const
 {
     if (elements_size != selector.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of selector ({}) doesn't match size of column ({})",

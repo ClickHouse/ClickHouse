@@ -538,7 +538,7 @@ std::array<PaddedPODArray<UInt64>, 2> InequalityJoinAlgorithm::encodeKeys() cons
     return encoded_keys;
 }
 
-void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validity, const PaddedPODArray<UInt64> & encoded_keys)
+void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validity, PaddedSpan<const UInt64> encoded_keys)
 {
     const bool l1_descending = key_order[0].descending;
     const bool op1_strict = key_order[0].strict;

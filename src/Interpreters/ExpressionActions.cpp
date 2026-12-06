@@ -860,14 +860,14 @@ void ExpressionActions::checkLimits(const ColumnsWithTypeAndName & columns) cons
     }
 }
 
-static void replicateColumns(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets)
+static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
 {
     for (auto & column : columns)
         if (column.column)
             column.column = column.column->replicate(offsets);
 }
 
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets, const ColumnPtr & indexes)
+static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
 {
     for (auto & column : columns)
     {
