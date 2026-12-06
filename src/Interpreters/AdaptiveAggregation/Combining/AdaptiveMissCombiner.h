@@ -510,15 +510,18 @@ class AdaptiveBypassedRunCombiner
     static constexpr bool with_count = kind == AdaptiveMissCombine::counts;
 
 public:
-    /// The runs start at most `max_records` records.
-    ALWAYS_INLINE AdaptiveBypassedRunCombiner(const Data & data_, AdaptiveMissBatch & misses, size_t max_records)
+    /// The runs start records only in the room that `reserve` makes.
+    ALWAYS_INLINE AdaptiveBypassedRunCombiner(const Data & data_, AdaptiveMissBatch & misses)
         : data(data_)
-        , appender(misses, max_records)
+        , appender(misses)
     {
     }
 
+    /// Makes room for the records of the next `rows` rows.
+    void ALWAYS_INLINE reserve(size_t rows) { appender.reserve(rows); }
+
     /// Takes the `rows` rows from `row` on, all of `key`. The caller guarantees that they follow every row
-    /// that the combiner took.
+    /// that the combiner took and that it made room for them.
     void ALWAYS_INLINE add(size_t row, const RecordKey & key, [[maybe_unused]] UInt32 rows = 1)
     {
         if (has_previous && key == previous_key)

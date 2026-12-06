@@ -471,6 +471,10 @@ namespace
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
 
+    /// The staging of a bypassed block makes room for the records of up to this many rows at a time, so the
+    /// room that the batch keeps follows the records it stages, not the rows of the block.
+    constexpr size_t adaptive_bypassed_chunk_rows = 4096;
+
     /// A window has 64 rows: `runEndsInWindow` marks its run ends in a `UInt64`, one bit per row.
     constexpr size_t key_runs_window_rows = 64;
 
@@ -549,7 +553,16 @@ namespace
     template <typename RecordKey, typename Data>
     void NO_INLINE stageBypassedKeyRuns(const Data & data, const RecordKey * keys, AdaptiveMissBatch & misses, size_t begin, size_t end)
     {
-        AdaptiveBypassedRunCombiner<RecordKey, AdaptiveMissCombine::counts, Data> combiner(data, misses, end - begin);
+        AdaptiveBypassedRunCombiner<RecordKey, AdaptiveMissCombine::counts, Data> combiner(data, misses);
+        /// The rows before `room_end` have room for their records.
+        size_t room_end = begin;
+        const auto make_room = [&](size_t row, size_t rows_end) ALWAYS_INLINE
+        {
+            if (rows_end <= room_end)
+                return;
+            room_end = std::max(rows_end, row + std::min(end - row, adaptive_bypassed_chunk_rows));
+            combiner.reserve(room_end - row);
+        };
         size_t rows_without_runs = key_runs_window_rows / 2;
         for (size_t row = begin; row < end;)
         {
@@ -562,6 +575,7 @@ namespace
                 if (runs > adaptive_max_key_runs_to_count)
                     break;
 
+                make_room(row, row + key_runs_window_rows);
                 size_t run_begin = 0;
                 do
                 {
@@ -582,6 +596,7 @@ namespace
             rows_without_runs = found_runs ? key_runs_window_rows
                                            : std::min(2 * rows_without_runs, adaptive_max_rows_without_key_runs);
             const size_t rows_end = std::min(end, row + rows_without_runs);
+            make_room(row, rows_end);
             for (; row < rows_end; ++row)
                 combiner.add(row, keys[row]);
         }
@@ -596,13 +611,19 @@ namespace
     void NO_INLINE stageBypassedRows(
         LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
     {
-        AdaptiveBypassedRunCombiner<RecordKey, kind, typename LocalMethod::Data> combiner(local_method.data, misses, end - begin);
-        for (size_t i = begin; i < end; ++i)
+        AdaptiveBypassedRunCombiner<RecordKey, kind, typename LocalMethod::Data> combiner(local_method.data, misses);
+        for (size_t chunk_begin = begin; chunk_begin < end;)
         {
-            auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
-            const RecordKey key = keyHolderGetKey(key_holder);
-            keyHolderDiscardKey(key_holder);
-            combiner.add(i, key);
+            const size_t chunk_end = chunk_begin + std::min(end - chunk_begin, adaptive_bypassed_chunk_rows);
+            combiner.reserve(chunk_end - chunk_begin);
+            for (size_t i = chunk_begin; i < chunk_end; ++i)
+            {
+                auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
+                const RecordKey key = keyHolderGetKey(key_holder);
+                keyHolderDiscardKey(key_holder);
+                combiner.add(i, key);
+            }
+            chunk_begin = chunk_end;
         }
         combiner.finish(end - begin);
     }

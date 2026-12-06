@@ -73,13 +73,16 @@ add_records "UInt64, runs of 3 and of 1, count()" "SELECT toUInt64($m) * 1000003
 add_records "UInt64 x 2, runs of 1, count()" "SELECT toUInt64(number % 100003) AS a, toUInt64(number % 100003) * 3 AS b, count()
     FROM (${LANE}) GROUP BY a, b"
 
-$CLICKHOUSE_LOCAL --query "
+session="
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 8192;
 SET adaptive_aggregator_freeze_threshold = 1, adaptive_aggregator_freeze_threshold_bytes = 0;
 SET adaptive_aggregator_disable_thaw = 1, collect_hash_table_stats_during_aggregation = 0;
 SET group_by_two_level_threshold = 100000000, group_by_two_level_threshold_bytes = 1000000000;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET optimize_aggregation_in_order = 0, optimize_group_by_function_keys = 0, optimize_injective_functions_in_group_by = 0;
+SET optimize_aggregation_in_order = 0, optimize_group_by_function_keys = 0, optimize_injective_functions_in_group_by = 0;"
+
+$CLICKHOUSE_LOCAL --query "
+${session}
 ${queries}
 ${records}
 " | awk -F'\t' '
@@ -98,3 +101,15 @@ ${records}
         staged = $5
         combined = $6
     }'
+
+# Blocks of a million rows whose runs of 1000 rows combine into 1000 records stay within 24 MiB, because the
+# staging makes room for the records it stages, not for the rows of the block. Each shape runs in a process of
+# its own and prints its result and whether it staged blocks directly.
+for shape in "UInt64, runs of 1000, count()|SELECT intDiv(number, 1000) AS k, count() AS c FROM numbers(3000000) GROUP BY k" \
+    "UInt64, runs of 1000|SELECT intDiv(number, 1000) AS k, k AS c FROM numbers(3000000) GROUP BY k"
+do
+    $CLICKHOUSE_LOCAL --query "
+    ${session}
+    SELECT '${shape%%|*}', count(), sum(c) FROM (${shape#*|}) SETTINGS max_threads = 1, max_block_size = 1000000, max_memory_usage = 25165824;
+    SELECT 'direct', value > 0 FROM system.events WHERE event = 'AdaptiveAggregationDirectlyStagedBlocks';"
+done
