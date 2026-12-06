@@ -692,7 +692,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore)
             return static_cast<UInt64>(static_cast<UInt32>(seconds));
 
-        if (seconds < 0 || seconds >= MAX_DATETIME_TIMESTAMP)
+        if (seconds < 0 || seconds > MAX_DATETIME_TIMESTAMP)
         {
             if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
                 return seconds < 0 ? UInt64(0) : static_cast<UInt64>(std::numeric_limits<UInt32>::max());
