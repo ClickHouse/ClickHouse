@@ -233,10 +233,19 @@ struct ByteJaccardIndexImpl
         }
         else
         {
-            for (size_t i = 0; i < ScratchType::max_size; ++i)
+            /// A half sums to at most 128, so UInt8 partial sums keep the loop on 8-bit vector lanes.
+            constexpr size_t half = ScratchType::max_size / 2;
+            for (size_t begin = 0; begin < ScratchType::max_size; begin += half)
             {
-                intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
-                union_size += (scratch.haystack_set[i] | scratch.needle_set[i]);
+                UInt8 half_intersection = 0;
+                UInt8 half_union = 0;
+                for (size_t i = begin; i < begin + half; ++i)
+                {
+                    half_intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
+                    half_union += (scratch.haystack_set[i] | scratch.needle_set[i]);
+                }
+                intersection += half_intersection;
+                union_size += half_union;
             }
         }
 
