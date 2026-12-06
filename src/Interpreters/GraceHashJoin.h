@@ -196,8 +196,9 @@ private:
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
     /// The memory that a split frees, net of the write buffers of the files of the buckets it adds, or 0.
+    /// Caller holds `hash_join_mutex`.
     size_t memoryFreedBySplit() const;
-    /// Whether the spill budget has room for `block` and the next round of the bucket in memory.
+    /// Whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds `hash_join_mutex`.
     bool spillBudgetHasRoomFor(const Block & block) const;
 
     /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.

@@ -1394,8 +1394,8 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, Ha
             return;
         }
 
-        /// A refused block splits the bucket. A split cannot separate rows of one hash, and it throws at the bucket limit: in those
-        /// cases the block goes in unchecked, and its size after the insert decides.
+        /// A refused block splits the bucket. A split cannot separate rows of one hash, it throws at the bucket limit, and it may
+        /// not free memory: in those cases the block goes in unchecked, and its size after the insert decides.
         const auto block_hash = scatterHashOf(current_block);
         const UInt64 in_memory = in_memory_hash.load(std::memory_order_relaxed);
         const bool split_cannot_separate = block_hash && (in_memory == no_in_memory_rows || in_memory == *block_hash);
@@ -1418,8 +1418,9 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, Ha
                 stop_after_current_bucket = true;
             else if (freed > 0)
                 stored = addToInMemoryJoin(current_block, context, checked, refused);
-            /// The memory limits refused the block, and a split that frees no memory cannot make room for it.
-            else if (!memoryFreedBySplit() && spillBudgetHasRoomFor(current_block))
+            /// The spill budget has room for the block, so the memory limits refused it, and a split that frees no memory
+            /// cannot make room for it.
+            if (refused && !stop_after_current_bucket && !memoryFreedBySplit() && spillBudgetHasRoomFor(current_block))
                 stored = addToInMemoryJoin(current_block, context, /*checked=*/false, refused);
         }
         if (stop_after_current_bucket)
