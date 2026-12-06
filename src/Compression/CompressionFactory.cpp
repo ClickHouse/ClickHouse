@@ -69,15 +69,19 @@ bool CompressionCodecFactory::isDefaultCodec(const ASTPtr & codec)
 }
 
 
+ASTPtr CompressionCodecFactory::makeLevelLiteral(int level)
+{
+    if (level < 0)
+        return make_intrusive<ASTLiteral>(static_cast<Int64>(level));
+    return make_intrusive<ASTLiteral>(static_cast<UInt64>(level));
+}
+
 CompressionCodecPtr CompressionCodecFactory::get(const String & family_name, std::optional<int> level) const
 {
     checkCodecIsNotColumnLevelOnly(family_name);
 
     if (level)
-    {
-        auto level_literal = make_intrusive<ASTLiteral>(static_cast<UInt64>(*level));
-        return get(makeASTFunction("CODEC", makeASTFunction(family_name, level_literal)), {});
-    }
+        return get(makeASTFunction("CODEC", makeASTFunction(family_name, makeLevelLiteral(*level))), {});
 
     auto identifier = make_intrusive<ASTIdentifier>(family_name);
     return get(makeASTFunction("CODEC", identifier), {});
@@ -392,6 +396,8 @@ CompressionCodecFactory::CompressionCodecFactory()
 #if USE_PCO
     registerCodecPco(*this);
 #endif
+    registerCodecWallaby(*this);
+    registerCodecMinLZ(*this);
 
     default_codec = get("ZSTD", 3);
 }
