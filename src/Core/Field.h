@@ -731,21 +731,26 @@ private:
             /// The type is told apart here, inside `dispatch`, and not by a check in front of it. A move of a Field
             /// is inlined into a lot of code, and `dispatch` is not, so a check in front would make every such place
             /// larger (and some of them no longer inlined into their callers) for the sake of types that are rare.
-            if constexpr (is_stored_out_of_line<std::decay_t<decltype(value)>>)
-                takeOverOutOfLine(x);
+            using StoredType = std::decay_t<decltype(value)>;
+            if constexpr (is_stored_out_of_line<StoredType>)
+                takeOverOutOfLine<StoredType>(x);
             else
                 createConcrete(std::move(value));
         }, x);
     }
 
-    /// Assuming there was no allocated state or it was deallocated (see destroy), and `x` holds a value out of line.
+    /// Assuming there was no allocated state or it was deallocated (see destroy), and `x` holds a `T` out of line.
+    template <typename T>
     void takeOverOutOfLine(Field & x)
     {
         memcpy(&storage, &x.storage, sizeof(void *));
-        which = x.which;
         /// A `Null` holds a value as well (it is also an infinity), so it is constructed in place of the pointer.
         new (&x.storage) Null{};
         x.which = Types::Null;
+        /// The type is stored the way `createConcrete` does it, as a constant and after everything else. Then all
+        /// the types in `dispatch` end with a store of the value that was switched on, and the compiler makes one
+        /// store of them, as it did before these types.
+        which = TypeToEnum<T>::value;
     }
 
     void assign(const Field & x)
@@ -836,7 +841,8 @@ private:
     void destroyContainerIteratively(Types::Which old_which) noexcept;
 
     /// Frees a value that is stored out of line, or destroys a container with `destroyContainerIteratively`.
-    void destroyContainerOrOutOfLine(Types::Which old_which) noexcept;
+    /// It is small, and it must not be inlined into `destroy` nevertheless: `destroy` is inlined everywhere.
+    NO_INLINE void destroyContainerOrOutOfLine(Types::Which old_which) noexcept;
 };
 
 #undef DBMS_MIN_FIELD_SIZE
