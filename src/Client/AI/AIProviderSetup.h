@@ -17,7 +17,8 @@ class WriteBuffer;
 /// The provider that was set up with `? login`, kept between the sessions of the client in a file
 /// of its own: the client does not write to its configuration file. The file has an `ai` section
 /// with the settings of the client configuration that select a provider (`provider`, a credential,
-/// `base_url`, `model`), and it is used when the client configuration does not select one itself.
+/// `base_url`, `aws_region`, `model`), and it is used when the client configuration does not select
+/// one itself.
 ///
 /// The sessions of the client share the file. What changes it - `save`, `saveModel`, `remove` -
 /// holds the lock of `ai.xml.lock` beside it meanwhile, a file that stays there, so that one
@@ -36,7 +37,8 @@ public:
     static void save(const AIConfiguration & provider);
 
     /// Sets the model of the saved provider, if what is saved is still `provider` - the same
-    /// provider, at the same address, with the same credential - whatever its model is. Another
+    /// provider, at the same address or in the same Region, with the same credential - whatever
+    /// its model is. Another
     /// session of the client may have removed the file since this one has read or written it, or
     /// may have saved another provider there: what `? logout` has forgotten does not come back
     /// from here, and a provider does not get a model of another one. The file is read, compared
@@ -63,6 +65,8 @@ public:
 ///   Only a server on this machine is asked anything before it is chosen.
 /// - An API key of Anthropic, of OpenAI or of the Gemini API of Google, typed with a bullet echoed
 ///   for every character.
+/// - Amazon Bedrock, with the credentials of AWS that are found on this machine. The
+///   client asks for the Region and for the model, and keeps these two, never a credential.
 ///
 /// The choices are menus in the terminal (see `chooseInTerminal`): the arrow keys move the
 /// selection, and Enter takes it.
@@ -148,6 +152,7 @@ private:
             AnthropicKey,
             OpenAIKey,
             GoogleKey,
+            Bedrock,
         };
 
         Kind kind;
@@ -170,12 +175,18 @@ private:
     std::optional<AIConfiguration> setUpModelServer(const ModelServer & server);
     /// `key_title` is how the key is called in the prompt: `OpenAI` for `OpenAI API key: `.
     std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & key_title, std::string_view keys_url);
+    std::optional<AIConfiguration> setUpBedrock();
 
     bool askToSave(const Option & option);
 
-    /// The menu of `models`, with `current` marked as the one in use. Returns the index of the
-    /// chosen model, or nothing if the user does not choose.
-    std::optional<size_t> chooseAmongModels(const ModelList & models, const String & current);
+    /// Show `prompt` and read the line that the user types as the answer, without the whitespace
+    /// around it. Returns nothing if the input has ended instead.
+    std::optional<String> readLine(const String & prompt);
+
+    /// The menu of `models`, with `current` marked as the one in use. The menu opens at it, or at
+    /// `suggested` when there is no model in use. Returns the index of the chosen model, or
+    /// nothing if the user does not choose.
+    std::optional<size_t> chooseAmongModels(const ModelList & models, const String & current, const String & suggested = {});
 
     const int terminal_fd;
     ReadBuffer & in;

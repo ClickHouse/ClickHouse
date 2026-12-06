@@ -864,6 +864,8 @@ protected:
     std::string ai_environment_variable;
     /// Where the requests to the AI provider go, when it is not its default endpoint
     std::string ai_base_url;
+    /// The AWS Region of the AI provider, when it is Amazon Bedrock
+    std::string ai_aws_region;
     /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
     /// saved one, it is used when the client configuration does not select a provider.
     std::optional<AIConfiguration> ai_session_provider;
