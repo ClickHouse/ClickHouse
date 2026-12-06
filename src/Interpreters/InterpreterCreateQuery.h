@@ -119,7 +119,6 @@ public:
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
-    /// `definer_holds` holds the `<user>:definer` clones it uses until the statement ends.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, DefinerHolds & definer_holds,
         bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
 

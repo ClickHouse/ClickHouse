@@ -28,7 +28,7 @@ DefinerDependencies & DefinerDependencies::instance()
 
 void DefinerDependencies::addDependency(const String & definer, const StorageID & object_id)
 {
-    /// Objects without a UUID are not tracked, so a statement that holds their definer must not collect it.
+    /// Objects without a UUID are not tracked.
     if (object_id.uuid == UUIDHelpers::Nil)
     {
         if (definer.ends_with(":definer"))
@@ -164,7 +164,6 @@ void DefinerHolds::hold(const String & definer)
 {
     if (!definer.ends_with(":definer") || std::ranges::find(definers, definer) != definers.end())
         return;
-    /// Allocate first: `definers` lists only the names whose count this statement incremented.
     String name = definer;
     definers.reserve(definers.size() + 1);
     auto & dependencies = DefinerDependencies::instance();

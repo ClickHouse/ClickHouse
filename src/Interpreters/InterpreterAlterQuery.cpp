@@ -704,7 +704,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
         };
-        /// The hosts alter the object after this statement ends.
         definer_holds.keep();
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }

@@ -2778,7 +2778,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
-        /// The hosts create the object after this statement ends.
         definer_holds.keep();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
     }
@@ -4737,7 +4736,6 @@ void InterpreterCreateQuery::processSQLSecurityOption(
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
-        /// Before it is read, so that another statement cannot collect it in between.
         definer_holds.hold(definer_name);
         if (definer_name != current_user_name)
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
@@ -4756,7 +4754,6 @@ void InterpreterCreateQuery::processSQLSecurityOption(
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
                 definer_holds.hold(definer_name);
-                /// Before the store: an exception after it commits must not lose the mark.
                 if (!access_control.find<User>(definer_name))
                     definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);

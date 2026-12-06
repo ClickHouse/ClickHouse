@@ -72,7 +72,6 @@ private:
 
     struct HeldClone
     {
-        /// The running statements that hold the clone.
         size_t holders = 0;
         /// Collect it when the last holder releases it, unless something refers to it.
         bool collect = false;
@@ -88,9 +87,8 @@ private:
     static std::once_flag instance_flag;
 };
 
-/// The `<user>:definer` clones that a running statement uses. A held clone is not collected. When its last holder
-/// releases it, it is collected if a holder created it or its last object went away meanwhile, no holder kept it,
-/// and nothing refers to it.
+/// The `<user>:definer` clones a running statement uses. A held clone is not collected; its last holder collects it
+/// if a holder created it or its last object went away meanwhile, no holder kept it, and nothing refers to it.
 class DefinerHolds : private boost::noncopyable
 {
 public:
