@@ -30,6 +30,13 @@ class DeleteBitmap;
 /// Probe window size, matching RocksDB's per-call `MultiGet` cap.
 constexpr size_t PROBE_BATCH_SIZE = 32;
 
+/// Smallest and largest key of an SST, in its byte order.
+struct SSTKeyRange
+{
+    String min_key;
+    String max_key;
+};
+
 /// Reads a part's `unique_key_index.sst` through `IDataPartStorage` via a custom
 /// RocksDB `Env`, so remote (S3 etc.) disks work as well. Data blocks go through `block_cache`
 /// when it is set (the server's UNIQUE KEY index cache), and a lookup then allocates as the server; index and filter
@@ -58,6 +65,9 @@ public:
 
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
+    /// Read at open by a reader with `shared_across_queries`; `std::nullopt` for other readers, an empty SST or a read error.
+    [[nodiscard]] const std::optional<SSTKeyRange> & getKeyRange() const { return key_range; }
+
     /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
     /// The reader cache's weight.
     [[nodiscard]] size_t memoryUsage() const { return memory_usage; }
@@ -71,6 +81,10 @@ private:
     std::unique_ptr<rocksdb::SstFileReader> index_reader;
     size_t memory_usage = 0;
     const bool reads_through_block_cache;
+    std::optional<SSTKeyRange> key_range;
+
+    /// Two seeks; only shared readers pay them, since only they are probed often enough to repay them.
+    void readKeyRange();
 
     friend std::shared_ptr<const SSTFileReader>
     openCachedSSTReaderFromStorage(const DataPartStoragePtr &, const String &, const std::shared_ptr<rocksdb::Cache> &);
@@ -99,7 +113,7 @@ public:
         SSTFileReaderPtr reader_);
 
     void findRowIndexBatch(
-        const std::vector<std::string_view> & encoded_keys,
+        const EncodedKeyBatch & encoded_keys,
         std::vector<std::optional<UInt64>> & out) const override;
 
     [[nodiscard]] bool isRowDead(UInt64 row_number) const override;
