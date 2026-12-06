@@ -63,8 +63,14 @@ bool AIClientTransport::isAuthenticationError(std::string_view error)
     /// Anthropic answers `{"type":"error","error":{"type":"authentication_error",...}}`, OpenAI
     /// `{"error":{...,"code":"invalid_api_key"}}`, and a gateway in front of them may say no more
     /// than `Unauthorized`. The SDK may also format the status code into the message itself.
+    ///
+    /// The Gemini API of Google answers a key that it does not know with the status code 400 and
+    /// `{"error":{"message":"API key not valid. Please pass a valid API key.","status":
+    /// "INVALID_ARGUMENT",...}}`: only the message tells it from another invalid request. The
+    /// status of a request without a credential that it accepts is `UNAUTHENTICATED`.
     static constexpr std::string_view markers[]
-        = {"authentication_error", "authentication error", "invalid_api_key", "unauthorized", "(401)", "http 401"};
+        = {"authentication_error", "authentication error", "invalid_api_key", "api key not valid", "unauthenticated",
+           "unauthorized", "(401)", "http 401"};
 
     const String lowercase_error = toLowerASCII(error);
     return std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); });
@@ -75,7 +81,9 @@ bool AIClientTransport::isModelUnavailableError(std::string_view error)
     /// OpenAI answers `{"error":{"message":"The model `x` does not exist or you do not have access
     /// to it.","code":"model_not_found"}}`, or `Project ... does not have access to model `x``
     /// with the same code. Anthropic answers `{"type":"error","error":{"type":"not_found_error",
-    /// "message":"model: x"}}`. A local model server says `model "x" not found`.
+    /// "message":"model: x"}}`. A local model server says `model "x" not found`. The Gemini API
+    /// answers `models/x is not found for API version v1beta, or is not supported for
+    /// generateContent`.
     static constexpr std::string_view markers[]
         = {"model_not_found", "not_found_error", "does not have access to model", "no such model", "unknown model"};
 
