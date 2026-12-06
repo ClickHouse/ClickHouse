@@ -225,7 +225,8 @@ private:
     /// by default), which can be far fewer messages than a poll is for: `batch_size`, which is
     /// `kafka_poll_max_batch_size`. So while the partition has more records right after a fetch, the poll
     /// continues: when the messages of the fetch are consumed, the next `consume` fetches again, without
-    /// a wait for new records. Only the messages of one fetch are in memory at a time. The poll ends when
+    /// a wait for new records. The messages of a poll are not gathered: the consumer holds the ones of
+    /// one fetch, and the ones of the fetch before it while it fetches. The poll ends when
     /// the partition has no more records, after `batch_size` messages or `poll_max_bytes` bytes of them,
     /// or with the last message of the count that `consume` was called for.
     /// The block of a table is cut only between the polls, and a direct `SELECT` returns the messages of

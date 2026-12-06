@@ -86,7 +86,7 @@ struct KafkaConfigLoader
         /// until one of the limits (or the size limit in `options`) is reached.
         size_t batch_num_messages = 10'000;
         std::chrono::milliseconds linger{5};
-        /// `message.max.bytes`: a message above it is refused before anything is sent, see `KafkaProducer::produce`.
+        /// `message.max.bytes`: a message above it is refused before any of it is sent, see `KafkaProducer::produce`.
         size_t message_max_bytes = 1'000'000;
     };
 
