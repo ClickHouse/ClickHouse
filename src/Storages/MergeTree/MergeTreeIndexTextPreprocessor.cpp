@@ -24,6 +24,8 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -55,7 +57,7 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
     {
         /// Firstly replace the index expression with lambda argument.
         ASTPtr new_expression = expression_ast->clone();
-        replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_lambda_arg);
+        replaceExpressionToIdentifier(new_expression, getIndexExpressionNames(index), preprocessor_lambda_arg);
 
         /// Create the array argument of arrayMap function.
         ASTPtr array_map_arg = index_expression ? index_expression : make_intrusive<ASTIdentifier>(preprocessor_column_name);
@@ -69,7 +71,7 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
     if (!index_expression)
     {
         ASTPtr new_expression = expression_ast->clone();
-        replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_column_name);
+        replaceExpressionToIdentifier(new_expression, getIndexExpressionNames(index), preprocessor_column_name);
         return new_expression;
     }
 
@@ -85,7 +87,7 @@ ASTPtr convertASTForConstant(const IndexDescription & index, const ASTPtr & expr
         return nullptr;
 
     ASTPtr body = expression_ast->clone();
-    replaceExpressionToIdentifier(body, index.column_names.front(), preprocessor_column_name);
+    replaceExpressionToIdentifier(body, getIndexExpressionNames(index), preprocessor_column_name);
     return body;
 }
 
@@ -168,7 +170,8 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
             if (name == "lower" || name == "upper")
             {
                 const auto & arg = func->arguments->children.front();
-                is_ascii_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
+                const auto index_expression_names = getIndexExpressionNames(index_description);
+                is_ascii_lower_or_upper = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
             }
         }
     }
