@@ -586,7 +586,7 @@ void Editor::clear()
     hint_selection = -1;
     display.clear();
     display_input_size = 0;
-    has_newlines = false;
+    display_has_newlines = false;
 }
 
 void Editor::callModifyCallback()
@@ -625,7 +625,7 @@ void Editor::render(HintAction hint_action)
         return;
     }
 
-    has_newlines = false;
+    display_has_newlines = false;
     display.clear();
 
     Colors colors(data.size(), Color::Default);
@@ -650,7 +650,7 @@ void Editor::render(HintAction hint_action)
         }
         appendRendered(display, data[i]);
         if (data[i] == U'\n')
-            has_newlines = true;
+            display_has_newlines = true;
     }
     appendColor(Color::Default);
 
@@ -865,7 +865,7 @@ void Editor::refreshLine(HintAction hint_action, bool refresh_prompt)
         terminal.jumpCursor(prompt.indentation, -(prompt.cursor_row_offset - prompt.extra_lines));
     }
 
-    if (has_newlines)
+    if (display_has_newlines)
     {
         terminal.clearToEndOfScreen();
         terminal.write(display_view);
@@ -1027,7 +1027,7 @@ ActionResult Editor::newLine(char32_t)
 /// In a multi-line text, goes to the beginning of the line, and from there to the beginning of the text.
 ActionResult Editor::goToBeginningOfLine(char32_t key)
 {
-    if (has_newlines)
+    if (hasNewlines())
     {
         /// A cursor on a line feed is at the end of the line that the line feed ends.
         const bool on_newline = pos < length() && data[pos] == U'\n';
@@ -1044,7 +1044,7 @@ ActionResult Editor::goToBeginningOfLine(char32_t key)
 
 ActionResult Editor::goToEndOfLine(char32_t key)
 {
-    if (has_newlines)
+    if (hasNewlines())
     {
         const int new_position = nextNewlinePosition(pos);
         pos = (new_position < 0 || (new_position == pos && key == Key::control('E'))) ? length() : new_position;
@@ -1143,7 +1143,7 @@ ActionResult Editor::killToWhitespaceToLeft(char32_t)
 ActionResult Editor::killToEndOfLine(char32_t)
 {
     int to = length();
-    if (has_newlines)
+    if (hasNewlines())
     {
         to = nextNewlinePosition(pos);
         if (to < 0 || to == pos)
@@ -1160,7 +1160,7 @@ ActionResult Editor::killToBeginningOfLine(char32_t)
         return ActionResult::Continue;
 
     int new_position = 0;
-    if (has_newlines)
+    if (hasNewlines())
     {
         const bool on_newline = pos < length() && data[pos] == U'\n';
         const int start_position = on_newline ? pos - 1 : pos;
@@ -1377,6 +1377,11 @@ ActionResult Editor::commitLine(char32_t)
     return ActionResult::Return;
 }
 
+bool Editor::hasNewlines() const
+{
+    return data.contains(U'\n');
+}
+
 /// The position of the line feed at the position or before it, or -1.
 int Editor::previousNewlinePosition(int position) const
 {
@@ -1397,14 +1402,14 @@ int Editor::nextNewlinePosition(int position) const
 
 int Editor::positionInLine() const
 {
-    if (!has_newlines)
+    if (!hasNewlines())
         return pos;
     return pos - (previousNewlinePosition(pos) + 1);
 }
 
 ActionResult Editor::linePrevious(char32_t)
 {
-    if (has_newlines)
+    if (hasNewlines())
     {
         int previous_newline = previousNewlinePosition(pos);
         if (previous_newline == pos)
@@ -1427,7 +1432,7 @@ ActionResult Editor::linePrevious(char32_t)
 
 ActionResult Editor::lineNext(char32_t)
 {
-    if (has_newlines)
+    if (hasNewlines())
     {
         const int next_newline = nextNewlinePosition(pos);
         if (next_newline >= 0)
@@ -1485,7 +1490,7 @@ ActionResult Editor::historyMove(bool previous)
 /// In a multi-line text, goes to its beginning, and from there to the first entry of the history.
 ActionResult Editor::historyFirst(char32_t)
 {
-    if (has_newlines && pos != 0)
+    if (hasNewlines() && pos != 0)
     {
         pos = 0;
         return ActionResult::Continue;
@@ -1495,7 +1500,7 @@ ActionResult Editor::historyFirst(char32_t)
 
 ActionResult Editor::historyLast(char32_t)
 {
-    if (has_newlines && pos != length())
+    if (hasNewlines() && pos != length())
     {
         pos = length();
         return ActionResult::Continue;

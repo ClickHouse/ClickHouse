@@ -1,7 +1,8 @@
 #!/usr/bin/expect -f
 
 # The line editor does not act on what is not there anymore: a position in an empty history, a text that was yanked
-# into another line, the changes of a recalled line that were never entered, a kill that had nothing to delete.
+# into another line, the changes of a recalled line that were never entered, a kill that had nothing to delete,
+# the line as it was when it was drawn the last time.
 # What a query returns tells what the edited line was: the result is in angle brackets, and the typed text is not.
 
 set basedir [file dirname $argv0]
@@ -79,6 +80,12 @@ expect ":) "
 # Home on the line feed that the text begins with stays where it is.
 send -- "\033\r'home')$UP$HOME${HOME}SELECT format('<{}>', --\r"
 expect "<home>"
+expect ":) "
+
+# The keys that come fast are not drawn one by one, and a line feed among them makes the text a multi-line one
+# for the keys that follow all the same: Up goes to its first line, and not to the previous entry of the history.
+send -- "x\177\033\r'fast')${UP}SELECT format('<{}>', --\r"
+expect "<fast>"
 expect ":) "
 
 # Alt-# enters the line as a comment, and the comment is what is shown.

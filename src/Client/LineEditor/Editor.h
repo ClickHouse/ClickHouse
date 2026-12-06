@@ -339,6 +339,9 @@ private:
     void dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, std::u32string_view text, int position);
 
     [[nodiscard]] int contextLength() const;
+    /// Whether the text has several lines. It is asked from the text and not remembered from the last redraw:
+    /// a redraw is skipped when the keys come fast, and the keys that follow act on the text as it is.
+    [[nodiscard]] bool hasNewlines() const;
     [[nodiscard]] int previousNewlinePosition(int position) const;
     [[nodiscard]] int nextNewlinePosition(int position) const;
     [[nodiscard]] int positionInLine() const;
@@ -356,7 +359,7 @@ private:
     /// What is on the screen after the prompt: the text with its colors, and then the hints.
     std::u32string display;
     size_t display_input_size = 0;
-    bool has_newlines = false;
+    bool display_has_newlines = false;
 
     Prompt prompt;
     /// Whether a line is being read: the prompt and the line are on the screen.
