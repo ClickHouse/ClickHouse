@@ -70,6 +70,9 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
     if (query->table)
         query->children.push_back(query->table);
 
+    if (query->partition)
+        query->children.push_back(query->partition);
+
     node = query;
     return true;
 }

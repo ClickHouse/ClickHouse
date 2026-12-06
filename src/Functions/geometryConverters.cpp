@@ -367,7 +367,7 @@ ColumnGeometries::ColumnGeometries(
 
 void ColumnGeometries::convert(size_t row)
 {
-    auto offset_at = [](const IColumn::Offsets & offsets, size_t i) -> size_t { return i == 0 ? 0 : offsets[i - 1]; };
+    auto offset_at = [](IColumn::OffsetsView offsets, size_t i) -> size_t { return i == 0 ? 0 : offsets[i - 1]; };
 
     /// The sequences of points (rings, lines, point sets) of the row, and its points.
     size_t sequence_begin = 0;

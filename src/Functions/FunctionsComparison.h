@@ -353,8 +353,8 @@ template <typename Op>
 struct StringComparisonImpl
 {
     static void NO_INLINE string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -373,8 +373,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -391,8 +391,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -413,8 +413,8 @@ struct StringComparisonImpl
     /// `String` vs `FixedString` vector path (which uses zero-padded comparison, per SQL
     /// semantics that `toFixedString('abc', 5) = 'abc'`).
     static void NO_INLINE string_vector_constant_fixed_string( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -431,16 +431,16 @@ struct StringComparisonImpl
     }
 
     static void fixed_string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_fixed_string_vector(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
@@ -458,8 +458,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
@@ -477,8 +477,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_n == 16)
@@ -504,8 +504,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_size == 16)
@@ -527,24 +527,24 @@ struct StringComparisonImpl
     }
 
     static void constant_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_constant(b_data, b_offsets, a_data, a_size, c);
     }
 
     static void constant_fixed_string_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_constant_fixed_string(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::fixed_string_vector_constant(b_data, b_n, a_data, a_size, c);
@@ -557,8 +557,8 @@ template <bool positive>
 struct StringEqualsImpl
 {
     static void NO_INLINE string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -580,8 +580,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -600,8 +600,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -647,8 +647,8 @@ struct StringEqualsImpl
     /// must not be respected, otherwise the result disagrees with the `String` vs
     /// `FixedString` vector path.
     static void NO_INLINE string_vector_constant_fixed_string( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -667,8 +667,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_data.size() / 16;
@@ -680,8 +680,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_data.size() / 16;
@@ -693,8 +693,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         /** Specialization if both sizes are 16.
@@ -719,8 +719,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_size == 16)
@@ -736,32 +736,32 @@ struct StringEqualsImpl
     }
 
     static void fixed_string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_fixed_string_vector(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_constant(b_data, b_offsets, a_data, a_size, c);
     }
 
     static void constant_fixed_string_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_constant_fixed_string(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         fixed_string_vector_constant(b_data, b_n, a_data, a_size, c);
@@ -864,6 +864,37 @@ template <> struct CompileOp<GreaterOrEqualsOp>
         return x->getType()->isIntegerTy() ? (is_signed ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y)) : b.CreateFCmpOGE(x, y);
     }
 };
+
+/// The function of a comparison that emits its code for two values of one type, `CompileOp<Op>::compile`.
+using CompileComparisonOperation = llvm::Value * (*)(llvm::IRBuilder<> &, llvm::Value *, llvm::Value *, bool);
+
+/// The types of the numbers whose comparison is compiled.
+using CompilableComparisonTypes = TypeList<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>;
+
+template <template <typename, typename> class Op, typename Left, typename... Rights>
+constexpr bool isComparisonCompilableWith(TypeList<Rights...>)
+{
+    return (... && Op<Left, Rights>::compilable);
+}
+
+/// Whether `Op` is compilable for every pair of the types, so that the check does not have to look at the operation.
+template <template <typename, typename> class Op, typename... Lefts>
+constexpr bool isComparisonCompilableForAllPairs(TypeList<Lefts...> types)
+{
+    return (... && isComparisonCompilableWith<Op, Lefts>(types));
+}
+
+/** `isCompilableImpl` and `compileImpl` of `FunctionComparison`.
+  *
+  * The comparison of two native numbers is compiled if they have a common native type: both sides are converted to it
+  * and compared by the function of the operation. This does not depend on the operation, so it is not in the class:
+  * there it was instantiated for every pair of types of every operation, and the linker does not fold such instances,
+  * although their machine code is the same (a function that has to destroy something when an exception is thrown
+  * through it is not a subject of the folding of identical code).
+  */
+bool isCompilableComparison(const DataTypes & arguments, const DataTypePtr & result_type);
+llvm::Value * compileComparison(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, CompileComparisonOperation compile_operation);
 
 #endif
 
@@ -2209,103 +2240,17 @@ public:
     }
 
 #if USE_EMBEDDED_COMPILER
-    template <typename F>
-    static bool castType(const IDataType * type, F && f)
-    {
-        return castTypeToEither<
-            DataTypeUInt8,
-            DataTypeUInt16,
-            DataTypeUInt32,
-            DataTypeUInt64,
-            DataTypeInt8,
-            DataTypeInt16,
-            DataTypeInt32,
-            DataTypeInt64,
-            DataTypeFloat32,
-            DataTypeFloat64>(type, std::forward<F>(f));
-    }
-
-    template <typename F>
-    static bool castBothTypes(const IDataType * left, const IDataType * right, F && f)
-    {
-        return castType(left, [&](const auto & left_)
-        {
-            return castType(right, [&](const auto & right_)
-            {
-                return f(left_, right_);
-            });
-        });
-    }
+    /// The check and the code do not depend on the operation, as long as it is compilable for every pair of the types.
+    static_assert(isComparisonCompilableForAllPairs<Op>(CompilableComparisonTypes{}));
 
     [[nodiscard]] bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        if (2 != arguments.size())
-            return false;
-
-        if (!canBeNativeType(*arguments[0]) || !canBeNativeType(*arguments[1]) || !canBeNativeType(*result_type))
-            return false;
-
-        WhichDataType data_type_lhs(arguments[0]);
-        WhichDataType data_type_rhs(arguments[1]);
-        /// TODO support date/date32
-        if ((data_type_lhs.isDateOrDate32() || data_type_lhs.isDateTime()) ||
-            (data_type_rhs.isDateOrDate32() || data_type_rhs.isDateTime()))
-            return false;
-
-        return castBothTypes(arguments[0].get(), arguments[1].get(), [&](const auto & left, const auto & right)
-        {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-            using LeftType = typename LeftDataType::FieldType;
-            using RightType = typename RightDataType::FieldType;
-            using PromotedType = typename NumberTraits::ResultOfIf<LeftType, RightType>::Type;
-            if constexpr (
-                !std::is_same_v<DataTypeFixedString, LeftDataType> && !std::is_same_v<DataTypeFixedString, RightDataType>
-                && !std::is_same_v<DataTypeString, LeftDataType> && !std::is_same_v<DataTypeString, RightDataType>
-                && (std::is_integral_v<PromotedType> || std::is_floating_point_v<PromotedType>))
-            {
-                using OpSpec = Op<typename LeftDataType::FieldType, typename RightDataType::FieldType>;
-                return OpSpec::compilable;
-            }
-            return false;
-        });
-        return false;
+        return isCompilableComparison(arguments, result_type);
     }
 
     llvm::Value * compileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr &) const override
     {
-        chassert(2 == arguments.size());
-
-        llvm::Value * result = nullptr;
-        castBothTypes(arguments[0].type.get(), arguments[1].type.get(), [&](const auto & left, const auto & right)
-        {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-            using LeftType = typename LeftDataType::FieldType;
-            using RightType = typename RightDataType::FieldType;
-            using PromotedType = typename NumberTraits::ResultOfIf<LeftType, RightType>::Type;
-
-            if constexpr (
-                !std::is_same_v<DataTypeFixedString, LeftDataType> && !std::is_same_v<DataTypeFixedString, RightDataType>
-                && !std::is_same_v<DataTypeString, LeftDataType> && !std::is_same_v<DataTypeString, RightDataType>
-                && (std::is_integral_v<PromotedType> || std::is_floating_point_v<PromotedType>))
-            {
-                using OpSpec = Op<typename LeftDataType::FieldType, typename RightDataType::FieldType>;
-                if constexpr (OpSpec::compilable)
-                {
-                    auto promoted_type = std::make_shared<DataTypeNumber<PromotedType>>();
-                    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
-                    auto * left_value = nativeCast(b, arguments[0], promoted_type);
-                    auto * right_value = nativeCast(b, arguments[1], promoted_type);
-                    result = b.CreateSelect(
-                        CompileOp<Op>::compile(b, left_value, right_value, std::is_signed_v<PromotedType>), b.getInt8(1), b.getInt8(0));
-                    return true;
-                }
-            }
-            return false;
-        });
-
-        return result;
+        return compileComparison(builder, arguments, &CompileOp<Op>::compile);
     }
 #endif
 };
