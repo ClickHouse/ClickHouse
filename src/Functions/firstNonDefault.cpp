@@ -2,6 +2,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
+#include <Columns/MaskOperations.h>
 
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeObject.h>
@@ -93,6 +94,46 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
     return probe;
 }
 
+void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
+{
+    executeColumnIfNeeded(arguments.front());
+
+    IColumn::Filter unresolved;
+    size_t unresolved_rows = input_rows_count;
+    for (size_t i = 0; i < last_lazy_argument; ++i)
+    {
+        /// Only rows where every preceding argument is default need the next argument.
+        const auto probe = getDefaultRowsProbe(arguments[i]);
+        const auto num_defaults = probe->getNumberOfDefaultRows();
+        if (num_defaults == 0)
+            unresolved_rows = 0;
+        else if (num_defaults != input_rows_count)
+        {
+            if (unresolved.empty())
+                unresolved.resize_fill(input_rows_count, 1);
+
+            IColumn::Offsets non_default_rows;
+            probe->getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
+            for (const auto row : non_default_rows)
+            {
+                unresolved_rows -= unresolved[row];
+                unresolved[row] = 0;
+            }
+        }
+
+        if (unresolved_rows == 0)
+        {
+            arguments.resize(i + 1);
+            return;
+        }
+
+        if (unresolved.empty())
+            executeColumnIfNeeded(arguments[i + 1]);
+        else
+            maskedExecute(arguments[i + 1], unresolved);
+    }
+}
+
 /// Implements the function which takes a set of arguments and
 /// returns the value of the leftmost non-falsey argument.
 /// If all arguments are falsey, returns the default value for the result type.
@@ -116,6 +157,14 @@ public:
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+
+    bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override
+    {
+        settings.arguments_with_disabled_lazy_execution.insert(0);
+        /// The masks are nested, so a subexpression shared by several deferred arguments can also be evaluated lazily.
+        settings.enable_lazy_execution_for_common_descendants_of_arguments = number_of_arguments > 2;
+        return number_of_arguments > 1;
+    }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t number_of_arguments) const override
     {
@@ -146,9 +195,28 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        const auto last_lazy_argument = checkShortCircuitArguments(arguments);
+        if (last_lazy_argument >= 0)
+        {
+            if (input_rows_count == 0)
+                return result_type->createColumn();
+
+            auto evaluated = arguments;
+            executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
+            if (evaluated.size() == 1)
+                return castColumn(evaluated.front(), result_type);
+            return selectFirstNonDefault(evaluated, result_type, input_rows_count);
+        }
+
         if (arguments.size() == 1)
             return arguments[0].column;
 
+        return selectFirstNonDefault(arguments, result_type, input_rows_count);
+    }
+
+private:
+    static ColumnPtr selectFirstNonDefault(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count)
+    {
         size_t num_columns = arguments.size();
 
         auto result_col = result_type->createColumn();
@@ -258,7 +326,11 @@ public:
 REGISTER_FUNCTION(FirstNonDefault)
 {
     FunctionDocumentation doc{};
-    doc.description = "Returns the first non-default value from a set of arguments";
+    doc.description = R"(
+Returns the first non-default value from a set of arguments.
+
+The setting [`short_circuit_function_evaluation`](/reference/settings/session-settings/short-circuit-function-evaluation#short_circuit_function_evaluation) controls whether expressions in later arguments can be skipped on rows where an earlier argument returns a non-default value. All argument types participate in determining the result type.
+)";
     doc.syntax = "firstNonDefault(arg1[, arg2[ ...]])";
     doc.arguments = {
         {"arg1", "The first argument to check"},
