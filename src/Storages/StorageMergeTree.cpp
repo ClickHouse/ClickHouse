@@ -30,6 +30,7 @@
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCheckQuery.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTPartition.h>
 #include <Planner/Utils.h>
@@ -614,7 +615,8 @@ void StorageMergeTree::alter(
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     StorageInMemoryMetadata new_metadata = *metadata_snapshot;
-    const StorageInMemoryMetadata & old_metadata = *metadata_snapshot;
+    StorageInMemoryMetadata old_metadata_for_rollback = *metadata_snapshot;
+    const StorageInMemoryMetadata & old_metadata = old_metadata_for_rollback;
 
     auto maybe_mutation_commands = commands.getMutationCommands(new_metadata, query_settings[Setting::materialize_ttl_after_modify], local_context, /*with_alters*/ false, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets]);
     if (!maybe_mutation_commands.empty())
@@ -804,6 +806,12 @@ void StorageMergeTree::alter(
         /// Mirrors the pattern in `StorageReplicatedMergeTree::alter`.
         {
             auto create_ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, local_context);
+            /// Engine replacement in applyMetadataChangesToCreateQuery is driven by `new_engine`, so a
+            /// rollback needs the pre-ALTER clause to be able to put it back.
+            if (new_metadata.new_engine)
+                if (const auto * create = create_ast->as<ASTCreateQuery>())
+                    if (create->storage && create->storage->engine)
+                        old_metadata_for_rollback.new_engine = create->storage->engine->clone();
             applyMetadataChangesToCreateQuery(create_ast, new_metadata, local_context);
         }
 
@@ -881,6 +889,14 @@ void StorageMergeTree::alter(
                 /// after the commit, leaving durable metadata ahead of the in-memory state.
                 /// The CREATE-AST pre-validation above does not cover these checks. See #80648.
                 checkMetadataProperties(new_metadata, old_metadata, local_context);
+
+                /// Must run before alterTable() (so a rejection leaves no invalid engine clause on disk)
+                /// and after changeSettings (so getSettings() sees a MODIFY SETTING in the same statement).
+                if (new_metadata.new_engine)
+                {
+                    checkNoUnfinishedMutationsForEngineModification();
+                    applyEngineModification(new_metadata.new_engine, new_metadata, local_context);
+                }
 
                 if (!maybe_mutation_commands.empty())
                     prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
@@ -976,7 +992,10 @@ void StorageMergeTree::alter(
                     /// durable rollback, so hints rebuilt now would come from settings about to be undone.
                     try
                     {
-                        setProperties(old_metadata, new_metadata, false, local_context);
+                        /// `*metadata_snapshot`, not `old_metadata`: the latter carries the pre-ALTER
+                        /// engine for the durable rewrite below, and a live `new_engine` would read as
+                        /// an engine change still pending.
+                        setProperties(*metadata_snapshot, new_metadata, false, local_context);
                     }
                     catch (...)
                     {
@@ -1301,6 +1320,46 @@ void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
     background_operations_assignee.trigger();
 }
 
+void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
+{
+    /// The guards of the new engine on its special columns apply only after the table is reloaded,
+    /// so a mutation admitted under the old engine could rewrite, for example, the sign column of
+    /// `CollapsingMergeTree` and the new engine would then collapse the wrong rows. Mutation versions
+    /// are allocated under the alter lock, which the caller holds, so a mutation that is not seen here
+    /// is allocated after this `ALTER` and is refused by `checkNoPendingEngineModificationForMutation`.
+    std::optional<Int64> unfinished_mutation;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+        {
+            if (!entry.is_done)
+            {
+                unfinished_mutation = version;
+                break;
+            }
+        }
+    }
+
+    if (!unfinished_mutation)
+    {
+        /// A mutation that has its version but is not registered in `current_mutations_by_version` yet.
+        for (const auto & block : getCommittingBlocks())
+        {
+            if (block.op == CommittingBlock::Op::Mutation)
+            {
+                unfinished_mutation = block.number;
+                break;
+            }
+        }
+    }
+
+    if (unfinished_mutation)
+        throw Exception(ErrorCodes::UNFINISHED,
+            "Cannot change the engine with ALTER TABLE ... MODIFY ENGINE while mutation {} is not finished. "
+            "Wait for the mutations to finish or kill them with KILL MUTATION",
+            *unfinished_mutation);
+}
+
 Int64 StorageMergeTree::startMutation(PreparedMutationEntry prepared, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::startMutation");
@@ -1551,6 +1610,10 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
+        /// `checkMutationIsPossible` ran before the lock was taken, so a `MODIFY ENGINE` may have
+        /// committed since. Under the lock, it either sees this mutation's version and refuses, or
+        /// it has committed and this check refuses the mutation.
+        checkNoPendingEngineModificationForMutation(commands);
         prepared.emplace(prepareMutationEntry(commands, query_context));
     }
     Int64 version = startMutation(std::move(*prepared), query_context);
