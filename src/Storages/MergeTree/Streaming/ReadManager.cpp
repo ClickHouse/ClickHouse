@@ -1,7 +1,11 @@
 #include <Storages/MergeTree/Streaming/ReadManager.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/Streaming/Utils.h>
 
 #include <Processors/IProcessor.h>
 
@@ -38,6 +42,13 @@ bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int
     return part.info.max_block >= cursor_block_number && part.info.min_block <= end_block_number;
 }
 
+Names getColumnsReadFromPart(const MergeTreeData::DataPartPtr & part, const StorageSnapshotPtr & storage_snapshot, Names columns)
+{
+    const auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part, std::make_shared<AlterConversions>());
+    injectRequiredColumns(*part_info, storage_snapshot, /*with_subcolumns=*/true, columns);
+    return columns;
+}
+
 UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & columns, const Settings & settings)
 {
     if (part.getType() == MergeTreeDataPartType::Compact)
@@ -65,8 +76,11 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
     const std::set<String> & pending_partitions,
     const std::map<String, Int64> & safe_block_numbers)
 {
-    VectorWithMemoryTracking<ReadyPart> ready_parts;
+    const auto storage_metadata = context.storage.getInMemoryMetadataPtr(context.context, /*bypass_metadata_cache=*/true);
+    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, context.stream_settings);
+    const auto storage_snapshot = context.storage.getStorageSnapshotWithoutData(streaming_metadata, context.context);
 
+    VectorWithMemoryTracking<ReadyPart> ready_parts;
     for (const auto & part : context.storage.getDataPartsVectorForInternalUsage())
     {
         const auto & partition_id = part->info.getPartitionId();
@@ -77,13 +91,14 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
         if (!isReadyPart(*part, cursor.block_number, safe_block_numbers.at(partition_id)))
             continue;
 
+        const auto columns = getColumnsReadFromPart(part, storage_snapshot, context.columns_to_read);
         const bool is_first_of_partition = ready_parts.empty() || ready_parts.back().partition_id != partition_id;
         const time_t previous_time = is_first_of_partition ? 0 : ready_parts.back().time;
         ready_parts.push_back(ReadyPart{
             .partition_id = partition_id,
             .part = part,
             .rows = part->rows_count,
-            .bytes = getUncompressedBytes(*part, context.columns_to_read, context.context->getSettingsRef()),
+            .bytes = getUncompressedBytes(*part, columns, context.context->getSettingsRef()),
             .time = std::max(previous_time, part->modification_time),
         });
     }
