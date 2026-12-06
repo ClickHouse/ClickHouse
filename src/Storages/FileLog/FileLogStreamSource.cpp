@@ -316,6 +316,8 @@ bool FileLogStreamSource::tryUpdateFiles(bool initial)
                 cursor_entries_by_inode.emplace(*entry.inode, &entry);
     }
 
+    const bool cursor_from_refresh = bounded && context->getStreamingCursor() != nullptr;
+
     bool consistent = true;
     for (const auto & [inode, listed_file] : listed_files)
     {
@@ -323,7 +325,11 @@ bool FileLogStreamSource::tryUpdateFiles(bool initial)
             continue;
 
         const String & file_name = listed_file.name;
-        if (!listed_file.admissible && !cursor_entries_by_inode.contains(inode))
+        /// A file with a name that does not match the path of the table is read only if it is a file of the cursor
+        /// renamed since the cursor was taken (log rotation), and only for the cursor of an incremental refresh, which
+        /// was reported by a read of this table. The cursor of a query is given by the user, and an inode in it must not
+        /// let the query read the other files of the directory.
+        if (!listed_file.admissible && !(cursor_from_refresh && cursor_entries_by_inode.contains(inode)))
             continue;
 
         /// The state of a file is bound to an opened descriptor of the file with this inode: a file that gets
