@@ -208,6 +208,9 @@ struct DecorrelationContext
     bool uses_correlated_domain = false;
     /// Whether a scalar subquery adds the missing groups of its aggregates (see canRestoreEmptyGroupsOfScalarSubquery).
     bool restores_empty_groups_of_scalar_subquery = false;
+    /// The aggregation whose result is the result of the scalar subquery, whose missing groups are filled after the JOIN
+    /// to generate result stream instead of being restored (see findCountingAggregateOfScalarSubqueryResult).
+    const QueryPlan::Node * aggregate_filled_after_result_join = nullptr;
 };
 
 /// How to convert an equivalent column to exactly the correlated column type.
@@ -651,6 +654,77 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
             return false;
     }
     return true;
+}
+
+/// The keyless correlated aggregation whose counting aggregate is the result of the scalar subquery as is: only aliases
+/// (and the final cast to Nullable) are above it, so no step can drop or change its row. Its missing group then needs no
+/// restore join: an outer row without a group gets `NULL` from the JOIN to generate result stream, which a count never
+/// yields otherwise, so it is replaced by the empty-input value 0 after that join (see fillEmptyGroupAfterResultJoin).
+/// This avoids buffering the outer input for the domain and a second join for the most common shape, `(SELECT count() ...)`.
+const QueryPlan::Node * findCountingAggregateOfScalarSubqueryResult(DecorrelationContext & context)
+{
+    const auto & plan = context.correlated_query_plan;
+    const auto & header = *plan.getCurrentHeader();
+    if (header.columns() != 1)
+        return nullptr;
+
+    String column_name = header.getByPosition(0).name;
+    QueryPlan::Node * node = plan.getRootNode();
+    while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        const auto * output = expression_step->getExpression().tryFindInOutputs(column_name);
+        if (!output)
+            return nullptr;
+        while (true)
+        {
+            if (output->type == ActionsDAG::ActionType::ALIAS)
+                output = output->children.front();
+            else if (output->type == ActionsDAG::ActionType::FUNCTION && output->function_base
+                && output->function_base->getName() == "_CAST" && !output->children.empty()
+                && removeNullable(output->result_type)->equals(*output->children.front()->result_type))
+                output = output->children.front();
+            else
+                break;
+        }
+        if (output->type != ActionsDAG::ActionType::INPUT || node->children.size() != 1)
+            return nullptr;
+        column_name = output->result_name;
+        node = node->children.front();
+    }
+
+    const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
+    if (!aggregating_step || !context.correlated_plan_steps[node] || aggregating_step->isGroupingSets())
+        return nullptr;
+    const auto & params = aggregating_step->getAggregatorParameters();
+    if (!params.keys.empty() || params.empty_result_for_aggregation_by_empty_set)
+        return nullptr;
+    for (const auto & aggregate : params.aggregates)
+        if (aggregate.column_name == column_name)
+            return countsToDefaultOverEmptyInput(aggregate) ? node : nullptr;
+    return nullptr;
+}
+
+/// Replace the `NULL` of an outer row without a group of the counting aggregate (see
+/// findCountingAggregateOfScalarSubqueryResult) by its empty-input value, the default of its type.
+void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubquery & correlated_subquery, const ContextPtr & query_context)
+{
+    ActionsDAG dag(query_plan.getCurrentHeader()->getNamesAndTypesList());
+    auto & outputs = dag.getOutputs();
+    auto it = std::ranges::find_if(outputs, [&](const auto * output) { return output->result_name == correlated_subquery.action_node_name; });
+    if (it == outputs.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Result column '{}' of the scalar subquery is not found", correlated_subquery.action_node_name);
+
+    const auto * result_node = *it;
+    auto result_type = result_node->result_type;
+    auto nested_type = removeNullable(result_type);
+    const auto * default_node = &dag.addColumn(
+        nested_type->createColumnConstWithDefaultValue(1), nested_type, "__correlated_count_of_empty_group");
+    const auto * filled_node = &dag.addFunction(FunctionFactory::instance().get("ifNull", query_context), {result_node, default_node}, {});
+    *it = &dag.addCast(*filled_node, result_type, correlated_subquery.action_node_name, query_context);
+
+    auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
+    step->setStepDescription("Fill the count of the empty correlated group");
+    query_plan.addStep(std::move(step));
 }
 
 QueryPlan decorrelateQueryPlan(
@@ -1157,7 +1231,8 @@ QueryPlan decorrelateQueryPlan(
             && !original_aggregator_params.empty_result_for_aggregation_by_empty_set;
         bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
             && yields_row_over_empty_input;
-        bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input;
+        bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input
+            && node != context.aggregate_filled_after_result_join;
         if (restore_empty_groups)
         {
             String marker_name = "__correlated_aggregate_input_marker_" + context.correlated_subquery.action_node_name;
@@ -1775,6 +1850,11 @@ QueryPlan buildLogicalJoin(
 
     auto join_kind_to_use = (uses_in_memory_buffer || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT) ? JoinKind::Right : JoinKind::Left;
 
+    /// The sorts of a merge join must not drop rows: an outer row would lose its subquery result, and a dropped group
+    /// of a counting aggregate would be filled as an empty one (see fillEmptyGroupAfterResultJoin).
+    SortingStep::Settings sorting_settings(settings);
+    sorting_settings.size_limits = {};
+
     /// Add ANY OUTER JOIN
     auto result_join = std::make_unique<JoinStepLogical>(
         lhs_plan_header,
@@ -1785,7 +1865,7 @@ QueryPlan buildLogicalJoin(
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*join_use_nulls=*/false,
         JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        std::move(sorting_settings));
     result_join->setStepDescription("JOIN to generate result stream");
     makeInternalDecorrelationJoinUnbounded(*result_join);
 
@@ -1953,6 +2033,8 @@ void buildQueryPlanForCorrelatedSubquery(
             };
 
             context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            if (context.restores_empty_groups_of_scalar_subquery)
+                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 
@@ -1964,6 +2046,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 correlated_subquery,
                 context.uses_in_memory_buffer,
                 context.uses_correlated_domain);
+            if (context.aggregate_filled_after_result_join)
+                fillEmptyGroupAfterResultJoin(query_plan, correlated_subquery, planner_context->getQueryContext());
             break;
         }
         case CorrelatedSubqueryKind::EXISTS:

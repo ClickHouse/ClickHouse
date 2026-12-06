@@ -141,5 +141,22 @@ FROM (SELECT o.number, l.c FROM numbers(4) AS o LEFT JOIN LATERAL (SELECT count(
 SETTINGS join_algorithm = 'full_sorting_merge', max_rows_to_sort = 1, sort_overflow_mode = 'break', max_block_size = 1, max_threads = 1,
     allow_experimental_lateral_join = 1;
 
+-- A bare counting aggregate needs no restore join: its empty group is filled after the JOIN to generate result stream.
+-- A projection over it still restores the group with a second join.
+SELECT countIf(explain LIKE '%Join (%')
+FROM (EXPLAIN SELECT o.number, (SELECT count() FROM numbers(3) AS i WHERE i.number = o.number) FROM numbers(4) AS o)
+SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1,
+    correlated_subqueries_substitute_equivalent_expressions = 1, make_distributed_plan = 0;
+
+SELECT countIf(explain LIKE '%Join (%')
+FROM (EXPLAIN SELECT o.number, (SELECT count() + 1 FROM numbers(3) AS i WHERE i.number = o.number) FROM numbers(4) AS o)
+SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1,
+    correlated_subqueries_substitute_equivalent_expressions = 1, make_distributed_plan = 0;
+
+-- The nested counting aggregate keeps its restore: the outer count is 1 for every outer row.
+SELECT o.number, (SELECT count() FROM (SELECT count() FROM numbers(3) AS i WHERE i.number = o.number)) FROM numbers(4) AS o
+ORDER BY o.number
+SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
+
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
