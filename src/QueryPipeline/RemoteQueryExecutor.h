@@ -247,6 +247,10 @@ public:
 
     void setDistributedFanout(size_t total_connections) { distributed_fanout = total_connections; }
 
+    /// Can change the query and the tables right before they are sent.
+    using BeforeSendingQuery = std::function<void(String & query, Tables & external_tables)>;
+    void setBeforeSendingQuery(BeforeSendingQuery callback) { before_sending_query = std::move(callback); }
+
     /// The header is the structure of the result of the remote query: the blocks received are adapted to it,
     /// and a header with no columns means a result whose rows carry no values. A caller that does not know
     /// the structure passes no header (`nullptr`) and gets the blocks as the remote server sends them.
@@ -295,7 +299,7 @@ private:
     std::unique_ptr<IConnections> connections;
     std::unique_ptr<ReadContext> read_context;
 
-    const String query;
+    String query;
     std::shared_ptr<const QueryPlan> query_plan;
     String query_id;
     ContextPtr context;
@@ -308,6 +312,7 @@ private:
     Scalars scalars;
     /// Temporary tables needed to be sent to remote servers
     Tables external_tables;
+    BeforeSendingQuery before_sending_query;
     QueryProcessingStage::Enum stage;
     QueryProcessingStage::Enum query_plan_fallback_stage = QueryProcessingStage::Complete;
 

@@ -806,6 +806,9 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (distributed_fanout > 0)
         connections->setDistributedFanout(distributed_fanout);
 
+    if (auto callback = std::exchange(before_sending_query, {}))
+        callback(query, external_tables);
+
     connections->sendQuery(timeouts, query, query_id, stage, modified_client_info, true, local_granted_roles);
 
     established = false;
@@ -831,6 +834,10 @@ int RemoteQueryExecutor::sendQueryAsync()
 
     if (!read_context)
     {
+        /// The stack of the fiber is too small to format a query.
+        if (auto callback = std::exchange(before_sending_query, {}))
+            callback(query, external_tables);
+
         /// The fragment span is opened before the read context: its fiber runs inside the span.
         openFragmentSpan();
         read_context = std::make_unique<ReadContext>(
