@@ -450,6 +450,11 @@ namespace
                 /// A connection the pool could not open is skipped rather than raised, so it answers nothing.
                 if (unavailable.empty() && !answered)
                     unavailable = "unreachable";
+                /// The success path proves metadata visibility only; for a write, prove on this same
+                /// connection that the write subject may also INSERT the outer table before it counts.
+                if (for_write && unavailable.empty() && engine == "TimeSeries" && !ts_type.empty()
+                    && ts_type == time_series_type)
+                    unavailable = insert_refusal(pool, replica_table);
                 judge(pool->getAddress(), replica_table, engine, ts_type, unavailable);
             }
 
