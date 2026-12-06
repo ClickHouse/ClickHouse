@@ -1291,7 +1291,10 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 if (!scope.outer_expression_alias_type_resolver)
                     return OuterReading::READABLE;
 
-                auto alias_type = (*scope.outer_expression_alias_type_resolver)(scope, *outer_scope, identifier.front());
+                /// The alias is resolved as the lookup resolves it: in the scope where the lookup started, which can be
+                /// nested in `scope`, so that the expression aliases and lambda arguments of that scope are visible.
+                const auto & lookup_scope = identifier_lookup.initial_scope ? *identifier_lookup.initial_scope : scope;
+                auto alias_type = (*scope.outer_expression_alias_type_resolver)(lookup_scope, *outer_scope, identifier.front());
                 if (!alias_type)
                     return OuterReading::READABLE;
                 if (!*alias_type)

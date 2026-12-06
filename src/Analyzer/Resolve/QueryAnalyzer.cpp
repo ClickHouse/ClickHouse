@@ -1737,6 +1737,11 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
         probe_analyzer.cte_copy_to_original_map = cte_copy_to_original_map;
         probe_analyzer.replaced_table_storages = replaced_table_storages;
         probe_analyzer.table_expression_to_inlined_view_name = table_expression_to_inlined_view_name;
+        /// A query-stable function such as `randConstant` must have one value in the whole query, so the probe uses the
+        /// built functions of the query and leaves the ones it builds to it: e.g. the type of
+        /// `CAST(..., if(randConstant() % 2, 'Tuple(a UInt64)', 'Tuple(b UInt64)'))` must be the same in both.
+        probe_analyzer.functions_cache = functions_cache;
+        SCOPE_EXIT({ functions_cache.merge(probe_analyzer.functions_cache); });
 
         /// As in `tryResolveIdentifierInParentScopes`.
         IdentifierResolveContext identifier_resolve_context;
@@ -1907,7 +1912,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
 
     identifier_resolve_context.allow_to_check_database_catalog = false;
 
-    auto resolve_result = tryResolveIdentifier(identifier_lookup, *scope.parent_scope, identifier_resolve_context);
+    /// The table names of the enclosing scopes that are hidden by an alias depend on the scope where the lookup started,
+    /// see `IdentifierResolver::tableNameIsHiddenByAlias`.
+    IdentifierLookup parent_identifier_lookup = identifier_lookup;
+    parent_identifier_lookup.initial_scope = identifier_resolve_context.scope_to_resolve_alias_expression;
+
+    auto resolve_result = tryResolveIdentifier(parent_identifier_lookup, *scope.parent_scope, identifier_resolve_context);
     auto & resolved_identifier = resolve_result.resolved_identifier;
 
     if (!resolved_identifier)
