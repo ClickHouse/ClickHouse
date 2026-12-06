@@ -105,10 +105,11 @@ add_shape "four groups, serialized keys" "$(grouped "toString(k) AS s, k" "argMa
 add_spilled_shape "four groups, staged records on disk" "$(grouped k "argMax(toString(x), o), argMin(toString(x), o),
     argMax(toString(x), a), argMin(toString(x), c), count()" ", max_bytes_before_external_group_by = 1")"
 # Two sets of two groups, and groups whose columns no other group reads, which carry no values of other rows.
-# `any(x)` takes any row, so it joins the set of `argMax(x, b)` and adds no group to it.
+# `any(x)` takes any row, so it joins the set of `argMax(x, b)` and adds no group to it. Which row it takes
+# depends on the setting, so the shape compares the key of that row, `intDiv(any(x), 4)`.
 add_shape "two sets of two groups" "$(grouped k "min(o), max(o), min(b), max(b), count()")"
 add_shape "five groups of their own columns" "$(grouped k "min(o), max(a), min(b), max(c), min(d)")"
-add_shape "any beside groups of their own columns" "$(grouped k "max(o), argMax(x, b), any(x), count()")"
+add_shape "any beside groups of their own columns" "$(grouped k "max(o), argMax(x, b), intDiv(any(x), 4), count()")"
 # A tenth group is compared, and no two rows share its `x`, so no rows combine.
 add_shape "ten groups" "$(grouped k "argMax(x, o), argMin(x, o), argMax(x, a), argMin(x, a), argMax(x, b), argMin(x, b),
     argMax(x, c), argMin(x, c), argMax(x, d), argMin(x, d)")"
