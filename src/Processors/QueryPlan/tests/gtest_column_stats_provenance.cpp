@@ -1143,7 +1143,7 @@ TEST(ColumnStatsProvenance, JoinEstimatesOfEveryKindAreUnmodeled)
 TEST(ColumnStatsProvenance, PassThroughStepsKeepFactsAndProvenance)
 {
     const auto header = makeHeader();
-    CommonSubplanStep common_subplan(header);
+    CommonSubplanStep common_subplan(header, /*planned_for_buffer_=*/ false);
     ExtremesStep extremes(header);
     SaveSubqueryResultToBufferStep save_to_buffer(header, {"k"}, {});
 
