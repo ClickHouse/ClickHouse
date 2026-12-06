@@ -470,8 +470,9 @@ bool optimizePrimaryKeyFilterElimination(
 
     /// Both reads feed the same aggregation, which creates one partial aggregation per stream.
     /// Split the original number of streams by marks instead of doubling the pipeline width,
-    /// which would also increase the memory of a high-cardinality `GROUP BY`.
-    const size_t num_streams = reading->getNumStreams();
+    /// which would also increase the memory of a high-cardinality `GROUP BY`. With asynchronous
+    /// reads the budget is the output width of the original read, not its internal read pool width.
+    const size_t num_streams = reading->getNumOutputStreams();
     size_t exact_num_streams = num_streams;
     if (!boundary_parts.empty())
     {
@@ -497,7 +498,7 @@ bool optimizePrimaryKeyFilterElimination(
     else
     {
         reading->setAnalyzedResult(withRanges(*ordinary_analysis, std::move(boundary_parts), reading->getAllColumnNames()));
-        reading->limitNumStreams(num_streams - std::min(num_streams - 1, exact_num_streams));
+        reading->limitNumOutputStreams(num_streams - std::min(num_streams - 1, exact_num_streams));
         auto & union_node = nodes.emplace_back(QueryPlan::Node{
             .step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()}),
             .children = {original_root, &exact_root}});

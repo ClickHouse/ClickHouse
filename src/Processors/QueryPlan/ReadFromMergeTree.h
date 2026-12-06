@@ -527,12 +527,18 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
-    /// Lower the number of streams when another read shares the pipeline width with this one.
-    void limitNumStreams(size_t num_streams)
+    /// The number of streams this read outputs. With asynchronous reads `requested_num_streams` is the
+    /// internal width of the read pool, and the output is resized to the lower `output_streams_limit`.
+    size_t getNumOutputStreams() const { return output_streams_limit ? output_streams_limit : requested_num_streams; }
+    /// Lower the number of output streams when another read shares the pipeline width with this one.
+    /// The internal width of an asynchronous read pool is kept.
+    void limitNumOutputStreams(size_t num_streams)
     {
-        requested_num_streams = std::min(requested_num_streams, std::max<size_t>(1, num_streams));
+        num_streams = std::max<size_t>(1, num_streams);
         if (output_streams_limit)
-            output_streams_limit = std::min(output_streams_limit, requested_num_streams);
+            output_streams_limit = std::min(output_streams_limit, num_streams);
+        else
+            requested_num_streams = std::min(requested_num_streams, num_streams);
     }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
