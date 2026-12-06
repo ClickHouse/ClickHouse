@@ -54,6 +54,7 @@ public:
 
     /// Register a symbol the host supplies to loaded libraries (e.g. a shim for a runtime the library expects).
     /// Used as the last resort when resolving imports, after the library's own dependency closure.
+    /// `__tls_get_addr` cannot be provided: it always resolves to the loader's own implementation.
     void provideSymbol(const std::string & name, void * address);
 
     /// Add a directory to the front of the dependency search path.

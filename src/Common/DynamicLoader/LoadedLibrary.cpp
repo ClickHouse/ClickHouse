@@ -939,13 +939,25 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
     }
     else if (type == RelocationType::TLSModuleOffset)
     {
-        if (relocation.symbolIndex() == 0)
-            *target = relocation.addend;
-        else
+        /// The module whose per-thread block the offset points into, and the offset itself.
+        const LoadedLibrary * module = this;
+        uint64_t offset = relocation.addend;
+        if (relocation.symbolIndex() != 0)
         {
             ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
-            *target = (resolved.symbol ? resolved.symbol->value : 0) + relocation.addend;
+            module = resolved.library;
+            if (resolved.symbol)
+                offset += resolved.symbol->value;
         }
+
+        /// The accessor returns the start of the block plus this offset, so it must not point past the block.
+        /// An unresolved weak reference has no module: the accessor returns the null address for it.
+        if (module != nullptr && offset > module->tls_memory_size)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "A thread-local offset relocation in '{}' points to offset {}, outside of the thread-local block "
+                "of {} bytes of '{}'", file_path, offset, module->tls_memory_size, module->file_path);
+
+        *target = offset;
     }
     else if (type == RelocationType::TLSThreadPointerOffset || type == RelocationType::TLSDescriptor)
     {

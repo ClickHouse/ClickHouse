@@ -975,4 +975,107 @@ TEST(DynamicLoader, IndirectFunctionResolverArgumentsOnAArch64)
 }
 #endif
 
+
+/// A thread-local access goes through the loader's own `__tls_get_addr`, even if a dependency of the object
+/// exports a function of the same name.
+TEST(DynamicLoader, ThreadLocalAccessorIsNotPreempted)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls_accessor";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string shim_source = R"(
+        void * __tls_get_addr(void * index) { (void) index; return 0; }
+    )";
+    if (!compileSharedObject(compiler, directory, "tls_shim", shim_source, "-Wl,-soname,tls_shim.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string user_source = R"(
+        __thread int counter = 100;
+        int increment(void) { return ++counter; }
+    )";
+    if (!compileSharedObject(compiler, directory, "tls_user", user_source,
+            traditionalTLSFlag() + " -Wl,-soname,tls_user.so -Wl,--no-as-needed", (directory / "tls_shim.so").string()))
+        GTEST_SKIP() << "cannot link a general-dynamic thread-local shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+    EXPECT_THROW(loader.provideSymbol("__tls_get_addr", nullptr), DB::Exception);
+
+    LoadedLibrary * library = loader.open((directory / "tls_user.so").string());
+    auto increment = loader.getSymbol<int (*)()>(library, "increment");
+    ASSERT_NE(increment, nullptr);
+    EXPECT_EQ(increment(), 101);
+    EXPECT_EQ(increment(), 102);
+
+    loader.close(library);
+}
+
+
+/// A thread-local offset relocation pointing past the thread-local block of its module is rejected.
+TEST(DynamicLoader, ThreadLocalOffsetOutsideOfBlockIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bad_tls_offset";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __thread int tls_value = 1;
+        int * tls_address(void) { return &tls_value; }
+    )";
+    if (!compileSharedObject(compiler, directory, "bad_tls_offset", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    const fs::path path = directory / "bad_tls_offset.so";
+    bool patched = false;
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        auto dynamic = readAt<DB::DynamicLinker::ProgramHeader>(
+            stream, programHeaderOffset(stream, DB::DynamicLinker::SegmentType::Dynamic));
+        uint64_t table_address = 0;
+        uint64_t table_size = 0;
+        for (uint64_t offset = dynamic.file_offset; offset < dynamic.file_offset + dynamic.file_size;
+             offset += sizeof(DB::DynamicLinker::DynamicEntry))
+        {
+            auto entry = readAt<DB::DynamicLinker::DynamicEntry>(stream, offset);
+            if (entry.tag == static_cast<int64_t>(DB::DynamicLinker::DynamicTag::Null))
+                break;
+            if (entry.tag == static_cast<int64_t>(DB::DynamicLinker::DynamicTag::RelocationsWithAddend))
+                table_address = entry.value;
+            else if (entry.tag == static_cast<int64_t>(DB::DynamicLinker::DynamicTag::RelocationsWithAddendSize))
+                table_size = entry.value;
+        }
+
+        if (table_address != 0)
+        {
+            uint64_t table_offset = fileOffsetOfAddress(stream, table_address);
+            for (uint64_t offset = table_offset; offset < table_offset + table_size;
+                 offset += sizeof(DB::DynamicLinker::RelocationWithAddend))
+            {
+                auto relocation = readAt<DB::DynamicLinker::RelocationWithAddend>(stream, offset);
+                if (relocation.type() != DB::DynamicLinker::RelocationType::TLSModuleOffset)
+                    continue;
+                /// Far past the end of the block of a single `int`.
+                relocation.addend += 0x10000;
+                writeAt(stream, offset, relocation);
+                patched = true;
+                break;
+            }
+        }
+    }
+    if (!patched)
+        GTEST_SKIP() << "the shared object has no thread-local offset relocations";
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
 #endif

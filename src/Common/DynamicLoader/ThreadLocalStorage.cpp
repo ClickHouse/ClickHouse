@@ -38,10 +38,12 @@ namespace
     std::mutex modules_mutex;
     std::vector<ThreadLocalModule> modules{1};
 
-    /// One thread's dynamic thread vector: block pointers indexed by module id, plus a list to free at exit.
+    /// One thread's dynamic thread vector: block pointers and their sizes indexed by module id, plus a list
+    /// to free at exit.
     struct DynamicThreadVector
     {
         std::vector<void *> blocks;
+        std::vector<size_t> block_sizes;
         std::vector<void *> owned_allocations;
 
         ~DynamicThreadVector()
@@ -100,7 +102,10 @@ void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
     DynamicThreadVector & vector = threadVector();
 
     if (index.module_id >= vector.blocks.size())
+    {
         vector.blocks.resize(index.module_id + 1, nullptr);
+        vector.block_sizes.resize(index.module_id + 1, 0);
+    }
 
     void * block = vector.blocks[index.module_id];
     if (block == nullptr)
@@ -115,13 +120,23 @@ void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
             module = modules[index.module_id];
         }
 
+        /// Reserve first, so that a block which was allocated is certainly recorded to be freed.
+        vector.owned_allocations.reserve(vector.owned_allocations.size() + 1);
         block = allocateAligned(module.total_size, module.alignment);
         std::memcpy(block, module.template_data, module.template_size);
         std::memset(static_cast<std::byte *>(block) + module.template_size, 0, module.total_size - module.template_size);
 
         vector.blocks[index.module_id] = block;
+        vector.block_sizes[index.module_id] = module.total_size;
         vector.owned_allocations.push_back(block);
     }
+
+    /// The offsets are validated when an object is relocated, so this is only the last line of defense against
+    /// handing out a pointer outside of the block of the module.
+    if (index.offset > vector.block_sizes[index.module_id])
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Thread-local storage offset {} is outside of the block of {} bytes of module id {}",
+            index.offset, vector.block_sizes[index.module_id], index.module_id);
 
     return static_cast<std::byte *>(block) + index.offset;
 }

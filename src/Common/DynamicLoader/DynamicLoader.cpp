@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <string_view>
 #include <unordered_set>
 
 #include <climits>
@@ -19,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_DLOPEN;
     extern const int CANNOT_DLSYM;
 }
@@ -28,6 +30,9 @@ namespace DynamicLinker
 
 namespace
 {
+    /// The name of the helper that general-dynamic thread-local accesses call, see `ThreadLocalStorage.h`.
+    constexpr std::string_view thread_local_storage_accessor_name = "__tls_get_addr";
+
     std::string directoryName(const std::string & path)
     {
         auto slash = path.find_last_of('/');
@@ -151,9 +156,6 @@ DynamicLoader::DynamicLoader(Options options_)
     /// Read once, here: the environment is not safe to read while other threads may be modifying it.
     environment_search_paths = splitPathList(::getenv("LD_LIBRARY_PATH")); // NOLINT(concurrency-mt-unsafe)
 
-    /// The thread-local storage helper must resolve to our own implementation, never the host's.
-    provided_symbols["__tls_get_addr"] = threadLocalStorageAccessor();
-
     if (options.provide_host_memory_functions)
     {
         provided_symbols["memcpy"] = reinterpret_cast<void *>(&std::memcpy);
@@ -189,6 +191,9 @@ DynamicLoader::~DynamicLoader()
 
 void DynamicLoader::provideSymbol(const std::string & name, void * address)
 {
+    if (name == thread_local_storage_accessor_name)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot provide '{}': it is implemented by the loader itself", name);
     provided_symbols[name] = address;
 }
 
@@ -274,6 +279,12 @@ void DynamicLoader::buildDependencyClosure(std::vector<LoadedLibrary *> & newly_
 ResolvedSymbol DynamicLoader::resolveSymbol(
     const std::vector<LoadedLibrary *> & scope, const char * name, const VersionRequirement & version) const
 {
+    /// The thread-local storage helper is a part of the loader itself, not an ordinary symbol: our thread-local
+    /// blocks are reachable only through it, so a definition of the same name in a loaded object (such as one
+    /// in a copy of the C runtime) must not preempt it.
+    if (std::string_view(name) == thread_local_storage_accessor_name)
+        return ResolvedSymbol{nullptr, nullptr, threadLocalStorageAccessor(), true};
+
     /// The first definition in scope order wins, matching the ELF rule for a dlopen'd object's local scope.
     for (const LoadedLibrary * library : scope)
         if (ResolvedSymbol resolved = library->lookup(name, version))
