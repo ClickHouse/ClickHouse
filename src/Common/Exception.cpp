@@ -183,9 +183,11 @@ void Exception::recordToSystemErrors()
         error_index = ErrorCodes::increment(code(), remote, message(), std::string(message_format_string), getStackFramePointers());
 }
 
-/// A message that did not come through `MessageMasked`.
+/// A message that did not come through `MessageMasked`, masked the same way.
 static String maskedForeignMessage(String message)
 {
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(message);
     maskSecretsInText(message);
     return message;
 }

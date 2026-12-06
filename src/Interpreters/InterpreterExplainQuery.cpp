@@ -77,6 +77,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
 #include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
@@ -1605,10 +1606,20 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     if (insert_buf)
     {
         /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
-        /// that a plan step prints, are hidden like in an exception message.
+        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
+        /// like in an exception message: the configured rules first, then the built-in masking.
         std::optional<String> masked;
         if (!canDisplaySecrets(query_context))
-            masked = maskCredentialsInText(std::string_view(buf.str()));
+        {
+            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
+            {
+                masked = buf.str();
+                masker->wipeSensitiveData(*masked);
+                maskCredentialsInText(*masked);
+            }
+            else
+                masked = maskCredentialsInText(std::string_view(buf.str()));
+        }
         const String & text = masked ? *masked : buf.str();
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());
