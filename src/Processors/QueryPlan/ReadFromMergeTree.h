@@ -187,6 +187,9 @@ public:
         /// The key in the query condition cache under which the ranges excluded by index analysis are recorded,
         /// if they are. The read records the parts it skips by `LowCardinality` dictionaries under it as well.
         std::optional<UInt64> query_condition_cache_index_exclusions_hash;
+        /// The analysis left pruning by `LowCardinality` dictionaries to the read, see `MergeTreeLowCardinalityDictionariesFilter`.
+        /// Not set if the analysis pruned by them itself, e.g. for a projection, analyzed by `estimateNumMarksToRead`.
+        bool low_cardinality_dictionaries_on_data_read = false;
         /// The filter constrains the primary key of the analyzed parts (the same criterion the
         /// `force_primary_key` check uses). A projection whose own key is not used may not serve
         /// the read.
@@ -216,6 +219,7 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , query_condition_cache_index_exclusions_hash(other.query_condition_cache_index_exclusions_hash)
+            , low_cardinality_dictionaries_on_data_read(other.low_cardinality_dictionaries_on_data_read)
             , pk_condition_useful(other.pk_condition_useful)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
@@ -241,6 +245,7 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , query_condition_cache_index_exclusions_hash(other.query_condition_cache_index_exclusions_hash)
+            , low_cardinality_dictionaries_on_data_read(other.low_cardinality_dictionaries_on_data_read)
             , pk_condition_useful(other.pk_condition_useful)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}

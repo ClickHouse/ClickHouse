@@ -4135,6 +4135,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     RangesInDataParts res_parts;
     const auto & settings = context_->getSettingsRef();
 
+    result.low_cardinality_dictionaries_on_data_read = supports_low_cardinality_dictionaries_on_data_read;
+
     size_t total_parts = parts.size();
 
     result.column_names_to_read = all_column_names;
@@ -6689,9 +6691,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     }
 
     /// Pruning by `LowCardinality` dictionaries right before a part is read, see `MergeTreeLowCardinalityDictionariesFilter`.
-    /// Otherwise index analysis has done it.
+    /// Otherwise index analysis has done it. The analysis may come from elsewhere, e.g. for a projection, and then
+    /// `indexes` may be not built.
     MergeTreeLowCardinalityDictionariesFilterPtr low_cardinality_dictionaries_filter;
-    if (supportsFilteringOnDataRead())
+    if (result.low_cardinality_dictionaries_on_data_read)
         low_cardinality_dictionaries_filter = MergeTreeLowCardinalityDictionariesFilter::create(
             data, storage_snapshot->metadata, query_info, mutations_snapshot, context);
 
@@ -6700,7 +6703,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         skip_index_reader = std::make_shared<MergeTreeSkipIndexReader>(
             UsefulSkipIndexes{},
             IndexReadTasks{},
-            indexes->key_condition_rpn_template,
+            /*key_condition_rpn_template=*/nullptr,
             /*use_for_disjunctions=*/false,
             context->getIndexMarkCache(),
             context->getIndexUncompressedCache(),
