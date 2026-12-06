@@ -66,6 +66,11 @@ INSERT INTO iot_table VALUES (1, 'a');
 INSERT INTO iot_table VALUES (2, 'b');
 
 CREATE TABLE insert_table (id NUMBER(10), i64 NUMBER(19), dec NUMBER(20, 5), f BINARY_DOUBLE, s VARCHAR2(200), d DATE, ts TIMESTAMP(6), big CLOB);
+
+CREATE TABLE vector_table (id NUMBER(10) NOT NULL, v VECTOR(2, FLOAT32), w VECTOR);
+INSERT INTO vector_table VALUES (1, TO_VECTOR('[1.5, 2]', 2, FLOAT32), TO_VECTOR('[1, 2, 3]', 3, INT8));
+INSERT INTO vector_table VALUES (2, TO_VECTOR('[-0.25, 1e10]', 2, FLOAT32), TO_VECTOR('[0.5]', 1, FLOAT64));
+INSERT INTO vector_table (id) VALUES (3);
 COMMIT;
 """
         )
@@ -170,6 +175,18 @@ def test_types(started_cluster):
     cluster.run_oracle_sql("DELETE FROM types_table WHERE id = 5;\nCOMMIT;\n")
     empty_objects = oracle("query('SELECT EMPTY_BLOB() AS b, EMPTY_CLOB() AS c FROM dual')")
     assert node.query(f"SELECT B, C FROM {empty_objects} FORMAT TSVRaw") == "\\N\t\\N\n"
+
+    # A VECTOR is read as its text: the client does not announce the capability for vectors,
+    # and Oracle then describes such a column as a CLOB, in a table and in a query.
+    vector_table = oracle("'vector_table'")
+    assert node.query(f"DESCRIBE TABLE {vector_table} FORMAT TSVRaw") == (
+        "ID\tInt64\t\t\t\t\t\nV\tNullable(String)\t\t\t\t\t\nW\tNullable(String)\t\t\t\t\t\n"
+    )
+    assert node.query(f"SELECT ID, V, W FROM {vector_table} ORDER BY ID FORMAT TSVRaw") == (
+        "1\t[1.5E+000,2.0E+000]\t[1,2,3]\n2\t[-2.5E-001,1.0E+010]\t[5.0E-001]\n3\t\\N\t\\N\n"
+    )
+    vector_query = oracle("query('SELECT TO_VECTOR(''[1.5, 2]'', 2, FLOAT32) AS v FROM dual')")
+    assert node.query(f"SELECT V, toTypeName(V) FROM {vector_query} FORMAT TSVRaw") == "[1.5E+000,2.0E+000]\tNullable(String)\n"
 
     # A column with a time zone in Oracle holds an instant, whatever the time zone of the column in ClickHouse is,
     # and a column without a time zone holds the local time of the column in ClickHouse.

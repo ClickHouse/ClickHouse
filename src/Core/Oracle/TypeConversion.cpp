@@ -324,6 +324,10 @@ ValueReader makeStringReader(AppendText && append_text)
 
 bool isSupportedType(UInt8 type)
 {
+    /// `TypeNum::VECTOR` is not in the list, although a `VECTOR` column is read, as its text. The client does not
+    /// announce the capability for vectors (`CompileCap::VECTOR_FEATURES`), and the server then describes such
+    /// a column as a `CLOB` and sends the text of the value. The type number itself is for a client that announces
+    /// the capability and reads the binary form of the value, which is not implemented here.
     switch (type)
     {
         case TypeNum::VARCHAR:
