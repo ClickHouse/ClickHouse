@@ -1312,7 +1312,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             all_temporary_files_for_cleanup.push_back(result_stream_id.toString());
 
-        if (object_storage)
+        /// Local execution keeps every exchange in memory and writes no temporary files.
+        if (object_storage && !execute_locally)
         {
             auto temporary_files_cleaner = makeTemporaryFilesCleaner(object_storage, object_storage_path, all_temporary_files_for_cleanup);
             resources.custom_resources.emplace_back(std::move(temporary_files_cleaner));
