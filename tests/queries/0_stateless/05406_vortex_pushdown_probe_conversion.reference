@@ -24,3 +24,7 @@ s >= toFixedString('a', 2): 1
 s < toFixedString('a', 2): 0
 z = toFixedString('a', 1): 1
 z <= toFixedString('a', 1): 1
+input_format_vortex_filter_push_down = 0, v IN (SELECT k FROM saf_keys): 1
+input_format_vortex_filter_push_down = 0, v NOT IN (SELECT k FROM saf_keys): 0
+input_format_vortex_filter_push_down = 1, v IN (SELECT k FROM saf_keys): 1
+input_format_vortex_filter_push_down = 1, v NOT IN (SELECT k FROM saf_keys): 0

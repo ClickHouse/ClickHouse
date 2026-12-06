@@ -2,6 +2,7 @@
 
 #if USE_VORTEX
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -285,7 +286,7 @@ bool VortexExpressionConverter::typesMatchForFilterPushdown(const DataTypePtr & 
         case FileType::Int64: return which.isInt64();
         /// A `Bool` header over a `U8` file column clamps every non-zero value to 1 when read, so a
         /// comparison on the raw bytes would mean something else.
-        case FileType::UInt8: return which.isUInt8() && !isBool(cmp_type);
+        case FileType::UInt8: return which.isUInt8() && !isBool(cmp_type) && !isSimpleAggregateFunctionOfBool(*cmp_type);
         /// `Date` is a day number in the same `UInt16` domain, copied 1:1 from a `U16` file column.
         case FileType::UInt16: return which.isUInt16() || which.isDate();
         case FileType::UInt32: return which.isUInt32();

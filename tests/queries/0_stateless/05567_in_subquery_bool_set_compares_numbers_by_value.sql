@@ -39,11 +39,13 @@ SELECT arraySort(groupArray(if(isNull(x), 'NULL', toString(x)))) FROM t_bool_in_
 SELECT arraySort(groupArray(if(isNull(x), 'NULL', toString(x)))) FROM t_bool_in_variant WHERE x IN (SELECT true) SETTINGS transform_null_in = 1;
 SELECT arraySort(groupArray(if(isNull(x), 'NULL', toString(x)))) FROM t_bool_in_variant WHERE x NOT IN (SELECT true) SETTINGS transform_null_in = 1;
 
--- A `Bool` holding the byte 2 is `true` for a `Bool` key, also one inside `SimpleAggregateFunction`.
+-- A `Bool` holding the byte 2 is `true` for a `Bool` key, also one inside `SimpleAggregateFunction`, also with `rewrite_in_to_join`.
 DROP TABLE IF EXISTS t_bool_byte;
 CREATE TABLE t_bool_byte (b Bool) ENGINE = Memory;
 INSERT INTO t_bool_byte SELECT reinterpret(toUInt8(2), 'Bool');
 SELECT b IN (SELECT true), b IN (SELECT anySimpleState(true)), b NOT IN (SELECT true), b NOT IN (SELECT anySimpleState(true)) FROM t_bool_byte;
+SELECT b IN (SELECT anySimpleState(true)), b NOT IN (SELECT anySimpleState(true)), (b, 1) IN (SELECT anySimpleState(true), 1)
+    FROM t_bool_byte SETTINGS rewrite_in_to_join = 1, allow_correlated_subqueries = 1;
 
 DROP TABLE t_bool_set;
 DROP TABLE t_bool_in_key;
