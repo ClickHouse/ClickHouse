@@ -301,7 +301,6 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         if (all_inputs_present)
         {
             auto filter_dag = post_filter->clone();
-            // filter_dag.appendInputsForUnusedColumns(header);
             String filter_column_name = filter_dag.getOutputs().at(0)->result_name;
             auto filter_step = std::make_unique<FilterStep>(
                 result_query_plan.getCurrentHeader(),
@@ -797,8 +796,9 @@ void addAggregationStep(QueryPlan & query_plan,
     /// before any `AggregatingInOrderTransform` is built, so in-order state here only misleads later
     /// steps: with `enable_memory_bound_merging_of_aggregation_results` a distributed query would take
     /// `MergingAggregatedStep::applyOrder` and then fail in `MergingAggregatedStep::transformPipeline`.
-    const bool force_aggregation_in_order
-        = settings[Setting::force_aggregation_in_order] && aggregation_analysis_result.grouping_sets_parameters_list.empty();
+    /// Aggregation in order does not produce the overflow row, so it cannot serve a query that needs one.
+    const bool force_aggregation_in_order = settings[Setting::force_aggregation_in_order]
+        && aggregation_analysis_result.grouping_sets_parameters_list.empty() && !aggregator_params.overflow_row;
 
     if (force_aggregation_in_order)
     {
@@ -1473,12 +1473,24 @@ void addLimitByStep(
 
     const auto & column_names = limit_by_analysis_result.limit_by_column_names;
 
+    auto make_limit_by_step = [&](UInt64 length, UInt64 offset)
+    {
+        auto step = std::make_unique<LimitByStep>(
+            query_plan.getCurrentHeader(), LimitByStep::Settings(settings), length, offset, column_names, always_read_till_end);
+        /// `LIMIT BY` sits above the `ORDER BY` sorting or the `SHUFFLE` in the plan: their order has to survive it up
+        /// to the result (see `LimitByStep::preserveInputOrder`).
+        if (query_node.hasOrderBy() || query_node.isShuffle())
+            step->preserveInputOrder(query_analysis_result.sort_description);
+        return step;
+    };
+
+    /// Only `LimitByStep` can spill to disk. `NegativeLimitByStep` keeps its rows in memory, so a negative
+    /// limit or offset never spills; a form that also has a positive limit or offset spills only in its
+    /// `LimitByStep`.
     if (!is_limit_negative && !is_offset_negative) [[likely]]
     {
         /// LIMIT N [OFFSET M] BY cols - standard positive case
-        auto step = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_by_length, limit_by_offset, column_names, always_read_till_end);
-        query_plan.addStep(std::move(step));
+        query_plan.addStep(make_limit_by_step(limit_by_length, limit_by_offset));
     }
     else if (is_limit_negative && is_offset_negative)
     {
@@ -1492,11 +1504,7 @@ void addLimitByStep(
         ///   1. LimitByStep(limit=MAX, offset=M) - skip first M per group (only if M > 0)
         ///   2. NegativeLimitByStep(limit=N, offset=0) - take last N from remainder
         if (limit_by_offset > 0)
-        {
-            auto step1 = std::make_unique<LimitByStep>(
-                query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_by_offset, column_names, always_read_till_end);
-            query_plan.addStep(std::move(step1));
-        }
+            query_plan.addStep(make_limit_by_step(std::numeric_limits<UInt64>::max(), limit_by_offset));
         auto step2 = std::make_unique<NegativeLimitByStep>(query_plan.getCurrentHeader(), limit_by_length, 0, column_names);
         query_plan.addStep(std::move(step2));
     }
@@ -1509,9 +1517,7 @@ void addLimitByStep(
         auto step1 = std::make_unique<NegativeLimitByStep>(
             query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_by_offset, column_names);
         query_plan.addStep(std::move(step1));
-        auto step2 = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_by_length, 0, column_names, always_read_till_end);
-        query_plan.addStep(std::move(step2));
+        query_plan.addStep(make_limit_by_step(limit_by_length, 0));
     }
 }
 
@@ -1709,6 +1715,9 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
         return;
     }
 
+    /// The second-stage DISTINCT needs all distinct rows of each shard for an exact `rows_before_limit_at_least`.
+    if (query_node.isDistinct() && settings[Setting::exact_rows_before_limit])
+        return;
 
     /// Note: Preliminary Limits mustn't be added if there is a fractional limit/offset
     /// because in order to correctly calculate the number of rows to be produced

@@ -73,5 +73,11 @@
         </policies>
     </storage_configuration>
 
+    <merge_tree>
+        <!-- The test relies on every file of a part being a separate object: on object storage the parts
+             smaller than 1 GiB are in packed storage by default (`min_bytes_for_full_part_storage_on_object_storage`). -->
+        <min_bytes_for_full_part_storage>0</min_bytes_for_full_part_storage>
+    </merge_tree>
+
     <allow_remove_stale_moving_parts>true</allow_remove_stale_moving_parts>
 </clickhouse>
