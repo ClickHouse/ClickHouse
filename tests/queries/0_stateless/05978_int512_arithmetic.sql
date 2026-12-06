@@ -139,6 +139,10 @@ SELECT round(x, -100), floor(x, -100), ceil(x, -100), round(x, -3), roundBankers
 SELECT round(toInt512(12345), toInt8(-2)), round(toUInt512(12345), materialize(toUInt64(0))), floor(toInt512(-12345), materialize(toInt16(-3))), ceil(toInt512(12345), toInt32(-2)), trunc(toUInt512(12345), toUInt8(1));
 SELECT round(toInt512(1), toUInt64(18446744073709551615)); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
+-- The primality test is implemented for the integers of up to 256 bits, signed and unsigned.
+SELECT isProbablePrime(toUInt512(7)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT isProbablePrime(toInt512(-7)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
 SELECT '-- arrays';
 SELECT [toInt512(1), 2] AS a, toTypeName(a), arraySum(a) AS s, toTypeName(s), arrayMax(a), arrayMin(a), arrayDifference(a) AS d, toTypeName(d), arrayCumSum(a) AS c, toTypeName(c);
 SELECT has([toUInt512(1), toUInt512(2)], toUInt512(2)), indexOf([toInt512(-1), toInt512(-2)], toInt512(-2)), arraySort([toInt512(3), toInt512(-3), toInt512(0)]), arrayDistinct([toUInt512(1), toUInt512(1)]);
