@@ -13,13 +13,15 @@ namespace DB::GPU
 struct GroupByOptions
 {
     size_t num_lanes = 1;
-    size_t num_buckets = 1;
+    /// The streams after the step, which finalize parts of the groups at once: as many parts as `CudfGroupBy` splits the
+    /// groups of each lane into by a hash of the keys, for each to be merged on its own.
+    size_t num_part_streams = 1;
     /// Of the earlier runs of the query, or 0 where none is known.
     size_t expected_groups = 0;
     /// Whether the groups may be in one hash table of all the lanes, where it takes the keys and aggregates:
     /// `gpu_aggregation_hash_table`.
     bool allow_hash_table = true;
-    /// Of the object itself, apart from the streams of the lanes and buckets: not the device's default stream.
+    /// Of the object itself, apart from the streams of the lanes and parts: not the device's default stream.
     cuda::stream_ref stream;
 };
 

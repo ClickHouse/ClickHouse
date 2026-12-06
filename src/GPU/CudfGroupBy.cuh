@@ -14,7 +14,7 @@ namespace DB::GPU
 
 /** A device `GROUP BY` through cuDF: each lane aggregates its batches into groups of its own, split by a hash of the keys
   * into `num_buckets` buckets, and a bucket of the groups of every lane is merged on its own, as the buckets of a two-level
-  * aggregation are. Of plain types, as both ClickHouse and the cuDF island include it.
+  * aggregation are: its parts are the buckets. Of plain types, as both ClickHouse and the cuDF island include it.
   */
 class CudfGroupBy final : public IGroupByStrategy
 {
@@ -34,9 +34,11 @@ public:
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         override;
     __host__ void finishLane(size_t lane) override;
-    __host__ size_t finalizeBucket(size_t bucket, cuda::stream_ref stream) override;
-    __host__ DeviceColumnView key(size_t bucket, size_t index) const override;
-    __host__ DeviceColumnView value(size_t bucket, size_t index) const override;
+    /// The buckets: `num_buckets`.
+    __host__ size_t finalize() override;
+    __host__ size_t finalizePart(size_t part, cuda::stream_ref stream) override;
+    __host__ DeviceColumnView key(size_t part, size_t index) const override;
+    __host__ DeviceColumnView value(size_t part, size_t index) const override;
 
 private:
     class Impl;

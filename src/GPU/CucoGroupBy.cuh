@@ -12,8 +12,8 @@ namespace DB::GPU
 
 /** A device `GROUP BY` of integer keys, at most 8 bytes together, in one hash table of cuco that the batches of several
   * lanes go into at once, by atomics. A row whose key does not fit within the load of the table is kept aside and added
-  * once the table has grown. Its groups come out in slices of the table, as many as there are buckets at most. Of plain types,
-  * as both ClickHouse and the cuDF island include it.
+  * once the table has grown. Its groups are gathered at once, and come out in parts of up to `rows_per_part` rows. Of plain
+  * types, as both ClickHouse and the cuDF island include it.
   */
 class CucoGroupBy final : public IGroupByStrategy
 {
@@ -28,7 +28,6 @@ public:
         GPUSpan<GPUGroupByAggregate> aggregates,
         size_t expected_groups,
         size_t num_lanes,
-        size_t num_buckets,
         cuda::stream_ref stream);
     ~CucoGroupBy() override;
 
@@ -37,10 +36,12 @@ public:
         override;
     /// Nothing: `addBatch` returns once its rows are in.
     void finishLane(size_t lane) override;
-    /// The first call finalizes the groups.
-    size_t finalizeBucket(size_t bucket, cuda::stream_ref stream) override;
-    DeviceColumnView key(size_t bucket, size_t index) const override;
-    DeviceColumnView value(size_t bucket, size_t index) const override;
+    /// Gathers the groups, waiting for their count.
+    size_t finalize() override;
+    /// A view of the gathered groups: nothing to finalize.
+    size_t finalizePart(size_t part, cuda::stream_ref stream) override;
+    DeviceColumnView key(size_t part, size_t index) const override;
+    DeviceColumnView value(size_t part, size_t index) const override;
 
 private:
     struct Impl;
