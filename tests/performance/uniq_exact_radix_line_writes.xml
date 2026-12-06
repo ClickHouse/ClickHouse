@@ -1,0 +1,6 @@
+<test>
+    <!-- The radix `uniqExact` of many distinct keys of up to 8 bytes, which writes the routed keys by cache lines once the statistics of a previous run predict many keys per stream. -->
+    <query>SELECT uniqExact(number) FROM numbers_mt(50000000) FORMAT Null</query>
+    <query>SELECT uniqExact(toUInt32(number)) FROM numbers_mt(100000000) FORMAT Null</query>
+    <query>SELECT count(DISTINCT WatchID) FROM hits_100m_single FORMAT Null</query>
+</test>
