@@ -154,7 +154,8 @@ struct ConnectedDistinct
         DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
         const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>(), RemoteStreamsBoundedness remote_streams = {})
         : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
-        , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint, .remote_streams = std::move(remote_streams)}, threshold,
+        , transform(header,
+            GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint, .remote_streams = std::move(remote_streams)}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2, /*max_block_size_rows_=*/ 2,
             /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
             std::move(shared_set_bytes), key_limits, std::move(estimated_keys))
