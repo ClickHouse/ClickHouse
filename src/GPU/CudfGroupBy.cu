@@ -669,11 +669,14 @@ private:
     bool finalized = false;
 };
 
+
+}
+
 /// The groups of each lane, made at its first batch, on its stream, and the merged groups of each bucket.
-class GroupByOfLanes
+class CudfGroupBy::Impl
 {
 public:
-    __host__ GroupByOfLanes(
+    __host__ Impl(
         GPUSpan<GPUElementType> keys_,
         GPUSpan<GPUElementType> values_,
         GPUSpan<GPUGroupByAggregate> aggregates_,
@@ -699,7 +702,7 @@ public:
         {
             if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
                 throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
-            groups = std::make_unique<GroupBy>(keys, values, aggregates, num_buckets, stream);
+            groups = std::make_unique<cudf_group_by::GroupBy>(keys, values, aggregates, num_buckets, stream);
         }
         else if (groups->getStream() != stream)
             throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` on another stream than its first batch").c_str());
@@ -711,7 +714,7 @@ public:
     {
         if (bucket >= num_buckets)
             throwGPUError(("bucket " + std::to_string(bucket) + " of a `GROUP BY` of " + std::to_string(num_buckets)).c_str());
-        auto merged = std::make_unique<GroupBy>(keys, values, aggregates, 1, stream);
+        auto merged = std::make_unique<cudf_group_by::GroupBy>(keys, values, aggregates, 1, stream);
         for (const auto & groups : lanes)
             if (groups)
                 merged->absorbPart(*groups, bucket);
@@ -729,15 +732,15 @@ private:
     const std::vector<GPUGroupByAggregate> aggregates;
     const size_t num_buckets;
 
-    std::vector<std::unique_ptr<GroupBy>> lanes;
+    std::vector<std::unique_ptr<cudf_group_by::GroupBy>> lanes;
     /// Go first, each on the stream of its bucket.
-    std::vector<std::unique_ptr<GroupBy>> buckets;
+    std::vector<std::unique_ptr<cudf_group_by::GroupBy>> buckets;
 };
 
-class RowFilter
+class CudfRowFilter::Impl
 {
 public:
-    __host__ RowFilter(GPUSpan<GPUElementType> values_, cuda::stream_ref stream_)
+    __host__ Impl(GPUSpan<GPUElementType> values_, cuda::stream_ref stream_)
         : values(values_.begin(), values_.end())
         , stream(stream_)
         , all_true(0, stream_)
@@ -794,8 +797,6 @@ private:
     mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
 };
 
-}
-
 __host__ CudfGroupBy::CudfGroupBy(
     GPUSpan<GPUElementType> keys,
     GPUSpan<GPUElementType> values,
@@ -815,13 +816,11 @@ __host__ CudfGroupBy::CudfGroupBy(
         if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= values.size())
             throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(values.size())).c_str());
     }
-    impl = guarded("making a `GROUP BY`", [&] { return new cudf_group_by::GroupByOfLanes(keys, values, aggregates, num_lanes, num_buckets); });
+    impl = guarded(
+        "making a `GROUP BY`", [&] { return std::make_unique<Impl>(keys, values, aggregates, num_lanes, num_buckets); });
 }
 
-__host__ CudfGroupBy::~CudfGroupBy()
-{
-    delete impl;
-}
+__host__ CudfGroupBy::~CudfGroupBy() = default;
 
 /// What cuDF, rmm and libstdc++ throw does not leave the island, see `guarded`.
 
@@ -856,13 +855,10 @@ __host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, cuda::stre
         throwGPUError("a filter of rows on the device's default stream");
     if (values.empty())
         throwGPUError("a filter of rows of no columns");
-    impl = guarded("making a filter of rows", [&] { return new cudf_group_by::RowFilter(values, stream); });
+    impl = guarded("making a filter of rows", [&] { return std::make_unique<Impl>(values, stream); });
 }
 
-__host__ CudfRowFilter::~CudfRowFilter()
-{
-    delete impl;
-}
+__host__ CudfRowFilter::~CudfRowFilter() = default;
 
 __host__ size_t CudfRowFilter::filter(GPUSpan<DeviceColumnView> values, DeviceBitmask kept)
 {

@@ -7,14 +7,10 @@
 
 #include <cuda_runtime_api.h>
 
+#include <memory>
+
 namespace DB::GPU
 {
-
-namespace cudf_group_by
-{
-class GroupByOfLanes;
-class RowFilter;
-}
 
 /** A device `GROUP BY` through cuDF: each lane aggregates its batches into groups of its own, split by a hash of the keys
   * into `num_buckets` buckets, and a bucket of the groups of every lane is merged on its own, as the buckets of a two-level
@@ -43,7 +39,8 @@ public:
     __host__ DeviceColumnView value(size_t bucket, size_t index) const override;
 
 private:
-    cudf_group_by::GroupByOfLanes * impl = nullptr;
+    class Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 /// The rows of a batch that a mask keeps, compacted.
@@ -63,7 +60,8 @@ public:
     __host__ DeviceColumnView value(size_t index) const;
 
 private:
-    cudf_group_by::RowFilter * impl = nullptr;
+    class Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 }
