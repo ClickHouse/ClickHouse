@@ -704,6 +704,71 @@ inline void setStoredRowsOfPassingPairs(
 /// `LeftBlockState::first_equal_rows`.
 static constexpr size_t min_pairs_to_skip_equal_left_rows = 64;
 
+/// Adds the pairs of the left row `row` with the match word `word` for the additional filter: a range of copied rows to
+/// `selected_ranges`, or the refs of the right rows to `selected_rows`. Leaves out the pairs that cannot change the result: all
+/// pairs of a left row equal to an earlier one, and with `skip_used_right_rows` the pairs of used right rows. Returns how many
+/// pairs it added.
+static ALWAYS_INLINE size_t addPairsOfLeftRow(JoinRightColumnsData & data, MatchWord word, size_t row, bool skip_used_right_rows)
+{
+    const size_t pairs = refWordRows(word);
+    /// A left row equal to an earlier one would test the same pairs with the same results. Finding it costs about as much as
+    /// testing a few pairs, so only rows with many pairs are checked.
+    FirstEqualRows * const first_equal_rows = data.left_block_state.first_equal_rows.get();
+    if (first_equal_rows && pairs >= min_pairs_to_skip_equal_left_rows && !first_equal_rows->isFirst(word, row))
+        return 0;
+
+    if (data.added_columns.refersToFilterColumnCopies())
+    {
+        if (skip_used_right_rows && data.added_columns.unusedRowsOf(word).load(std::memory_order_relaxed) == 0)
+            return 0;
+        data.left_block_state.selected_ranges.push_back(word);
+        return pairs;
+    }
+
+    size_t added = 0;
+    for (const UInt64 ref_word : refsOf(word))
+    {
+        if (skip_used_right_rows && data.used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+            continue;
+        data.left_block_state.selected_rows.push_back(ref_word);
+        ++added;
+    }
+    return added;
+}
+
+/// Marks the right row `ref_word` and the other rows of its group used, unless an earlier left row used it. Then returns true,
+/// and with `append_rows` the rows also go to the result.
+template <bool need_flags, bool append_rows>
+ALWAYS_INLINE bool useRightRowOnce(
+    AddedColumns & added_columns, JoinStuff::JoinUsedFlags & used_flags, UInt64 ref_word, IColumn::Offset & total_added_rows)
+{
+    if (!used_flags.template setUsedOnce<need_flags>(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+        return false;
+    const auto append = [&](UInt64 row)
+    {
+        if constexpr (append_rows)
+        {
+            total_added_rows += 1;
+            added_columns.appendFromBlock(row);
+        }
+    };
+    append(ref_word);
+    if constexpr (need_flags)
+    {
+        forEachGroupMember(
+            added_columns,
+            ref_word,
+            [&](UInt64 member_ref)
+            {
+                used_flags.template setUsed<true>(refWordBlockNo(member_ref), refWordRowNo(member_ref));
+                if (added_columns.match_stats) [[unlikely]]
+                    added_columns.match_stats->markRightMatched(member_ref);
+                append(member_ref);
+            });
+    }
+    return true;
+}
+
 /// An additional filter: first collects all the right rows that match a left row of the batch on the keys, then filters out
 /// the pairs for which the additional filter expression is not true. Stops before a row once the pairs of the call have
 /// reached the row limit, and returns how many rows of the batch it finished.
@@ -720,8 +785,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     /// A right row of these joins gets its result from its first passing pair, so a used row does not need more pairs.
     static constexpr bool counts_unused_right_rows
         = Features::right && Features::need_flags && (Features::is_semi_join || Features::is_any_join || Features::is_anti_join);
-    /// Leaving out a pair changes what a function sees that keeps a state between rows or has side effects.
-    const bool skip_used_right_rows = counts_unused_right_rows && added_columns.filter_evaluates_each_row_alone;
+    const bool skip_used_right_rows = counts_unused_right_rows && added_columns.skip_used_right_rows;
 
     const size_t batch_position = data.batch_first_row - data.first_row;
     if (batch_position == 0)
@@ -770,39 +834,11 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             if (num_disjuncts == 1)
             {
                 if (const MatchWord word = data.matchWordsOf(0)[i])
-                {
-                    const size_t pairs = refWordRows(word);
-                    /// A left row equal to an earlier one would test the same pairs with the same results. Finding it costs
-                    /// about as much as testing a few pairs, so only rows with many pairs are checked.
-                    FirstEqualRows * const first_equal_rows = data.left_block_state.first_equal_rows.get();
-                    if (!first_equal_rows || pairs < min_pairs_to_skip_equal_left_rows
-                        || first_equal_rows->isFirst(word, data.batch_first_row + i))
-                    {
-                        if (collect_ranges)
-                        {
-                            if (!skip_used_right_rows || added_columns.unusedRowsOf(word).load(std::memory_order_relaxed) != 0)
-                            {
-                                selected_ranges.push_back(word);
-                                current_added_rows += pairs;
-                            }
-                        }
-                        else
-                        {
-                            for (const UInt64 ref_word : refsOf(word))
-                            {
-                                if (skip_used_right_rows && used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
-                                    continue;
-                                selected_rows.push_back(ref_word);
-                                ++current_added_rows;
-                            }
-                        }
-                    }
-                }
+                    current_added_rows += addPairsOfLeftRow(data, word, data.batch_first_row + i, skip_used_right_rows);
                 row_replicate_offset.push_back(current_added_rows);
                 continue;
             }
 
-            /// Several disjuncts always set a flag per row (`flag_per_row`).
             KnownRowsHolder<true> known_rows;
             for (size_t k = 0; k < num_disjuncts; ++k)
             {
@@ -872,13 +908,12 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             /// A left row with pairs has the next range of `selected_ranges`.
             [[maybe_unused]] std::atomic<UInt32> * unused_rows_of_key = nullptr;
             if constexpr (counts_unused_right_rows)
-                if (collect_ranges && replicate_offsets[i] != prev_replicated_row)
+                if (collect_ranges && replicate_offsets[i] != prev_replicated_row && skip_used_right_rows)
                     unused_rows_of_key = &added_columns.unusedRowsOf(selected_ranges[next_range++]);
             [[maybe_unused]] const auto on_right_row_used = [&]
             {
-                if constexpr (counts_unused_right_rows)
-                    if (unused_rows_of_key)
-                        unused_rows_of_key->fetch_sub(1, std::memory_order_relaxed);
+                if (unused_rows_of_key)
+                    unused_rows_of_key->fetch_sub(1, std::memory_order_relaxed);
             };
             /// right/full join or multiple disjuncts, we need to mark used flags for each row.
             if (flag_per_row && range_has_match)
@@ -906,52 +941,18 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                                     }
                                 }
                             }
-                            else
+                            else if (useRightRowOnce<Features::need_flags, true>(added_columns, used_flags, selected_ref, total_added_rows))
                             {
-                                auto used_once = used_flags.template setUsedOnce<Features::need_flags>(
-                                    refWordBlockNo(selected_ref), refWordRowNo(selected_ref));
-                                if (used_once)
-                                {
-                                    on_right_row_used();
-                                    any_matched = true;
-                                    total_added_rows += 1;
-                                    added_columns.appendFromBlock(selected_ref);
-                                    if constexpr (Features::right && Features::need_flags)
-                                    {
-                                        forEachGroupMember(
-                                            added_columns,
-                                            selected_ref,
-                                            [&](UInt64 member_ref)
-                                            {
-                                                used_flags.template setUsed<true>(refWordBlockNo(member_ref), refWordRowNo(member_ref));
-                                                if (added_columns.match_stats) [[unlikely]]
-                                                    added_columns.match_stats->markRightMatched(member_ref);
-                                                total_added_rows += 1;
-                                                added_columns.appendFromBlock(member_ref);
-                                            });
-                                    }
-                                }
+                                on_right_row_used();
+                                any_matched = true;
                             }
                         }
                         else if constexpr (Features::is_anti_join)
                         {
                             any_matched = true;
                             if constexpr (Features::right && Features::need_flags)
-                            {
-                                if (used_flags.template setUsedOnce<true>(refWordBlockNo(selected_ref), refWordRowNo(selected_ref)))
-                                {
+                                if (useRightRowOnce<true, false>(added_columns, used_flags, selected_ref, total_added_rows))
                                     on_right_row_used();
-                                    forEachGroupMember(
-                                        added_columns,
-                                        selected_ref,
-                                        [&](UInt64 member_ref)
-                                        {
-                                            used_flags.template setUsed<true>(refWordBlockNo(member_ref), refWordRowNo(member_ref));
-                                            if (added_columns.match_stats) [[unlikely]]
-                                                added_columns.match_stats->markRightMatched(member_ref);
-                                        });
-                                }
-                            }
                         }
                         else
                         {

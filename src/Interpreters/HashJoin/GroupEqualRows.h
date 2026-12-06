@@ -7,7 +7,6 @@
 #include <Interpreters/JoinUtils.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/HashTable/HashSet.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
@@ -16,9 +15,9 @@
 #include <vector>
 
 #include <array>
-#include <span>
-#include <atomic>
 #include <mutex>
+#include <span>
+#include <variant>
 
 namespace DB
 {
@@ -64,7 +63,6 @@ private:
     size_t serializeInto(size_t row, Arena & arena, const char *& begin) const;
     size_t valueRow(size_t i, size_t row) const { return values[i].rows ? values[i].rows->getUInt(row) : row; }
 
-    const size_t block_rows;
     VectorWithMemoryTracking<Values> values;
     /// The hashes of the values of `values[i]` that has `rows`, computed at the first use.
     VectorWithMemoryTracking<PaddedPODArray<UInt128>> value_hashes;
@@ -90,9 +88,7 @@ public:
     {
         /// The rows to insert into the hash table: the rows that start a group. Nullptr when all rows go into the hash table.
         ColumnPtr insert_mask;
-        /// How many bytes `next_member` of the block took. They are bytes of the stored block.
-        size_t block_bytes = 0;
-        /// How many bytes the groups, shared by all blocks, grew by.
+        /// How many bytes the groups, shared by all blocks, grew by. The bytes of `next_member` belong to the stored block.
         size_t shared_bytes = 0;
     };
 
@@ -117,7 +113,7 @@ private:
         /// The ref word of the first row.
         UInt64 first_row;
         /// The place of the first row in `next_member` of its block. The members of the group are added after it. Nullptr for
-        /// a row of a sample of a block that is not grouped: such a row has no group yet.
+        /// a row that `addSampleRows` added: its block has no `next_member`, so the row has no group yet.
         UInt64 * next;
         /// The bytes of the first row when the key is a hash of the values, otherwise empty.
         std::string_view bytes;
@@ -156,10 +152,10 @@ private:
         const JoinCommon::JoinMask & join_mask,
         PODArray<UInt64> & next_member);
 
-    /// Whether two rows of the sample are equal, or a row is equal to a row of an earlier block. `keys[i]` is the key of
-    /// `rows[i]`.
+    /// Adds the rows of a sample of a block with new keys to the groups as rows without a group yet, so that later blocks find
+    /// their equal rows. Returns whether a row is equal to a row of an earlier block. `keys[i]` is the key of `rows[i]`.
     template <typename Key, typename Keys>
-    bool hasEqualRows(
+    bool addSampleRows(
         Groups<Key> & groups,
         Keys & block_keys,
         std::span<const UInt32> rows,
@@ -190,13 +186,18 @@ private:
 
     const size_t num_shards;
 
-    /// Allocated at the first use: a hash map allocates its first buffer at once, and a join uses one kind of key.
-    std::once_flag packed64_once;
-    std::unique_ptr<Groups<UInt64>> packed64_groups;
-    std::once_flag packed128_once;
-    std::unique_ptr<Groups<UInt128>> packed128_groups;
-    std::once_flag hashed_once;
-    std::unique_ptr<Groups<UInt128>> hashed_groups;
+    /// The values packed into a `UInt64` or a `UInt128`, or a 128-bit hash of the values. The column types decide it, so all
+    /// blocks of a join have the same kind.
+    enum class KeyKind : UInt8
+    {
+        Packed64,
+        Packed128,
+        Hashed,
+    };
+    /// Set by the first block: a hash map allocates its first buffer at once.
+    std::once_flag groups_once;
+    KeyKind key_kind = KeyKind::Hashed;
+    std::variant<std::monostate, Groups<UInt64>, Groups<UInt128>> group_maps;
 };
 
 /// Finds the left rows of a block that are equal to an earlier row: the same match word, so the same right rows, and equal

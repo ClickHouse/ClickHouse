@@ -162,7 +162,7 @@ public:
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
-        , filter_evaluates_each_row_alone(join.filterEvaluatesEachRowAlone())
+        , skip_used_right_rows(join.skipsUsedRightRows())
         , is_join_get(is_join_get_)
     {
         size_t num_columns_to_add = block_with_columns_to_add.columns();
@@ -224,8 +224,7 @@ public:
         if (additional_filter_expression && !additional_filter_required_rhs_pos.empty())
         {
             joined_data = join.getJoinedData().get();
-            if (joined_data->filter_columns_by_key)
-                filter_column_copies = joined_data->filter_columns_by_key->index->blocksData();
+            filter_columns_by_key = joined_data->filter_columns_by_key.get();
         }
     }
 
@@ -279,35 +278,36 @@ public:
     /// position of the column in it.
     [[nodiscard]] std::pair<const StoredBlock *, size_t> filterColumnOf(UInt64 ref_word, size_t rhs_idx) const
     {
-        if (filter_column_copies)
-            return {filter_column_copies[refWordBlockNo(ref_word)], rhs_idx};
+        if (filter_columns_by_key)
+            return {filter_columns_by_key->index->blocksData()[refWordBlockNo(ref_word)], rhs_idx};
         return {lazy_output.stored_columns[refWordBlockNo(ref_word)], additional_filter_required_rhs_pos[rhs_idx].second};
     }
 
     /// Whether the hash table refers to the rows of `RightTableData::filter_columns_by_key`, not to the stored rows.
-    [[nodiscard]] bool refersToFilterColumnCopies() const { return filter_column_copies != nullptr; }
+    [[nodiscard]] bool refersToFilterColumnCopies() const { return filter_columns_by_key != nullptr; }
 
-    /// How many rows of the key of a match word no left row has used yet, when the hash table refers to the copies.
+    /// How many rows of the key of a match word no left row has used yet, when the hash table refers to the copies and
+    /// `skip_used_right_rows`.
     [[nodiscard]] std::atomic<UInt32> & unusedRowsOf(UInt64 match_word) const
     {
         const UInt64 first_row = RowRefList::fromWord(match_word).firstWord();
-        return joined_data->filter_columns_by_key->unused_rows[refWordBlockNo(first_row)][refWordRowNo(first_row)];
+        return filter_columns_by_key->unused_rows[refWordBlockNo(first_row)][refWordRowNo(first_row)];
     }
 
     /// The stored row of a ref from the hash table.
     [[nodiscard]] UInt64 storedRowOf(UInt64 ref_word) const
     {
-        if (!filter_column_copies)
+        if (!filter_columns_by_key)
             return ref_word;
-        return filter_column_copies[refWordBlockNo(ref_word)]->source_rows[refWordRowNo(ref_word)];
+        return filter_columns_by_key->source_rows[refWordBlockNo(ref_word)][refWordRowNo(ref_word)];
     }
 
     size_t max_joined_block_rows = 0;
     size_t rows_to_add;
     bool need_filter = false;
     bool enable_prefetch = true;
-    /// See `HashJoin::filterEvaluatesEachRowAlone`.
-    bool filter_evaluates_each_row_alone = false;
+    /// See `HashJoin::skipsUsedRightRows`.
+    bool skip_used_right_rows = false;
 
     MutableColumns columns;
     IColumn::Offsets offsets_to_replicate;
@@ -390,8 +390,8 @@ private:
 
     /// Set when the additional filter reads right columns.
     const HashJoin::RightTableData * joined_data = nullptr;
-    /// The blocks of `RightTableData::filter_columns_by_key` when the hash table refers to them, otherwise nullptr.
-    const StoredBlock * const * filter_column_copies = nullptr;
+    /// `RightTableData::filter_columns_by_key` when the hash table refers to its rows, otherwise nullptr.
+    const HashJoin::RightTableData::FilterColumnsByKey * filter_columns_by_key = nullptr;
 };
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index);

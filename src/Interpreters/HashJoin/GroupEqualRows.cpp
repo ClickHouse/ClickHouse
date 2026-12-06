@@ -8,19 +8,22 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/Arena.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/SipHash.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/RowRefs.h>
 
 #include <pcg_random.hpp>
 
-#include <cstring>
-
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
 
 bool canCompareRowsByBytes(const DataTypePtr & type)
 {
@@ -29,7 +32,6 @@ bool canCompareRowsByBytes(const DataTypePtr & type)
 }
 
 RowsToCompare::RowsToCompare(const ColumnRawPtrs & columns)
-    : block_rows(columns.empty() ? 0 : columns.front()->size())
 {
     for (const IColumn * column : columns)
         add(*column, nullptr);
@@ -216,6 +218,25 @@ PODArray<UInt32> keptRows(const ScatteredBlock::Selector & selector, ConstNullMa
     return rows;
 }
 
+/// Whether two different rows of a sample have equal keys. The sample can take a row twice. Equal keys are enough here: the
+/// sample only decides whether to group the block.
+template <typename Key, typename Hash>
+bool sampleHasEqualKeys(std::span<const UInt32> rows, std::span<const Key> keys)
+{
+    HashMapWithSavedHash<Key, UInt32, Hash> sampled_rows;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        typename HashMapWithSavedHash<Key, UInt32, Hash>::LookupResult sampled = nullptr;
+        bool inserted = false;
+        sampled_rows.emplace(keys[i], sampled, inserted);
+        if (inserted)
+            sampled->getMapped() = rows[i];
+        else if (sampled->getMapped() != rows[i])
+            return true;
+    }
+    return false;
+}
+
 }
 
 /// Packed keys, laid out as `packFixedBatch` lays them out, so a key of one row equals the key of the same values from a
@@ -288,21 +309,43 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlock(
 {
     RowsToCompare rows(columns);
     auto fixed = rows.fixedSizes();
-    if (fixed && fixed->second <= sizeof(UInt64))
+    const KeyKind kind = !fixed || fixed->second > sizeof(UInt128) ? KeyKind::Hashed
+        : fixed->second <= sizeof(UInt64)                         ? KeyKind::Packed64
+                                                                  : KeyKind::Packed128;
+    std::call_once(groups_once, [&]
     {
-        std::call_once(packed64_once, [this] { packed64_groups = std::make_unique<Groups<UInt64>>(); });
-        PackedKeys<UInt64> keys(rows.fixedColumns(), std::move(fixed->first));
-        return addBlockImpl(*packed64_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
-    }
-    if (fixed && fixed->second <= sizeof(UInt128))
+        key_kind = kind;
+        if (kind == KeyKind::Packed64)
+            group_maps.emplace<Groups<UInt64>>();
+        else
+            group_maps.emplace<Groups<UInt128>>();
+    });
+    if (kind != key_kind)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The rows of a block of the join have other key sizes than the rows of the first block");
+
+    const auto add = [&](auto & kind_groups, auto & keys)
     {
-        std::call_once(packed128_once, [this] { packed128_groups = std::make_unique<Groups<UInt128>>(); });
-        PackedKeys<UInt128> keys(rows.fixedColumns(), std::move(fixed->first));
-        return addBlockImpl(*packed128_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+        return addBlockImpl(kind_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+    };
+    switch (kind)
+    {
+        case KeyKind::Packed64:
+        {
+            PackedKeys<UInt64> keys(rows.fixedColumns(), std::move(fixed->first));
+            return add(std::get<Groups<UInt64>>(group_maps), keys);
+        }
+        case KeyKind::Packed128:
+        {
+            PackedKeys<UInt128> keys(rows.fixedColumns(), std::move(fixed->first));
+            return add(std::get<Groups<UInt128>>(group_maps), keys);
+        }
+        case KeyKind::Hashed:
+        {
+            HashedKeys keys(rows);
+            return add(std::get<Groups<UInt128>>(group_maps), keys);
+        }
     }
-    std::call_once(hashed_once, [this] { hashed_groups = std::make_unique<Groups<UInt128>>(); });
-    HashedKeys keys(rows);
-    return addBlockImpl(*hashed_groups, keys, selector, block_rows, block_no, null_map, join_mask, next_member);
+    UNREACHABLE();
 }
 
 template <typename Key, typename Keys>
@@ -334,7 +377,10 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
             sample.push_back(static_cast<UInt32>(row));
             sample_keys.push_back(keys.key(row));
         }
-        if (!hasEqualRows(groups, keys, std::span<const UInt32>(sample), std::span<const Key>(sample_keys), block_no, result.shared_bytes))
+        const std::span<const UInt32> sample_span(sample);
+        const std::span<const Key> sample_keys_span(sample_keys);
+        if (!sampleHasEqualKeys<Key, typename Groups<Key>::Hash>(sample_span, sample_keys_span)
+            && !addSampleRows(groups, keys, sample_span, sample_keys_span, block_no, result.shared_bytes))
             return result;
     }
 
@@ -343,7 +389,6 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
 
     /// Allocated before the rows start groups: a later block adds its rows to the groups through it.
     next_member.assign(block_rows, NO_MEMBER);
-    result.block_bytes = next_member.allocated_bytes();
     auto insert_mask = ColumnUInt8::create(block_rows, static_cast<UInt8>(0));
     if (addRows(groups, keys, rows, row_keys, block_no, next_member, insert_mask->getData(), result.shared_bytes) != 0)
         result.insert_mask = std::move(insert_mask);
@@ -351,7 +396,7 @@ EqualRowGroups::AddedBlock EqualRowGroups::addBlockImpl(
 }
 
 template <typename Key, typename Keys>
-bool EqualRowGroups::hasEqualRows(
+bool EqualRowGroups::addSampleRows(
     Groups<Key> & groups,
     Keys & block_keys,
     std::span<const UInt32> rows,
@@ -359,21 +404,7 @@ bool EqualRowGroups::hasEqualRows(
     UInt32 block_no,
     size_t & shared_bytes)
 {
-    /// The sample can take a row twice. Equal keys are enough here: the sample only decides whether to group the block.
-    HashMapWithSavedHash<Key, UInt32, typename Groups<Key>::Hash> sampled_rows;
-    for (size_t i = 0; i < rows.size(); ++i)
-    {
-        typename HashMapWithSavedHash<Key, UInt32, typename Groups<Key>::Hash>::LookupResult sampled = nullptr;
-        bool inserted = false;
-        sampled_rows.emplace(keys[i], sampled, inserted);
-        if (inserted)
-            sampled->getMapped() = rows[i];
-        else if (sampled->getMapped() != rows[i])
-            return true;
-    }
-
-    /// A row equal to a row of an earlier block. The rows of the sample are kept for the next blocks, which find equal rows
-    /// this way when no block has equal rows of its own.
+    /// The next blocks find equal rows through the added rows also when no block has equal rows of its own.
     bool found = false;
     forEachShard(keys, [&](auto & shard, size_t i, size_t hash)
     {

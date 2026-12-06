@@ -530,7 +530,9 @@ HashJoin::HashJoin(
             ++pos;
         }
 
-        filter_evaluates_each_row_alone = JoinCommon::evaluatesEachRowAlone(table_join->getMixedJoinExpression()->getActionsDAG());
+        skip_used_right_rows = kind == JoinKind::Right
+            && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)
+            && JoinCommon::evaluatesEachRowAlone(table_join->getMixedJoinExpression()->getActionsDAG());
 
         /// In these joins the result of a right row depends only on whether a left row passes the filter with it, so all right
         /// rows with the same key and the same filter inputs have the same result.
@@ -2180,11 +2182,12 @@ void HashJoin::groupEqualBuildRows(
 
     /// The links of the group members belong to the stored block, the groups are shared by all blocks. Both grow with the
     /// stored rows, so the estimate of the bytes still to come includes them.
-    data->growth_budget.resizeStoredBlock(stored_block_bytes, stored_block_bytes + added.block_bytes);
-    stored_block_bytes += added.block_bytes;
-    data->addBytes(data->allocated_size, added.block_bytes);
+    const size_t new_block_bytes = stored_block.allocatedBytes();
+    data->addBytes(data->allocated_size, new_block_bytes - stored_block_bytes);
+    data->growth_budget.resizeStoredBlock(stored_block_bytes, new_block_bytes);
+    stored_block_bytes = new_block_bytes;
     data->growth_budget.addStoredBlock(0, added.shared_bytes);
-    data->addBytes(data->row_groups_and_copies_bytes, added.shared_bytes);
+    data->addSharedBytes(added.shared_bytes);
 }
 
 std::unique_ptr<FirstEqualRows> HashJoin::makeFirstEqualRows(const Block & left_block) const
@@ -2362,7 +2365,7 @@ void HashJoin::tryRerangeRightTableData()
 
 bool HashJoin::canCopyFilterColumnsByKey() const
 {
-    return data && data->rows_to_join && !data->sorted && !data->filter_columns_by_key && table_join->getMixedJoinExpression()
+    return data && data->rows_to_join && !data->filter_columns_by_key && table_join->getMixedJoinExpression()
         && table_join->oneDisjunct() && !additional_filter_required_rhs_pos.empty() && getMapsKind() == JoinMapsKind::All
         && !data->build_streams.front().columns.empty();
 }
@@ -2382,17 +2385,22 @@ bool HashJoin::isCopyOfFilterColumnsWorthIt() const
     if (keys == 0 || rows < keys * min_average_rows_per_key_to_copy_filter_columns)
         return false;
 
+    /// Columns that grow by inserts can take up to twice their bytes. The copy may take at most half of the memory that the
+    /// query has left.
     const size_t copy_bytes = filterColumnsCopyBytes(rows);
-    if (fitsInMemoryLimits(copy_bytes))
-        return true;
-    LOG_DEBUG(log, "Do not copy the right columns of the additional filter: {} would exceed the memory limits", ReadableSize(copy_bytes));
-    return false;
+    const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
+    const Int64 max_query_bytes = static_cast<Int64>(table_join->getMaxMemoryUsage());
+    const bool fits = (!max_bytes_in_join || getTotalByteCount() + 2 * copy_bytes <= max_bytes_in_join)
+        && (!max_query_bytes || JoinCommon::getCurrentQueryMemoryUsage() + 4 * static_cast<Int64>(copy_bytes) <= max_query_bytes);
+    if (!fits)
+        LOG_DEBUG(log, "Do not copy the right columns of the additional filter: {} would exceed the memory limits", ReadableSize(copy_bytes));
+    return fits;
 }
 
 size_t HashJoin::filterColumnsCopyBytes(size_t rows) const
 {
-    /// A source row, and a count of unused rows for each row.
-    size_t bytes = rows * (sizeof(UInt64) + sizeof(std::atomic<UInt32>));
+    /// A source row for each row, and a count of unused rows.
+    size_t bytes = rows * (sizeof(UInt64) + (skip_used_right_rows ? sizeof(std::atomic<UInt32>) : 0));
     const StoredBlock * const * stored_blocks = data->stored_columns_index->blocksData();
     const StoredBlock & first_block = data->build_streams.front().columns.front();
     std::vector<size_t> variable_size_positions;
@@ -2422,18 +2430,6 @@ size_t HashJoin::filterColumnsCopyBytes(size_t rows) const
     return bytes;
 }
 
-bool HashJoin::fitsInMemoryLimits(size_t extra_bytes) const
-{
-    /// Columns that grow by inserts can take up to twice their bytes.
-    const size_t allocated_bytes = 2 * extra_bytes;
-    const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
-    if (max_bytes_in_join && getTotalByteCount() + allocated_bytes > max_bytes_in_join)
-        return false;
-    /// The structure may take at most half of the memory that the query has left.
-    const Int64 max_query_bytes = static_cast<Int64>(table_join->getMaxMemoryUsage());
-    return !max_query_bytes || JoinCommon::getCurrentQueryMemoryUsage() + 2 * static_cast<Int64>(allocated_bytes) <= max_query_bytes;
-}
-
 void HashJoin::copyFilterColumnsByKey()
 {
     HashJoinTable & table = *data->tables.front();
@@ -2459,10 +2455,13 @@ void HashJoin::copyFilterColumnsByKey()
         block->columns.assign(std::make_move_iterator(columns.begin()), std::make_move_iterator(columns.end()));
         block->rebuildReplicatedColumns();
         block->selector = ScatteredBlock::Selector(block_rows);
-        auto unused_rows = std::make_unique<std::atomic<UInt32>[]>(block_rows);
-        for (const auto & [first_row, key_rows] : keys_of_block)
-            unused_rows[first_row].store(key_rows, std::memory_order_relaxed);
-        copy->unused_rows.push_back(std::move(unused_rows));
+        if (skip_used_right_rows)
+        {
+            auto unused_rows = std::make_unique<std::atomic<UInt32>[]>(block_rows);
+            for (const auto & [first_row, key_rows] : keys_of_block)
+                unused_rows[first_row].store(key_rows, std::memory_order_relaxed);
+            copy->unused_rows.push_back(std::move(unused_rows));
+        }
         keys_of_block.clear();
     };
 
@@ -2475,6 +2474,7 @@ void HashJoin::copyFilterColumnsByKey()
             finish_block();
             block = &copy->blocks.emplace_back();
             block->block_no = copy->index->add(block);
+            copy->source_rows.emplace_back();
             columns.clear();
             for (const auto & column : empty_columns)
                 columns.push_back(column->cloneEmpty());
@@ -2489,7 +2489,7 @@ void HashJoin::copyFilterColumnsByKey()
                 const auto [column, row] = getBlockColumnAndRow(source, refWordRowNo(ref_word), additional_filter_required_rhs_pos[i].second);
                 columns[i]->insertFrom(*column, row);
             }
-            block->source_rows.push_back(ref_word);
+            copy->source_rows.back().push_back(ref_word);
         }
         const size_t key_rows = columns.front()->size() - start_row;
         keys_of_block.emplace_back(static_cast<UInt32>(start_row), static_cast<UInt32>(key_rows));
@@ -2503,9 +2503,13 @@ void HashJoin::copyFilterColumnsByKey()
     for (const auto & copy_block : copy->blocks)
     {
         rows += copy_block.blockRows();
-        copy_bytes += copy_block.allocatedBytes() + copy_block.blockRows() * sizeof(std::atomic<UInt32>);
+        copy_bytes += copy_block.allocatedBytes();
     }
-    data->addBytes(data->row_groups_and_copies_bytes, copy_bytes);
+    for (const auto & block_source_rows : copy->source_rows)
+        copy_bytes += block_source_rows.allocated_bytes();
+    if (skip_used_right_rows)
+        copy_bytes += rows * sizeof(std::atomic<UInt32>);
+    data->addSharedBytes(copy_bytes);
     data->filter_columns_by_key = std::move(copy);
     LOG_DEBUG(log, "Copied the right columns of the additional filter by key: {} rows of {} keys, {}", rows, keys, ReadableSize(copy_bytes));
 }

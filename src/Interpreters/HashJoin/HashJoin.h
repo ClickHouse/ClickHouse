@@ -663,8 +663,10 @@ public:
         {
             StoredBlocksList blocks;
             StoredColumnsIndexPtr index = std::make_shared<StoredColumnsIndex>();
-            /// By block number, then by the first row of each key: how many rows of the key no left row has used yet. Only the
-            /// joins that use a right row once change it.
+            /// By block number: the ref word of the stored row that each row copies.
+            VectorWithMemoryTracking<PODArray<UInt64>> source_rows;
+            /// By block number, then by the first row of each key: how many rows of the key no left row has used yet. Empty
+            /// unless `HashJoin::skip_used_right_rows`.
             VectorWithMemoryTracking<std::unique_ptr<std::atomic<UInt32>[]>> unused_rows;
         };
         /// When set, the hash table refers to the rows of these blocks, not to the stored rows, see
@@ -674,17 +676,18 @@ public:
         /// The bytes of the stored blocks: the sum of their `allocatedBytes`, which `doDebugAsserts` checks.
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
-        /// The bytes of the shared groups of `equal_row_groups` and of `filter_columns_by_key`.
-        std::atomic<size_t> row_groups_and_copies_bytes = 0;
         /// Number of rows of right table to join
         std::atomic<size_t> rows_to_join = 0;
         /// A running total: summing the buckets would read what other build threads are mutating.
         /// `bucket_bytes` accumulates deltas, so a post-build step that swaps maps must recompute it.
         std::atomic<size_t> bucket_bytes = 0;
 
-        /// The sum of the byte counts above in one atomic: summing them while build threads update them can under-count
-        /// `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
+        /// The sum of the byte counts above and of `addSharedBytes` in one atomic: summing them while build threads update
+        /// them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
         std::atomic<size_t> total_bytes = 0;
+
+        /// The bytes of the structures that all stored blocks share: `equal_row_groups` and `filter_columns_by_key`.
+        void addSharedBytes(size_t n) { total_bytes.fetch_add(n, std::memory_order_relaxed); }
 
         /// Add `total_bytes` first so a concurrent size-limit check cannot under-count.
         void addBytes(std::atomic<size_t> & part, size_t n)
@@ -767,7 +770,7 @@ public:
 
     bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
-    bool filterEvaluatesEachRowAlone() const { return filter_evaluates_each_row_alone; }
+    bool skipsUsedRightRows() const { return skip_used_right_rows; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
 
@@ -831,9 +834,10 @@ private:
     /// equal rows goes into the hash table (`RightTableData::equal_row_groups`), and a left row equal to an earlier left row of
     /// its block is skipped (`JoinProbe::LeftBlockState::first_equal_rows`).
     bool join_equal_rows_once = false;
-    /// Whether the additional filter gives each pair a result from the values of the pair alone, see
-    /// `JoinCommon::evaluatesEachRowAlone`. Then the probe can leave out the pairs whose result it does not need.
-    bool filter_evaluates_each_row_alone = false;
+    /// Whether the probe leaves out the pairs of the right rows that a left row already used. A right row of `RIGHT ANY`,
+    /// `SEMI` and `ANTI` joins gets its result from its first passing pair. The filter must give each pair a result from the
+    /// values of the pair alone, see `JoinCommon::evaluatesEachRowAlone`.
+    bool skip_used_right_rows = false;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;
@@ -948,7 +952,7 @@ private:
     [[nodiscard]] std::unique_ptr<FirstEqualRows> makeFirstEqualRows(const Block & left_block) const;
 
     /// Adds the rows of `stored_block` to `RightTableData::equal_row_groups` and removes the rows that join an earlier group
-    /// from `join_mask`. `stored_block_bytes` grows by the bytes that the block takes for its group links.
+    /// from `join_mask`. `stored_block_bytes` becomes the new `StoredBlock::allocatedBytes`, with the group links.
     void groupEqualBuildRows(
         const Block & block,
         const ColumnRawPtrs & key_columns,
@@ -967,8 +971,6 @@ private:
     [[nodiscard]] bool isCopyOfFilterColumnsWorthIt() const;
     /// The bytes that `copyFilterColumnsByKey` allocates for `rows` copied rows, the values of a replicated column included.
     [[nodiscard]] size_t filterColumnsCopyBytes(size_t rows) const;
-    /// Whether an optional structure of `extra_bytes` fits in `max_bytes_in_join` and in the memory that the query has left.
-    [[nodiscard]] bool fitsInMemoryLimits(size_t extra_bytes) const;
     /// Fills `RightTableData::filter_columns_by_key` and points the hash table at it.
     void copyFilterColumnsByKey();
     void tryRerangeRightTableData();

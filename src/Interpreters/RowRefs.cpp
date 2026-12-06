@@ -295,7 +295,7 @@ size_t StoredBlock::allocatedBytes() const
     for (const auto & column : columns)
         allocated_bytes += column->allocatedBytes();
 
-    return allocated_bytes * selector.size() / row_nums + next_group_member.allocated_bytes() + source_rows.allocated_bytes();
+    return allocated_bytes * selector.size() / row_nums + next_group_member.allocated_bytes();
 }
 
 void throwRowRefPointerTooLarge()

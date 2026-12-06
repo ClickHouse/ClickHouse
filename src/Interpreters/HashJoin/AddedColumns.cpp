@@ -173,7 +173,7 @@ void AddedColumns::planAdditionalFilterGather()
         return;
 
     std::vector<GatherColumn> gather;
-    if (auto * copies = joined_data->filter_columns_by_key.get())
+    if (const auto * copies = filter_columns_by_key)
     {
         /// Column `i` of a copy is the right column `i` of the filter.
         std::vector<EmitColumnRequest> requests;

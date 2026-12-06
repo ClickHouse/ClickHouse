@@ -1809,6 +1809,10 @@ QueryPlan buildLogicalJoin(
 {
     auto lhs_plan_header = decorrelated_plan.getCurrentHeader();
     auto rhs_plan_header = input_stream_plan.getCurrentHeader();
+    /// The correlated columns that the join matches with their copies: none when it has `join_conditions`.
+    const std::span<const ColumnIdentifier> key_columns = join_conditions
+        ? std::span<const ColumnIdentifier>()
+        : std::span<const ColumnIdentifier>(correlated_subquery.correlated_column_identifiers);
 
     /// The same situation as in `decorrelateQueryPlan`, which rejects it on the path where it buffers
     /// the outer stream: for some shapes of nested correlated subqueries the correlated column is not
@@ -1816,10 +1820,8 @@ QueryPlan buildLogicalJoin(
     /// inputs of an intermediate scope are injected later. Without a buffer the plan lands here
     /// instead, so reject it the same way rather than failing deep inside the join's actions DAG with
     /// `NOT_FOUND_COLUMN_IN_BLOCK`.
-    for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
+    for (const auto & column_name : key_columns)
     {
-        if (join_conditions)
-            break;
         if (!rhs_plan_header->has(column_name)
             || !lhs_plan_header->has(fmt::format("{}.{}", correlated_subquery.action_node_name, column_name)))
             throw Exception(
@@ -1864,10 +1866,8 @@ QueryPlan buildLogicalJoin(
         rhs_plan_header->getColumnsWithTypeAndName());
 
     VectorWithMemoryTracking<JoinActionRef> predicates;
-    for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
+    for (const auto & column_name : key_columns)
     {
-        if (join_conditions)
-            break;
         VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
