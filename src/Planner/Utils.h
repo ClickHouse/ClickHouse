@@ -153,7 +153,13 @@ void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets);
 /// `buildPreparedSetsInplace` below applies.
 void planPreparedSetSubqueries(const PreparedSets::Subqueries & subqueries, const ContextPtr & context);
 
-/// Build and fill every deferred set that `collectSets` registered in `planner_context`.
+/// Return the set subqueries registered in `planner_context` that `actions` refer to. `collectSets`
+/// registers every set of the expression tree, including the ones the built actions do not use, for
+/// example in a branch removed by constant folding. Like `addBuildSubqueriesForSetsStepIfNeeded`, only
+/// the sets the actions use should be built, so that an unused set does not read its table.
+PreparedSets::Subqueries getSubqueriesUsedByActions(const PlannerContextPtr & planner_context, const ActionsDAG & actions);
+
+/// Build and fill the deferred sets `subqueries`, normally the result of `getSubqueriesUsedByActions`.
 ///
 /// Deferred sets - the right-hand side of an `IN` that is a subquery, a table or a table function -
 /// are normally built by a `CreatingSet` step that the planner puts in front of the query plan. An
@@ -166,7 +172,7 @@ void planPreparedSetSubqueries(const PreparedSets::Subqueries & subqueries, cons
 /// `IN` right-hand side whose tree hash the set is keyed by, so a later `PlannerActionsVisitor`
 /// lookup would compute a different key and fail with "No set is registered for key". The regular
 /// planner path (`addBuildSubqueriesForSetsStepIfNeeded`) observes the same order.
-void buildPreparedSetsInplace(const PlannerContextPtr & planner_context, const ContextPtr & context);
+void buildPreparedSetsInplace(const PreparedSets::Subqueries & subqueries, const ContextPtr & context);
 
 ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate);
 

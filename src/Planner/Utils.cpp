@@ -937,15 +937,26 @@ void planPreparedSetSubqueries(const PreparedSets::Subqueries & subqueries, cons
     }
 }
 
-void buildPreparedSetsInplace(const PlannerContextPtr & planner_context, const ContextPtr & context)
+PreparedSets::Subqueries getSubqueriesUsedByActions(const PlannerContextPtr & planner_context, const ActionsDAG & actions)
 {
     auto subqueries = planner_context->getPreparedSets().getSubqueries();
+    if (subqueries.empty())
+        return subqueries;
+
+    UsefulSets useful_sets;
+    appendSetsFromActionsDAG(actions, useful_sets);
+    std::erase_if(subqueries, [&useful_sets](const auto & set) { return !useful_sets.contains(set); });
+    return subqueries;
+}
+
+void buildPreparedSetsInplace(const PreparedSets::Subqueries & subqueries, const ContextPtr & context)
+{
     if (subqueries.empty())
         return;
 
     planPreparedSetSubqueries(subqueries, context);
 
-    for (auto & subquery : subqueries)
+    for (const auto & subquery : subqueries)
     {
         if (subquery->get() || !subquery->getQueryPlan())
             continue;

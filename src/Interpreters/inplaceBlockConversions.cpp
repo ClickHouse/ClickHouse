@@ -353,10 +353,10 @@ public:
     /// Build the sets of `planner_context` that are not built yet, and remember them.
     /// Return false if another thread has built one of them meanwhile, after `collect`: the actions refer to the
     /// set of this thread, so they have to be built again to use that set, rather than to build the same set twice.
-    bool build(const PlannerContextPtr & planner_context, const ContextPtr & context)
+    bool build(const PlannerContextPtr & planner_context, const PreparedSets::Subqueries & used_subqueries, const ContextPtr & context)
     {
         PreparedSets::Subqueries unbuilt;
-        for (const auto & subquery : planner_context->getPreparedSets().getSubqueries())
+        for (const auto & subquery : used_subqueries)
             if (!subquery->get())
                 unbuilt.push_back(subquery);
 
@@ -373,7 +373,7 @@ public:
             if (sets.findSubquery(subquery->getHash()))
                 return false;
 
-        buildPreparedSetsInplace(planner_context, context);
+        buildPreparedSetsInplace(unbuilt, context);
 
         for (const auto & subquery : unbuilt)
             sets.addOrReplaceSubquery(subquery);
@@ -507,8 +507,10 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     /// user to check the access to the tables of the sets for, nor whose row policies to apply. Do not
     /// read them with the full access of the storage: that would store their contents in the new part.
     /// This includes the tables with `ENGINE = Set`, whose sets are ready and so are not subqueries.
-    const auto & prepared_sets = planner_context->getPreparedSets();
-    const bool reads_tables = prepared_sets.hasSubqueries() || prepared_sets.hasSetsFromStorage();
+    /// Only the sets the actions use are built, as in a query plan: a set in a branch removed by constant
+    /// folding must not read its table, nor fail the statement for the lack of access to it.
+    const auto used_subqueries = getSubqueriesUsedByActions(planner_context, actions);
+    const bool reads_tables = !used_subqueries.empty() || planner_context->getPreparedSets().hasSetsFromStorage();
     if (tables_reading == TablesReading::Forbid && reads_tables)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot evaluate the default expression of a column without a reading query, "
@@ -523,13 +525,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     }
     else if (reused_sets)
     {
-        if (!reused_sets->build(planner_context, execution_context))
+        if (!reused_sets->build(planner_context, used_subqueries, execution_context))
             return createExpressionsAnalyzer(
                 header, expr_list, save_unneeded_columns, context, tables_reading, has_unbuilt_sets, reused_sets,
                 enable_experimental_settings);
     }
     else
-        buildPreparedSetsInplace(planner_context, execution_context);
+        buildPreparedSetsInplace(used_subqueries, execution_context);
 
     NamesWithAliases result_columns;
     for (size_t i = 0; i < expression->getChildren().size(); ++i)
