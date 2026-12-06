@@ -86,6 +86,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -414,6 +415,12 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
+    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
+    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
+    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
+    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
+    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
+    /// subquery source is unavailable.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -609,7 +616,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -653,8 +660,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check if the table is already created to allow the server to start.
-    if (mode <= LoadingStrictnessLevel::CREATE)
+    /// Sanity check. Skip check for a stored definition to allow the server to start.
+    if (isFreshDefinition(mode))
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -2711,7 +2718,7 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     },
     SecretArgumentsSpec{},
     {
@@ -3071,7 +3078,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -3168,7 +3175,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+            isFreshDefinition(args.mode),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);

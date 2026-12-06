@@ -11,6 +11,7 @@
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Common/PaddedSpan.h>
 
 namespace ProfileEvents
 {
@@ -693,7 +694,7 @@ UInt64 AdaptiveAggregationSession::SpilledPartition::append(
     return bytes;
 }
 
-void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<bool(const PaddedPODArray<char> &)> & callback)
+void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<bool(PaddedSpan<const char>)> & callback)
 {
     if (!stream)
         return;
