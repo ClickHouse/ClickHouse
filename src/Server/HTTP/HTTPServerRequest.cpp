@@ -157,7 +157,7 @@ std::string HTTPServerRequest::getTLSServerNameIndication() const
 {
 #if USE_SSL
     if (secure)
-        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
+        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket.impl()))
             return secure_socket->getServerNameIndication();
 #endif
     return {};
