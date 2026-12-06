@@ -189,6 +189,7 @@ namespace
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether year was explicitly specified.
+        bool has_calendar_date = false; /// Whether month or day of month or day of year was explicitly specified.
 
         /// If hour_starts_at_1 = true, is_hour_of_half_day = true, hour's range is [1, 12]
         /// If hour_starts_at_1 = true, is_hour_of_half_day = false, hour's range is [1, 24]
@@ -218,6 +219,7 @@ namespace
             week = 1;
             day_of_week = 1;
             week_date_format = false;
+            has_calendar_date = false;
 
             day_of_year = 1;
             day_of_year_format = false;
@@ -301,6 +303,7 @@ namespace
             month = month_;
             week_date_format = false;
             day_of_year_format = false;
+            has_calendar_date = true;
             if (!has_year)
             {
                 has_year = true;
@@ -316,8 +319,15 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for week of week year must be in the range [1, 53]", week_)
 
             week = week_;
-            week_date_format = true;
-            day_of_year_format = false;
+
+            /// Parsing month or day will always be considered first over week number
+            /// Result won't depend on the order of specifiers
+            if (!has_calendar_date)
+            {
+                week_date_format = true;
+                day_of_year_format = false;
+            }
+
             if (!has_year)
             {
                 has_year = true;
@@ -335,6 +345,7 @@ namespace
             day_of_year = day_of_year_;
             day_of_year_format = true;
             week_date_format = false;
+            has_calendar_date = true;
             if (!has_year)
             {
                 has_year = true;
@@ -352,6 +363,7 @@ namespace
             day = day_of_month;
             week_date_format = false;
             day_of_year_format = false;
+            has_calendar_date = true;
             if (!has_year)
             {
                 has_year = true;
@@ -367,8 +379,15 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of week must be in the range [1, 7]", day_of_week_)
 
             day_of_week = day_of_week_;
-            week_date_format = true;
-            day_of_year_format = false;
+
+            /// Parsing month or day will always be considered first over day of the week
+            /// Result won't depend on the order of specifiers
+            if (!has_calendar_date)
+            {
+                week_date_format = true;
+                day_of_year_format = false;
+            }
+
             if (!has_year)
             {
                 has_year = true;
