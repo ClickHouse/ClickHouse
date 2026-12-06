@@ -198,8 +198,13 @@ The `Build (amd_windows)` job builds `clickhouse`, `clickhouse-windows-ported` a
 `clickhouse-windows-selftest`. It is
 defined by `BuildTypes.AMD_WINDOWS` in `ci/defs/defs.py`, its cmake flags in
 `ci/jobs/build_clickhouse.py`, and it runs in the `clickhouse/binary-builder` image, which
-installs `mingw-w64`. The job publishes no artifact: `clickhouse.exe` is not something to hand
-to anyone yet.
+installs `mingw-w64`.
+
+The job publishes `clickhouse.exe` as an artifact, linked from its CI report. It is the file as
+it was linked, not compressed, so that it can be downloaded to a Windows machine and run there.
+Nothing else in CI uses it. This is the binary of an unfinished port (see
+[Remaining work](#remaining-work)): it is published so that the port can be tried without a
+cross-build, not as a supported build.
 
 The job is part of the `PR` workflow only. The `BackportPR` workflow does not run it, so a
 cherry-pick to a release branch can break the Windows build without a CI signal.

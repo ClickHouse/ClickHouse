@@ -765,15 +765,16 @@ class JobConfigs:
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
-            # No artifact: `clickhouse.exe` is not something to hand to anyone yet. See
-            # docs/resources/develop-contribute/build/build-cross-windows.mdx.
+            # `clickhouse.exe` is published although the port is not finished: nothing else in CI
+            # uses it, but it is what lets the port be tried on a real Windows machine without
+            # a cross-build. See docs/resources/develop-contribute/build/build-cross-windows.mdx.
             #
             # An `amd64` runner, unlike every other cross-build here, because this job also runs
             # the binary it produced (see `build_clickhouse.py`): an `x86_64` PE needs an
             # `x86_64` host, and Wine on ARM ships no `x86` emulator. Cross-compiling is
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
-            provides=[],
+            provides=[ArtifactNames.CH_AMD_WINDOWS],
             runs_on=RunnerLabels.AMD_LARGE,
         ),
     )
