@@ -73,7 +73,10 @@ WriteBufferFromGCS::WriteBufferFromGCS(
     BlobStorageLogWriterPtr blob_log_,
     std::optional<ObjectAttributes> attributes_,
     bool for_disk_)
-    : WriteBufferFromFileBase(buf_size_, nullptr, 0)
+    : WriteBufferFromFileBase(
+        adaptiveBufferInitialSize(write_settings_.use_adaptive_write_buffer, write_settings_.adaptive_write_buffer_initial_size, buf_size_),
+        nullptr,
+        0)
     , client(std::move(client_))
     , bucket(bucket_)
     , key(key_)
@@ -84,6 +87,9 @@ WriteBufferFromGCS::WriteBufferFromGCS(
     , attributes(std::move(attributes_))
     , for_disk(for_disk_)
 {
+    /// Honor the adaptive buffer sizing like a local file writer does: a merge writes one such buffer per
+    /// column stream of a wide part and reserves memory for them up front at the adaptive initial size.
+    enableAdaptiveBufferGrowth(write_settings_.use_adaptive_write_buffer, buf_size_);
 }
 
 WriteBufferFromGCS::~WriteBufferFromGCS()
@@ -173,6 +179,7 @@ void WriteBufferFromGCS::nextImpl()
         if (pending_data.size() + bytes_to_write <= max_single_part_upload_size)
         {
             pending_data.append(working_buffer.begin(), bytes_to_write);
+            growAdaptiveBufferAfterFlush();
             return;
         }
 
@@ -187,6 +194,7 @@ void WriteBufferFromGCS::nextImpl()
     }
 
     writeToStream(working_buffer.begin(), bytes_to_write);
+    growAdaptiveBufferAfterFlush();
 }
 
 void WriteBufferFromGCS::finalizeWriteStream()
