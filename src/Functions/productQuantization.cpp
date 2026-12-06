@@ -179,7 +179,6 @@ public:
         }
         else
         {
-            /// A per-row codebook: the tables are rebuilt for every row.
             for (size_t row = 0; row < input_rows_count; ++row)
             {
                 const auto query = ProductQuantizer::prepareQuery(codebook.row(row), dimensions, m, nbits, vectors.data(), is_l2);
@@ -227,7 +226,6 @@ private:
             }
         }
 
-        /// Calls for the same codebook wait for a single build.
         std::call_once(entry->once, [&]
         {
             entry->query = ProductQuantizer::prepareQuery(codebook, dimensions, m, nbits, reference, is_l2);
