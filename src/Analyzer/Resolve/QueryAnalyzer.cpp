@@ -3249,6 +3249,29 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
     return false;
 }
 
+/** Whether the value of the unresolved lambda body `node` may depend on the lambda argument `argument_name`.
+  * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
+  */
+static bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name)
+{
+    if (!node)
+        return false;
+
+    if (const auto * identifier_node = node->as<IdentifierNode>())
+        return identifier_node->getIdentifier().front() == argument_name;
+
+    if (node->as<MatcherNode>())
+        return true;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (lambdaBodyMayDependOnArgument(child, argument_name))
+            return true;
+    }
+
+    return false;
+}
+
 /** Whether the name the resolved expression `node` is formatted by may contain the name of the matched column `matched_node`.
   * A named lambda or a SQL UDF is replaced by its resolved body, and a following transformer reads the name of that body
   * rather than the name of the call: `WITH (y -> 0) AS f SELECT * APPLY f APPLY toString` produces `toString(0)`.
@@ -3770,12 +3793,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 const auto * previous_query_with_deferred_transformer_expressions = query_with_deferred_transformer_expressions;
                 query_with_deferred_transformer_expressions = nullptr;
-                ++replace_mappings_registration_suppressions;
+                queries_with_suppressed_replace_mappings_registration.push_back(scope.getNearestQueryScope() ? scope.getNearestQueryScope()->scope_node.get() : nullptr);
                 const size_t saved_insertions_size = projection_nodes_before_matcher_insertions.size();
                 const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
                 SCOPE_EXIT({
                     query_with_deferred_transformer_expressions = previous_query_with_deferred_transformer_expressions;
-                    --replace_mappings_registration_suppressions;
+                    queries_with_suppressed_replace_mappings_registration.pop_back();
                     rollbackProjectionNodesBeforeMatcher(saved_insertions_size);
                 });
 
@@ -3794,19 +3817,28 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     deferred_transformer_result = nullptr;
                 }
             };
-            auto resolve_before_aggregation = [&](auto && resolve)
+            /// `depends_on_input` is false if the transformer does not use its input, as `APPLY (x -> 0)`. Then the result
+            /// is known even if the preceding transformer cannot be resolved as an argument of an aggregate function.
+            auto resolve_before_aggregation = [&](bool depends_on_input, auto && resolve)
             {
-                if (!is_before_last_aggregate_apply_transformer || exception_before_aggregation)
+                if (!is_before_last_aggregate_apply_transformer)
                     return;
+
+                if (exception_before_aggregation)
+                {
+                    if (depends_on_input)
+                        return;
+                    exception_before_aggregation = nullptr;
+                }
 
                 const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
                 scope.expressions_in_resolve_process_stack.enterAggregateFunctionArguments();
                 /// The transformer is resolved in the usual way right after this, and that resolution registers the `REPLACE`
                 /// mappings of the matchers inside it. Registering them here as well would apply them twice.
-                ++replace_mappings_registration_suppressions;
+                queries_with_suppressed_replace_mappings_registration.push_back(scope.getNearestQueryScope() ? scope.getNearestQueryScope()->scope_node.get() : nullptr);
                 SCOPE_EXIT({
                     scope.expressions_in_resolve_process_stack.leaveAggregateFunctionArguments();
-                    --replace_mappings_registration_suppressions;
+                    queries_with_suppressed_replace_mappings_registration.pop_back();
                 });
 
                 try
@@ -3915,7 +3947,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// A lambda body can only learn a matched column's name from this map; the FUNCTION branch below also reads its alias.
                     node_to_projection_name.emplace(node, result_projection_names.back());
 
-                    resolve_before_aggregation([&]
+                    const auto & lambda_before_aggregation = expression_node->as<LambdaNode &>();
+                    const bool lambda_may_depend_on_argument = lambdaBodyMayDependOnArgument(
+                        lambda_before_aggregation.getExpression(), lambda_before_aggregation.getArguments().getNames().front());
+
+                    resolve_before_aggregation(lambda_may_depend_on_argument, [&]
                     {
                         auto lambda_expression_before_aggregation = expression_node->clone();
                         auto & lambda_scope_before_aggregation = createIdentifierResolveScope(lambda_expression_before_aggregation, /*parent_scope=*/&scope);
@@ -3937,7 +3973,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 }
                 else if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
                 {
-                    resolve_before_aggregation([&]
+                    resolve_before_aggregation(/*depends_on_input=*/ true, [&]
                     {
                         auto function_before_aggregation = expression_node->clone();
                         function_before_aggregation->as<FunctionNode &>().getArguments().getNodes().push_back(node_before_aggregation);
@@ -4060,7 +4096,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     continue;
                 }
 
-                resolve_before_aggregation([&]
+                resolve_before_aggregation(/*depends_on_input=*/ true, [&]
                 {
                     auto replace_expression_before_aggregation = replace_expression->clone();
                     resolveExpressionNode(replace_expression_before_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -4330,11 +4366,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         matcher_node->setOriginalAST(original_ast);
 
     /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query.
-    /// A speculative resolution does not apply them, see `replace_mappings_registration_suppressions`.
-    if (!replace_transformer_mappings.empty() && replace_mappings_registration_suppressions == 0)
+    /// A speculative resolution does not apply them, see `queries_with_suppressed_replace_mappings_registration`.
+    if (!replace_transformer_mappings.empty())
     {
         auto * query_scope = scope.getNearestQueryScope();
-        if (query_scope && query_scope->scope_node)
+        if (query_scope && query_scope->scope_node
+            && std::ranges::find(queries_with_suppressed_replace_mappings_registration, query_scope->scope_node.get())
+                == queries_with_suppressed_replace_mappings_registration.end())
         {
             auto * query_node = query_scope->scope_node->as<QueryNode>();
             if (query_node)
@@ -9938,18 +9976,22 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 nodes_to_process.push_back({query_node_typed.getGroupByNode().get(), false, true});
             /** An identifier resolved before `GROUP BY` that refers to an alias resolves the aliased expression at that point,
               * with its matchers, as `cond` in `WITH identity(* REPLACE (1 AS c)) AS cond ... WHERE cond GROUP BY c`.
+              * So does a call of a lambda alias, as `cond(1)` in `WITH (x -> identity(* REPLACE (1 AS c))) AS cond ... WHERE cond(1)`.
+              * An identifier inside a lambda is followed as well, although it can be shadowed by an argument of the lambda:
+              * an excess alias only makes the check more conservative.
               */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
-            auto process_alias = [&](const IdentifierNode & identifier_node)
+            auto process_alias = [&](const std::string & alias_name)
             {
-                const auto & identifier = identifier_node.getIdentifier();
-                if (identifier.empty())
-                    return;
-
-                auto alias_it = scope.aliases.alias_name_to_expression_node.find(identifier.front());
+                auto alias_it = scope.aliases.alias_name_to_expression_node.find(alias_name);
                 if (alias_it != scope.aliases.alias_name_to_expression_node.end() && alias_it->second
                     && processed_alias_expressions.insert(alias_it->second.get()).second)
                     nodes_to_process.push_back({alias_it->second.get(), false, true});
+
+                auto lambda_alias_it = scope.aliases.alias_name_to_lambda_node.find(alias_name);
+                if (lambda_alias_it != scope.aliases.alias_name_to_lambda_node.end() && lambda_alias_it->second
+                    && processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
+                    nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
             };
             /** The matchers of a named window are expanded together with the projection expressions that refer to it,
               * as `w` in `count() OVER w ... WINDOW w AS (PARTITION BY * REPLACE (1 AS c))`, including the windows it inherits
@@ -9979,11 +10021,15 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 if (const auto * window_node = node->as<WindowNode>())
                     process_named_window(window_node->getParentWindowName());
 
-                if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && is_inside_matcher && !is_inside_lambda)
-                    process_alias(*identifier_node);
+                if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && is_inside_matcher
+                    && !identifier_node->getIdentifier().empty())
+                    process_alias(identifier_node->getIdentifier().front());
 
                 if (const auto * function_node = node->as<FunctionNode>())
                 {
+                    if (is_inside_matcher)
+                        process_alias(function_node->getFunctionName());
+
                     if (function_node->hasWindow())
                     {
                         if (const auto * window_identifier = function_node->getWindowNode()->as<IdentifierNode>())
@@ -10500,9 +10546,18 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
           * take the snapshots by the names of the windows, unless the projection item refers to a window with different snapshots.
           */
         std::unordered_set<std::string> duplicated_alias_names;
-        for (const auto & node_with_duplicated_alias : nodes_with_duplicated_aliases)
-            if (node_with_duplicated_alias->hasAlias())
-                duplicated_alias_names.insert(node_with_duplicated_alias->getAlias());
+        /// The indices of the expressions with duplicated aliases that are not replaced, by alias.
+        std::unordered_map<std::string, std::vector<size_t>> unreplaced_duplicated_aliases_by_name;
+        for (size_t i = 0; i < nodes_with_duplicated_aliases.size(); ++i)
+        {
+            const auto & node_with_duplicated_alias = nodes_with_duplicated_aliases[i];
+            if (!node_with_duplicated_alias->hasAlias())
+                continue;
+
+            duplicated_alias_names.insert(node_with_duplicated_alias->getAlias());
+            if (!replaced_duplicated_aliases[i])
+                unreplaced_duplicated_aliases_by_name[node_with_duplicated_alias->getAlias()].push_back(i);
+        }
 
         using NamedWindowSnapshotsByName = std::unordered_map<std::string, QueryTreeNodePtr>;
 
@@ -10572,9 +10627,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             if (definition_it != scope.aliases.alias_name_to_expression_node.end())
                 take_snapshots(definition_it->second);
 
-            for (size_t i = 0; i < nodes_with_duplicated_aliases.size(); ++i)
-                if (!replaced_duplicated_aliases[i] && nodes_with_duplicated_aliases[i]->getAlias() == alias)
-                    take_snapshots(nodes_with_duplicated_aliases[i]);
+            if (auto unreplaced_it = unreplaced_duplicated_aliases_by_name.find(alias); unreplaced_it != unreplaced_duplicated_aliases_by_name.end())
+                for (size_t index : unreplaced_it->second)
+                    take_snapshots(nodes_with_duplicated_aliases[index]);
         });
     }
 

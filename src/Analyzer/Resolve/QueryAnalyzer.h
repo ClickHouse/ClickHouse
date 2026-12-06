@@ -406,11 +406,12 @@ private:
       */
     const IQueryTreeNode * query_with_deferred_transformer_expressions = nullptr;
 
-    /** Greater than zero while an expression is resolved only to know its result, whose matchers have already registered
-      * their `REPLACE` mappings in the other clauses of the query. `resolveMatcher` does not register them again then.
-      * See `resolveMatcher`.
+    /** The queries whose expressions are resolved only to know their results, and whose matchers have already registered
+      * their `REPLACE` mappings in the other clauses of these queries. `resolveMatcher` does not register them again for
+      * these queries. The matchers of the subqueries inside such an expression register their mappings in their own
+      * clauses as usual. See `resolveMatcher`.
       */
-    size_t replace_mappings_registration_suppressions = 0;
+    std::vector<const IQueryTreeNode *> queries_with_suppressed_replace_mappings_registration;
 
     /** The definitions of the named windows, as of the time the window function referencing them is passed by `expandProjectionMatchers`.
       * The key is the window node of the function, see `expandMatchersInsideProjectionExpression` and `resolveWindow`.
