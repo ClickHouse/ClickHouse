@@ -212,13 +212,13 @@ void StorageSystemPartsColumns::processPart(
     /// The estimates of a part loaded from disk do not have the cardinality, because computing it for every
     /// column of a part is relatively expensive, so it is computed from the statistics if it is queried.
     /// The estimates of a new part have it, see `ColumnsStatistics::getEstimates`.
-    std::optional<ColumnsStatistics> statistics;
+    std::optional<ColumnsStatistics> loaded_statistics;
     auto find_statistics = [&](const auto & column_name)
     {
-        if (!statistics.has_value())
-            statistics = part->loadStatistics({}, context->getStatisticsCache().get());
+        if (!loaded_statistics.has_value())
+            loaded_statistics = part->loadStatistics({}, context->getStatisticsCache().get());
 
-        return statistics->find(column_name);
+        return loaded_statistics->find(column_name);
     };
 
     using State = MergeTreeDataPartState;
@@ -424,7 +424,7 @@ void StorageSystemPartsColumns::processPart(
                 else if (estimate.types.contains(StatisticsType::Uniq) || estimate.types.contains(StatisticsType::UniqV2))
                 {
                     auto statistics_it = find_statistics(column.name);
-                    if (statistics_it != statistics->end() && statistics_it->second->hasCardinality())
+                    if (statistics_it != loaded_statistics->end() && statistics_it->second->hasCardinality())
                         cardinality = statistics_it->second->estimateCardinality();
                 }
             }
