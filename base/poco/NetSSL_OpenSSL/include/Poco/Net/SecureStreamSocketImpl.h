@@ -175,6 +175,11 @@ namespace Net
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
+        std::string getServerNameIndication() const;
+        /// Returns the host name of the Server Name Indication (SNI) extension of this connection:
+        /// on a server-side socket, the name that the client asked for, or an empty string if it
+        /// sent none or the SSL handshake has not been performed yet.
+
         bool havePeerCertificate() const;
         /// Returns true iff the peer has presented a
         /// certificate.
@@ -305,6 +310,12 @@ namespace Net
     inline void SecureStreamSocketImpl::setPeerHostName(const std::string & peerHostName)
     {
         _impl.setPeerHostName(peerHostName);
+    }
+
+
+    inline std::string SecureStreamSocketImpl::getServerNameIndication() const
+    {
+        return _impl.getServerNameIndication();
     }
 
 

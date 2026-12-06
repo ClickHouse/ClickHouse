@@ -1168,6 +1168,7 @@ public:
     void setClientConnectionId(uint32_t connection_id);
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
+    void setTLSServerNameIndication(const String & tls_sni);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();
@@ -2337,6 +2338,8 @@ public:
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
     bool canUseTaskBasedParallelReplicas() const;
+    /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
+    bool mayUseTaskBasedParallelReplicas() const;
     /// Whether a cluster engine (`s3`, `url`, a table of a data lake catalog, ...) may be replaced by its `*Cluster`
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;

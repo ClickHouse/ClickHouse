@@ -177,6 +177,16 @@ namespace Net
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
+        std::string getServerNameIndication() const;
+        /// Returns the host name of the Server Name Indication (SNI) extension of this connection.
+        ///
+        /// On a server-side socket this is the name that the client asked for in its ClientHello,
+        /// or an empty string if the client sent none. It is known once the SSL handshake has been
+        /// performed; before that an empty string is returned.
+        ///
+        /// A connection that resumes a session of TLS 1.2 or older reports the name of the handshake
+        /// that established the session: OpenSSL does not take the name from a resuming ClientHello.
+
         Session::Ptr currentSession();
         /// Returns the SSL session of the current connection,
         /// for reuse in a future connection (if session caching

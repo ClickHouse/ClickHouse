@@ -4,12 +4,13 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Net/SocketImpl.h>
 
-#include <Common/ErrnoException.h>
-#include <Common/Exception.h>
+#include <Common/Socket.h>
 
+#if !defined(OS_WINDOWS)
+#include <Common/ErrnoException.h>
 #include <poll.h>
-#include <sys/socket.h>
 #include <cerrno>
+#endif
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
@@ -31,8 +32,15 @@ namespace
 /// Whether the transport reports a hangup, regardless of unread bytes still queued in front of it:
 /// the peer has shut down its sending side (`POLLRDHUP`, Linux; only with `PeerHalfClose::Disconnected`),
 /// or the connection is hung up or broken.
-bool hasTransportHangup(int fd, PeerHalfClose half_close)
+bool hasTransportHangup(Socket socket, PeerHalfClose half_close)
 {
+    if (!socket.isValid())
+        return true;
+#if defined(OS_WINDOWS)
+    /// There is no `POLLRDHUP` on Windows: only a hung up or broken connection is detected.
+    (void)half_close;
+    return (socket.poll(Socket::None, 0) & Socket::Error) != 0;
+#else
     decltype(pollfd::events) hangup_events = POLLHUP | POLLERR | POLLNVAL;
 #if defined(POLLRDHUP)
     if (half_close == PeerHalfClose::Disconnected)
@@ -40,29 +48,27 @@ bool hasTransportHangup(int fd, PeerHalfClose half_close)
 #else
     (void)half_close;
 #endif
-    pollfd pfd{.fd = fd, .events = hangup_events, .revents = 0};
+    pollfd pfd{.fd = socket.handle, .events = hangup_events, .revents = 0};
     int res = 0;
     do
         res = ::poll(&pfd, 1, 0);
     while (res < 0 && errno == EINTR);
 
     if (res < 0)
-        throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll socket {}", fd);
+        throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll socket {}", socket.handle);
     return (pfd.revents & hangup_events) != 0;
+#endif
 }
 
 }
 
-SocketState getSocketState(int fd)
+SocketState getSocketState(Socket socket)
 {
-    if (fd < 0)
+    if (!socket.isValid())
         return SocketState::Closed;
 
     char c = 0;
-    ssize_t res = 0;
-    do
-        res = ::recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
-    while (res < 0 && errno == EINTR);
+    const Int64 res = socket.peek(&c, 1);
 
     if (res > 0)
         return SocketState::DataPending;    /// Bytes are waiting to be read; the peer is alive.
@@ -70,7 +76,7 @@ SocketState getSocketState(int fd)
         return SocketState::Closed;         /// Orderly shutdown: the peer sent a FIN, the next read would return EOF.
 
     /// res < 0
-    if (errno == EAGAIN || errno == EWOULDBLOCK)
+    if (Socket::isWouldBlock(Socket::lastError()))
         return SocketState::Idle;           /// Nothing to read and no FIN: a healthy idle connection.
     return SocketState::Closed;             /// Any other error (e.g. ECONNRESET): treat as closed/broken.
 }
@@ -171,7 +177,7 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
         }
     }
 #endif
-    return getSocketState(socket.impl()->sockfd());
+    return getSocketState(Socket(socket.impl()->sockfd()));
 }
 
 namespace
@@ -180,28 +186,28 @@ namespace
 /// Unread bytes do not prove that the peer is still there: a client may send more data (e.g. the
 /// external tables of a native query that is still waiting for admission) and close the connection,
 /// and the bytes stay in front of the FIN until they are read.
-bool isClosedState(SocketState state, int fd, PeerHalfClose half_close)
+bool isClosedState(SocketState state, Socket socket, PeerHalfClose half_close)
 {
-    return state == SocketState::Closed || (state == SocketState::DataPending && hasTransportHangup(fd, half_close));
+    return state == SocketState::Closed || (state == SocketState::DataPending && hasTransportHangup(socket, half_close));
 }
 
 }
 
-bool isSocketPeerClosed(int fd, PeerHalfClose half_close)
+bool isSocketPeerClosed(Socket socket, PeerHalfClose half_close)
 {
-    return isClosedState(getSocketState(fd), fd, half_close);
+    return isClosedState(getSocketState(socket), socket, half_close);
 }
 
 bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket, PeerHalfClose half_close)
 {
-    return isClosedState(getSocketState(socket), socket.impl()->sockfd(), half_close);
+    return isClosedState(getSocketState(socket), Socket(socket.impl()->sockfd()), half_close);
 }
 
 #if USE_SSL
 
 bool isSSLPeerClosed(ssl_st * ssl)
 {
-    return isClosedState(getSSLSocketState(ssl), SSL_get_fd(ssl), PeerHalfClose::Disconnected);
+    return isClosedState(getSSLSocketState(ssl), Socket(static_cast<Socket::Handle>(SSL_get_fd(ssl))), PeerHalfClose::Disconnected);
 }
 
 #endif
