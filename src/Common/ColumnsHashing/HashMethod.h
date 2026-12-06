@@ -769,7 +769,7 @@ private:
     [[nodiscard]] Keys nullFlag(size_t bit) const
     {
         Keys flag{};
-        reinterpret_cast<UInt8 *>(&flag)[nullFlagsOffset()] = static_cast<UInt8>(1u << bit);
+        reinterpret_cast<char *>(&flag)[nullFlagsOffset()] = static_cast<char>(1u << bit);
         return flag;
     }
 
@@ -882,7 +882,7 @@ private:
     [[nodiscard]] NO_INLINE Keys packFixedKeysAtDictionaryPositions(ssize_t row) const
     {
         Keys keys{};
-        auto * bytes = reinterpret_cast<UInt8 *>(&keys);
+        auto * bytes = reinterpret_cast<char *>(&keys);
         size_t offset = 0;
         for (const size_t size : {16, 8, 4, 2, 1})
         {
@@ -896,7 +896,7 @@ private:
                     position = fixed_low_cardinality[j]->getIndexAt(position);
                     if (position == 0 && ((nullable_dictionaries >> j) & 1u))
                     {
-                        bytes[null_flags_offset] |= static_cast<UInt8>(1u << null_bits[j]);
+                        bytes[null_flags_offset] |= static_cast<char>(1u << null_bits[j]);
                         offset += size;
                         continue;
                     }
@@ -957,17 +957,17 @@ private:
                                                : packFixedLongestFirst<Keys>(row, fixed_columns.size(), fixed_columns, fixed_sizes);
         if (!has_null_flags)
             return keys;
-        auto * bytes = reinterpret_cast<UInt8 *>(&keys);
+        auto * bytes = reinterpret_cast<char *>(&keys);
         for (size_t j = 0; j < fixed_columns.size(); ++j)
         {
             if (fixed_null_maps[j] && fixed_null_maps[j][row])
             {
                 memset(bytes + value_offsets[j], 0, fixed_sizes[j]);
-                bytes[null_flags_offset] |= static_cast<UInt8>(1u << null_bits[j]);
+                bytes[null_flags_offset] |= static_cast<char>(1u << null_bits[j]);
             }
         }
         if (string_null_flag && (string_null_map ? string_null_map[row] : low_cardinality_strings->getIndexAt(row) == 0))
-            bytes[null_flags_offset] |= string_null_flag;
+            bytes[null_flags_offset] |= static_cast<char>(string_null_flag);
         return keys;
     }
 };
