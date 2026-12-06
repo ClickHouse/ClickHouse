@@ -321,7 +321,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
-            logProcessorProfile(data.getContext(), io.pipeline.getProcessors());
+            logProcessorProfile(data.getContext(), io.pipeline);
 
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();

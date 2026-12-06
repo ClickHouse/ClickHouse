@@ -582,7 +582,7 @@ ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName &
     return {castColumn(argument, target_type), target_type, argument.name};
 }
 
-static std::optional<UInt64> findValueAboveInt64(const PaddedPODArray<UInt64> & data)
+static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
 {
     const auto max_value = findExtremeMax(data.data(), 0, data.size());
     if (max_value && *max_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
