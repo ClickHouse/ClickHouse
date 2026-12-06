@@ -42,8 +42,8 @@ public:
 
     void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_) override;
 
-    /// Whether the stream that the other server sends ends: its first block of rows reports it, and the end
-    /// or the cancellation of this source reports that it ends in any case.
+    /// Whether the stream that the other server sends ends: its blocks of rows report it, and the end or the
+    /// cancellation of this source reports that it ends in any case.
     const RemoteStreamBoundednessPtr & getStreamBoundedness() const { return stream_boundedness; }
 
 protected:
