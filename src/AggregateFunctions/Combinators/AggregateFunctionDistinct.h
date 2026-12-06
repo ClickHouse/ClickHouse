@@ -31,7 +31,7 @@ struct AggregateFunctionDistinctSingleNumericData
         return add(*columns[0], row_num);
     }
 
-    bool add(const IColumn & column, size_t row_num)
+    bool ALWAYS_INLINE add(const IColumn & column, size_t row_num)
     {
         const auto & vec = assert_cast<const ColumnVector<T> &>(column).getData();
         return history.insert(vec[row_num]).second;
