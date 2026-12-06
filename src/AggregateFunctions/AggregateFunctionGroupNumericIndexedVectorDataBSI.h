@@ -15,6 +15,7 @@
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <roaring/containers/containers.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -703,8 +704,8 @@ public:
      *  The format of container is Array.
      **/
     static void toVectorCompactArray(
-        const PaddedPODArray<UInt32> & indexes,
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const UInt32> indexes,
+        PaddedSpan<const Float64> values,
         const UInt32 & length,
         const UInt32 & container_id,
         PaddedPODArray<UInt64> & buffer,
@@ -778,7 +779,7 @@ public:
     }
 
     static UInt32 prepareBuffer(
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const Float64> values,
         const UInt32 length,
         const UInt32 fraction_bit_num,
         const UInt32 total_bit_num,
@@ -813,8 +814,8 @@ public:
      *  The format of container is BitsetDense.
      **/
     static void toVectorCompactBitsetDense(
-        const PaddedPODArray<UInt32> & indexes,
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const UInt32> indexes,
+        PaddedSpan<const Float64> values,
         const UInt32 & length,
         const UInt32 container_id,
         PaddedPODArray<UInt64> & buffer,
@@ -897,8 +898,8 @@ public:
      *  The format of container is Bitset.
      **/
     static void toVectorCompactBitset(
-        const PaddedPODArray<UInt32> & indexes,
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const UInt32> indexes,
+        PaddedSpan<const Float64> values,
         const UInt32 & length,
         const UInt32 container_id,
         PaddedPODArray<UInt64> & buffer,
@@ -988,8 +989,8 @@ public:
     }
 
     static void toVectorCompact(
-        const PaddedPODArray<UInt32> & indexes,
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const UInt32> indexes,
+        PaddedSpan<const Float64> values,
         const UInt32 & length,
         const UInt32 & container_id,
         PaddedPODArray<UInt64> & buffer,
@@ -1017,8 +1018,8 @@ public:
      * Only convert the target container_id.
      */
     static void toVector(
-        const PaddedPODArray<UInt32> & indexes,
-        const PaddedPODArray<Float64> & values,
+        PaddedSpan<const UInt32> indexes,
+        PaddedSpan<const Float64> values,
         const UInt32 & length,
         const UInt32 & container_id,
         BSINumericIndexedVectorBase & vector)
