@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 
 class SipHash;
 
@@ -130,6 +131,11 @@ public:
     /// If the codec needs the column data type to compress (e.g. `PCO`). An instance created without a type
     /// can still decompress.
     [[nodiscard]] virtual bool requiresColumnTypeToCompress() const { return false; }
+
+    /// The name of the setting that enables this codec in addition to the setting of its family (`enable_<family>_codec`),
+    /// or an empty string. For a family that is generally available but has variants that are not, such as the mask
+    /// variants of `T64`: the arguments of the codec decide if the setting is needed.
+    [[nodiscard]] virtual std::string_view getVariantGateSettingName() const { return {}; }
 
     /// If it does nothing.
     [[nodiscard]] virtual bool isNone() const { return false; }
