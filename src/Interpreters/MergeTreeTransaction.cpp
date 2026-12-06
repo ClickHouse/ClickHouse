@@ -647,6 +647,21 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
     /// Discard changes in active parts set
     /// Remove parts that were created, restore parts that were removed (except parts that were created by this transaction too)
 
+    /// Before the parts read as rolled back: a UNIQUE KEY INSERT is refused while a part of its partition has no
+    /// creation csn, so its retry finds the entries already gone.
+    for (const auto & part : parts_to_remove)
+    {
+        try
+        {
+            const_cast<MergeTreeData &>(part->storage).dropDeduplicationOfRolledBackPart(*part);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(part->version->getLogger(),
+                fmt::format("Failed to drop the deduplication entries of part {} during rollback", part->name));
+        }
+    }
+
     /// Any best-effort Keeper failure below sets `any_failed`; the caller invalidates the TID once
     /// so peers' `isTIDInvalid` can detect the rolled-back part without waiting for restart.
     bool any_failed = false;
