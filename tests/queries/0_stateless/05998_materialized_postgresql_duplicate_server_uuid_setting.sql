@@ -6,6 +6,8 @@
 -- No PostgreSQL instance is needed, the connection is established in the background.
 
 SET enable_database_materialized_postgresql = 1;
+-- `DROP DATABASE` fails to drop the replication slot on the unreachable server and logs an error about it.
+SET send_logs_level = 'fatal';
 
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier}
 ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'postgres', 'postgres', 'postgres')
