@@ -100,6 +100,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 parallel_replicas_mark_segment_size;
+    extern const SettingsBool parallel_replicas_split_read_tasks_at_gaps;
 }
 
 namespace ErrorCodes
@@ -139,6 +140,7 @@ MergeTreeReadPoolParallelReplicas::MergeTreeReadPoolParallelReplicas(
         context_)
     , extension(std::move(extension_))
     , coordination_mode(CoordinationMode::Default)
+    , split_tasks_at_gaps(context_->getSettingsRef()[Setting::parallel_replicas_split_read_tasks_at_gaps])
 {
     const size_t min_marks_per_task = getMinMarksPerTask(pool_settings.min_marks_for_concurrent_read, per_part_infos);
     /// Huge task size settings mean "as many marks as possible", so the product saturates.
@@ -178,6 +180,10 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
             /// for the part), so it always happens outside of the mutex.
             while (true)
             {
+                if (cut_ranges.empty())
+                    break;
+
+                const size_t last_cut_mark = cut_ranges.back().end;
                 auto refined = refineReadRanges(*per_part_infos[part_idx], std::move(cut_ranges));
                 for (const auto & range : refined)
                 {
@@ -192,7 +198,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
                     break;
 
                 MarkRanges more_ranges;
-                if (!cutMoreRangesToRead(part_idx, need_marks - marks_collected, more_ranges))
+                if (!cutMoreRangesToRead(part_idx, need_marks - marks_collected, last_cut_mark, more_ranges))
                     break;
 
                 cut_ranges = std::move(more_ranges);
@@ -294,7 +300,8 @@ bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
     return true;
 }
 
-bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(size_t part_idx, size_t need_marks, MarkRanges & ranges_to_read)
+bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(
+    size_t part_idx, size_t need_marks, size_t continue_from_mark, MarkRanges & ranges_to_read)
 {
     std::lock_guard lock(mutex);
 
@@ -311,6 +318,10 @@ bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(size_t part_idx, siz
         : (part->parent_part->info == current_task.info && current_task.projection_name == part->data_part_info->getPartName());
 
     if (!same_part)
+        return false;
+
+    /// And only where the task ended, see `cutFromCurrentTask`.
+    if (split_tasks_at_gaps && (current_task.ranges.empty() || current_task.ranges.front().begin != continue_from_mark))
         return false;
 
     cutFromCurrentTask(need_marks, ranges_to_read);
@@ -341,6 +352,12 @@ void MergeTreeReadPoolParallelReplicas::cutFromCurrentTask(size_t need_marks, Ma
         ranges_to_read.push_back(range);
         current_sum_marks += range.getNumberOfMarks();
         current_task.ranges.pop_front();
+
+        /// The ranges of one assignment are apart by what other replicas read. A task is read through buffers bounded
+        /// by its last mark, and a filesystem cache fills a file segment from its start, so a task of two distant
+        /// ranges downloads the data between them as well.
+        if (split_tasks_at_gaps && !current_task.ranges.empty() && current_task.ranges.front().begin != range.end)
+            break;
     }
 
     if (current_task.ranges.empty())
