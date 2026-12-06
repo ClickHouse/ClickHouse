@@ -1096,6 +1096,17 @@ void SecureSocketImpl::setPeerHostName(const std::string& peerHostName)
 }
 
 
+std::string SecureSocketImpl::getServerNameIndication() const
+{
+	ScopedLock lock(*_mutex);
+	if (!_pSSL)
+		return {};
+
+	const char * serverName = SSL_get_servername(_pSSL, TLSEXT_NAMETYPE_host_name);
+	return serverName ? std::string(serverName) : std::string();
+}
+
+
 void SecureSocketImpl::reset()
 {
 	ScopedLock lock(*_mutex);
