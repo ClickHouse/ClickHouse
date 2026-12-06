@@ -2103,8 +2103,11 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
         distributed_plan.stage_depends_on["main"] = main_stage_depends_on;
     }
 
-    fillPendingSharedResultReads(distributed_plan, shared_results);
-    removeDuplicateSharedResultReads(distributed_plan);
+    if (!shared_results.empty())
+    {
+        fillPendingSharedResultReads(distributed_plan, shared_results);
+        removeDuplicateSharedResultReads(distributed_plan);
+    }
 
     /// Add exchanges for runtime filters whose build and apply sites are in different stages.
     if (optimization_settings.distributed_plan_join_runtime_filters)

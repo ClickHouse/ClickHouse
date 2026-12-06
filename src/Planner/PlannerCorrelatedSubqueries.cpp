@@ -421,7 +421,7 @@ QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
 {
     context.uses_in_memory_buffer = referencedInputUsesInMemoryBuffer(context);
     context.uses_correlated_domain = true;
-    context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
+    context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader(), context.uses_in_memory_buffer));
 
     auto buffer_header = std::make_shared<Block>();
     const auto & input_header = context.query_plan.getCurrentHeader();

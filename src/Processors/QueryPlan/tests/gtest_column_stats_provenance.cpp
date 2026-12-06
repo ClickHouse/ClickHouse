@@ -1168,7 +1168,7 @@ TEST(ColumnStatsProvenance, CommonSubplanReferenceSeesThroughCommonSubplanStep)
     QueryPlan::Node source;
     source.step = std::make_unique<TestSystemOneStep>(header);
     QueryPlan::Node common_subplan;
-    common_subplan.step = std::make_unique<CommonSubplanStep>(header);
+    common_subplan.step = std::make_unique<CommonSubplanStep>(header, /*planned_for_buffer_=*/ false);
     common_subplan.children = {&source};
     QueryPlan::Node reference;
     reference.step = std::make_unique<CommonSubplanReferenceStep>(header, &common_subplan, ColumnIdentifiers{"k"});

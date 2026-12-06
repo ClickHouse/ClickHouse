@@ -10,7 +10,10 @@ namespace DB
 class CommonSubplanStep : public ITransformingStep
 {
 public:
-    explicit CommonSubplanStep(const SharedHeader & header_);
+    /// `planned_for_buffer`: the planner put every reference to this subplan in a place that runs after the subplan
+    /// has finished, so the result can be kept in a buffer and read by each reference. Otherwise each reference must
+    /// get its own copy of the subplan.
+    CommonSubplanStep(const SharedHeader & header_, bool planned_for_buffer_);
 
     CommonSubplanStep(const CommonSubplanStep &) = default;
 
@@ -27,6 +30,11 @@ public:
     {
         return std::make_unique<CommonSubplanStep>(*this);
     }
+
+    [[nodiscard]] bool isPlannedForBuffer() const { return planned_for_buffer; }
+
+private:
+    bool planned_for_buffer;
 };
 
 }

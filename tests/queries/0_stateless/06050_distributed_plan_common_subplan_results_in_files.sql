@@ -40,10 +40,15 @@ WHERE EXISTS (SELECT 1 FROM t_inner i WHERE i.k = o.k AND i.g <> o.g)
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, correlated_subqueries_use_in_memory_buffer = 0;
 
 SELECT 'A runtime filter built inside the shared part';
+-- Pinned (randomized in CI): with another plan shape, no runtime filter is built in the stage that writes the files.
 SELECT count(), sum(v) FROM t_outer o
 WHERE EXISTS (SELECT 1 FROM t_inner i WHERE i.k = o.k AND i.g <> o.g)
     AND NOT EXISTS (SELECT 1 FROM t_inner i2 WHERE i2.k = o.k AND i2.v > o.v)
-SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_join_runtime_filters = 1, max_execution_time = 60;
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_join_runtime_filters = 1, max_execution_time = 60,
+    enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, log_comment = '06050_runtime_filter',
+    query_plan_optimize_join_order_randomize = 0, query_plan_convert_any_join_to_semi_or_anti_join = 1,
+    query_plan_optimize_join_order_limit = 10, use_hash_table_stats_for_join_reordering = 0, use_statistics = 0,
+    query_plan_merge_filter_into_join_condition = 1, query_plan_remove_unused_columns = 1;
 
 SELECT 'Nested EXISTS and NOT EXISTS';
 SELECT count(), sum(v) FROM t_outer o
@@ -65,6 +70,13 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1;
 SELECT count() FROM t_outer o WHERE NOT EXISTS (SELECT 1 FROM t_empty i WHERE i.k = o.k)
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1;
 
+SELECT 'Fallback to local execution';
+-- `extremes` makes the distributed plan fall back to local execution after the planner made copies of the input.
+-- Without the planner's decision in the plan, the local plan would read the buffer before it is written.
+SELECT o.number, l.v FROM numbers(3) o LEFT JOIN LATERAL (SELECT max(i.number) AS v FROM numbers(2) i WHERE i.number < o.number) l ON true
+ORDER BY o.number
+SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 0, extremes = 1, join_algorithm = 'full_sorting_merge';
+
 SELECT 'Fragments';
 -- Pinned (randomized in CI): these settings change the plan shape. The hash table sizes of the earlier queries of this
 -- test and the column statistics of the randomized table settings would change the join order.
@@ -77,6 +89,20 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_p
     query_plan_optimize_join_order_limit = 10, use_hash_table_stats_for_join_reordering = 0,
     enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 1000, use_statistics = 0,
     query_plan_merge_filter_into_join_condition = 1, query_plan_remove_unused_columns = 1;
+
+SYSTEM FLUSH LOGS query_log;
+
+-- The runtime filters were merged in their own tasks, which read from the stage that writes the shared result.
+SELECT 'A merge task of a runtime filter ran';
+SELECT countIf(tasks.query LIKE 'rf_merge_%') > 0
+FROM system.query_log AS tasks
+WHERE tasks.type = 'QueryFinish' AND tasks.event_date >= yesterday()
+    AND tasks.initial_query_id IN
+    (
+        SELECT query_id FROM system.query_log
+        WHERE type = 'QueryFinish' AND is_initial_query AND log_comment = '06050_runtime_filter'
+            AND current_database = currentDatabase() AND event_date >= yesterday()
+    );
 
 DROP TABLE t_outer;
 DROP TABLE t_inner;

@@ -237,8 +237,8 @@ private:
 
 /// Simple implementation of streaming exchange for local execution.
 /// It just holds a queue of chunks in memory.
-/// A `Persisted` exchange is written completely before its readers start, and can have several readers (the
-/// result of a common subplan), so it keeps its chunks and each reader reads all of them from its own position.
+/// The exchange of the result of a common subplan is written completely before its readers start, and has several
+/// readers, so it keeps its chunks and each reader reads all of them from its own position.
 class InMemoryExchange : boost::noncopyable
 {
 public:
@@ -433,9 +433,9 @@ private:
 class ExchangeViaChunks : public IExchangeLookup
 {
 public:
-    ExchangeViaChunks(const String & query_id_, NameSet persisted_exchanges_)
+    ExchangeViaChunks(const String & query_id_, NameSet shared_result_exchanges_)
         : query_id(query_id_)
-        , persisted_exchanges(std::move(persisted_exchanges_))
+        , shared_result_exchanges(std::move(shared_result_exchanges_))
     {
     }
 
@@ -443,7 +443,7 @@ public:
     std::shared_ptr<ISink> createSink(SharedHeader input_header, const ExchangeStreamId & exchange_stream_id, bool /*advisory*/) override
     {
         auto file_name = exchange_stream_id.toString();
-        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, persisted_exchanges.contains(exchange_stream_id.exchange_id));
+        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, shared_result_exchanges.contains(exchange_stream_id.exchange_id));
         return std::make_shared<SinkFromInMemoryExchange>(input_header, exchange);
     }
 
@@ -456,7 +456,7 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "In-memory exchange {} has no deserializer, its source gives data chunks", exchange_stream_id.toString());
 
         auto file_name = exchange_stream_id.toString();
-        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, persisted_exchanges.contains(exchange_stream_id.exchange_id));
+        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, shared_result_exchanges.contains(exchange_stream_id.exchange_id));
         return std::make_shared<SourceFromInMemoryExchange>(output_header, exchange);
     }
 
@@ -572,7 +572,7 @@ private:
     };
 
     const String query_id;
-    const NameSet persisted_exchanges;
+    const NameSet shared_result_exchanges;
 };
 
 
@@ -759,11 +759,11 @@ ExchangeLookupPtr createExchangeLookup(
     if (execute_locally)
     {
         LOG_DEBUG(getLogger("createExchangeLookup"), "`distributed_plan_execute_locally` setting is enabled, using in-memory queues for all exchanges");
-        NameSet persisted_exchanges;
+        NameSet shared_result_exchanges;
         for (const auto & [exchange_id, exchange] : exchanges_)
-            if (exchange.kind == ExchangeDescription::Kind::Persisted)
-                persisted_exchanges.insert(exchange_id);
-        return std::make_shared<ExchangeViaChunks>(query_id, std::move(persisted_exchanges));
+            if (exchange.exchange_step_name == "SaveSubqueryResultToFiles")
+                shared_result_exchanges.insert(exchange_id);
+        return std::make_shared<ExchangeViaChunks>(query_id, std::move(shared_result_exchanges));
     }
 
     auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_);
@@ -2341,14 +2341,20 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 
 void DistributedQueryPlanExecutor::startFilterStagesReadingFrom(const String & producer, UnorderedSetWithMemoryTracking<String> & executed_stages)
 {
-    /// The stages that merge the runtime filters built in `producer` read from it over a streaming exchange, and its
-    /// tasks wait until they connect. Without this, a persisted producer would never finish when a runtime filter is
-    /// built inside it, because those stages start only after the stage that applies the filter.
+    /// The stages that merge the runtime filters built in `producer` can read from it over a streaming exchange, and
+    /// then its tasks wait until they connect. Without this, a persisted producer would never finish when a runtime
+    /// filter is built inside it, because those stages start only after the stage that applies the filter. A merge
+    /// stage that reads over a persisted exchange starts and waits for `producer` itself, so it is not started here.
+    auto streams_from_producer = [&](const StageDependency & dependency)
+    {
+        return dependency.stage == producer
+            && distributed_query_plan.exchange_descriptions.at(dependency.exchange).kind == ExchangeDescription::Kind::Streaming;
+    };
     for (const auto & [stage_name, dependencies] : distributed_query_plan.stage_depends_on)
     {
         if (executed_stages.contains(stage_name) || !distributed_query_plan.stages.at(stage_name).filter_only)
             continue;
-        if (!std::ranges::any_of(dependencies, [&](const StageDependency & dependency) { return dependency.stage == producer; }))
+        if (!std::ranges::any_of(dependencies, streams_from_producer))
             continue;
         startStageWithDependencies(stage_name, executed_stages);
         /// The next level of the merge tree reads from this one.

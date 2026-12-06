@@ -14,6 +14,13 @@ Scalar subquery
 Empty outer input
 0
 1200
+Fallback to local execution
+0	0
+1	0
+2	1
+
+0	0
+2	1
 Fragments
 Query fragment 7 (main) · tasks=1
 GatherSend
@@ -86,3 +93,5 @@ Exchanges:
   exchange_5: hash(__table1.v), streaming, F5 -> F6, buckets 3 -> 3
   exchange_6: gather, streaming, F6 -> F7, buckets 3 -> 1
 Levels: [F0] -> [F3, F4] -> [F1] -> [F2, F5] -> [F6] -> [F7]
+A merge task of a runtime filter ran
+1

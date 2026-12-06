@@ -582,6 +582,9 @@ bool QueryPlanOptimizationSettings::correlatedSubqueriesUseBuffer(const Settings
         return false;
     if (!settings[Setting::make_distributed_plan])
         return true;
+    /// A distributed plan keeps the result in temporary files, which a forced streaming transport does not allow.
+    if (settings[Setting::distributed_plan_force_exchange_kind].value == "Streaming")
+        return false;
     return settings[Setting::enable_cascades_optimizer]
         && (settings[Setting::distributed_plan_execute_locally] || config.has("distributed_query.temporary_files_storage"));
 }

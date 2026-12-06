@@ -1,4 +1,5 @@
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/ChunkBuffer.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
@@ -22,6 +23,22 @@ extern const int LOGICAL_ERROR;
 
 namespace QueryPlanOptimizations
 {
+
+bool commonSubplansArePlannedForBuffer(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (const auto * common_subplan = typeid_cast<const CommonSubplanStep *>(node->step.get());
+            common_subplan && !common_subplan->isPlannedForBuffer())
+            return false;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return true;
+}
 
 void useMemoryBufferForCommonSubplanResult(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings)
 {

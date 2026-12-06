@@ -8809,6 +8809,11 @@ When the subquery input is shared through an in-memory buffer (see `correlated_s
         {"25.10", "left", "right", "New setting. Default join kind for decorrelated query plan."}) \
     DECLARE(Bool, correlated_subqueries_use_in_memory_buffer, true, R"(
 Use in-memory buffer for correlated subquery input to avoid its repeated evaluation.
+
+With `make_distributed_plan` and `enable_cascades_optimizer`, the input is kept in temporary files in the object
+storage of `distributed_query.temporary_files_storage` in place of memory. In a distributed plan without Cascades,
+without that storage, or with `distributed_plan_force_exchange_kind = 'Streaming'`, each use of the input evaluates
+it again.
 )", 0, \
         {"26.1", false, true, "Use in-memory buffer for input of correlated subqueries by default."}) \
     DECLARE(Bool, optimize_qbit_distance_function_reads, true, R"(
@@ -12032,7 +12037,6 @@ Make distributed query plan.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
-- `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
 )", PRIVATE_PREVIEW, \
