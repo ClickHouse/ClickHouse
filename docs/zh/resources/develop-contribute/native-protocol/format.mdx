@@ -1503,6 +1503,7 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 | `0xa0` | `PCO` (参见[per-column 编解码器帧](#per-column-codec-frames))      |
 | `0xa1` | `GDeflate` (参见[per-column 编解码器帧](#per-column-codec-frames)) |
 | `0xa2` | `Wallaby`                                                   |
+| `0xa3` | `MinLZ`                                                     |
 
 `DoubleDelta` (`0x94`) 以 MSB 优先的前缀/符号/幅值位存储二阶差值。基于字的解码会保留这种编码、元素数量以及末字节填充。
 
@@ -1521,6 +1522,8 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 `0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
 `0xa2` (`Wallaby`) 是一种适用于 `Float32` 和 `Float64` 列的 **Experimental** 无损编解码器：它将每个最多包含 16384 个值的块中的值转换为整数 (公分母的分子、某个常量的倍数或位模式) ，根据前面的值预测这些整数，再使用字母表针对该块拟合的熵编码器 (tANS) 对残差进行编码；该块以一个字节开头，其中保存格式版本和浮点宽度。只有启用 `enable_wallaby_codec` 设置后，才能使用 `CODEC(Wallaby)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+
+`0xa3` (`MinLZ`) 是一种 **Experimental** 的 LZ 编解码器：在级别 -1、1 和 2 下与 `LZ4` 属于同一类，在级别 4 到 7 下则额外使用熵编码。请求正文由一个或多个 [MinLZ 格式](https://github.com/minio/minlz/blob/main/SPEC.md)的块组成：未压缩数据被拆分为 8 MiB (8388608 字节) 的块，最后一个块容纳剩余部分，每个块对应一个 MinLZ 块。块的第一个字节为 `0x00`，随后的头部指明块的类型：按原样存储的数据、该格式第一版的块，或使用熵编码的块 ([SIMD 块](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md)，块类型 1) 。级别 4 到 7 会写入全部三种类型的块，其他级别只写入前两种；而无论级别如何，读取器都接受全部三种类型。除最后一个块外，每个块前面都有一个以小端序 `UInt32` 表示的该块字节大小；最后一个块占据请求正文的剩余部分。因此，数据量不超过 8 MiB 的请求正文恰好是一个 MinLZ 块，而零字节的数据则表示为单个字节 `0x00`。只有启用 `enable_minlz_codec` 设置后，才能使用 `CODEC(MinLZ)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
 ### 校验和 {#checksum}
 

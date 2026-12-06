@@ -1504,6 +1504,7 @@ L&#39;octet de méthode encode également les [codecs au niveau des colonnes](/f
 | `0xa0` | `PCO` (voir [Trames de codec par colonne](#per-column-codec-frames))       |
 | `0xa1` | `GDeflate` (voir [Trames de codec par colonne](#per-column-codec-frames))  |
 | `0xa2` | `Wallaby`                                                                  |
+| `0xa3` | `MinLZ`                                                                    |
 
 `DoubleDelta` (`0x94`) stocke les différences secondes sous forme de bits préfixe/signe/magnitude, bit de poids fort en premier. Le décodage par mots préserve cet encodage, le nombre d&#39;éléments et le remplissage du dernier octet.
 
@@ -1522,6 +1523,8 @@ Les octets `0x99` (`DeflateQpl`) et `0x9b` (`ZSTD_QPL`) étaient assignés à de
 `0xa1` (`GDeflate`) est une variante **expérimentale** de Deflate dont les fragments peuvent être décompressés en parallèle par un GPU. Une table ne peut être créée avec `CODEC(GDeflate)` que si le paramètre `enable_gdeflate_codec` est activé, mais l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles.
 
 `0xa2` (`Wallaby`) est un codec sans perte **expérimental** pour les colonnes `Float32` et `Float64` qui convertit les valeurs de chaque fragment (jusqu&#39;à 16384 valeurs) en entiers (numérateurs d&#39;un dénominateur commun, multiples d&#39;une constante ou motifs de bits), les prédit à partir des précédentes et encode les résidus avec un codeur entropique (tANS) dont l&#39;alphabet est ajusté au fragment ; le bloc commence par un octet contenant la version du format et la largeur des flottants. Une table ne peut être créée avec `CODEC(Wallaby)` que si le paramètre `enable_wallaby_codec` est activé, mais l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles.
+
+`0xa3` (`MinLZ`) est un codec LZ **expérimental** : de la même famille que `LZ4` aux niveaux -1, 1 et 2, il recourt au codage entropique aux niveaux 4 à 7. Le corps se compose d&#39;un ou de plusieurs blocs au [format MinLZ](https://github.com/minio/minlz/blob/main/SPEC.md) : les données non compressées sont divisées en fragments de 8 Mio (8388608 octets), le dernier contenant le reste, et chaque fragment constitue un bloc MinLZ. Le premier octet d&#39;un bloc est `0x00`, et l&#39;en-tête qui suit indique le type du bloc : données stockées telles quelles, bloc de la première version du format, ou bloc avec codage entropique (un [bloc SIMD](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md), type de bloc 1). Les niveaux 4 à 7 écrivent des blocs des trois types, les autres niveaux uniquement des deux premiers, et un lecteur accepte les trois quel que soit le niveau. Chaque bloc, à l&#39;exception du dernier, est précédé de sa taille en octets sous forme de `UInt32` little-endian ; le dernier bloc occupe le reste du corps. Ainsi, un corps contenant au plus 8 Mio de données correspond exactement à un bloc MinLZ, et des données de zéro octet se réduisent à l&#39;unique octet `0x00`. Une table ne peut être créée avec `CODEC(MinLZ)` que si le paramètre `enable_minlz_codec` est activé, mais l&#39;octet de méthode est toujours accepté lors de la décompression afin que les données déjà écrites restent lisibles.
 
 ### Somme de contrôle {#checksum}
 
