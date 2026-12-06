@@ -54,7 +54,6 @@ def clone_submodules():
         "contrib/sparsehash-c11",
         "contrib/croaring",
         "contrib/miniselect",
-        "contrib/xz",
         "contrib/zmij",
         "contrib/fast_float",
         "contrib/NuRaft",
