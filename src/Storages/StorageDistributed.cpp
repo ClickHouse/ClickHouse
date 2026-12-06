@@ -2072,7 +2072,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2401,7 +2403,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
         res = std::uniform_int_distribution<size_t>(0, total_weight - 1)(rng);
     }
 
-    for (auto i = 0ul, s = shards.size(); i < s; ++i)
+    for (size_t i = 0, s = shards.size(); i < s; ++i)
     {
         if (shards[i].weight > res)
             return i;
