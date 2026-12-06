@@ -56,7 +56,6 @@ public:
         /// Memory pool for SimpleAggregateFunction
         /// (only when allocates_memory_in_arena == true).
         std::unique_ptr<Arena> arena;
-        size_t arena_size = 0;
 
         /// Columns with which values should not be aggregated.
         ColumnNumbers column_numbers_not_to_aggregate;

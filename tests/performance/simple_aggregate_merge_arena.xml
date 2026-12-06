@@ -1,0 +1,70 @@
+<test iceberg="0">
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>
+        CREATE TABLE sm_sum (k UInt64, a UInt64, b Float64)
+        ENGINE = SummingMergeTree ORDER BY k
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1
+    </create_query>
+    <create_query>
+        CREATE TABLE sm_any (k UInt64, s SimpleAggregateFunction(max, String))
+        ENGINE = AggregatingMergeTree ORDER BY k
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1
+    </create_query>
+    <create_query>
+        CREATE TABLE sm_arr (k UInt64, v SimpleAggregateFunction(groupArrayArray, Array(UInt64)))
+        ENGINE = AggregatingMergeTree ORDER BY k
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1
+    </create_query>
+    <create_query>
+        CREATE TABLE sm_sum_arr (k UInt64, v SimpleAggregateFunction(groupArrayArray, Array(UInt64)), n UInt64)
+        ENGINE = SummingMergeTree ORDER BY k
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES sm_sum</fill_query>
+    <fill_query>SYSTEM STOP MERGES sm_any</fill_query>
+    <fill_query>SYSTEM STOP MERGES sm_arr</fill_query>
+    <fill_query>SYSTEM STOP MERGES sm_sum_arr</fill_query>
+    <fill_query>INSERT INTO sm_sum SELECT number, 1, number FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_sum SELECT number, 2, number FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_any SELECT number, toString(number % 1000) FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_any SELECT number, toString(number % 997) FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_arr SELECT number, [number] FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_arr SELECT number, [number + 1] FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_sum_arr SELECT number, [number], 1 FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO sm_sum_arr SELECT number, [number + 1], 1 FROM numbers(2000000) SETTINGS optimize_on_insert = 0, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 2, 'simple_aggregate_merge_arena: expected 2 active parts in sm_sum')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table = 'sm_sum' AND active
+    </fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 2, 'simple_aggregate_merge_arena: expected 2 active parts in sm_any')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table = 'sm_any' AND active
+    </fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 2, 'simple_aggregate_merge_arena: expected 2 active parts in sm_arr')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table = 'sm_arr' AND active
+    </fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 2, 'simple_aggregate_merge_arena: expected 2 active parts in sm_sum_arr')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table = 'sm_sum_arr' AND active
+    </fill_query>
+
+    <query>SELECT * FROM sm_sum FORMAT Null</query>
+    <query>SELECT * FROM sm_sum FINAL FORMAT Null</query>
+    <query>SELECT * FROM sm_any FINAL FORMAT Null</query>
+    <query>SELECT * FROM sm_arr FINAL FORMAT Null</query>
+    <query>SELECT * FROM sm_sum_arr FINAL FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS sm_sum</drop_query>
+    <drop_query>DROP TABLE IF EXISTS sm_any</drop_query>
+    <drop_query>DROP TABLE IF EXISTS sm_arr</drop_query>
+    <drop_query>DROP TABLE IF EXISTS sm_sum_arr</drop_query>
+</test>

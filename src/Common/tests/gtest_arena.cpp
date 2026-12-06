@@ -3,11 +3,16 @@
 #include <Common/Arena.h>
 #include <Common/Exception.h>
 
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <random>
 #include <utility>
 #include <vector>
+
+#if defined(ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -141,4 +146,61 @@ TEST(Arena, GrowthEstimationSaturatesBufferSizing)
     EXPECT_EQ(large_growth_factor.estimateGrowthMemory(1, before_allocated), max_size);
     EXPECT_EQ(large_growth_factor.allocatedBytes(), before_allocated);
     EXPECT_EQ(large_growth_factor.usedBytes(), before_used);
+}
+
+TEST(Arena, ClearKeepsTheFirstChunk)
+{
+    DB::Arena arena;
+    arena.clear();
+    EXPECT_EQ(arena.allocatedBytes(), 0);
+    EXPECT_EQ(arena.usedBytes(), 0);
+
+    char * first = arena.alloc(100);
+    arena.alloc(200);
+    const size_t allocated = arena.allocatedBytes();
+    ASSERT_GT(allocated, 0);
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        arena.clear();
+        EXPECT_EQ(arena.usedBytes(), 0);
+        EXPECT_EQ(arena.allocatedBytes(), allocated);
+#if defined(ADDRESS_SANITIZER)
+        EXPECT_TRUE(__asan_address_is_poisoned(first));
+#endif
+
+        char * again = arena.alloc(100);
+        EXPECT_EQ(again, first);
+        memset(again, 'x', 100);
+        EXPECT_EQ(arena.usedBytes(), 100);
+        EXPECT_EQ(arena.allocatedBytes(), allocated);
+    }
+
+    DB::Arena zero_init(0);
+    zero_init.alloc(16);
+    zero_init.clear();
+    EXPECT_GT(zero_init.allocatedBytes(), 0);
+    EXPECT_EQ(zero_init.usedBytes(), 0);
+}
+
+TEST(Arena, ClearFreesLargerChunks)
+{
+    DB::Arena arena;
+    arena.alloc(100);
+    const size_t first_chunk = arena.allocatedBytes();
+
+    arena.alloc(first_chunk * 4);
+    ASSERT_GT(arena.allocatedBytes(), first_chunk * 4);
+
+    arena.clear();
+    EXPECT_EQ(arena.allocatedBytes(), 0);
+    EXPECT_EQ(arena.usedBytes(), 0);
+
+    arena.alloc(100);
+    EXPECT_EQ(arena.allocatedBytes(), first_chunk);
+
+    DB::Arena large_first;
+    large_first.alloc(first_chunk * 4);
+    large_first.clear();
+    EXPECT_EQ(large_first.allocatedBytes(), 0);
 }
