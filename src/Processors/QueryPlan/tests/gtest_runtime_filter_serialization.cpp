@@ -11,14 +11,27 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/SetSerialization.h>
+#include <Processors/Executors/CompletedPipelineExecutor.h>
+#include <Processors/ISink.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/ExchangeLookup.h>
+#include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <Processors/Sinks/EmptySink.h>
+#include <Processors/Sources/SourceFromSingleChunk.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
+#include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/typeid_cast.h>
 
@@ -38,6 +51,7 @@ using namespace DB;
 namespace DB::ErrorCodes
 {
 extern const int INCORRECT_DATA;
+extern const int LOGICAL_ERROR;
 extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -762,6 +776,64 @@ bool carriesSplitBlockSetting(const BuildRuntimeFilterStep & step, UInt64 versio
     return out.str().contains("join_runtime_bloom_filter_split_block");
 }
 
+/// The parameters of one build task: `BuildRuntimeFilterStep` reads only its `bucket_id`.
+class BucketParameter : public IParameterLookup
+{
+public:
+    explicit BucketParameter(String bucket_)
+        : bucket(std::move(bucket_))
+    {
+    }
+    [[nodiscard]] Field getParameter(const String &) const override { return Field(bucket); }
+
+private:
+    const String bucket;
+};
+
+/// Keeps every state a build task sends.
+class CollectingStatesSink : public ISink
+{
+public:
+    CollectingStatesSink(SharedHeader header, std::shared_ptr<std::vector<String>> states_)
+        : ISink(std::move(header))
+        , states(std::move(states_))
+    {
+    }
+
+    String getName() const override { return "CollectingStatesSink"; }
+
+protected:
+    void consume(Chunk chunk) override
+    {
+        const auto & column = assert_cast<const ColumnString &>(*chunk.getColumns().front());
+        for (size_t i = 0; i < column.size(); ++i)
+            states->emplace_back(column.getDataAt(i));
+    }
+
+private:
+    std::shared_ptr<std::vector<String>> states;
+};
+
+struct CollectingExchangeLookup : IExchangeLookup
+{
+    explicit CollectingExchangeLookup(std::shared_ptr<std::vector<String>> states_)
+        : states(std::move(states_))
+    {
+    }
+
+    std::shared_ptr<ISink> createSink(SharedHeader input_header, const ExchangeStreamId &, bool) override
+    {
+        return std::make_shared<CollectingStatesSink>(std::move(input_header), states);
+    }
+
+    std::shared_ptr<ISource> createSource(SharedHeader, const ExchangeStreamId &, bool, bool) override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A build task receives no exchange streams");
+    }
+
+    std::shared_ptr<std::vector<String>> states;
+};
+
 }
 
 TEST(RuntimeFilterSerialization, SplitBlockStateRoundTrip)
@@ -893,4 +965,47 @@ TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersio
     classic.setTreeExchange("exchange_7", {"0", "1", "2", "3"}, /*fan_in_=*/2, /*split_block_bloom_filter_=*/false);
     EXPECT_FALSE(carriesSplitBlockSetting(classic, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
     EXPECT_FALSE(sends_split_block(classic, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+}
+
+/// A build task of a plan from release 26.11 sends a state that 26.11 merge tasks read: version 1.
+TEST(RuntimeFilterSerialization, ABuildTaskSendsTheStateVersionOfItsPlanVersion)
+{
+    auto query_context = Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+
+    std::optional<ThreadStatus> thread_status;
+    if (!CurrentThread::isInitialized())
+        thread_status.emplace();
+    auto thread_group = std::make_shared<ThreadGroup>(query_context, 0);
+    ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+
+    /// Release 26.11 shipped plan version 21.
+    for (const auto & [version, expected_state_version] :
+         {std::pair<UInt64, UInt64>{21, 1}, std::pair<UInt64, UInt64>{DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 2}})
+    {
+        SCOPED_TRACE(version);
+        /// Each case is a query of its own: the build task registers its filter in the query's lookup.
+        query_context->setRuntimeFilterLookup(createRuntimeFilterLookup());
+
+        auto restored = roundTripBuildStep(makeBuildStep(/*with_topology=*/true), version);
+        auto * step = typeid_cast<BuildRuntimeFilterStep *>(restored.get());
+        ASSERT_NE(step, nullptr);
+
+        QueryPipelineBuilder builder;
+        builder.init(Pipe(std::make_shared<SourceFromSingleChunk>(serializationHeader(), Chunk(Columns{makeColumn(0, 10)}, 10))));
+
+        auto states = std::make_shared<std::vector<String>>();
+        BuildQueryPipelineSettings settings(query_context);
+        settings.parameter_lookup = std::make_shared<BucketParameter>("0");
+        settings.exchange_lookup = std::make_shared<CollectingExchangeLookup>(states);
+        step->transformPipeline(builder, settings);
+        /// A `NullSink` would close the data stream at once, and the build task would send nothing.
+        builder.setSinks([](const SharedHeader & header, QueryPipelineBuilder::StreamType) -> ProcessorPtr
+                         { return std::make_shared<EmptySink>(header); });
+        auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
+        CompletedPipelineExecutor(pipeline).execute();
+
+        ASSERT_EQ(states->size(), 1u);
+        EXPECT_EQ(stateVersion(states->front()), expected_state_version);
+    }
 }
