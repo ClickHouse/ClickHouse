@@ -5,6 +5,7 @@
 #include <Common/ZooKeeper/KeeperClientCLI/Parser.h>
 #include <Parsers/TokenIterator.h>
 #include <algorithm>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,20 @@ namespace
 
 /// Word breaks used by replxx / clickhouse-keeper-client line editing.
 constexpr std::string_view WORD_BREAK_CHARACTERS = " \t\v\f\a\b\r\n";
+
+void writeExpected(std::ostream & out, const Expected & expected)
+{
+    if (expected.variants.empty())
+        return;
+
+    out << (expected.variants.size() == 1 ? ": expected " : ": expected one of: ");
+    const char * separator = "";
+    for (const char * variant : expected.variants)
+    {
+        out << separator << variant;
+        separator = ", ";
+    }
+}
 
 bool matchesLastWord(std::string_view completion, const String & prefix, size_t replace_start)
 {
@@ -516,11 +531,21 @@ void KeeperClientBase::executeQueryText(const String & text)
         KeeperParser parser;
         ASTPtr res;
         Expected expected;
+        const char * statement_begin = pos->begin;
         bool parsed = parser.parse(pos, res, expected);
 
         if (!parsed || !res)
         {
-            cerr << "Syntax error at position " << (pos->begin - begin) << "\n";
+            /// Report the furthest position the parser reached and what it expected there,
+            /// unless it failed on the command name itself.
+            const char * error_pos = statement_begin;
+            if (expected.max_parsed_pos && expected.max_parsed_pos > statement_begin)
+                error_pos = expected.max_parsed_pos;
+
+            cerr << "Syntax error at position " << (error_pos - begin);
+            if (error_pos > statement_begin)
+                writeExpected(cerr, expected);
+            cerr << "\n";
             return;
         }
 
@@ -533,7 +558,11 @@ void KeeperClientBase::executeQueryText(const String & text)
         /// (e.g. "create /x v garbage") — report without executing.
         if (!pos->isEnd() && pos->type != TokenType::Semicolon)
         {
-            cerr << "Syntax error: unexpected trailing input at position " << (pos->begin - begin) << "\n";
+            cerr << "Syntax error: unexpected trailing input at position " << (pos->begin - begin);
+            /// An optional argument which failed to parse, e.g. a misspelled mode of `create`.
+            if (expected.max_parsed_pos == pos->begin)
+                writeExpected(cerr, expected);
+            cerr << "\n";
             return;
         }
 
