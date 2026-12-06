@@ -2906,9 +2906,11 @@ def test_shutdown_cancels_queued_queries(started_cluster):
     # Likewise, a graceful `stop_clickhouse` first flushes the logs for the CI logs export with a
     # query, which would wait for admission behind the blockers until they finish, and then the
     # waiter would be admitted before the shutdown even begins. Flush them now and skip that flush.
+    # Replace the whole function rather than clearing one attribute of the instance: the export
+    # can have several destinations, each with its own list of tables on the instance.
     ci_logs_export.flush_before_shutdown(node)
-    ci_logs_export_tables = getattr(node, "ci_logs_export_tables", None)
-    node.ci_logs_export_tables = None
+    flush_before_shutdown = ci_logs_export.flush_before_shutdown
+    ci_logs_export.flush_before_shutdown = lambda instance: None
     pool = Pool(4)
     occupy_both_slots(pool, prefix)
 
@@ -2924,7 +2926,7 @@ def test_shutdown_cancels_queued_queries(started_cluster):
         wait_for_queue_length(node, 1)
         node.stop_clickhouse()
     finally:
-        node.ci_logs_export_tables = ci_logs_export_tables
+        ci_logs_export.flush_before_shutdown = flush_before_shutdown
         node.start_clickhouse()
         pool.close()
         pool.join()
