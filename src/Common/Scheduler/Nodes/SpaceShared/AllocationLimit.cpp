@@ -221,7 +221,8 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
     }
     if (update.increase || reapply_constraint)
     {
-        if (setIncrease(update.increase ? *update.increase : increase, reapply_constraint))
+        // Without an explicit increase, re-evaluate the child's current one: a blocked increase is not in `increase`.
+        if (setIncrease(update.increase ? *update.increase : child->increase, reapply_constraint))
             update.setIncrease(increase);
         else
             update.resetIncrease();
@@ -231,6 +232,22 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
 
     if (spill_changed || structure_changed)
         checkSoftLimit();
+}
+
+void AllocationLimit::kill(IncreaseRequest & killer, ResourceAllocation & victim, const String & details)
+{
+    // Another limit may have already asked this allocation to release.
+    if (!victim.requestKill())
+        return;
+    SCHED_DBG("{} -- killing(allocated={}, increase_size={}, max={}, increasing={}, killing={})",
+        getPath(), allocated, killer.size, max_allocated, killer.allocation.id, victim.id);
+    victim.killAllocation(std::make_exception_ptr(
+        Exception(ErrorCodes::RESOURCE_LIMIT_EXCEEDED,
+            "Workload '{}' limit is hit for resource '{}': {}", getWorkloadName(), getResourceName(), details)));
+
+    // Introspection
+    killer.allocation.queue.countKiller(*this);
+    victim.queue.countVictim(*this);
 }
 
 bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_constraint)
@@ -268,17 +285,7 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
                 String details;
                 allocation_to_kill = selectAllocationToKill(*new_increase, max_allocated, details);
                 if (allocation_to_kill)
-                {
-                    SCHED_DBG("{} -- killing(allocated={}, increase_size={}, max={}, increasing={}, killing={})",
-                        getPath(), allocated, new_increase->size, max_allocated, new_increase->allocation.id, allocation_to_kill->id);
-                    allocation_to_kill->killAllocation(std::make_exception_ptr(
-                        Exception(ErrorCodes::RESOURCE_LIMIT_EXCEEDED,
-                            "Workload '{}' limit is hit for resource '{}': {}", getWorkloadName(), getResourceName(), details)));
-
-                    // Introspection
-                    new_increase->allocation.queue.countKiller(*this);
-                    allocation_to_kill->queue.countVictim(*this);
-                }
+                    kill(*new_increase, *allocation_to_kill, details);
             }
             // Block until there is enough resource to process child's increase request
             increase = nullptr;
