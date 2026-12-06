@@ -1,5 +1,5 @@
-#include <zlib.h>
-#include <lzma.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/LZMA/Check.h>
 #include <base/unaligned.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -53,7 +53,7 @@ struct CRCImpl
             size -= sizeof(UInt64);
         }
 
-        while (size--)
+        for (; size > 0; --size)
             crc = base.tab[0][(crc ^ *(buf++)) & 0xff] ^ (crc >> 8);
 
         return crc;
@@ -67,28 +67,14 @@ struct CRC64ECMAImpl : public CRCImpl<UInt64, CRC64_ECMA>
 
     static UInt64 makeCRC(const unsigned char * buf, size_t size)
     {
-#if defined(__x86_64__)
-        /// xz uses PCLMUL on x86 and is faster at every length. Elsewhere it has only a slice-by-4 table, slower than ours.
-        /// xz starts from and finally inverts `~0`.
-        return ~lzma_crc64(buf, size, ~0ULL);
-#else
-        return CRCImpl::makeCRC(buf, size);
-#endif
+        /// The implementation for the `.xz` format uses carry-less multiplication on x86-64 and AArch64,
+        /// and the same slicing-by-8 table as here for short strings and on other platforms.
+        /// It starts from and finally inverts `~0`.
+        return ~DB::LZMA::crc64(reinterpret_cast<const UInt8 *>(buf), size, ~0ULL);
     }
 };
 
 constexpr UInt32 CRC32_IEEE = 0xedb88320;
-
-/// On x86, zlib-ng uses PCLMUL only from 64 bytes and a byte loop below, where our slicing-by-8 table is faster.
-/// On ARM it uses the CRC32 instructions at every length and is always faster.
-bool useZlibNG([[maybe_unused]] size_t size)
-{
-#if defined(__x86_64__)
-    return size >= 64;
-#else
-    return true;
-#endif
-}
 
 struct CRC32IEEEImpl : public CRCImpl<UInt32, CRC32_IEEE>
 {
@@ -96,9 +82,8 @@ struct CRC32IEEEImpl : public CRCImpl<UInt32, CRC32_IEEE>
 
     static UInt32 makeCRC(const unsigned char * buf, size_t size)
     {
-        if (!useZlibNG(size))
-            return CRCImpl::makeCRC(buf, size);
-        return ~static_cast<UInt32>(crc32_z(0xFFFFFFFFUL, buf, size));
+        /// `DB::Deflate::crc32` inverts the value at the beginning and at the end, and this function does not.
+        return ~DB::Deflate::crc32(0xFFFFFFFF, buf, size);
     }
 };
 
@@ -109,10 +94,7 @@ struct CRC32ZLibImpl
 
     static UInt32 makeCRC(const unsigned char *buf, size_t size)
     {
-        /// zlib starts from and finally inverts `0xFFFFFFFF`.
-        if (!useZlibNG(size))
-            return ~CRCImpl<UInt32, CRC32_IEEE>::makeCRC(buf, size, ~0U);
-        return static_cast<UInt32>(crc32_z(0L, buf, size));
+        return DB::Deflate::crc32(0, buf, size);
     }
 };
 
