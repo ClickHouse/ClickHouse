@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS t_modify_key_aggregating;
 DROP TABLE IF EXISTS t_modify_key_mutation;
 DROP TABLE IF EXISTS t_modify_key_ttl;
 DROP TABLE IF EXISTS t_modify_key_ttl_group;
+DROP TABLE IF EXISTS t_modify_key_ttl_group_prefix;
 DROP TABLE IF EXISTS t_modify_key_asc;
 DROP TABLE IF EXISTS t_modify_key_offset;
 DROP TABLE IF EXISTS t_modify_key_offset_added;
@@ -86,6 +87,19 @@ SYSTEM START TTL MERGES t_modify_key_ttl_group;
 OPTIMIZE TABLE t_modify_key_ttl_group FINAL;
 SELECT a, b FROM t_modify_key_ttl_group ORDER BY b;
 
+SELECT '-- a TTL with GROUP BY by a prefix of the previous sorting key does not change the rows that have not expired';
+CREATE TABLE t_modify_key_ttl_group_prefix (b UInt64, a UInt64, d DateTime)
+ENGINE = MergeTree ORDER BY (b, a) SETTINGS merge_parts_with_previous_sorting_key = 0;
+INSERT INTO t_modify_key_ttl_group_prefix VALUES (1, 10, '2000-01-01 00:00:00'), (1, 20, '2000-01-01 00:00:00'), (1, 25, '2100-01-01 00:00:00');
+ALTER TABLE t_modify_key_ttl_group_prefix MODIFY ORDER BY b;
+SYSTEM STOP TTL MERGES t_modify_key_ttl_group_prefix;
+ALTER TABLE t_modify_key_ttl_group_prefix MODIFY TTL d GROUP BY b SET a = sum(a) SETTINGS materialize_ttl_after_modify = 0;
+ALTER TABLE t_modify_key_ttl_group_prefix MATERIALIZE TTL SETTINGS mutations_sync = 2;
+SELECT b, a, d FROM t_modify_key_ttl_group_prefix ORDER BY a;
+SYSTEM START TTL MERGES t_modify_key_ttl_group_prefix;
+OPTIMIZE TABLE t_modify_key_ttl_group_prefix FINAL;
+SELECT b, a, d FROM t_modify_key_ttl_group_prefix ORDER BY a;
+
 SELECT '-- a column of the table cannot hide the virtual column with the offset of a row, which the parts with a previous sorting key are sorted with';
 SET allow_reserved_column_names = 1;
 CREATE TABLE t_modify_key_offset (a UInt64, b UInt64, `_part_offset` UInt64) ENGINE = MergeTree ORDER BY a;
@@ -128,6 +142,7 @@ DROP TABLE t_modify_key_aggregating;
 DROP TABLE t_modify_key_mutation;
 DROP TABLE t_modify_key_ttl;
 DROP TABLE t_modify_key_ttl_group;
+DROP TABLE t_modify_key_ttl_group_prefix;
 DROP TABLE t_modify_key_asc;
 DROP TABLE t_modify_key_offset;
 DROP TABLE t_modify_key_offset_added;

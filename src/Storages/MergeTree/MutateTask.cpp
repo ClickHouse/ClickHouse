@@ -2015,6 +2015,14 @@ static bool keysOfGroupByTTLsArePrefixesOfSortingKey(const StorageInMemoryMetada
     });
 }
 
+/// Whether the key of every TTL with `GROUP BY` is the whole sorting key of the metadata. Then the aggregation of the rows
+/// of a group does not change the sorting key of the rows, and the TTL does not have to restore the order of the rows.
+static bool keysOfGroupByTTLsAreSortingKey(const StorageInMemoryMetadata & metadata)
+{
+    const auto & sorting_key_columns = metadata.getSortingKey().column_names;
+    return std::ranges::all_of(metadata.getGroupByTTLs(), [&](const TTLDescription & ttl) { return ttl.group_by_keys == sorting_key_columns; });
+}
+
 /// Whether a column that the keys of the metadata are calculated from has a TTL. Such a TTL cannot be applied, see `TTLTransform`.
 static bool hasKeyColumnWithTTL(const StorageInMemoryMetadata & metadata)
 {
@@ -3111,6 +3119,9 @@ struct MutationContext
     FutureMergedMutatedPartPtr future_part;
     MergeTreeData::DataPartPtr source_part;
     StorageMetadataPtr metadata_snapshot;
+    /// Whether the part is sorted by the same sorting key as the table, even if its version of the keys is a previous one:
+    /// for example, if only the primary key of the table was changed since the part was written.
+    bool part_has_sorting_key_of_table = true;
     StorageSnapshotPtr storage_snapshot;
     DiskPtr disk;
 
@@ -4928,6 +4939,7 @@ MutateTask::MutateTask(
     /// or writes it again for the same rows. So the part is mutated with the sorting key and the primary key
     /// that it has, even if the keys of the table have been changed by ALTER since the part was written.
     ctx->metadata_snapshot = ctx->source_part->getMetadataSnapshotWithKeysOfPart(metadata_snapshot_);
+    ctx->part_has_sorting_key_of_table = ctx->metadata_snapshot->getSortingKey().column_names == metadata_snapshot_->getSortingKey().column_names;
     ctx->storage_snapshot = ctx->data->getStorageSnapshotWithoutData(ctx->metadata_snapshot, context_);
     ctx->space_reservation = space_reservation_;
     ctx->storage_columns = metadata_snapshot_->getColumns().getAllPhysical();
@@ -5827,7 +5839,11 @@ bool MutateTask::prepare()
     /// to be next to each other. The mutation keeps the order and the keys of the part (`ctx->metadata_snapshot` has
     /// the keys of the part), so for a part with a previous sorting key it is so only if the key of the `GROUP BY`
     /// is a prefix of that sorting key as well: for example, if only the primary key of the table was changed.
-    /// The TTL keeps the result sorted by the sorting key that it is given, which is the one of the part.
+    /// The TTL keeps the result sorted by the sorting key that it is given, which is the one of the part: it replaces
+    /// the values of the sorting key columns after the key of the `GROUP BY` in the rows that would break the order,
+    /// including the rows which have not expired. That is what it does for the table only if the part has the sorting key
+    /// of the table. For a part with another sorting key, the key of the `GROUP BY` must be the whole sorting key of the part,
+    /// so that the TTL does not change the rows that it does not aggregate.
     /// Otherwise the TTL is only recalculated for the part: a merge applies it, after it has sorted the rows
     /// by the sorting key of the table.
     ///
@@ -5836,7 +5852,9 @@ bool MutateTask::prepare()
     /// replace the values of a key column of the part, so it is not applied to the part either, only recalculated.
     if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL
         && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size()
-        && (!MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot)
+        && ((ctx->part_has_sorting_key_of_table
+                ? !MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot)
+                : !MutationHelpers::keysOfGroupByTTLsAreSortingKey(*ctx->metadata_snapshot))
             || MutationHelpers::hasKeyColumnWithTTL(*ctx->metadata_snapshot)))
         ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 

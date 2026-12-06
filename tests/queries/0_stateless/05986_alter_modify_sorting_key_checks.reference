@@ -14,6 +14,12 @@ all_1_1_0_4	0
 12	2
 21	1
 12	2
+-- a TTL with GROUP BY by a prefix of the previous sorting key does not change the rows that have not expired
+1	10	2000-01-01 00:00:00
+1	20	2000-01-01 00:00:00
+1	25	2100-01-01 00:00:00
+1	25	2100-01-01 00:00:00
+1	30	2000-01-01 00:00:00
 -- a column of the table cannot hide the virtual column with the offset of a row, which the parts with a previous sorting key are sorted with
 CREATE TABLE default.t_modify_key_offset_added\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY b\nPREVIOUS ORDER BY a\nSETTINGS index_granularity = 8192
 -- a previous sorting key of VersionedCollapsingMergeTree is retired when no part needs it
