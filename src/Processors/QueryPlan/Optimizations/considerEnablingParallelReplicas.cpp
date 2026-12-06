@@ -1459,17 +1459,18 @@ static bool decideAtBoundary(
             const auto max_threads = optimization_settings.max_threads;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
             /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
-            /// least one task per thread: a stream reads at least `min_marks_per_task` marks at a time, and a
-            /// replica asks the coordinator for that many per stream at once. This is only a sanity check of that
-            /// premise; which reads are too small to be worth distributing is decided by
-            /// `automatic_parallel_replicas_min_bytes_per_replica`.
+            /// least one task per stream: a stream reads at least `min_marks_per_task` marks at a time, and a
+            /// replica asks the coordinator for that many per stream at once. There can be more streams than threads
+            /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
+            /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
+            const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
             const size_t min_marks_per_task = std::max<size_t>(
-                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
+                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas), 1);
             const size_t marks_in_tasks = source_reading_step->getMarksInTasksForParallelReplicas(analysis->parts_with_ranges);
             const size_t tasks = marks_in_tasks / min_marks_per_task;
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
                 || !optimization_settings.automatic_parallel_replicas_require_read_task_per_thread
-                || tasks >= num_replicas * max_threads;
+                || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1522,13 +1523,13 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
-                "The read has {} tasks ({} marks in tasks of at least {}) for {} threads on each of {} replicas{}",
+                "The read has {} tasks ({} marks in tasks of at least {}) for {} streams on each of {} replicas{}",
                 tasks,
                 marks_in_tasks,
                 min_marks_per_task,
-                max_threads,
+                streams,
                 num_replicas,
-                enough_tasks ? "" : ", fewer than one per thread: not distributing it");
+                enough_tasks ? "" : ", fewer than one per stream: not distributing it");
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
