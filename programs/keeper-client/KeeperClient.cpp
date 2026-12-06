@@ -208,25 +208,6 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
         config().setString("identity", env_identity);
 }
 
-namespace
-{
-
-void printExpected(const Expected & expected)
-{
-    if (expected.variants.empty())
-        return;
-
-    std::cerr << (expected.variants.size() == 1 ? ": expected " : ": expected one of: ");
-    const char * separator = "";
-    for (const char * variant : expected.variants)
-    {
-        std::cerr << separator << variant;
-        separator = ", ";
-    }
-}
-
-}
-
 bool KeeperClient::processQueryText(const String & text, bool is_interactive)
 {
     if (isExitString(text))
