@@ -1,7 +1,17 @@
 #include <Client/AI/AIClientFactory.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/ShellCommand.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+
+#include <algorithm>
+#include <csignal>
+#include <cstdlib>
+#include <limits>
+
+#include <poll.h>
+#include <unistd.h>
 
 namespace DB
 {
@@ -9,6 +19,230 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int CANNOT_POLL;
+extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
+}
+
+namespace
+{
+
+/// Read a variable from the environment, treating an empty value as unset: a stale
+/// `export OPENAI_API_KEY=""` in a shell profile must not hijack the provider selection
+/// from a real `ANTHROPIC_API_KEY` (and vice versa), and an empty key can never
+/// authenticate anyway.
+const char * getFromEnvironment(const char * name)
+{
+    const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    return (value != nullptr && *value != '\0') ? value : nullptr;
+}
+
+/// The base URL that the official SDK of the provider would take from the environment. It is
+/// used only together with a credential from the environment: a key that is written in the
+/// configuration is sent where the configuration says.
+std::string getBaseURLFromEnvironment(const char * name)
+{
+    const char * value = getFromEnvironment(name);
+    return value ? AIClientFactory::normalizeBaseURL(value) : "";
+}
+
+/// The environment variables that hold the credential of a provider, in the order in which a
+/// provider is looked for there when none is chosen.
+struct EnvironmentCredential
+{
+    const char * variable;
+    std::string_view provider;
+};
+
+constexpr EnvironmentCredential ENVIRONMENT_CREDENTIALS[] = {
+    {"OPENAI_API_KEY", "openai"},
+    /// An API key takes precedence over a bearer token, as in the SDKs of Anthropic.
+    {"ANTHROPIC_API_KEY", "anthropic"},
+    {"ANTHROPIC_AUTH_TOKEN", "anthropic"},
+    /// `GOOGLE_API_KEY` takes precedence over `GEMINI_API_KEY`, as in the SDKs of Google.
+    {"GOOGLE_API_KEY", "google"},
+    {"GEMINI_API_KEY", "google"},
+};
+
+/// The credentials of the providers other than `provider` that the environment has as well: for
+/// each of those providers, the variable that would be used.
+VectorWithMemoryTracking<std::string> getEnvironmentKeysOfOtherProviders(std::string_view provider)
+{
+    VectorWithMemoryTracking<std::string> keys;
+    std::string_view previous_provider;
+    for (const auto & credential : ENVIRONMENT_CREDENTIALS)
+    {
+        if (credential.provider == provider || credential.provider == previous_provider || !getFromEnvironment(credential.variable))
+            continue;
+
+        keys.emplace_back(credential.variable);
+        previous_provider = credential.provider;
+    }
+    return keys;
+}
+
+/// The variable that the key of the `google` provider is taken from, when the environment has it.
+const char * getGoogleKeyVariable()
+{
+    for (const char * variable : {"GOOGLE_API_KEY", "GEMINI_API_KEY"})
+    {
+        if (getFromEnvironment(variable))
+            return variable;
+    }
+    return nullptr;
+}
+
+constexpr auto OPENAI_BASE_URL = "https://api.openai.com";
+
+/// The part of the path with the version of the Gemini API, which the SDK appends to the base URL.
+constexpr std::string_view GOOGLE_API_VERSION_PATH = "/v1beta";
+
+constexpr auto API_RESPONSES = "responses";
+constexpr auto API_CHAT_COMPLETIONS = "chat_completions";
+
+ai::Client createOpenAIClient(const AIConfiguration & config, const std::string & api_key, const std::string & base_url)
+{
+    if (AIClientFactory::usesResponsesAPI(config, base_url))
+        return ai::openai::create_responses_client(api_key, base_url);
+    return ai::openai::create_client(api_key, base_url);
+}
+
+/// A credential is short and the diagnostics of a failed command are a few lines.
+constexpr size_t MAX_COMMAND_OUTPUT_BYTES = 1 << 16;
+
+/// Read what the command writes to stdout and stderr until both are closed. They are read
+/// together: a command that fills the pipe of one while the client waits on the other would
+/// never finish. For the same reason everything is read, also what is beyond the limit and is
+/// not kept. Returns whether a part of the output (of stdout) was not kept.
+bool readOutputOfCommand(const std::string & command, int stdout_fd, int stderr_fd, std::string & output, std::string & errors)
+{
+    pollfd fds[2] = {{.fd = stdout_fd, .events = POLLIN, .revents = 0}, {.fd = stderr_fd, .events = POLLIN, .revents = 0}};
+    std::string * targets[2] = {&output, &errors};
+    size_t open_fds = 2;
+    bool truncated = false;
+    char buffer[4096];
+
+    while (open_fds)
+    {
+        if (-1 == ::poll(fds, 2, -1))
+        {
+            if (errno == EINTR)
+                continue;
+            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot read the output of the command `{}`", command);
+        }
+
+        for (size_t i = 0; i < 2; ++i)
+        {
+            /// A negative descriptor is one that is finished: `poll` ignores it.
+            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+                continue;
+
+            const ssize_t bytes_read = ::read(fds[i].fd, buffer, sizeof(buffer));
+            if (bytes_read < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN)
+                    continue;
+                throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read the output of the command `{}`", command);
+            }
+
+            if (bytes_read == 0)
+            {
+                fds[i].fd = -1;
+                --open_fds;
+                continue;
+            }
+
+            const size_t bytes_to_keep = std::min<size_t>(bytes_read, MAX_COMMAND_OUTPUT_BYTES - targets[i]->size());
+            targets[i]->append(buffer, bytes_to_keep);
+            /// The diagnostics may be cut short. The output may not: it would be another text.
+            truncated |= i == 0 && bytes_to_keep < static_cast<size_t>(bytes_read);
+        }
+    }
+
+    return truncated;
+}
+
+}
+
+std::string AIClientFactory::normalizeBaseURL(std::string base_url, std::string_view version)
+{
+    while (base_url.ends_with('/'))
+        base_url.pop_back();
+
+    if (base_url.ends_with(version))
+        base_url.resize(base_url.size() - version.size());
+
+    return base_url;
+}
+
+bool AIClientFactory::isOpenAIItself(const std::string & base_url)
+{
+    return base_url.empty() || base_url == OPENAI_BASE_URL;
+}
+
+bool AIClientFactory::usesResponsesAPI(const AIConfiguration & config, const std::string & base_url)
+{
+    if (!config.api.empty())
+        return config.api == API_RESPONSES;
+
+    /// OpenAI serves the tool calling of its current models through the Responses API only, and
+    /// the agent is nothing without tools. Another service at the address is asked the way all
+    /// of them understand.
+    return isOpenAIItself(base_url);
+}
+
+bool AIClientFactory::asksNotToStore(const std::string & provider, const std::string & base_url)
+{
+    return provider == "openai" && isOpenAIItself(base_url);
+}
+
+AIClientFactory::CommandResult AIClientFactory::runCommand(const std::string & command)
+{
+    /// If the command is given up before it ends - reading its output has failed - it is
+    /// terminated, instead of being waited for while nothing reads what it writes.
+    ShellCommand::Config config(command);
+    config.terminate_in_destructor_strategy = ShellCommand::DestructorStrategy(/*terminate_in_destructor_=*/ true, SIGTERM);
+
+    auto process = ShellCommand::execute(config);
+    process->in.close();
+
+    CommandResult result;
+    result.truncated = readOutputOfCommand(command, process->out.getFD(), process->err.getFD(), result.output, result.errors);
+    result.exit_code = process->tryWait();
+    return result;
+}
+
+std::string AIClientFactory::runCredentialCommand(const std::string & command)
+{
+    const CommandResult result = runCommand(command);
+
+    if (result.exit_code)
+    {
+        const auto diagnostics = trimWhitespace(result.errors);
+        throw Exception(ErrorCodes::CHILD_WAS_NOT_EXITED_NORMALLY,
+            "The command `{}`, which prints the credential of the AI provider, exited with code {}{}{}",
+            command, result.exit_code, diagnostics.empty() ? "" : ": ", diagnostics);
+    }
+
+    /// A credential is sent in an HTTP header, so it is one line without control characters.
+    /// What the command printed is not shown: it is, or contains, a secret.
+    const auto credential = trimWhitespace(result.output);
+    if (result.truncated || std::ranges::any_of(credential, isControlOrDeleteASCII))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The command `{}`, which prints the credential of the AI provider, printed something else than a single line of text", command);
+
+    if (credential.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The command `{}`, which prints the credential of the AI provider, printed nothing", command);
+
+    return std::string(credential);
+}
+
+bool AIClientFactory::hasCredentialInEnvironment()
+{
+    /// The variables that the environment-based fallbacks of `createClient` look at.
+    return std::ranges::any_of(
+        ENVIRONMENT_CREDENTIALS,
+        [](const EnvironmentCredential & credential) { return getFromEnvironment(credential.variable) != nullptr; });
 }
 
 AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
@@ -20,22 +254,60 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
     if (config.provider.empty())
     {
         LOG_DEBUG(logger, "No AI provider specified, trying environment-based fallbacks");
-        auto client = ai::openai::try_create_client();
-        if (client.has_value())
+        if (const char * openai_key = getFromEnvironment("OPENAI_API_KEY"))
         {
-            result.client = std::move(client);
+#if defined(AI_SDK_HAS_OPENAI)
+            result.base_url = getBaseURLFromEnvironment("OPENAI_BASE_URL");
+            result.client = createOpenAIClient(config, openai_key, result.base_url);
             result.inferred_from_env = true;
             result.provider = "openai";
+            result.environment_variable = "OPENAI_API_KEY";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
+            return result;
+#else
+            LOG_DEBUG(logger, "Ignoring OPENAI_API_KEY because OpenAI support is not compiled in");
+#endif
+        }
+
+#if defined(AI_SDK_HAS_ANTHROPIC)
+        /// An API key takes precedence over a bearer token, as in the SDKs of Anthropic.
+        if (const char * anthropic_key = getFromEnvironment("ANTHROPIC_API_KEY"))
+        {
+            result.base_url = getBaseURLFromEnvironment("ANTHROPIC_BASE_URL");
+            result.client = ai::anthropic::create_client(anthropic_key, result.base_url);
+            result.inferred_from_env = true;
+            result.provider = "anthropic";
+            result.environment_variable = "ANTHROPIC_API_KEY";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
         }
 
-        client = ai::anthropic::try_create_client();
-        if (client.has_value())
+        if (const char * anthropic_token = getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
         {
-            result.client = std::move(client);
+            result.base_url = getBaseURLFromEnvironment("ANTHROPIC_BASE_URL");
+            result.client = ai::anthropic::create_client_with_auth_token(anthropic_token, result.base_url);
             result.inferred_from_env = true;
             result.provider = "anthropic";
+            result.environment_variable = "ANTHROPIC_AUTH_TOKEN";
+            result.unused_environment_keys = getEnvironmentKeysOfOtherProviders(result.provider);
             return result;
+        }
+#else
+        if (getFromEnvironment("ANTHROPIC_API_KEY") || getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
+            LOG_DEBUG(logger, "Ignoring the Anthropic credential of the environment because Anthropic support is not compiled in");
+#endif
+
+        if (const char * google_key_variable = getGoogleKeyVariable())
+        {
+#if defined(AI_SDK_HAS_GOOGLE)
+            result.client = ai::google::create_client(getFromEnvironment(google_key_variable));
+            result.inferred_from_env = true;
+            result.provider = "google";
+            result.environment_variable = google_key_variable;
+            return result;
+#else
+            LOG_DEBUG(logger, "Ignoring {} because Google support is not compiled in", google_key_variable);
+#endif
         }
 
         result.no_configuration_found = true;
@@ -44,21 +316,78 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
     else if (config.provider == "openai")
     {
         result.provider = "openai";
-        result.client = ai::openai::create_client(config.api_key, config.base_url);
-        result.inferred_from_env = config.api_key.empty();
+        result.base_url = normalizeBaseURL(config.base_url);
+
+        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        if (api_key.empty())
+        {
+            /// The SDK takes the key from the environment, and throws if there is none.
+            result.inferred_from_env = true;
+            result.environment_variable = "OPENAI_API_KEY";
+            if (result.base_url.empty())
+                result.base_url = getBaseURLFromEnvironment("OPENAI_BASE_URL");
+        }
+
+        result.client = createOpenAIClient(config, api_key, result.base_url);
         return result;
     }
     else if (config.provider == "anthropic")
     {
         result.provider = "anthropic";
-        result.client = ai::anthropic::create_client(config.api_key, config.base_url);
-        result.inferred_from_env = config.api_key.empty();
+        result.base_url = normalizeBaseURL(config.base_url);
+
+        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        std::string auth_token = config.auth_token_command.empty() ? config.auth_token : runCredentialCommand(config.auth_token_command);
+
+        if (api_key.empty() && auth_token.empty())
+        {
+            result.inferred_from_env = true;
+            result.environment_variable = "ANTHROPIC_API_KEY";
+            if (result.base_url.empty())
+                result.base_url = getBaseURLFromEnvironment("ANTHROPIC_BASE_URL");
+
+            /// The SDK takes an API key from the environment itself, and throws if there is none.
+            /// The token is taken here, with the lower precedence it has in the SDKs of Anthropic.
+            if (!getFromEnvironment("ANTHROPIC_API_KEY"))
+            {
+                if (const char * token = getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
+                {
+                    auth_token = token;
+                    result.environment_variable = "ANTHROPIC_AUTH_TOKEN";
+                }
+            }
+        }
+
+        if (auth_token.empty())
+            result.client = ai::anthropic::create_client(api_key, result.base_url);
+        else
+            result.client = ai::anthropic::create_client_with_auth_token(auth_token, result.base_url);
         return result;
     }
 
+#if defined(AI_SDK_HAS_GOOGLE)
+    else if (config.provider == "google")
+    {
+        result.provider = "google";
+        result.base_url = normalizeBaseURL(config.base_url, GOOGLE_API_VERSION_PATH);
+
+        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        if (api_key.empty())
+        {
+            /// The SDK takes the key from the environment, and throws if there is none.
+            result.inferred_from_env = true;
+            const char * variable = getGoogleKeyVariable();
+            result.environment_variable = variable ? variable : "GOOGLE_API_KEY";
+        }
+
+        result.client = ai::google::create_client(api_key, result.base_url);
+        return result;
+    }
+#endif
+
     // Unknown provider
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic'",
+        "Unknown AI provider: '{}'. Supported providers are: 'openai', 'anthropic', 'google'",
         config.provider);
 }
 
@@ -70,8 +399,20 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.api_key"))
         ai_config.api_key = config.getString("ai.api_key");
 
+    if (config.has("ai.auth_token"))
+        ai_config.auth_token = config.getString("ai.auth_token");
+
+    if (config.has("ai.api_key_command"))
+        ai_config.api_key_command = config.getString("ai.api_key_command");
+
+    if (config.has("ai.auth_token_command"))
+        ai_config.auth_token_command = config.getString("ai.auth_token_command");
+
     if (config.has("ai.provider"))
         ai_config.provider = config.getString("ai.provider");
+
+    if (config.has("ai.api"))
+        ai_config.api = config.getString("ai.api");
 
     if (config.has("ai.model"))
         ai_config.model = config.getString("ai.model");
@@ -81,10 +422,11 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
         ai_config.temperature = config.getDouble("ai.temperature");
 
     if (config.has("ai.max_tokens"))
+    {
         ai_config.max_tokens = config.getUInt64("ai.max_tokens");
-
-    if (config.has("ai.timeout_seconds"))
-        ai_config.timeout_seconds = config.getUInt64("ai.timeout_seconds");
+        if (ai_config.max_tokens == 0 || ai_config.max_tokens > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `ai.max_tokens` setting must be between 1 and {}", std::numeric_limits<int>::max());
+    }
 
     if (config.has("ai.max_steps"))
         ai_config.max_steps = config.getUInt64("ai.max_steps");
@@ -93,7 +435,7 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.system_prompt"))
         ai_config.system_prompt = config.getString("ai.system_prompt");
 
-    // Load custom base URL for OpenAI-compatible APIs
+    // Load custom base URL: an OpenAI-compatible API, or a gateway in front of the API of the provider
     if (config.has("ai.base_url"))
         ai_config.base_url = config.getString("ai.base_url");
 
@@ -101,14 +443,59 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
         ai_config.enable_schema_access = config.getBool("ai.enable_schema_access");
 
     // Validate the loaded configuration
-    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic")
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid AI provider: '{}'. Must be 'openai' or 'anthropic'", ai_config.provider);
+    if (!ai_config.provider.empty() && ai_config.provider != "openai" && ai_config.provider != "anthropic" && ai_config.provider != "google")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid AI provider: '{}'. Must be 'openai', 'anthropic' or 'google'", ai_config.provider);
 
-    // Validate that base_url is only used with OpenAI provider
-    if (!ai_config.base_url.empty() && ai_config.provider != "openai")
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Custom base_url is only supported with 'openai' provider for OpenAI-compatible APIs");
+    /// Without a provider, the base URL would apply to whichever provider the environment
+    /// selects, and a command would never be run.
+    if (ai_config.provider.empty())
+    {
+        if (!ai_config.base_url.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `ai.base_url` setting requires the `ai.provider` setting");
+        if (ai_config.hasCredentialCommand())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `ai.api_key_command` and `ai.auth_token_command` settings require the `ai.provider` setting");
+    }
+
+    if (!ai_config.api.empty())
+    {
+        if (ai_config.provider != "openai")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The `ai.api` setting chooses between the two APIs of the 'openai' provider, so it requires `ai.provider` to be 'openai'");
+        if (ai_config.api != API_RESPONSES && ai_config.api != API_CHAT_COMPLETIONS)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Invalid `ai.api` setting: '{}'. Must be '{}' or '{}'", ai_config.api, API_RESPONSES, API_CHAT_COMPLETIONS);
+    }
+
+    if ((!ai_config.auth_token.empty() || !ai_config.auth_token_command.empty()) && ai_config.provider != "anthropic")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `ai.auth_token` and `ai.auth_token_command` settings are for the 'anthropic' provider. {}",
+            ai_config.provider == "openai"
+                ? "The API key of the 'openai' provider is sent as a bearer token: use `ai.api_key` or `ai.api_key_command`"
+                : "Use `ai.api_key` or `ai.api_key_command`");
+
+    const size_t credentials = !ai_config.api_key.empty() + !ai_config.auth_token.empty()
+        + !ai_config.api_key_command.empty() + !ai_config.auth_token_command.empty();
+    if (credentials > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Only one of the `ai.api_key`, `ai.auth_token`, `ai.api_key_command` and `ai.auth_token_command` settings can be set");
 
     return ai_config;
+}
+
+void AIClientFactory::applyProvider(AIConfiguration & config, const AIConfiguration & provider)
+{
+    config.provider = provider.provider;
+    config.api_key = provider.api_key;
+    config.auth_token = provider.auth_token;
+    config.api_key_command = provider.api_key_command;
+    config.auth_token_command = provider.auth_token_command;
+    config.base_url = provider.base_url;
+    config.api = provider.api;
+
+    /// A model that is named in the client configuration without a provider is meant for
+    /// whichever provider is in use, so it stays unless the provider was chosen with a model.
+    if (!provider.model.empty())
+        config.model = provider.model;
 }
 
 }

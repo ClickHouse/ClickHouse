@@ -128,13 +128,13 @@ AIProviderPtr createAIProvider(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI functions manage HTTP header '{}' automatically", header.name);
     }
     AIProviderPtr provider;
-    if (provider_name == "openai" || provider_name == "huggingface" || provider_name == "tei")
+    if (provider_name == "openai")
         provider = std::make_unique<OpenAIProvider>(endpoint, api_key, std::move(custom_headers));
     else if (provider_name == "anthropic")
         provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version, std::move(custom_headers));
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'huggingface', 'tei'", provider_name);
+            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic'", provider_name);
 
     /// Rejects forbidden headers and CR/LF in values (the key comes from a named collection).
     auto headers = provider->getHeaders();
