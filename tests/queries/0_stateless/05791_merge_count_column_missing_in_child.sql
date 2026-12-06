@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS mj;
 DROP TABLE IF EXISTS al;
 DROP TABLE IF EXISTS vj;
 DROP TABLE IF EXISTS vn;
+DROP TABLE IF EXISTS vf;
 DROP TABLE IF EXISTS mm;
 DROP TABLE IF EXISTS m;
 DROP TABLE IF EXISTS ma;
@@ -81,9 +82,11 @@ SELECT count() FROM mu SETTINGS optimize_trivial_count_query = 0, optimize_use_i
 -- Through a view and a subquery, which read the Merge table only to count the rows too.
 CREATE VIEW v AS SELECT * FROM m;
 CREATE VIEW vn AS SELECT n, k FROM m;
+CREATE VIEW vf AS SELECT * FROM merge(currentDatabase(), '^t_(old|new)$');
 SELECT count() FROM v SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM vn SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM vn SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, analyzer_inline_views = 1;
+SELECT count() FROM vf SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM (SELECT n, k FROM m) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM (SELECT n FROM m LIMIT 10) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 -- The projection still decides the number of rows here.
