@@ -262,8 +262,10 @@ struct AdaptiveAggregationSession
     size_t frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The cells of the producers' tables, their staged records and the bytes of those, published under the same mutex.
+    /// The cells of the producers' tables and the used bytes of their arenas, their staged records and the bytes of those,
+    /// published under the same mutex.
     size_t table_cells = 0;
+    size_t table_bytes = 0;
     size_t staged_records = 0;
     size_t staged_bytes = 0;
 

@@ -103,6 +103,18 @@ SELECT 'wide keys', round(sum(1 / blockSize()))
 FROM (SELECT concat(toString(number), repeat('x', 2000)) AS s FROM numbers(40000) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide keys';
 
+-- 16384 keys freeze with nothing staged, and a source cell counts with the bytes of its table's arena: 16384 keys of
+-- 3000 bytes merge in 128 claims of 2 buckets.
+SELECT 'frozen wide keys', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
+SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'frozen wide keys', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
+SETTINGS enable_adaptive_aggregator = 1;
+SELECT 'frozen wide keys', round(sum(1 / blockSize()))
+FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
+SETTINGS enable_adaptive_aggregator = 1, log_comment = 'frozen wide keys';
+
 SELECT 'one thread', count(), sum(cityHash64(*))
 FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1;
@@ -173,7 +185,8 @@ FROM
         number % 200000) AS k, count() AS c
     FROM numbers(1000000) GROUP BY k ORDER BY c DESC LIMIT 10
 )
-SETTINGS enable_adaptive_aggregator = 1;
+SETTINGS enable_adaptive_aggregator = 1, query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1,
+    query_plan_push_down_limit = 1, serialize_query_plan = 0, log_comment = 'top-K';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -181,5 +194,9 @@ SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froz
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'wide aggregates', 'uniq states',
-        'wide keys', 'one thread', 'four threads', 'repeated keys', 'wide repeated keys')
+        'wide keys', 'frozen wide keys', 'one thread', 'four threads', 'repeated keys', 'wide repeated keys')
 ORDER BY log_comment;
+
+SELECT log_comment, ProfileEvents['AggregationBucketTopKConversions'] > 0 AS bucket_top_k
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'top-K';

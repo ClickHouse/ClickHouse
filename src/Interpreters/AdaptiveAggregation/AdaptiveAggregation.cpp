@@ -426,10 +426,15 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
 
+    size_t table_bytes = 0;
+    for (const auto & pool : local_variants.aggregates_pools)
+        table_bytes += pool->usedBytes();
+
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work += estimated_merge_work;
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
+    shared.table_bytes += table_bytes;
     shared.staged_records += adaptive.total_staged_records;
     shared.staged_bytes += adaptive.total_staged_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
