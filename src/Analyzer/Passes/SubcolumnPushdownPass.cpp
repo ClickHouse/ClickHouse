@@ -215,22 +215,27 @@ bool partsResolveToSubcolumn(const StorageSnapshotPtr & storage_snapshot, const 
     return true;
 }
 
-/// A subcolumn of a column with dynamic subcolumns (`JSON`, `Dynamic`) read from a part that stores the column under
-/// a different type is not necessarily the subcolumn of the converted column: after a lazy `JSON` type hint change
-/// (`enable_json_lazy_type_hints`) reading the whole column converts the old typed path to a dynamic path, while
-/// reading the subcolumn exposes the old type. So the subcolumn is pushed down only if every part of a `MergeTree`
-/// stores the column under exactly the type of the table metadata. Other storages that can hide such parts behind
-/// them (`Distributed`, `Merge`, `Buffer`, ...) are not accepted.
-bool storageReadsDynamicSubcolumnWithoutConversion(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table)
+/// A subcolumn read from a part that stores the column under a different type is not necessarily the subcolumn of
+/// the converted column: the reader converts the whole column to the type of the table metadata, but a subcolumn
+/// read directly is extracted from the old column and only its own type is converted, which loses the conversion of
+/// the parent. After a pending `ALTER TABLE t MODIFY COLUMN p MultiLineString` of a `LineString` column (with
+/// `apply_mutations_on_fly` and `apply_patch_parts` disabled, so `storageMayChangeColumnOnFly` does not see it)
+/// `p.size0` exposes the old sizes (see https://github.com/ClickHouse/ClickHouse/issues/127322), and after a lazy
+/// `JSON` type hint change (`enable_json_lazy_type_hints`) reading the whole column converts the old typed path to a
+/// dynamic path, while reading the subcolumn exposes the old type. So the subcolumn is pushed down only if every
+/// part of a `MergeTree` stores the column under exactly the type of the table metadata. For a column with dynamic
+/// subcolumns (`JSON`, `Dynamic`), other storages that can hide such parts behind them (`Distributed`, `Merge`,
+/// `Buffer`, ...) are not accepted; they are rejected by `storageReadsItsOwnData` anyway.
+bool storageReadsSubcolumnWithoutConversion(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table)
 {
     const auto & type_in_storage = column_in_table.getTypeInStorage();
-    if (!type_in_storage->hasDynamicSubcolumns())
-        return true;
-
     const auto & storage = storage_snapshot->storage;
     /// NOLINT(storage-cast): a lazily loaded table is a proxy whose snapshot carries no parts, so it must fail this cast and be rejected.
     if (!dynamic_cast<const MergeTreeData *>(&storage))
     {
+        if (!type_in_storage->hasDynamicSubcolumns())
+            return true;
+
         const auto & name = storage.getName();
         return name == "Memory" || name == "Log" || name == "TinyLog" || name == "StripeLog";
     }
@@ -256,8 +261,8 @@ bool storageReadsDynamicSubcolumnWithoutConversion(const StorageSnapshotPtr & st
 /// parent (after `LineString` -> `MultiLineString` the sizes `p.size0` are the old ones, see
 /// https://github.com/ClickHouse/ClickHouse/issues/127321). So the subcolumn is pushed down only if every block of a
 /// `Memory` table stores the column under exactly the type of the table metadata. The other accepted storages
-/// either rewrite the data on such a change (`MergeTree`, checked for the lazy conversions in
-/// `storageReadsDynamicSubcolumnWithoutConversion`) or do not support it (`Log`, `TinyLog`, `StripeLog`).
+/// either rewrite the data on such a change (`MergeTree`, checked for the pending and lazy conversions in
+/// `storageReadsSubcolumnWithoutConversion`) or do not support it (`Log`, `TinyLog`, `StripeLog`).
 bool memoryStoresColumnUnderMetadataType(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table)
 {
     if (storage_snapshot->storage.getName() != "Memory")
@@ -425,7 +430,7 @@ std::optional<TableColumn> tryGetTableColumnWithReadableSubcolumns(
     if (isKeyColumn(storage_snapshot->metadata, *column_in_table))
         return {};
 
-    if (!storageReadsDynamicSubcolumnWithoutConversion(storage_snapshot, *column_in_table))
+    if (!storageReadsSubcolumnWithoutConversion(storage_snapshot, *column_in_table))
         return {};
 
     if (!memoryStoresColumnUnderMetadataType(storage_snapshot, *column_in_table))
