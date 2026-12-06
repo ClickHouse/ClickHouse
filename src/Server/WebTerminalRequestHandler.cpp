@@ -659,6 +659,7 @@ void WebTerminalRequestHandler::handleWebSocket(HTTPServerRequest & request, HTT
         /// `auth_use_forwarded_address` is enabled, use the trusted final entry
         /// of `X-Forwarded-For` rather than the reverse proxy address.
         session->setHTTPClientInfo(request);
+        session->setTLSServerNameIndication(request.getTLSServerNameIndication());
         const auto & client_info = session->getClientInfo();
         const auto forwarded_address = client_info.getLastForwardedFor();
         const bool use_forwarded_address = server.context()->getConfigRef().getBool("auth_use_forwarded_address", false);
