@@ -556,8 +556,6 @@ std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & n
         std::lock_guard lock(prefetch_future_mutex);
         if (prefetch_future.valid())
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
             prefetch_future.wait();
