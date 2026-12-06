@@ -1,0 +1,30 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <short_circuit_function_evaluation>enable</short_circuit_function_evaluation>
+    </settings>
+
+    <!-- The first argument supplies every row. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            materialize(toUInt64(1)),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+
+    <!-- The second argument is needed for 10% of the rows. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            toUInt64(number % 10 != 0),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+
+    <!-- The second argument is needed for every row. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            materialize(toUInt64(0)),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+</test>
