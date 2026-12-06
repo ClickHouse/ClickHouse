@@ -98,10 +98,11 @@ const DateLUTImpl & getTimeZone(const DataTypePtr & type)
     return DateLUT::instance();
 }
 
-bool hasExplicitTimeZone(const DataTypePtr & type)
+/// Whether a local time is the same moment of time in both time zones, such as in `UTC` and in `Etc/UTC`.
+bool haveSameLocalTime(const DateLUTImpl & lhs, const DateLUTImpl & rhs)
 {
-    const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(type.get());
-    return with_time_zone && with_time_zone->hasExplicitTimeZone();
+    return &lhs == &rhs
+        || (lhs.hasFixedOffset() && rhs.hasFixedOffset() && lhs.getOffsetAtStartOfEpoch() == rhs.getOffsetAtStartOfEpoch());
 }
 
 
@@ -167,6 +168,39 @@ struct DateTimeLiteral
         return true;
     }
 
+    /// The text of a point in time: the date and the time in UTC in the form of ISO 8601 with the `Z` suffix,
+    /// as a constant of a date and time type is written (see `getASTForExternalDatabaseFromQueryTree`).
+    bool parsePointInTime(std::string_view text)
+    {
+        static constexpr size_t date_size = 10;
+        if (text.size() <= date_size + 1 || text[date_size] != 'T' || text.back() != 'Z')
+            return false;
+
+        String local_form(text.substr(0, text.size() - 1));
+        local_form[date_size] = ' ';
+        return parse(local_form) && has_time;
+    }
+
+    /// Replaces the date and time, which are in UTC, with the local time of the same point in time in a time zone.
+    /// Returns false at the ends of the calendar, where the local time may be out of it.
+    bool moveFromUTC(const DateLUTImpl & time_zone)
+    {
+        if (year <= 1 || year >= 9999)
+            return false;
+
+        const auto time = getCalendar().makeDateTime(
+            static_cast<Int16>(year), static_cast<UInt8>(month), static_cast<UInt8>(day),
+            static_cast<UInt8>(hour), static_cast<UInt8>(minute), static_cast<UInt8>(second));
+
+        year = time_zone.toYear(time);
+        month = time_zone.toMonth(time);
+        day = time_zone.toDayOfMonth(time);
+        hour = static_cast<int>(time_zone.toHour(time));
+        minute = static_cast<int>(time_zone.toMinute(time));
+        second = static_cast<int>(time_zone.toSecond(time));
+        return true;
+    }
+
     /// Moves the date by a number of days. Returns false if the year leaves the range from 1 to 9999.
     bool addDays(Int64 delta)
     {
@@ -215,24 +249,48 @@ bool hasStableOffsetAround(const DateLUTImpl & time_zone, const DateTimeLiteral 
 }
 
 /// A constant compared with a column of a type of date and time. `max_fraction_digits` is the scale of the SQL Server type.
+/// `constants_are_points_in_time` tells that the constants of the date and time types were written as points in time
+/// (see `getASTForExternalDatabaseFromQueryTree`).
 template <typename IsExact>
 std::optional<Field> convertDateTimeLiteralForPushDown(
     const String & function, bool negated, bool is_ordering, const DataTypePtr & type, const Field & literal,
-    UInt32 scale, size_t max_fraction_digits, IsExact && is_exact, bool & has_inexact_condition)
+    UInt32 scale, size_t max_fraction_digits, IsExact && is_exact, bool constants_are_points_in_time,
+    bool & has_inexact_condition)
 {
-    /// A constant that was computed by ClickHouse is the text of a local time of the session.
-    /// It is the local time of the column only if the column has no time zone of its own.
-    if (!WhichDataType(type).isDateTime64() || assert_cast<const DataTypeDateTime64 &>(*type).getScale() != scale || hasExplicitTimeZone(type))
+    if (!WhichDataType(type).isDateTime64() || assert_cast<const DataTypeDateTime64 &>(*type).getScale() != scale)
         return {};
 
+    if (literal.getType() != Field::Types::String)
+        return {};
+
+    /// SQL Server compares the constant with the local times of the column, which ClickHouse reads in this time zone.
+    const DateLUTImpl & time_zone = getTimeZone(type);
+    const auto & text = literal.safeGet<String>();
+
     DateTimeLiteral value;
-    if (literal.getType() != Field::Types::String || !value.parse(literal.safeGet<String>()))
+    if (DateTimeLiteral point_in_time; point_in_time.parsePointInTime(text))
+    {
+        /// A point in time is sent as its local time in the time zone of the column.
+        if (!point_in_time.moveFromUTC(time_zone))
+            return {};
+        value = std::move(point_in_time);
+    }
+    else if (value.parse(text))
+    {
+        /// A string with a date and time is read by ClickHouse in the time zone of the column: it is a local time of
+        /// the column as it is written. But if the constants of the date and time types were not written as points in
+        /// time, such a constant is here as well, as the text of a local time of the session, which is the same point
+        /// in time only if the two time zones agree.
+        if (!constants_are_points_in_time && !haveSameLocalTime(time_zone, DateLUT::instance()))
+            return {};
+    }
+    else
         return {};
 
     if (value.fraction.size() > max_fraction_digits || !is_exact(value))
         return {};
 
-    if (hasStableOffsetAround(DateLUT::instance(), value))
+    if (hasStableOffsetAround(time_zone, value))
         return Field(value.format());
 
     /// Two points in time are in the order of their local times if these are more than two days apart.
@@ -260,14 +318,14 @@ std::optional<Field> convertDateTimeLiteralForPushDown(
   * trailing spaces. So only an equality is sent for them, and only where matching more rows is harmless:
   * ClickHouse applies its own comparison to the rows that it receives. `has_inexact_condition` is set then.
   *
-  * A local time of SQL Server is read as a point in time in the time zone of the session. Where the offset of
-  * the time zone changes, some local times do not exist and some repeat, so the points in time are not compared
-  * like the local times. Close to such a change an equality is not sent, and a bound of a range is sent moved
-  * by two days to the side that matches more rows, with `has_inexact_condition` set.
+  * A local time of SQL Server is read as a point in time in the time zone of the column (see `getTimeZone`).
+  * Where the offset of the time zone changes, some local times do not exist and some repeat, so the points in time
+  * are not compared like the local times. Close to such a change an equality is not sent, and a bound of a range
+  * is sent moved by two days to the side that matches more rows, with `has_inexact_condition` set.
   */
 std::optional<Field> convertLiteralForPushDown(
     const String & function, bool negated, const DataTypePtr & column_type, const MSSQL::TypeInfo & remote_type,
-    const Field & literal, bool & has_inexact_condition)
+    const Field & literal, bool date_time_constants_are_points_in_time, bool & has_inexact_condition)
 {
     using namespace MSSQL;
 
@@ -300,7 +358,8 @@ std::optional<Field> convertLiteralForPushDown(
     auto check_date_time = [&](UInt32 scale, size_t max_fraction_digits, auto && is_exact)
     {
         return convertDateTimeLiteralForPushDown(
-            function, negated, is_ordering, type, literal, scale, max_fraction_digits, is_exact, has_inexact_condition);
+            function, negated, is_ordering, type, literal, scale, max_fraction_digits, is_exact,
+            date_time_constants_are_points_in_time, has_inexact_condition);
     };
 
     switch (remote_type.id)
@@ -417,6 +476,11 @@ std::optional<Field> convertLiteralForPushDown(
             /// of SQL Server too. And a string that is not UTF-8 cannot be written into a query.
             const auto & text = literal.safeGet<String>();
             if (text.contains("\xEF\xBF\xBD") || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(text.data()), text.size()))
+                return {};
+
+            /// A constant of a date and time type is written as a point in time, which is not the text
+            /// that ClickHouse compares with a string.
+            if (DateTimeLiteral().parsePointInTime(text))
                 return {};
 
             has_inexact_condition = true;
@@ -544,6 +608,10 @@ public:
                 pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()), required_source_columns);
             bool has_inexact_condition = false;
 
+            /// The constants of the date and time types of a query that is known as a query tree are written
+            /// as points in time. Otherwise they are written as local times of the session.
+            const bool date_time_constants_are_points_in_time = !query_info.syntax_analyzer_result;
+
             auto literal_converter = [&](const String & function, bool negated, const NameAndTypePair & column, const Field & literal)
             {
                 std::optional<Field> result;
@@ -557,7 +625,9 @@ public:
                 if (function == "isNull" || function == "isNotNull")
                     result = literal;
                 else
-                    result = convertLiteralForPushDown(function, negated, column.type, remote_column->type, literal, has_inexact_condition);
+                    result = convertLiteralForPushDown(
+                        function, negated, column.type, remote_column->type, literal,
+                        date_time_constants_are_points_in_time, has_inexact_condition);
                 return result;
             };
 
@@ -1206,10 +1276,10 @@ SETTINGS trust_server_certificate = 1, read_write_timeout = 600;
 | `smallmoney`                                 | `Decimal(10, 4)`                              |
 | `date`                                       | `Date32`                                      |
 | `time(s)`                                    | `Time64(s)`                                   |
-| `datetime2(s)`                               | `DateTime64(s)`                               |
-| `datetime`                                   | `DateTime64(3)`                               |
-| `smalldatetime`                              | `DateTime64(0)`                               |
-| `datetimeoffset(s)`                          | `DateTime64(s)`                               |
+| `datetime2(s)`                               | `DateTime64(s, 'UTC')`                        |
+| `datetime`                                   | `DateTime64(3, 'UTC')`                        |
+| `smalldatetime`                              | `DateTime64(0, 'UTC')`                        |
+| `datetimeoffset(s)`                          | `DateTime64(s, 'UTC')`                        |
 | `uniqueidentifier`                           | `UUID`                                        |
 | `char`, `varchar`, `text`                    | `String`                                      |
 | `nchar`, `nvarchar`, `ntext`, `xml`          | `String`                                      |
@@ -1218,7 +1288,7 @@ SETTINGS trust_server_certificate = 1, read_write_timeout = 600;
 
 A column that allows `NULL` is [Nullable](/reference/data-types/nullable) if the [external_table_functions_use_nulls](/reference/settings/session-settings/external-table#external_table_functions_use_nulls) setting is enabled, which it is by default.
 
-- The values of `datetime2`, `datetime` and `smalldatetime` have no time zone in SQL Server. They are read as local times of the time zone of the column in ClickHouse, or, if the column has none, of the time zone of the session, and written the same way.
+- The values of `datetime2`, `datetime` and `smalldatetime` have no time zone in SQL Server. They are read as local times of the time zone of the column in ClickHouse, and written the same way. By default it is `UTC`: a value is shown as it is in SQL Server, and a string is compared with it as it is written, with any time zone of the session and of the server. A point in time, such as the value of `now()`, is written as its local time in the time zone of the column. If the values are local times of another time zone, declare the column with it in a table with the `MSSQL` engine, for example `DateTime64(3, 'Europe/Amsterdam')`. Write the time zone in such a type: a type without a time zone takes the time zone of the session that creates or attaches the table (the time zone of the server when it starts), which is used to show the values, while they are read as local times of the time zone of the session of the query.
 - A `datetimeoffset` value is a point in time: it is read as such, and its time zone offset is not kept. It is written with the zero offset.
 - The `char`, `varchar` and `text` values are converted from the code page of their collation to UTF-8, to the same text that SQL Server gives when it converts them to `nvarchar`. The single-byte code pages and the UTF-8 collations of SQL Server 2019 are supported in every build of ClickHouse. The double-byte code pages (932, 936, 949 and 950: Japanese, Chinese and Korean) require ICU, which the official builds have; bytes that are not a character of such a code page are replaced with U+FFFD.
 - An `nvarchar` value is UTF-16 that SQL Server does not validate. A surrogate without its pair is replaced with U+FFFD.
@@ -1234,8 +1304,8 @@ A condition of `WHERE` is sent to SQL Server only if it gives the same result th
 
 - The column has the ClickHouse type from the table above, or, for an integer, a wider one.
 - The constant is a value of the type of the column in SQL Server: an integer for an integer column; a date without a time for `date`; for `datetime2(s)`, `datetime` and `smalldatetime`, a time that the type can hold (not more fractional digits than `s`; a number of milliseconds that ends with 0, 3 or 7 for `datetime`, which counts in 1/300 of a second; whole minutes for `smalldatetime`).
-- A column of date and time has no time zone in its ClickHouse type, and the constant has no time zone of its own.
-- The values of `datetime2`, `datetime` and `smalldatetime` are local times, which ClickHouse reads as points in time in the time zone of the session. Within two days of a change of the offset of this time zone from UTC (a transition to or from daylight saving time), where some local times do not exist and some repeat, `=`, `!=` and `IN` for such a column are not sent, and `<`, `<=`, `>`, `>=` are sent with the constant moved by two days, so that SQL Server returns all the rows that the condition matches and some more. ClickHouse filters them out. With a time zone without such changes, like UTC, this never happens.
+- A constant of a date and time type, such as the value of `now()`, is a point in time: it is sent as its local time in the time zone of the column. A string and a date are compared by ClickHouse in the time zone of the column and are sent as they are written.
+- The values of `datetime2`, `datetime` and `smalldatetime` are local times, which ClickHouse reads as points in time in the time zone of the column. Within two days of a change of the offset of this time zone from UTC (a transition to or from daylight saving time), where some local times do not exist and some repeat, `=`, `!=` and `IN` for such a column are not sent, and `<`, `<=`, `>`, `>=` are sent with the constant moved by two days, so that SQL Server returns all the rows that the condition matches and some more. ClickHouse filters them out. With a time zone without such changes, like UTC, this never happens.
 - A column that is not [Nullable](/reference/data-types/nullable) in ClickHouse and allows `NULL` in SQL Server has no conditions sent, also not `IS NULL` and `IS NOT NULL`: its `NULL` values are read as the default value of the type, which a condition may match.
 - For `char`, `varchar`, `nchar` and `nvarchar` columns only `=` and `IN` are sent, and not under `NOT`. SQL Server compares strings with the collation of the column, which usually ignores the case and the trailing spaces, so it may return more rows than the condition matches in ClickHouse. ClickHouse filters them out.
 - `uniqueidentifier` columns are compared for equality only.

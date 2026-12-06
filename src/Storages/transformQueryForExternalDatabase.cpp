@@ -1551,7 +1551,7 @@ String transformQueryForExternalDatabase(
 
         auto clone_query = getASTForExternalDatabaseFromQueryTree(
             context, query_info.query_tree, query_info.table_expression,
-            /* date_time_constants_in_session_time_zone= */ static_cast<bool>(literal_converter));
+            /* date_time_constants_as_points_in_time= */ static_cast<bool>(literal_converter));
 
         return transformQueryForExternalDatabaseImpl(
             clone_query,
