@@ -564,7 +564,6 @@ def test_named_collection_with_overrides(started_cluster):
     node1.query(f"DROP NAMED COLLECTION {collection_name}")
 
 
-@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
 def test_named_collection_settings_cannot_override_locked_key(started_cluster):
     test_uuid = str(uuid.uuid4()).replace("-", "_")
     node1 = started_cluster.instances["node1"]
@@ -589,6 +588,7 @@ def test_named_collection_settings_cannot_override_locked_key(started_cluster):
     node1.query(f"DROP NAMED COLLECTION {collection_name}")
 
 
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
 def test_multiple_schemes_tables(started_cluster, use_v2):
     node1 = started_cluster.instances["node1"]
     test_uuid = None
