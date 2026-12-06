@@ -15024,7 +15024,7 @@ bool MergeTreeData::isDetachedNameTakenOnEnumerableDisk(const String & dir_name)
         if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
             continue;
 
-        if (disk->existsDirectory(fs::path(relative_data_path) / DETACHED_DIR_NAME / dir_name))
+        if (disk->existsDirectory(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME / dir_name)))
             return true;
     }
 
