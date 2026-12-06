@@ -11,9 +11,11 @@ trap 'rm -rf "$work_dir"' EXIT
 
 (
     cd "$work_dir"
+    # CSV output confirms that omitting `--config-file` loads `config.xml`.
     printf '%s\n' '<clickhouse><format>CSV</format></clickhouse>' > config.xml
     $CLICKHOUSE_LOCAL --path ./data --query 'SELECT 1, 2'
 
+    # A missing explicit config must stop startup even when `config.xml` is available.
     if $CLICKHOUSE_LOCAL --path ./data --config-file missing.xml --query 'SELECT 1' >query.out 2>query.err; then
         echo 'Expected the missing explicit config to stop startup' >&2
         exit 1
