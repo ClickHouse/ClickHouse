@@ -428,8 +428,8 @@ template <typename Op>
 struct StringComparisonImpl
 {
     static void NO_INLINE string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -448,8 +448,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -466,8 +466,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -488,8 +488,8 @@ struct StringComparisonImpl
     /// `String` vs `FixedString` vector path (which uses zero-padded comparison, per SQL
     /// semantics that `toFixedString('abc', 5) = 'abc'`).
     static void NO_INLINE string_vector_constant_fixed_string( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -506,16 +506,16 @@ struct StringComparisonImpl
     }
 
     static void fixed_string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_fixed_string_vector(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
@@ -533,8 +533,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
@@ -552,8 +552,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_n == 16)
@@ -579,8 +579,8 @@ struct StringComparisonImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_size == 16)
@@ -602,24 +602,24 @@ struct StringComparisonImpl
     }
 
     static void constant_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_constant(b_data, b_offsets, a_data, a_size, c);
     }
 
     static void constant_fixed_string_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::string_vector_constant_fixed_string(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         StringComparisonImpl<typename Op::SymmetricOp>::fixed_string_vector_constant(b_data, b_n, a_data, a_size, c);
@@ -632,8 +632,8 @@ template <bool positive>
 struct StringEqualsImpl
 {
     static void NO_INLINE string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -655,8 +655,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -675,8 +675,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -722,8 +722,8 @@ struct StringEqualsImpl
     /// must not be respected, otherwise the result disagrees with the `String` vs
     /// `FixedString` vector path.
     static void NO_INLINE string_vector_constant_fixed_string( /// NOLINT
-        const ColumnString::Chars & a_data, const ColumnString::Offsets & a_offsets,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::OffsetsView a_offsets,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_offsets.size();
@@ -742,8 +742,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_data.size() / 16;
@@ -755,8 +755,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant_16( /// NOLINT
-        const ColumnString::Chars & a_data,
-        const ColumnString::Chars & b_data,
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
         size_t size = a_data.size() / 16;
@@ -768,8 +768,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         /** Specialization if both sizes are 16.
@@ -794,8 +794,8 @@ struct StringEqualsImpl
     }
 
     static void NO_INLINE fixed_string_vector_constant( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_size,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
         if (a_n == 16 && b_size == 16)
@@ -811,32 +811,32 @@ struct StringEqualsImpl
     }
 
     static void fixed_string_vector_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_fixed_string_vector(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_constant(b_data, b_offsets, a_data, a_size, c);
     }
 
     static void constant_fixed_string_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_n,
-        const ColumnString::Chars & b_data, const ColumnString::Offsets & b_offsets,
+        ColumnString::CharsView a_data, ColumnString::Offset a_n,
+        ColumnString::CharsView b_data, ColumnString::OffsetsView b_offsets,
         PaddedPODArray<UInt8> & c)
     {
         string_vector_constant_fixed_string(b_data, b_offsets, a_data, a_n, c);
     }
 
     static void constant_fixed_string_vector( /// NOLINT
-        const ColumnString::Chars & a_data, ColumnString::Offset a_size,
-        const ColumnString::Chars & b_data, ColumnString::Offset b_n,
+        ColumnString::CharsView a_data, ColumnString::Offset a_size,
+        ColumnString::CharsView b_data, ColumnString::Offset b_n,
         PaddedPODArray<UInt8> & c)
     {
         fixed_string_vector_constant(b_data, b_n, a_data, a_size, c);

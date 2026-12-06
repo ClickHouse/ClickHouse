@@ -4980,7 +4980,7 @@ FunctionCast::WrapperType FunctionCast::prepareUnpackDictionaries(
 static ColumnPtr convertNotNullRows(
     const FunctionCast::WrapperType & wrapper,
     ColumnsWithTypeAndName & nested_args,
-    const NullMap & null_map,
+    NullMapView null_map,
     const DataTypePtr & nested_type,
     size_t input_rows_count)
 {

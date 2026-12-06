@@ -174,7 +174,7 @@ struct ArrayAggregateImpl
     template <typename Element>
     requires(has_find_extreme_implementation<Element> || underlying_has_find_extreme_implementation<Element>)
     static bool executeMinOrMaxFindExtreme(
-        const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
     {
         using ColVecType = ColumnVectorOrDecimal<Element>;
 
@@ -250,7 +250,7 @@ struct ArrayAggregateImpl
     template <AggregateOperation op = aggregate_operation>
     requires(op == AggregateOperation::min || op == AggregateOperation::max)
     static void executeMinOrMax(
-        const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
     {
         const bool trivial_default = result_type.isDefaultInsertTrivial();
 
@@ -349,7 +349,7 @@ struct ArrayAggregateImpl
     }
 
     template <typename Element>
-    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
+    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
     {
         /// Min and Max are implemented in a different function
         static_assert(aggregate_operation != AggregateOperation::min && aggregate_operation != AggregateOperation::max);

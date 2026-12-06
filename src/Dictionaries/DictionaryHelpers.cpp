@@ -350,7 +350,7 @@ void insertDictionaryColumnValues(
 
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end)
 {
@@ -374,7 +374,7 @@ MutableColumns deserializeColumnsFromKeys(
 
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end)
 {
