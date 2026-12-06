@@ -73,6 +73,17 @@ CREATE TABLE tab_json (id UInt64, j JSON(s String), INDEX idx(JSONAllValues(j)) 
 INSERT INTO tab_json VALUES (1, '{"s":"xyz"}'), (2, '{"s":"Hello world"}'), (3, '{"s":"foo"}');
 SELECT 'json path', id FROM tab_json WHERE hasAnyTokens(j.s, 'hello');
 
+-- The arguments of `indexHint` are analyzed by the indexes too.
+-- Only the text index prunes rows 1 and 3 here.
+SELECT 'set indexHint only', groupArray(id) FROM (SELECT id FROM tab_set WHERE id > 0 AND indexHint(hasToken(s, 'hello')) ORDER BY id);
+SELECT 'set indexHint on data read', count() FROM tab_set WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello')) SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT 'set indexHint not on data read', count() FROM tab_set WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello')) SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT 'set nested indexHint', count() FROM tab_set WHERE hasToken(s, 'hello') AND indexHint(indexHint(hasToken(s, 'hello')) AND id > 0);
+SELECT 'tokenbf_v1 indexHint', count() FROM tab_tokenbf WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello'));
+SELECT 'ngrambf_v1 indexHint', count() FROM tab_ngrambf WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello'));
+SELECT 'sparse_grams indexHint', count() FROM tab_sparse_grams WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello'));
+SELECT 'indexHint other condition', count() FROM tab_set WHERE hasToken(s, 'hello') AND indexHint(hasToken(s, 'hello') AND id = 2) SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'mi';
+
 -- Other indexes keep pruning when the text index does not change the call, or for the other conditions.
 CREATE TABLE tab_plain (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha'), INDEX bf(s) TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1, INDEX si(s) TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO tab_plain VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');

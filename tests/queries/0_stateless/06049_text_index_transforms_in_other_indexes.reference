@@ -17,6 +17,14 @@ minmax = 1	2
 bloom_filter	2
 bloom_filter = 1	2
 json path	2
+set indexHint only	[2]
+set indexHint on data read	1
+set indexHint not on data read	1
+set nested indexHint	1
+tokenbf_v1 indexHint	1
+ngrambf_v1 indexHint	1
+sparse_grams indexHint	1
+indexHint other condition	1
 no transforms	1
 no transforms tokenized	1
 other column	1

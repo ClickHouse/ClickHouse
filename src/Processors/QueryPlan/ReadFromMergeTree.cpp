@@ -27,6 +27,7 @@
 #include <Formats/FormatSettings.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
@@ -3584,6 +3585,71 @@ static bool isTextIndexTransformedFunction(const String & name)
     return name == "hasToken" || name == "hasAnyTokens" || name == "hasAllTokens" || name == "hasPhrase";
 }
 
+/// Visits the nodes of `dag` and of the `indexHint` arguments in it, which the indexes analyze from the hint's own DAG.
+static void visitNodesWithIndexHints(const ActionsDAG & dag, const std::function<void(const ActionsDAG::Node &)> & visit)
+{
+    for (const auto & node : dag.getNodes())
+    {
+        visit(node);
+        if (node.type == ActionsDAG::ActionType::FUNCTION)
+            if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))
+                visitNodesWithIndexHints(index_hint->getActions(), visit);
+    }
+}
+
+/// Replaces in `copy`, a clone of `dag` by `mapping`, every node `is_hidden` selects, also in `indexHint` arguments,
+/// by an input named outside `taken_names`. Returns whether it replaced any.
+static bool hideNodes(
+    ActionsDAG & copy,
+    const ActionsDAG & dag,
+    const ActionsDAG::NodeMapping & mapping,
+    const std::function<bool(const ActionsDAG::Node &)> & is_hidden,
+    NameSet & taken_names)
+{
+    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> hidden_inputs;
+    bool hidden_any = false;
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+
+        const auto * node_copy = mapping.at(&node);
+        if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))
+        {
+            ActionsDAG::NodeMapping hint_mapping;
+            auto hint_copy = index_hint->getActions().clone(hint_mapping);
+            if (!hideNodes(hint_copy, index_hint->getActions(), hint_mapping, is_hidden, taken_names))
+                continue;
+
+            auto hidden_hint = std::make_shared<FunctionIndexHint>();
+            hidden_hint->setActions(ActionsDAG::cloneSubDAG(hint_copy.getOutputs(), /* remove_aliases */ true));
+            hidden_hint->setImplied(index_hint->isImplied());
+            const auto & hint_node = copy.addFunction(
+                std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(hidden_hint)), node_copy->children, node_copy->result_name);
+            copy.replaceWithAlias(node_copy, hint_node);
+            hidden_any = true;
+        }
+        else if (is_hidden(node))
+        {
+            auto [it, inserted] = hidden_inputs.try_emplace(node.result_name, nullptr);
+            if (inserted)
+            {
+                String name = "__hidden_" + node.result_name;
+                while (taken_names.contains(name))
+                    name = "_" + name;
+                taken_names.insert(name);
+                it->second = &copy.addInput(std::move(name), node.result_type);
+            }
+
+            copy.replaceWithAlias(node_copy, *it->second);
+            hidden_any = true;
+        }
+    }
+
+    return hidden_any;
+}
+
 /// Returns `filter` with every text-search call the rows evaluate with text index transforms replaced by an input no index
 /// can bind, or `filter` itself if there is none: only the text index analyzes such a call as the rows evaluate it.
 static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
@@ -3601,7 +3667,9 @@ static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
         return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
             && isTextIndexTransformedFunction(node.function_base->getName());
     };
-    if (std::ranges::none_of(dag.getNodes(), is_candidate))
+    bool has_candidate = false;
+    visitNodesWithIndexHints(dag, [&](const ActionsDAG::Node & node) { has_candidate = has_candidate || is_candidate(node); });
+    if (!has_candidate)
         return filter;
 
     /// A text index condition points into the tokenizer of its index helper.
@@ -3661,8 +3729,11 @@ static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
     };
 
     NameSet taken_names;
-    for (const auto * input : dag.getInputs())
-        taken_names.insert(input->result_name);
+    visitNodesWithIndexHints(dag, [&](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            taken_names.insert(node.result_name);
+    });
     for (const auto & column : metadata_snapshot->getColumns())
         taken_names.insert(column.name);
     for (const auto & name : metadata_snapshot->getPrimaryKey().column_names)
@@ -3674,27 +3745,8 @@ static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
 
     ActionsDAG::NodeMapping mapping;
     ActionsDAG hidden_dag = dag.clone(mapping);
-    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> hidden_inputs;
-
-    for (const auto & node : dag.getNodes())
-    {
-        if (!is_candidate(node) || !is_transformed_by_text_index(node))
-            continue;
-
-        auto [it, inserted] = hidden_inputs.try_emplace(node.result_name, nullptr);
-        if (inserted)
-        {
-            String name = "__hidden_" + node.result_name;
-            while (taken_names.contains(name))
-                name = "_" + name;
-            taken_names.insert(name);
-            it->second = &hidden_dag.addInput(std::move(name), node.result_type);
-        }
-
-        hidden_dag.replaceWithAlias(mapping.at(&node), *it->second);
-    }
-
-    if (hidden_inputs.empty())
+    auto is_hidden = [&](const ActionsDAG::Node & node) { return is_candidate(node) && is_transformed_by_text_index(node); };
+    if (!hideNodes(hidden_dag, dag, mapping, is_hidden, taken_names))
         return filter;
 
     /// The push-down drops the aliases, so no node keeps the name of a hidden call.
