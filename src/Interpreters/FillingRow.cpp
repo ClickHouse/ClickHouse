@@ -304,20 +304,14 @@ void FillingRow::checkFillingTowardsConstraintFitsColumnType(size_t i)
 
 bool FillingRow::resetKeysAfter(size_t pos, const FillingRow & next_original_row)
 {
+    setKeysAfter(pos, next_original_row);
+
     bool is_less = false;
     for (size_t i = pos + 1; i < size(); ++i)
-    {
-        const auto & descr = getFillDescription(i);
-        if (!descr.fill_from.isNull())
-            row[i] = descr.fill_from;
-        else
-            row[i] = next_original_row[i];
-
         is_less |= (
             (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i))) &&
             (constraints[i].isNull() || less(row[i], constraints[i], getDirection(i)))
         );
-    }
 
     /// The first differing later key decides, except for NULL and NaN: `less` does not order them as the sort does.
     for (size_t i = 0; i < size(); ++i)
@@ -423,6 +417,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 
         row[i] = next_value;
         initUsingFrom(i + 1);
+        from_key.reset();
 
         value_changed = true;
         return true;
@@ -472,6 +467,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     }
 
     initUsingFrom(pos + 1);
+    from_key.reset();
 
     value_changed = true;
     return true;
@@ -516,6 +512,7 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
         else
         {
             initUsingTo(/*from_pos=*/pos + 1);
+            from_key.reset();
 
             value_changed = false;
             return false;
@@ -557,6 +554,23 @@ void FillingRow::initUsingTo(size_t from_pos)
 {
     for (size_t i = from_pos; i < sort_description.size(); ++i)
         row[i] = getFillDescription(i).fill_to;
+}
+
+void FillingRow::setKeysAfter(size_t pos, const FillingRow & original_row)
+{
+    from_key.reset();
+    for (size_t i = pos + 1; i < size(); ++i)
+    {
+        const Field & fill_from = getFillDescription(i).fill_from;
+        if (!fill_from.isNull())
+        {
+            row[i] = fill_from;
+            if (!from_key && !from_key_disabled && !equals(fill_from, original_row[i]))
+                from_key = i;
+        }
+        else
+            row[i] = from_key ? Field() : original_row[i];
+    }
 }
 
 /// The exact sum of a value and a numeric step, in a type wide enough to hold it, or Null for the types without a
