@@ -2798,7 +2798,7 @@ static BlockIO executeQueryImpl(
         if (!external_data_buffer->eof())
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
-                "Processing an INSERT query in a foreign SQL dialect together with external data "
+                "Processing a query in a foreign SQL dialect together with external data "
                 "(the HTTP request body) is not supported: the query is transpiled as a whole and "
                 "must carry all its data inline");
     };
@@ -3484,8 +3484,18 @@ static BlockIO executeQueryImpl(
                 }
                 return insert.data && hasTranspiledInlineData(insert, context);
             };
-            if (const auto * inline_data_insert = getInsertAST(out_ast);
-                inline_data_insert && istr && transpiled_insert_ignores_external_data(*inline_data_insert))
+            /// The HTTP handler parses the query from the URL alone when its text looks like an `INSERT` (see
+            /// `url_query_starts_with_insert` in `HTTPHandler`). For a query in a foreign dialect that guess is made with
+            /// the ClickHouse lexer, which does not know the lexical rules of that dialect: a BigQuery line comment
+            /// `#comment ) INSERT INTO t` inside a CTE can make a `SELECT` look like an `INSERT`. A query that is not an
+            /// `INSERT` does not read the request body, so the body, which would otherwise continue its SQL text, must
+            /// not be silently dropped either.
+            const bool foreign_query_ignores_external_data = flags.parse_query_from_initial_buffer
+                && settings[Setting::dialect] == Dialect::polyglot && !out_ast->as<ASTInsertQuery>();
+            const auto * inline_data_insert = getInsertAST(out_ast);
+            if (istr
+                && (foreign_query_ignores_external_data
+                    || (inline_data_insert && transpiled_insert_ignores_external_data(*inline_data_insert))))
             {
                 /// The body cannot be inspected before the deferred HTTP 100 Continue response is sent
                 /// (that happens later, after the quota checks), so in that case rely on what the client
@@ -3503,7 +3513,7 @@ static BlockIO executeQueryImpl(
                 if (has_external_data)
                     throw Exception(
                         ErrorCodes::NOT_IMPLEMENTED,
-                        "Processing an INSERT query in a foreign SQL dialect together with external data "
+                        "Processing a query in a foreign SQL dialect together with external data "
                         "(the HTTP request body) is not supported: the query is transpiled as a whole and "
                         "must carry all its data inline");
             }

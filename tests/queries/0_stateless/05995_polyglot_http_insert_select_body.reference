@@ -7,3 +7,7 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 --- no insert when an HTTP body follows a polyglot INSERT with a foreign CTE (expect: 10 1) ---
 10	1
+--- the body of a polyglot SELECT that looks like an INSERT is not dropped (expect: NOT_IMPLEMENTED) ---
+NOT_IMPLEMENTED
+--- the same SELECT without a body (expect: 10) ---
+10
