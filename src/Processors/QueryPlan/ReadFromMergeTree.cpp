@@ -7859,6 +7859,98 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
+IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/)
+{
+    if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
+        return {};
+
+    /// a filter of the read reads the whole column
+    const auto is_input_of = [](const ActionsDAG & filter, const String & column)
+    {
+        return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
+    };
+
+    const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
+    {
+        if (query_info.prewhere_info && is_input_of(query_info.prewhere_info->prewhere_actions, column))
+            return false;
+        if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
+            return false;
+
+        /// a pending mutation or a type change can make a direct subcolumn read differ
+        if (!canReadColumnsAhead({column}, getParts()))
+            return false;
+
+        /// a `String`/`FixedString` column with automatic `LowCardinality` serialization has no substreams
+        /// of its type on disk, the same check as in `FunctionToSubcolumnsPass`
+        const auto in_storage = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column);
+        if (in_storage && isStringOrFixedString(in_storage->getTypeInStorage())
+            && data.hasAutomaticLowCardinalitySerialization(in_storage->getNameInStorage(), storage_snapshot))
+            return false;
+
+        const auto & type = output_header->getByName(column).type;
+        return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
+        {
+            /// the name must really be this column's subcolumn, a sibling column can answer to it too
+            /// and prewhere may already read it without returning it
+            const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            return tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, type->getSubcolumnType(subcolumn))
+                && (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name));
+        });
+    };
+
+    /// positions of the needed columns by name, and the names of the needed subcolumns
+    MapWithMemoryTracking<String, size_t> positions;
+    NameSet needed_subcolumns;
+    for (const auto & [position, subcolumns] : needed)
+    {
+        const auto & column = output_header->getByPosition(position).name;
+        positions.emplace(column, position);
+        for (const auto & subcolumn : subcolumns)
+            needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
+    }
+
+    /// read each name once, two columns can ask for the same subcolumn
+    NameSet read(std::from_range, all_column_names);
+    ReplacedColumns replaced;
+    Names column_names;
+    for (const auto & column : all_column_names)
+    {
+        /// a column reused as another one's subcolumn stays whole
+        const auto it = positions.find(column);
+        if (it == positions.end() || needed_subcolumns.contains(column) || !can_read(column, needed.at(it->second)))
+        {
+            column_names.push_back(column);
+            continue;
+        }
+
+        const size_t position = it->second;
+        for (const auto & subcolumn : needed.at(position))
+        {
+            auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            if (read.insert(subcolumn_name).second)
+                column_names.push_back(subcolumn_name);
+            replaced[position].emplace(subcolumn, std::move(subcolumn_name));
+        }
+    }
+
+    if (replaced.empty())
+        return {};
+
+    all_column_names = std::move(column_names);
+    output_header = std::make_shared<const Block>(MergeTreeSelectProcessor::transformHeader(
+        storage_snapshot->getSampleBlockForColumns(all_column_names),
+        query_info.row_level_filter,
+        query_info.prewhere_info));
+
+    if (analyzed_result_ptr)
+        analyzed_result_ptr->column_names_to_read = all_column_names;
+
+    required_source_columns = all_column_names;
+    return replaced;
+}
+
 ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
     const auto & virtuals = getStorageMetadata()->virtuals;
