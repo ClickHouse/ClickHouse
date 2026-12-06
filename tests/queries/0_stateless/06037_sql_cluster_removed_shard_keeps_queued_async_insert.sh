@@ -50,4 +50,4 @@ ALTER CLUSTER ${cluster} (
 $CLICKHOUSE_CLIENT --send_logs_level fatal --query "SYSTEM START DISTRIBUTED SENDS ${dist}"
 $CLICKHOUSE_CLIENT --send_logs_level fatal --query "SYSTEM FLUSH DISTRIBUTED ${dist}"
 $CLICKHOUSE_CLIENT --query "SELECT 'pending', sum(data_files) FROM system.distribution_queue WHERE database = currentDatabase() AND table = '${dist}'"
-$CLICKHOUSE_CLIENT --query "SELECT 'rows', groupArray(x) FROM (SELECT x FROM ${data} ORDER BY x)"
+$CLICKHOUSE_CLIENT --query "SELECT 'rows', arraySort(groupArray(x)) FROM ${data}"
