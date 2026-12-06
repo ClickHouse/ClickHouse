@@ -35,12 +35,15 @@ protected:
     {
         return std::make_shared<DataTypeString>();
     }
-    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(
+        const typename ColumnVector<UInt64>::Container & data,
+        size_t input_rows_count,
+        const std::function<void()> & check_cancellation) const override
     {
         auto result_column = ColumnString::create();
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            std::string_view res_str = implCached(data[i]);
+            std::string_view res_str = implCached(data[i], check_cancellation);
             result_column->insertData(res_str.data(), res_str.size());
         }
         return result_column;
