@@ -1,0 +1,12 @@
+--- SETTINGS of CREATE cannot replace a NOT OVERRIDABLE key
+Override not allowed for 'catalog_credential'
+--- ALTER cannot replace a NOT OVERRIDABLE key
+Override not allowed for 'catalog_credential'
+--- a database that uses the collection blocks DROP NAMED COLLECTION
+NAMED_COLLECTION_IS_USED
+1
+--- table settings are refused in the arguments of a collection form as in SETTINGS
+Table setting `paimon_incremental_read` cannot be set for a `DataLakeCatalog` database
+Table setting `paimon_incremental_read` cannot be set for a `DataLakeCatalog` database
+--- the collection can be dropped once nothing uses it
+0

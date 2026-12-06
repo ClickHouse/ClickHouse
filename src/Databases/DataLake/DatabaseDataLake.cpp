@@ -77,6 +77,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SettingsChanges.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
@@ -338,9 +339,11 @@ DatabaseDataLake::DatabaseDataLake(
     bool allow_server_credentials_in_user_queries_,
     bool is_loading_from_existing_metadata_,
     bool is_fresh_definition,
-    bool defer_catalog_initialization)
+    bool defer_catalog_initialization,
+    const String & named_collection_name_)
     : IDatabase(database_name_)
     , url(url_)
+    , named_collection_name(named_collection_name_)
     , database_settings(std::make_unique<const DatabaseDataLakeSettings>(settings_))
     , database_engine_definition(database_engine_definition_->formatWithSecretsOneLine<SecretString>())
     , table_engine_definition(table_engine_definition_->formatWithSecretsOneLine<SecretString>())
@@ -2037,8 +2040,18 @@ void DatabaseDataLake::checkMetadataFilenameAvailability(const String & table_na
             "Table name {} must be namespace-qualified (namespace.table)", backQuote(table_name));
 }
 
-void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr /*query_context*/)
+void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context)
 {
+    /// The collection that the database was created from may lock keys, or require `SHOW NAMED COLLECTIONS SECRETS` to
+    /// replace them, and `ALTER` replaces them in the same way as the `SETTINGS` clause of `CREATE` does.
+    if (!named_collection_name.empty())
+    {
+        NamedCollectionFactory::instance().loadIfNot();
+        const auto collection = NamedCollectionFactory::instance().get(named_collection_name);
+        for (const auto & change : settings_changes)
+            checkNamedCollectionOverride(*collection, change.name, query_context);
+    }
+
     const auto current_settings = database_settings.get();
 
     /// The database applies the table settings to its tables itself, so they can change for any catalog type, and the
@@ -2307,6 +2320,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             engine_args = function_define->arguments->children;
 
         std::string url;
+        std::string named_collection_name;
         bool from_named_collection = false;
 
         /// The `SETTINGS` clause overrides the keys of the collection, so it is subject to the same checks as the
@@ -2323,6 +2337,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 overriding_settings))
         {
             from_named_collection = true;
+            named_collection_name = named_collection->getName();
             url = named_collection->getOrDefault<String>("url", "");
 
             SettingsChanges collection_changes;
@@ -2330,6 +2345,11 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             {
                 if (key == "url")
                     continue;
+                /// The keys of the collection and its overrides are settings of the database like the ones of the
+                /// `SETTINGS` clause, so the table settings that the clause refuses are refused here as well.
+                /// Only for a new definition, so that an existing one still loads.
+                if (!is_stored_definition && !args.is_restore_from_backup)
+                    DatabaseDataLakeSettings::checkCanBeSetForDatabase(key);
                 collection_changes.emplace_back(key, named_collection->get<String>(key));
             }
             /// Named collection values are applied first, then the `SETTINGS` clause overrides them
@@ -2606,7 +2626,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             /// `PARALLEL WITH` or `EXECUTE AS` runs as an internal query and must still build the catalog eagerly.
             /// A replica replaying a restored definition runs as `SECONDARY_CREATE`, hence the restore flag.
             /*defer_catalog_initialization=*/defersExternalConnections(args.mode) || args.is_restore_from_backup
-                || is_recovery_from_stored_metadata);
+                || is_recovery_from_stored_metadata,
+            named_collection_name);
     };
     /// TODO: DataLakeCatalog is polymorphic — underlying source (S3, Azure, HDFS, etc.) depends
     /// on the catalog type chosen at runtime. Consider adding source_access_type once a mechanism
