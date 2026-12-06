@@ -55,7 +55,14 @@ constexpr size_t MAX_READ_REQUESTS_IN_FLIGHT = 64;
 
 /// libssh caps the length of a read request by the limit of the server anyway, see `sftp_aio_begin_read`.
 constexpr size_t MAX_READ_REQUEST_SIZE = 4 * 1024 * 1024;
-constexpr size_t MIN_READ_REQUEST_SIZE = 512;
+/// What every server has to accept according to the protocol. It is also the limit that is assumed
+/// for a server that does not tell its limits.
+constexpr size_t MIN_READ_REQUEST_SIZE = 32768;
+
+/// libssh keeps the status of the last answer of the server in `sftp_session_struct::errnum` and does not reset it
+/// when the next request gets no answer at all, for example because of a timeout. So it is set to this value,
+/// which is not a status of the protocol, before every request.
+constexpr int NO_STATUS = -1;
 
 /// The requests that close handles and channels are a courtesy to the server, their answers are not waited for long.
 constexpr UInt64 GRACEFUL_CLOSE_TIMEOUT_MS = 1000;
@@ -196,7 +203,12 @@ public:
 
             /// The handles belong to the SFTP session, they have to be freed before it.
             for (const auto & [_, file] : open_files)
-                sftp_close(file);
+            {
+                beginRequest();
+                /// If the server does not answer, the rest of the handles are only freed, without waiting for it.
+                if (sftp_close(file) != SSH_NO_ERROR && !hasServerStatus())
+                    setTimeout(BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
+            }
             open_files.clear();
 
             /// The channel is freed along with the SFTP session, and `ssh_disconnect` frees the channels
@@ -221,10 +233,11 @@ public:
 
     std::optional<SFTPFileAttributes> tryStat(const String & path)
     {
+        beginRequest();
         sftp_attributes attributes = sftp_stat(sftp, path.c_str());
         if (!attributes)
         {
-            if (hasServerStatus() && isNotFound(sftp_get_error(sftp)))
+            if (isNotFound(sftp_get_error(sftp)))
                 return std::nullopt;
             throwRequestFailed("get the attributes of", path);
         }
@@ -234,14 +247,19 @@ public:
 
     SFTPDirectoryEntries listDirectory(const String & path)
     {
+        beginRequest();
         sftp_dir directory = sftp_opendir(sftp, path.c_str());
         if (!directory)
             throwRequestFailed("list the directory", path);
         SCOPE_EXIT({ sftp_closedir(directory); });
 
         SFTPDirectoryEntries entries;
-        while (sftp_attributes attributes = sftp_readdir(sftp, directory))
+        while (true)
         {
+            beginRequest();
+            sftp_attributes attributes = sftp_readdir(sftp, directory);
+            if (!attributes)
+                break;
             SCOPE_EXIT({ sftp_attributes_free(attributes); });
 
             if (!attributes->name)
@@ -257,6 +275,7 @@ public:
             {
                 /// The listing describes the link itself. What matters is what it points to.
                 const String link_path = joinPath(path, name);
+                beginRequest();
                 sftp_attributes target = sftp_stat(sftp, link_path.c_str());
                 if (target)
                 {
@@ -319,10 +338,23 @@ public:
                 throwReadFailed(path);
 
             Request & request = requests[num_requests];
+            beginRequest();
             const ssize_t length = sftp_aio_begin_read(file, std::min(size - requested, read_request_size), &request.handle);
-            if (length <= 0)
+            if (length < 0)
                 throwReadFailed(path);
+
+            /// From now on the request is in flight, and its handle is freed by the guard above.
             ++num_requests;
+
+            /// It cannot be: neither the length that was asked for nor the limit of the server is zero, see `connect`.
+            /// But if it is, the connection has an answer that nothing waits for.
+            if (length == 0)
+            {
+                markBroken();
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "Cannot read '{}' from SFTP server {}: a read request of zero length was made",
+                    path, parameters.getDescription());
+            }
 
             request.position = requested;
             request.length = static_cast<size_t>(length);
@@ -334,6 +366,7 @@ public:
         while (num_answers < num_requests)
         {
             Request & request = requests[num_answers];
+            beginRequest();
             const ssize_t length = sftp_aio_wait_read(&request.handle, to + request.position, request.length);
             ++num_answers;
             if (length < 0)
@@ -371,6 +404,8 @@ public:
         files_to_close.push_back(file_id);
     }
 
+    /// Closes the handles of the files whose readers are gone. It is called before an operation, never by a reader
+    /// that is being destroyed: closing a handle is a request to the server, and a destructor must not wait for it.
     void closeScheduledFiles() noexcept
     {
         std::vector<UInt64> file_ids;
@@ -378,6 +413,13 @@ public:
             std::lock_guard lock(files_to_close_mutex);
             file_ids.swap(files_to_close);
         }
+
+        if (file_ids.empty() || !sftp || broken)
+            return;
+
+        /// These requests are a courtesy to the server. If it does not answer one of them soon,
+        /// it will not answer the operation either, and the connection is replaced.
+        setTimeout(std::min(parameters.request_timeout_ms, GRACEFUL_CLOSE_TIMEOUT_MS));
 
         for (UInt64 file_id : file_ids)
         {
@@ -387,9 +429,17 @@ public:
 
             sftp_file file = it->second;
             open_files.erase(it);
+
+            beginRequest();
             if (sftp_close(file) != SSH_NO_ERROR && !hasServerStatus())
+            {
+                /// The rest of the handles are freed along with the connection.
                 markBroken();
+                return;
+            }
         }
+
+        setTimeout(parameters.request_timeout_ms);
     }
 
 private:
@@ -409,7 +459,7 @@ private:
     UnorderedMapWithMemoryTracking<UInt64, sftp_file> open_files;
     size_t read_request_size = MAX_READ_REQUEST_SIZE;
 
-    /// A reader that is destroyed leaves the identifier of its file here if the connection is busy at that moment.
+    /// A reader that is destroyed leaves the identifier of its file here, see `closeScheduledFiles`.
     std::mutex files_to_close_mutex;
     std::vector<UInt64> files_to_close;
 
@@ -418,20 +468,39 @@ private:
         return status == SSH_FX_NO_SUCH_FILE || status == SSH_FX_NO_SUCH_PATH;
     }
 
-    /// A request has failed. Returns true if it is the server that has answered it with an error,
-    /// which means that the connection itself is in order.
-    bool hasServerStatus() const
+    /// It is called before every request, see `NO_STATUS`.
+    void beginRequest() noexcept
     {
-        if (ssh_get_error_code(session) != SSH_REQUEST_DENIED || !ssh_is_connected(session))
-            return false;
+        sftp->errnum = NO_STATUS;
+    }
 
+    /// A request has failed. Returns true if it is the server that has answered it with an error,
+    /// which means that the connection itself is in order. `beginRequest` has to be called before the request.
+    bool hasServerStatus() const noexcept
+    {
         switch (sftp_get_error(sftp))
         {
+            case NO_STATUS:    /// There was no answer: a timeout, or the connection was closed.
             case SSH_FX_OK:
-            case SSH_FX_EOF:    /// The channel was closed in the middle of an answer.
             case SSH_FX_NO_CONNECTION:
             case SSH_FX_CONNECTION_LOST:
                 return false;
+
+            case SSH_FX_EOF:
+            case SSH_FX_FAILURE:
+            case SSH_FX_BAD_MESSAGE:
+            {
+                /// libssh sets these by itself as well, when it cannot send a request or does not understand the answer.
+                /// If it is an answer of the server, the error of the session is the message of the server
+                /// (the two forms of the prefix and the message for `sftp_readdir` are what libssh has).
+                if (!ssh_is_connected(session) || !ssh_channel_is_open(sftp->channel) || ssh_channel_is_eof(sftp->channel))
+                    return false;
+                const std::string_view message = ssh_get_error(session);
+                return message.starts_with("SFTP server: ") || message.starts_with("SFTP server : ")
+                    || message.starts_with("Unknown error status: ");
+            }
+
+            /// The other statuses, like "no such file" and "permission denied", are never set by libssh itself.
             default:
                 return true;
         }
@@ -491,6 +560,7 @@ private:
         if (auto it = open_files.find(file_id); it != open_files.end())
             return it->second;
 
+        beginRequest();
         sftp_file file = sftp_open(sftp, path.c_str(), O_RDONLY, 0);
         if (!file)
             throwRequestFailed("open", path);
@@ -561,14 +631,25 @@ private:
                     "Cannot start an SFTP session on {}: {}. The server may not provide SFTP access to this user",
                     parameters.getDescription(), ssh_get_error(session));
 
+            /// A server that has no limit for the length of a read request tells zero.
+            /// libssh takes it for the limit and asks for nothing, so the minimum of the protocol is put instead.
+            if (sftp->limits && sftp->limits->max_read_length == 0)
+                sftp->limits->max_read_length = MIN_READ_REQUEST_SIZE;
+
             setTimeout(parameters.request_timeout_ms);
         }
         catch (const Exception & e)
         {
             disconnect(/* graceful = */ false);
-            client.last_handshake_error_code = e.code();
-            client.last_handshake_error_message = e.message();
-            ++client.failed_handshakes;
+
+            /// Only what the server has said, or has not said in time, is what the other threads would get as well.
+            /// An error like the memory limit of a query belongs to this thread alone.
+            if (e.code() == ErrorCodes::NETWORK_ERROR || e.code() == ErrorCodes::SFTP_ERROR)
+            {
+                client.last_handshake_error_code = e.code();
+                client.last_handshake_error_message = e.message();
+                ++client.failed_handshakes;
+            }
             throw;
         }
         catch (...)
@@ -760,6 +841,13 @@ private:
                 throw Exception(ErrorCodes::SFTP_ERROR,
                     "Cannot authenticate to SFTP server {} with the method '{}': {}",
                     parameters.getDescription(), method, ssh_get_error(session));
+
+            /// It is what libssh returns when the answer has not arrived in time. The request is still pending,
+            /// so another method cannot be tried on this connection.
+            if (result == SSH_AUTH_AGAIN)
+                throw Exception(ErrorCodes::NETWORK_ERROR,
+                    "SFTP server {} has not answered the authentication request with the method '{}' in time",
+                    parameters.getDescription(), method);
             if (!tried.empty())
                 tried += ", ";
             tried += method;
@@ -961,6 +1049,8 @@ void SFTPClient::closeFile(UInt64 file_id, UInt64 opened_on) noexcept
         if (!(opened_on & connection->getMask()))
             continue;
 
+        /// The handle is closed before the next operation of the connection, or along with the connection
+        /// when it becomes idle. It is not closed here: it would be a request to the server from a destructor.
         try
         {
             connection->scheduleFileClose(file_id);
@@ -969,13 +1059,7 @@ void SFTPClient::closeFile(UInt64 file_id, UInt64 opened_on) noexcept
         {
             /// The handle stays open until the connection is closed.
             tryLogCurrentException(log);
-            continue;
         }
-
-        /// If the connection is busy, the file will be closed before its next operation.
-        std::unique_lock lock(connection->mutex, std::try_to_lock);
-        if (lock.owns_lock())
-            connection->closeScheduledFiles();
     }
 }
 

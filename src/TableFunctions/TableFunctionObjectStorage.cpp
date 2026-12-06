@@ -1625,6 +1625,10 @@ Files are listed by directories. Only the directories that can have matching fil
 
 A symbolic link to a file is read as the file it points to. A symbolic link to a directory is skipped when directories are listed, but it can be a part of the path in the URL.
 
+## Files that change while they are read {#files-that-change-while-they-are-read}
+
+A file is read through several connections at once, and every connection opens the file on its own. SFTP has no means to tell the versions of a file apart, so if a file is replaced on the server while a query reads it, the query can get a mix of the old and the new content. A file that only grows is read up to the size it had when the query has found it, and a file that has become shorter makes the query fail.
+
 ## Virtual columns {#virtual-columns}
 
 - `_path` — Path to the file. Type: `LowCardinality(String)`.

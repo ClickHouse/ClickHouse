@@ -117,10 +117,10 @@ private:
             if (directories.empty())
                 return false;
 
-            const String directory = std::move(directories.back());
-            directories.pop_back();
+            /// The directory is taken off the list only when it is listed: if the listing fails,
+            /// the iterator is left as it was, and it does not continue as if the directory were empty.
+            const String directory = directories.back();
             const bool is_root = !root_is_listed;
-            root_is_listed = true;
 
             SFTPDirectoryEntries entries;
             try
@@ -132,9 +132,16 @@ private:
                 /// A directory that does not exist has no files, the same as a prefix without objects in an object storage.
                 /// But only if it is the directory that was asked for: the others were just seen in the listing of their parents.
                 if (is_root && e.code() == ErrorCodes::FILE_DOESNT_EXIST)
+                {
+                    directories.pop_back();
+                    root_is_listed = true;
                     return false;
+                }
                 throw;
             }
+
+            directories.pop_back();
+            root_is_listed = true;
 
             for (auto & entry : entries)
             {
