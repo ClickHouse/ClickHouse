@@ -507,14 +507,20 @@ void ValueConverter::insertString(IColumn & column, std::string_view value, bool
     if (convert_charset && charset_converter)
     {
         buffer.clear();
-        const bool is_exact = charset_converter->convert(value, buffer);
-
         /// The rows are identified by the values of the key: two values which differ in such characters would be one value.
-        if (!is_exact && is_key_column)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The column {} of the key of the table has a value with a character of the character set {} which is not "
-                "in Unicode. Such a value is not kept exactly in ClickHouse, and the rows with such values in the key "
-                "could not be told apart", definition.name, definition.charset);
+        if (is_key_column)
+        {
+            if (!charset_converter->convertKey(value, buffer))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "The column {} of the key of the table has a value with a character of the character set {} which is not "
+                    "in Unicode, or which is the same in Unicode as another character of this character set. Such a value "
+                    "is not kept exactly in ClickHouse, and the rows with such values in the key could not be told apart",
+                    definition.name, definition.charset);
+        }
+        else
+        {
+            (void)charset_converter->convert(value, buffer);
+        }
 
         value = buffer;
     }

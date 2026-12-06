@@ -170,6 +170,8 @@ struct CharsetConverter::ICUConverter
 {
     UConverter * impl = nullptr;
     PODArray<UChar> buffer;
+    /// The bytes which the characters are converted back to, to check that they identify the string.
+    PODArray<char> bytes;
     ConversionContext context;
 
     /// The servers have the characters of ASCII for the bytes of ASCII in every multi-byte character set. Some tables
@@ -202,6 +204,13 @@ CharsetConverter::CharsetConverter(const String & charset_)
     {
         method = Method::SingleByte;
         single_byte_table = table;
+        for (size_t byte = 0; byte < 256; ++byte)
+            for (size_t before = 0; before < byte; ++before)
+                if (table[byte] != undefined_character && table[before] == table[byte])
+                {
+                    is_other_byte_of_character[byte] = true;
+                    break;
+                }
     }
     else if (charset == "ucs2")
     {
@@ -263,15 +272,20 @@ CharsetConverter::~CharsetConverter() = default;
 
 bool CharsetConverter::convert(std::string_view from, String & to)
 {
-    return convertImpl(from, to, false);
+    return convertImpl(from, to, false, false);
+}
+
+bool CharsetConverter::convertKey(std::string_view from, String & to)
+{
+    return convertImpl(from, to, false, true);
 }
 
 bool CharsetConverter::convertReplacingInvalid(std::string_view from, String & to)
 {
-    return convertImpl(from, to, true);
+    return convertImpl(from, to, true, false);
 }
 
-bool CharsetConverter::convertImpl(std::string_view from, String & to, bool replace_invalid)
+bool CharsetConverter::convertImpl(std::string_view from, String & to, bool replace_invalid, bool check_identity)
 {
     if (from.empty())
         return true;
@@ -326,6 +340,8 @@ bool CharsetConverter::convertImpl(std::string_view from, String & to, bool repl
                 }
                 else
                 {
+                    if (check_identity && is_other_byte_of_character[data[i]])
+                        is_exact = false;
                     appendCodePoint(code_point, to);
                 }
             }
@@ -389,6 +405,21 @@ bool CharsetConverter::convertImpl(std::string_view from, String & to, bool repl
                     "Cannot convert a string from the character set {} of MySQL to UTF-8 ({}): it has bytes which are not "
                     "a character of this character set, and a server does not keep such a value: the value is damaged",
                     charset, String(u_errorName(status)));
+
+            /// The library can give the same characters for different bytes (the same character is in two areas
+            /// of some character sets): the bytes which the characters are converted back to are the exact ones.
+            if (check_identity)
+            {
+                icu->bytes.resize(from.size() + 1);
+                ucnv_reset(icu->impl);
+                status = U_ZERO_ERROR;
+                const int32_t size = ucnv_fromUChars(
+                    icu->impl, icu->bytes.data(), static_cast<int32_t>(icu->bytes.size()), icu->buffer.data(), units, &status);
+                /// A different size does not fit or is not written: the bytes are different either way.
+                if (!U_SUCCESS(status) || static_cast<size_t>(size) != from.size()
+                    || std::string_view(icu->bytes.data(), from.size()) != from)
+                    is_exact = false;
+            }
 
             if (icu->has_other_ascii)
                 for (int32_t i = 0; i < units; ++i)

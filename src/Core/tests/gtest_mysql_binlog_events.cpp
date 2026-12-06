@@ -794,6 +794,37 @@ TEST(MySQLCharset, AsServersSend)
     EXPECT_THROW(convert("sjis", "4181ff42"), Exception);
     EXPECT_THROW(convert("euckr", "41b0"), Exception);
 #endif
+
+    /// A value of a key must identify the string: of the bytes with the same character, only the one which
+    /// the character is converted back to is exact.
+    auto convert_key = [&](const String & charset, std::string_view hex)
+    {
+        CharsetConverter converter(charset);
+        String res;
+        is_exact = converter.convertKey(fromHex(hex), res);
+        return toHex(res);
+    };
+    EXPECT_EQ(convert_key("armscii8", "28"), "28");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert_key("armscii8", "a5"), "28");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert_key("latin1", "41e98042"), "41c3a9e282ac42");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert_key("cp1250", "41814a"), "413f4a");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert_key("ucs2", "0041d800"), "41eda080");
+    EXPECT_TRUE(is_exact);
+#if USE_ICU
+    EXPECT_EQ(convert_key("gbk", "41a1a142"), "41e3808042");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert_key("sjis", "411a1c7f"), "411a1c7f");
+    EXPECT_TRUE(is_exact);
+    /// The same character is in two areas of `cp932`: the ones of NEC and of IBM.
+    EXPECT_EQ(convert_key("cp932", "fa5c"), "e7ba8a");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert_key("cp932", "ed40"), "e7ba8a");
+    EXPECT_FALSE(is_exact);
+#endif
 }
 
 TEST(MySQLCharset, TextWhichIsNotChecked)

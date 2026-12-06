@@ -46,6 +46,12 @@ public:
     /// Returns false if the result is not exact: a character which Unicode does not have is written as a question mark.
     [[nodiscard]] bool convert(std::string_view from, String & to);
 
+    /// The same for a value of a key, which identifies a row. Returns false also if the result does not identify
+    /// the string: when another string of the character set has the same result (`armscii8` has the character `(`
+    /// both in `0x28` and in `0xA5`). Of the strings with the same result, the one which is converted back from it
+    /// is exact.
+    [[nodiscard]] bool convertKey(std::string_view from, String & to);
+
     /// The same for a text which a server does not check: the text of a statement, which is in the character set
     /// of its client and can have any bytes inside its strings. What is not valid is replaced by the replacement
     /// character. Returns false if something was replaced: the text is not exactly what it was.
@@ -67,12 +73,14 @@ private:
     struct ICUConverter;
 
     /// Returns false if something was replaced.
-    bool convertImpl(std::string_view from, String & to, bool replace_invalid);
+    bool convertImpl(std::string_view from, String & to, bool replace_invalid, bool check_identity);
 
     String charset;
     Method method = Method::ICU;
     /// `SingleByte`: the character of every byte.
     const UInt16 * single_byte_table = nullptr;
+    /// `SingleByte`: the byte has the same character as a byte before it, which is the one the character is converted back to.
+    bool is_other_byte_of_character[256] = {};
     std::unique_ptr<ICUConverter> icu;
 };
 
