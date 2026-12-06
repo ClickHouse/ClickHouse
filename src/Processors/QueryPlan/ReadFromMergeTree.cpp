@@ -1634,6 +1634,17 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
         maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]));
 }
 
+size_t ReadFromMergeTree::getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges) const
+{
+    if (!query_info.input_order_info)
+        return parts_with_ranges.getMarksCountAllParts();
+
+    size_t marks = 0;
+    for (const auto & part : parts_with_ranges)
+        marks = std::max(marks, part.getMarksCount());
+    return marks;
+}
+
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.
 /// It is cut from the analyzed sorting key, whose column names the sort descriptions use: analyzing the key again in
 /// the query context can name them differently, e.g. `nullIn` instead of `in` with `transform_null_in`.
