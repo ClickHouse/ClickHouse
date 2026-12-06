@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 #include <base/unit.h>
+#include <base/arithmeticOverflow.h>
 #include <base/getL2CacheSize.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
@@ -1378,11 +1379,11 @@ bool directIndexKeyRange(const T * __restrict data, size_t begin, size_t end, UI
             max_value = std::max(max_value, data[i]);
         }
         /// The difference of the two's complement representations is right for signed keys as well.
-        if (static_cast<UInt64>(max_value) - static_cast<UInt64>(min_value) >= max_range)
+        if (common::subIgnoreOverflow(static_cast<UInt64>(max_value), static_cast<UInt64>(min_value)) >= max_range)
             return false;
     }
     min_out = static_cast<UInt64>(min_value);
-    range_out = static_cast<UInt64>(max_value) - static_cast<UInt64>(min_value) + 1;
+    range_out = common::subIgnoreOverflow(static_cast<UInt64>(max_value), static_cast<UInt64>(min_value)) + 1;
     return true;
 }
 
@@ -1395,12 +1396,12 @@ void addDirectIndexKey(const T * __restrict data, size_t rows, UInt64 min_value,
     if (first)
     {
         for (size_t i = 0; i < rows; ++i)
-            row_cells[i] = static_cast<UInt32>(static_cast<UInt64>(data[i]) - min_value) * stride;
+            row_cells[i] = static_cast<UInt32>(common::subIgnoreOverflow(static_cast<UInt64>(data[i]), min_value)) * stride;
     }
     else
     {
         for (size_t i = 0; i < rows; ++i)
-            row_cells[i] += static_cast<UInt32>(static_cast<UInt64>(data[i]) - min_value) * stride;
+            row_cells[i] += static_cast<UInt32>(common::subIgnoreOverflow(static_cast<UInt64>(data[i]), min_value)) * stride;
     }
 }
 
@@ -1455,8 +1456,9 @@ bool NO_INLINE Aggregator::executeDirectIndexBlock(
     /// The cell of a row: the offsets of its keys from the smallest ones, the last key varying fastest.
     std::array<UInt32, 16> strides{};
     UInt32 stride = 1;
-    for (size_t j = keys_size; j-- > 0;)
+    for (size_t k = keys_size; k > 0; --k)
     {
+        const size_t j = k - 1;
         strides[j] = stride;
         stride *= static_cast<UInt32>(ranges[j]);
     }
@@ -1491,8 +1493,9 @@ bool NO_INLINE Aggregator::executeDirectIndexBlock(
     {
         const size_t chunk_size = std::min(rows - chunk_begin, direct_index_chunk_rows);
         const size_t chunk_end = chunk_begin + chunk_size;
-        for (size_t j = keys_size; j-- > 0;)
+        for (size_t k = keys_size; k > 0; --k)
         {
+            const size_t j = k - 1;
             const char * data = static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<1>();
             dispatchDirectIndexKey(direct_index_keys[j].size, direct_index_keys[j].is_signed, [&]<typename T>()
             {
