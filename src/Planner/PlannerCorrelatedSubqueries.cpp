@@ -604,7 +604,8 @@ bool countsToDefaultOverEmptyInput(const AggregateDescription & aggregate)
 {
     if (!isNumber(aggregate.function->getResultType()))
         return false;
-    auto properties = AggregateFunctionFactory::instance().tryGetProperties(aggregate.function->getName(), NullsAction::EMPTY);
+    auto properties = AggregateFunctionFactory::instance().tryGetProperties(
+        aggregate.function->getName(), NullsAction::EMPTY, aggregate.function->getArgumentTypes());
     if (properties && properties->returns_default_when_only_null)
         return true;
 

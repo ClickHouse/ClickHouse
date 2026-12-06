@@ -164,5 +164,14 @@ FROM numbers(4) AS o
 ORDER BY o.number
 SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
 
+-- The function `merge` over the states of a counting aggregate counts like `countMerge`.
+SELECT o.number,
+    (SELECT merge(i.s) FROM (SELECT number, countState() AS s FROM numbers(2) GROUP BY number) AS i WHERE i.number = o.number),
+    (SELECT mergeIf(i.s, i.number < 5) FROM (SELECT number, countState() AS s FROM numbers(2) GROUP BY number) AS i WHERE i.number = o.number),
+    (SELECT merge(i.u) + 1 FROM (SELECT number, uniqExactState(number) AS u FROM numbers(2) GROUP BY number) AS i WHERE i.number = o.number)
+FROM numbers(3) AS o
+ORDER BY o.number
+SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
+
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
