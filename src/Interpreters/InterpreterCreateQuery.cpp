@@ -1245,11 +1245,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             /// exposure (`SHOW COLUMNS`/`system.columns`) and validation after substitution; when it
             /// is disabled the list is dropped from the stored definition, because it is ignored
             /// anyway. Reloading the stored definition (ATTACH, server startup, `Replicated`
-            /// database replay) therefore never consults the setting again, so one `CREATE VIEW`
-            /// definition always materializes the same way on every replica and across restarts.
+            /// database replay, `RESTORE` from a backup) therefore never consults the setting again,
+            /// so one `CREATE VIEW` definition always materializes the same way on every replica and
+            /// across restarts. A full-definition `ATTACH VIEW ... AS SELECT` carries a freshly written
+            /// definition, so it is latched like `CREATE`.
             const bool latches_parameterized_view_schema = create.isParameterizedView()
                 && (mode == LoadingStrictnessLevel::CREATE
-                    || (mode == LoadingStrictnessLevel::ATTACH && create.select && !create.attach_short_syntax));
+                    || (mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION && create.select));
             if (latches_parameterized_view_schema
                 && !getContext()->getSettingsRef()[Setting::use_declared_schema_for_parameterized_views])
             {
