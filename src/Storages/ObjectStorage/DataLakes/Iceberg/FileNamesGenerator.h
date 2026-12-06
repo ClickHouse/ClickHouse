@@ -12,7 +12,8 @@ namespace DB
 
 #if USE_AVRO
 
-/// Codec suffix used inside Iceberg metadata file names: `v{N}.<suffix>.metadata.json` or `{N}-<uuid>.<suffix>.metadata.json`.
+/// Codec suffix used inside Iceberg metadata file names: `v{N}.<suffix>.metadata.json`, `v{N}-<uuid>.<suffix>.metadata.json`,
+/// or `{N}-<uuid>.<suffix>.metadata.json`.
 /// The Iceberg spec (org.apache.iceberg.TableMetadataParser.Codec) defines the gzip
 /// extension as "gz", not the HTTP Content-Encoding token "gzip" returned by
 /// toContentEncodingName(). Using the wrong token makes Spark / Hadoop-catalog readers
@@ -31,7 +32,8 @@ struct GeneratedMetadataFileWithInfo
 /// Metadata files of a table without a catalog are named `v<N>.metadata.json`: the name is the commit lock, since writing
 /// an existing name is refused. Metadata files of a catalog-backed table (`use_uuid_in_metadata`) are named
 /// `<N>-<uuid>.metadata.json` with `N` zero-padded to 5 digits, as the Iceberg spec (section "Metastore Tables") and
-/// Iceberg Java require. Iceberg Java and pyiceberg parse `N` only from this form, so other writers keep increasing it.
+/// Iceberg Java require. Standalone tables may use the `v<N>-<uuid>.metadata.json` form written by other Iceberg clients.
+/// Iceberg Java and pyiceberg parse `N` only from these forms, so other writers keep increasing it.
 /// The UUID is random for catalog writes: the catalog swaps its pointer conditionally and serializes the writers, so a
 /// file that a failed commit left behind must not take the name of the next commit on top of the same base. A caller
 /// can reuse an existing UUID when the metadata file itself is used as the optimistic commit lock.
@@ -69,6 +71,8 @@ public:
 
     void setMetadataUuid(String metadata_uuid_) { metadata_uuid = std::move(metadata_uuid_); }
 
+    void setUseVPrefixInMetadata(bool value) { use_v_prefix_in_metadata = value; }
+
     void setCompressionMethod(CompressionMethod compression_method_) { compression_method = compression_method_; }
 
     void setDataLocation(String data_location_)
@@ -86,6 +90,7 @@ private:
     CompressionMethod compression_method = CompressionMethod::None;
     String format_name;
     String metadata_uuid;
+    bool use_v_prefix_in_metadata = false;
 
     Int32 initial_version = 0;
 };

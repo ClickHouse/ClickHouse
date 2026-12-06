@@ -237,14 +237,20 @@ bool commitFileMetadata(
     filename_generator.setVersion(last_version + 1);
     filename_generator.setCompressionMethod(compression_method);
     if (!catalog && has_uuid_in_metadata)
+    {
         filename_generator.setMetadataUuid(metadata_uuid);
+        if (metadata_filename.starts_with('v'))
+            filename_generator.setUseVPrefixInMetadata(true);
+    }
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     const Int64 commit_timestamp = std::max<Int64>(
         metadata->getValue<Int64>(f_last_updated_ms),
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     metadata->set(f_last_updated_ms, commit_timestamp);
-    appendToMetadataLog(metadata, metadata_path, commit_timestamp, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
+    const String metadata_file_metadata_path = persistent_table_components.path_resolver.reverseResolve(metadata_path).serialize();
+    appendToMetadataLog(
+        metadata, metadata_file_metadata_path, commit_timestamp, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     std::string json_representation = stringifyJSON(metadata, 4);
     auto hint_path = filename_generator.generateVersionHint();
     if (!writeMetadataFileAndVersionHint(
