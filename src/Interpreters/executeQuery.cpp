@@ -776,7 +776,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
 
     /// The pipeline is reset below, so its dump can only be logged here.
     if (!processors_profile_infos.empty())
@@ -3011,28 +3011,19 @@ static BlockIO executeQueryImpl(
 
                 String formatted1 = format_ast(out_ast);
 
-                /// The query can become more verbose after formatting, so:
-                size_t size_t_max = -1;
-                size_t new_max_query_size = 0;
-                if (max_query_size_for_query_text == 0)
-                    new_max_query_size = 0;
-                else if (max_query_size_for_query_text > (size_t_max - 1000) / 2)
-                    new_max_query_size = size_t_max;
-                else
-                    new_max_query_size = 1000 + 2 * max_query_size_for_query_text;
-
                 ASTPtr ast2;
                 try
                 {
-                    /// Reparse with the same limits the query text itself was parsed with: a server-owned
+                    /// Reparse with the same depth and backtracking limits the query text itself was parsed with: a server-owned
                     /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
                     /// caller's parser limits, and this verification must not reject what the main parse accepted.
+                    /// No size limit: the formatted text can be much longer than the query, e.g. `x BETWEEN a AND b` prints `x` twice.
                     ast2 = parseQuery(
                         parser,
                         formatted1.data(),
                         formatted1.data() + formatted1.size(),
                         "",
-                        new_max_query_size,
+                        /*max_query_size=*/0,
                         max_parser_depth_for_query_text,
                         max_parser_backtracks_for_query_text);
                 }
@@ -4103,7 +4094,7 @@ static BlockIO executeQueryImpl(
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
                     try
                     {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
                     }
                     catch (...)
                     {
@@ -5189,7 +5180,7 @@ void executeQuery(
 
     /// Everything that reports progress through the context reaches the output format too, not only the
     /// caller's callback (`X-ClickHouse-Summary`), so the format sees the same counters as the summary.
-    const auto caller_progress_callback = context->getProgressCallback();
+    auto caller_progress_callback = context->getProgressCallback();
     auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
     context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
     {
@@ -5200,7 +5191,8 @@ void executeQuery(
     /// The context may serve the next query (startup scripts), and the format must not outlive the response.
     SCOPE_EXIT({
         output_format_for_progress->set(nullptr);
-        context->setProgressCallback(caller_progress_callback);
+        /// Moved: a copy could allocate and throw out of the scope guard.
+        context->setProgressCallback(std::move(caller_progress_callback));
     });
 
     try
