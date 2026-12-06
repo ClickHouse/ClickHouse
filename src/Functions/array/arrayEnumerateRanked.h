@@ -7,6 +7,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -90,22 +91,22 @@ class FunctionArrayEnumerateRankedExtended : public IFunction
 public:
     static FunctionPtr create(ContextPtr /* context */) { return std::make_shared<Derived>(); }
 
-    String getName() const override { return Derived::name; }
+    [[nodiscard]] String getName() const override { return Derived::name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Documentation-only — variadic with an optional const-`UInt`
     /// clear-depth, then per-array (array, optional const-`UInt` depth)
     /// groups. The result is a nested array of `UInt32` whose depth matches
     /// the maximum effective input depth — not expressible in the DSL.
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "([const UInt], Array, [const UInt], ...) -> Array(UInt32)";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.empty())
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION,
@@ -123,7 +124,7 @@ public:
         return type;
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         /// The documentation signature cannot represent the input-dependent
         /// nesting depth. Reuse the authoritative implementation so callers
@@ -137,7 +138,7 @@ public:
         return getReturnTypeImpl(columns);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     /// Initially allocate a piece of memory for 64 elements. NOTE: This is just a guess.
@@ -258,7 +259,7 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
     executeMethodImpl(offsets_by_depth, data_columns, arrays_depths, res_values);
 
     ColumnPtr result_nested_array = std::move(res_nested);
-    for (ssize_t depth = arrays_depths.max_array_depth - 1; depth >= 0; --depth)
+    for (ssize_t depth = static_cast<ssize_t>(arrays_depths.max_array_depth) - 1; depth >= 0; --depth)
         result_nested_array = ColumnArray::create(result_nested_array, offsetsptr_by_depth[depth]);
 
     return result_nested_array;
@@ -326,6 +327,11 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
 
     VectorWithMemoryTracking<size_t> columns_indices(columns.size());
 
+    /// When every argument has the depth we look at, the index of an element is its row in every column.
+    std::optional<ColumnsHashing::Hash128InOrder> element_hashes;
+    if (std::ranges::all_of(arrays_depths.depths, [&](DepthType depth) { return depth == depth_to_look; }))
+        element_hashes.emplace(columns, offsets.empty() ? 0 : offsets.back());
+
     /// For each array at the depth we want to look.
     ColumnArray::Offset prev_off = 0;
     for (size_t off : offsets)
@@ -368,7 +374,7 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
             for (size_t col_n = 0; col_n < columns.size(); ++col_n)
                 columns_indices[col_n] = indices_by_depth[arrays_depths.depths[col_n] - 1];
 
-            auto hash = hash128depths(columns_indices, columns);
+            auto hash = element_hashes ? element_hashes->get(j) : hash128depths(columns_indices, columns);
 
             if constexpr (std::is_same_v<Derived, FunctionArrayEnumerateUniqRanked>)
             {
@@ -388,7 +394,7 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
 
             // Debug: DUMP(off, prev_off, j, columns_indices, res_values[j], columns);
 
-            for (ssize_t depth = depth_to_look - 1; depth >= 0; --depth)
+            for (ssize_t depth = static_cast<ssize_t>(depth_to_look) - 1; depth >= 0; --depth)
             {
                 /// Skipping offsets for empty arrays
                 while (last_offset_by_depth[depth] == (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]])

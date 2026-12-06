@@ -80,6 +80,7 @@ set (LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/jemalloc")
 
 set (SRCS
     "${LIBRARY_DIR}/src/arena.c"
+    "${LIBRARY_DIR}/src/arenas_management.c"
     "${LIBRARY_DIR}/src/background_thread.c"
     "${LIBRARY_DIR}/src/base.c"
     "${LIBRARY_DIR}/src/bin.c"
@@ -104,7 +105,6 @@ set (SRCS
     "${LIBRARY_DIR}/src/extent_dss.c"
     "${LIBRARY_DIR}/src/extent_mmap.c"
     "${LIBRARY_DIR}/src/fxp.c"
-    "${LIBRARY_DIR}/src/hook.c"
     "${LIBRARY_DIR}/src/hpa.c"
     "${LIBRARY_DIR}/src/hpa_central.c"
     "${LIBRARY_DIR}/src/hpa_hooks.c"
@@ -112,8 +112,11 @@ set (SRCS
     "${LIBRARY_DIR}/src/hpdata.c"
     "${LIBRARY_DIR}/src/inspect.c"
     "${LIBRARY_DIR}/src/jemalloc.c"
+    "${LIBRARY_DIR}/src/jemalloc_fork.c"
+    "${LIBRARY_DIR}/src/jemalloc_init.c"
     "${LIBRARY_DIR}/src/large.c"
     "${LIBRARY_DIR}/src/log.c"
+    "${LIBRARY_DIR}/src/malloc_dispatch.c"
     "${LIBRARY_DIR}/src/malloc_io.c"
     "${LIBRARY_DIR}/src/mutex.c"
     "${LIBRARY_DIR}/src/nstime.c"
@@ -122,12 +125,12 @@ set (SRCS
     "${LIBRARY_DIR}/src/pa_extra.c"
     "${LIBRARY_DIR}/src/pages.c"
     "${LIBRARY_DIR}/src/peak_event.c"
+    "${LIBRARY_DIR}/src/percpu_arena.c"
     "${LIBRARY_DIR}/src/prof.c"
     "${LIBRARY_DIR}/src/prof_data.c"
     "${LIBRARY_DIR}/src/prof_log.c"
     "${LIBRARY_DIR}/src/prof_recent.c"
     "${LIBRARY_DIR}/src/prof_stats.c"
-    "${LIBRARY_DIR}/src/prof_stack_range.c"
     "${LIBRARY_DIR}/src/prof_sys.c"
     "${LIBRARY_DIR}/src/psset.c"
     "${LIBRARY_DIR}/src/rtree.c"
@@ -230,6 +233,11 @@ target_compile_options(_jemalloc PRIVATE ${WITHOUT_COVERAGE_FLAGS_LIST})
 
 target_compile_definitions(_jemalloc PRIVATE -DJEMALLOC_PROF=1)
 
+# Cheap checks on the deallocation path: a sized deallocation with a wrong size, a double free of a large
+# allocation, or inconsistent metadata in the thread cache aborts at the faulty call, with its stack trace,
+# instead of corrupting the allocator metadata and crashing later elsewhere (as in #102918).
+target_compile_definitions(_jemalloc PRIVATE -DJEMALLOC_OPT_SAFETY_CHECKS)
+
 if (ENABLE_JEMALLOC_UAF_SAN)
     target_compile_definitions(_jemalloc PRIVATE -DJEMALLOC_UAF_DETECTION)
 endif ()
@@ -251,5 +259,19 @@ target_link_libraries (_jemalloc PRIVATE unwind)
 
 # for RTLD_NEXT
 target_compile_options(_jemalloc PRIVATE -D_GNU_SOURCE)
+
+# `ThreadFuzzer` (see src/Common/ThreadFuzzer.cpp) replaces `pthread_mutex_lock` and `pthread_mutex_unlock` with
+# wrappers that inject sleeps and migrations to another CPU around every mutex operation. It is meant to shake the
+# synchronization of our code, not of the allocator, and with the mutexes of jemalloc it makes a feedback loop: after
+# a migration, the next allocation that takes the slow path moves the thread cache to the arena of the new CPU
+# (`tcache_arena_reassociate`), which locks and unlocks a mutex for every bin, and every one of these operations is
+# an injection point again. With a migration probability of 1, as in the flaky check, the server spends most of its
+# time there. So jemalloc calls the functions of musl directly: the same ones that the wrappers call.
+# (With glibc these symbols are versioned, and the wrappers stay in effect.)
+if (USE_MUSL)
+    target_compile_definitions(_jemalloc PRIVATE
+        pthread_mutex_lock=__pthread_mutex_lock
+        pthread_mutex_unlock=__pthread_mutex_unlock)
+endif ()
 
 add_library(ch_contrib::jemalloc ALIAS _jemalloc)

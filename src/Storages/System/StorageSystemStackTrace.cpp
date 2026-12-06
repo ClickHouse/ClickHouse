@@ -233,7 +233,7 @@ bool wait(int timeout_ms)
 using ThreadIdToName = std::unordered_map<UInt64, String, DefaultHash<UInt64>>;
 
 #ifdef OS_LINUX
-ThreadIdToName getFilteredThreadNames(const ActionsDAG::Node * predicate, ContextPtr context, const PaddedPODArray<UInt64> & thread_ids, LoggerPtr log)
+ThreadIdToName getFilteredThreadNames(const ActionsDAG::Node * predicate, ContextPtr context, PaddedSpan<const UInt64> thread_ids, LoggerPtr log)
 {
     ThreadIdToName tid_to_name;
     MutableColumnPtr all_thread_names = ColumnString::create();
@@ -333,7 +333,7 @@ bool isSignalBlocked(UInt64 tid, int signal)
 ThreadIdToName getFilteredThreadNames(
     const ActionsDAG::Node * predicate,
     ContextPtr context,
-    const PaddedPODArray<UInt64> & thread_ids,
+    PaddedSpan<const UInt64> thread_ids,
     const std::unordered_map<UInt64, mach_port_t, DefaultHash<UInt64>> & tid_to_mach_thread,
     LoggerPtr log)
 {
@@ -732,7 +732,7 @@ private:
 class ReadFromSystemStackTrace : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromSystemStackTrace"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromSystemStackTrace"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
@@ -779,7 +779,7 @@ StorageSystemStackTrace::StorageSystemStackTrace(const StorageID & table_id_)
         {"thread_name", std::make_shared<DataTypeString>(), "The name of the thread."},
         {"thread_id", std::make_shared<DataTypeUInt64>(), "The thread identifier"},
         {"query_id", std::make_shared<DataTypeString>(), "The ID of the query this thread belongs to."},
-        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "The stacktrace of this thread. On ELF platforms except FreeBSD, addresses inside the main ClickHouse binary "
+        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "The stacktrace of this thread. Except on FreeBSD, addresses inside the main ClickHouse binary "
             "are stored as physical file offsets, and frames outside it (shared libraries, JIT code) are stored as 0."},
         {"untracked_memory", std::make_shared<DataTypeInt64>(), "Per-thread counter of memory allocations not yet propagated to the parent MemoryTracker. May be negative if more was freed than allocated since the last flush."},
     }));
