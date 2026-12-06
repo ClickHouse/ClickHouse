@@ -80,6 +80,8 @@ public:
 
     void createTableAtDefaultLocation(const String & namespace_name, const String & table_name, Poco::JSON::Object::Ptr metadata_content) const override;
 
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
+
     bool updateMetadata(const String & namespace_name, const String & table_name, const String & new_metadata_path, const String & base_catalog_metadata_location, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr new_metadata) const override;
 
     bool updateSchema(
@@ -242,20 +244,14 @@ protected:
     static void parseCatalogConfigurationSettings(
         const Poco::JSON::Object::Ptr & object, Config & result, std::string & snapshot_loading_mode);
 
-    /// Read settings for a catalog request with the given HTTP method. Requests other than `GET` and `HEAD`
-    /// change the catalog and are not idempotent, so they are sent only once: if the catalog has applied
-    /// a commit but the response was lost, a replayed commit fails with `409 Conflict`, which the callers
-    /// take for a concurrent change and retry against the new state, e.g. `ALTER TABLE ADD COLUMN` then
-    /// fails because the column already exists. The original error is reported instead.
-    static DB::ReadSettings getReadSettingsForRequest(const DB::ContextPtr & request_context, const String & method);
-
     /// Returns the body of the response, empty with `ignore_result`.
     virtual String sendRequest(
         const CatalogState & catalog_state,
         const String & endpoint,
         Poco::JSON::Object::Ptr request_body,
         const String & method,
-        bool ignore_result) const;
+        bool ignore_result,
+        bool allow_retries) const;
 
     std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
@@ -276,6 +272,8 @@ protected:
         std::unique_ptr<AccessToken> & new_access_token);
 
 private:
+    [[nodiscard]] bool isSnapshotCommitted(const CatalogState & catalog_state, const String & endpoint, const Poco::JSON::Object::Ptr & snapshot) const;
+
     /// Builds the body of the `POST /tables` request. If there is no `location`, the catalog uses its default location.
     Poco::JSON::Object::Ptr buildCreateTableRequestBody(
         const String & table_name, const std::optional<String> & location, Poco::JSON::Object::Ptr metadata_content) const;
