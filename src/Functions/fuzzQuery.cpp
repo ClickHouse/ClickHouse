@@ -5,6 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/IAST.h>
@@ -57,6 +58,14 @@ public:
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
+    /// A dry run computes the type only: it must not parse the query or touch the process-global fuzzer.
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    {
+        auto col_res = ColumnString::create();
+        col_res->insertManyDefaults(input_rows_count);
+        return col_res;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String) -> String";
@@ -86,11 +95,17 @@ public:
             ParserQuery parser(end, false, implicit_select);
             ASTPtr ast = parseQuery(parser, begin, end, "fuzzQuery", max_query_size, max_parser_depth, max_parser_backtracks);
 
+            /// Checked on every row, after taking the lock: each row waits for the process-global fuzzer
+            /// mutex, and under contention that wait is unrelated to the size of the row, so a check
+            /// throttled by bytes could leave thousands of such waits between two checks.
+            const std::function<void()> check_cancellation = makeCancellationCheck(name);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 ASTPtr fuzzed_ast = ast->clone();
                 {
                     auto [fuzzer, lock] = getGlobalASTFuzzer();
+                    if (check_cancellation)
+                        check_cancellation();
                     fuzzer->fuzzMain(fuzzed_ast);
                 }
 
@@ -112,6 +127,8 @@ private:
         ColumnString & col_res,
         size_t input_rows_count) const
     {
+        /// Checked on every row, see the constant case above.
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
         size_t prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -124,6 +141,8 @@ private:
             ASTPtr fuzzed_ast;
             {
                 auto [fuzzer, lock] = getGlobalASTFuzzer();
+                if (check_cancellation)
+                    check_cancellation();
                 fuzzer->fuzzMain(ast);
             }
 
