@@ -151,6 +151,9 @@ public:
         /// 0 - the corresponding threshold is not specified.
         size_t group_by_two_level_threshold = 0;
         size_t group_by_two_level_threshold_bytes = 0;
+        /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
+        /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
+        bool spill_keeps_single_level = false;
 
         /// Settings to flush temporary data to the filesystem (external aggregation).
         /// 0 - do not use external aggregation.
@@ -473,13 +476,15 @@ public:
 
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
+    /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
         AggregatedDataVariants & result,
         ColumnRawPtrs & key_columns,
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
-        AdaptiveAggregationProducer * adaptive) const;
+        AdaptiveAggregationProducer * adaptive,
+        const std::atomic<bool> * is_cancelled = nullptr) const;
 
     /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
     /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
@@ -788,8 +793,11 @@ public:
     /// writes out, for the caller to put back into the emptied table (see `keepsKeysAcrossSpills`).
     void writeToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size = 0, bool capture_kept_keys_seed = false) const;
 
+    /// Whether `spill` may write out the table: a two-level one, or a convertible one unless `spill_keeps_single_level`.
+    bool canSpill(const AggregatedDataVariants & variants) const;
+
     /// Flushes the table on request of the memory scheduler; returns the released bytes.
-    /// Requires a two-level or convertible table and temporary data storage.
+    /// Releases nothing from a table that `canSpill` rejects. Requires temporary data storage.
     size_t spill(AggregatedDataVariants & data_variants, bool no_more_keys) const;
 
     bool hasTemporaryData() const;
@@ -999,7 +1007,24 @@ private:
 
     /// Process one data block, aggregate the data into a hash table.
     template <bool for_sub_range, typename Method>
+    requires (!MergeBlocksOnlyAggregationMethod<Method>)
     void executeImpl(
+        Method & method,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        LastElementCacheStats & consecutive_keys_cache_stats,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// A method that only `mergeBlocks` builds aggregates no source rows, so it gets no aggregation loops.
+    template <bool for_sub_range, typename Method>
+    requires MergeBlocksOnlyAggregationMethod<Method>
+    [[noreturn]] void executeImpl(
         Method & method,
         Arena * aggregates_pool,
         size_t row_begin,
@@ -1518,7 +1543,8 @@ private:
         size_t row_end,
         AggregateFunctionInstruction * aggregate_instructions,
         Arena * arena,
-        bool use_compiled_functions) const;
+        bool use_compiled_functions,
+        const std::atomic<bool> * is_cancelled) const;
 
     template <typename Method>
     void writeToTemporaryFileImpl(
