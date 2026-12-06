@@ -4,6 +4,8 @@
 /// `ClientBaseOptimizedParts.cpp`), dispatched over the aggregation-method variants.
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -470,6 +472,150 @@ namespace
         combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
     }
 
+    /// `stageBypassedRuns` of a number key looks for runs of equal keys in groups of this many rows (see
+    /// `stageBypassedKeyRuns`).
+    constexpr size_t adaptive_key_runs_group_rows = 64;
+
+    /// A group with at most this many runs is taken run by run: finding the runs and taking each run once costs
+    /// less than taking every row. Near the limit both cost about the same, and switching between them costs more,
+    /// so the next group is looked at only after a group with at most `adaptive_max_key_runs_to_continue` runs.
+    constexpr size_t adaptive_max_key_runs_to_count = 48;
+    constexpr size_t adaptive_max_key_runs_to_continue = 40;
+
+    /// The most rows taken one by one before the runs are looked for again.
+    constexpr size_t adaptive_max_rows_without_key_runs = 64 * adaptive_key_runs_group_rows;
+
+    /// Bit `i` is set if the key of row `i` of the group differs from the key of the row after it, which must
+    /// exist; the bit of the last row is always set. Compares 32 bytes of keys at a time. The `bool` lanes are
+    /// `!= 0`, and copying them to an integer puts row `i` in bit `i` only on little-endian targets, the only ones
+    /// that use this.
+    template <typename Key>
+    ALWAYS_INLINE UInt64 adaptiveKeyRunEndsInGroup(const Key * keys)
+    {
+        static constexpr size_t lanes = 32 / sizeof(Key);
+        using Keys = Key __attribute__((ext_vector_type(lanes)));
+        using Lanes = bool __attribute__((ext_vector_type(lanes)));
+        static_assert(sizeof(Lanes) == 1 && std::endian::native == std::endian::little);
+
+        UInt64 run_ends = 0;
+        for (size_t i = 0; i < adaptive_key_runs_group_rows; i += lanes)
+        {
+            Keys current;
+            Keys next;
+            memcpy(&current, keys + i, sizeof(current));
+            memcpy(&next, keys + i + 1, sizeof(next));
+            const Lanes differs = __builtin_convertvector(current ^ next, Lanes);
+            UInt8 bits = 0;
+            memcpy(&bits, &differs, sizeof(bits));
+            run_ends |= static_cast<UInt64>(bits & ((1U << lanes) - 1)) << i;
+        }
+        return run_ends | (1ULL << (adaptive_key_runs_group_rows - 1));
+    }
+
+    /// Whether the rows from `row_begin` to `row_end` come in runs of equal keys, as sorted or clustered data has
+    /// them: at most `adaptive_max_key_runs_to_continue` runs a group on average in four groups spread over the
+    /// range. A range of up to four groups is not looked at.
+    template <typename Key>
+    bool adaptiveRangeHasKeyRuns(const Key * keys, size_t row_begin, size_t row_end)
+    {
+        constexpr size_t sample_groups = 4;
+        const size_t rows = row_end - row_begin;
+        if (rows <= sample_groups * adaptive_key_runs_group_rows)
+            return false;
+        /// The last group needs the row after it.
+        const size_t step = (rows - adaptive_key_runs_group_rows - 1) / (sample_groups - 1);
+        size_t runs = 0;
+        for (size_t i = 0; i < sample_groups; ++i)
+            runs += static_cast<size_t>(std::popcount(adaptiveKeyRunEndsInGroup(keys + row_begin + i * step)));
+        return runs <= sample_groups * adaptive_max_key_runs_to_continue;
+    }
+
+    /// Whether `stageBypassedRuns` may take the rows of a lone `count` of `State` run by run (see
+    /// `stageBypassedKeyRuns`): a single number key of 4 or 8 bytes, which the state reads in place from the column as
+    /// the record's key, on a little-endian target (see `adaptiveKeyRunEndsInGroup`). The key data of the state of a
+    /// `Nullable` key ignores the null map and that of a `LowCardinality` key is the dictionary, so neither qualifies.
+    template <typename RecordKey, typename LocalMethod, typename State>
+    constexpr bool adaptive_stages_key_runs = std::endian::native == std::endian::little
+        && (std::is_same_v<RecordKey, UInt32> || std::is_same_v<RecordKey, UInt64>) && !keeps_null_key_slot<LocalMethod>
+        && requires(const State & state) { requires std::is_same_v<std::remove_cvref_t<decltype(*state.getKeyData())>, RecordKey>; };
+
+    /// `stageBypassedRuns` of a lone `count` for a block whose keys come in runs (see `adaptiveRangeHasKeyRuns`), with
+    /// the same records. It finds where the runs of equal keys end in a group of 64 rows with vector compares and
+    /// takes each run once: one hash and one record, whose count is the run's rows, instead of a compare, a branch
+    /// and an addition per row. A key-only block keeps the row loop: a repeat costs it only a compare and a branch,
+    /// which is predicted on regular runs, and there the masks did not pay back. A run of the key of the last record,
+    /// which a group boundary splits from it, combines into that record. A group with more than
+    /// `adaptive_max_key_runs_to_count` runs, and a group without the row after it within the block or the chunk, are
+    /// taken row by row; after a group with more than `adaptive_max_key_runs_to_continue` runs the rows that follow
+    /// are taken one by one: one group after a group with runs, and twice as many each time none follows.
+    template <typename RecordKey, typename Data>
+    size_t NO_INLINE stageBypassedKeyRuns(const Data & data, const RecordKey * keys, AdaptiveMissBatch & misses, size_t begin, size_t end)
+    {
+        constexpr size_t chunk_rows = 4096;
+        RecordKey previous_key{};
+        bool has_previous = false;
+        size_t started_rows = 0;
+        size_t rows_without_runs = adaptive_key_runs_group_rows / 2;
+        for (size_t row = begin; row < end;)
+        {
+            const size_t chunk_end = row + std::min(end - row, chunk_rows);
+            AdaptiveMissBatch::FixedKeyAppender<RecordKey, /*with_multiplicities=*/true> appender(misses, chunk_end - row);
+            const auto take_run = [&](size_t run_begin, size_t run_rows) ALWAYS_INLINE
+            {
+                const RecordKey key = keys[run_begin];
+                /// At the start of a chunk, the last record is the previous chunk's.
+                if (has_previous && key == previous_key)
+                {
+                    appender.lastMultiplicity() += static_cast<UInt32>(run_rows);
+                    return;
+                }
+                appender.add(static_cast<UInt32>(run_begin), data.hash(key), key);
+                appender.lastMultiplicity() = static_cast<UInt32>(run_rows);
+                previous_key = key;
+                has_previous = true;
+                ++started_rows;
+            };
+
+            while (row < chunk_end)
+            {
+                bool found_runs = false;
+                /// A group needs the row after it.
+                for (; row + adaptive_key_runs_group_rows <= chunk_end && row + adaptive_key_runs_group_rows < end;
+                     row += adaptive_key_runs_group_rows)
+                {
+                    UInt64 run_ends = adaptiveKeyRunEndsInGroup(keys + row);
+                    const size_t runs = static_cast<size_t>(std::popcount(run_ends));
+                    if (runs > adaptive_max_key_runs_to_count)
+                        break;
+
+                    size_t run_begin = 0;
+                    do
+                    {
+                        const size_t run_end = static_cast<size_t>(std::countr_zero(run_ends)) + 1;
+                        run_ends &= run_ends - 1;
+                        take_run(row + run_begin, run_end - run_begin);
+                        run_begin = run_end;
+                    } while (run_ends);
+
+                    if (runs > adaptive_max_key_runs_to_continue)
+                    {
+                        row += adaptive_key_runs_group_rows;
+                        break;
+                    }
+                    found_runs = true;
+                }
+
+                rows_without_runs = found_runs ? adaptive_key_runs_group_rows
+                                               : std::min(2 * rows_without_runs, adaptive_max_rows_without_key_runs);
+                const size_t rows_end = std::min(chunk_end, row + rows_without_runs);
+                for (; row < rows_end; ++row)
+                    take_run(row, 1);
+            }
+            appender.commit();
+        }
+        return started_rows;
+    }
+
     /// Stages the rows from `begin` to `end` with the records that an `AdaptiveRunCombiner` stages for them:
     /// a repeat of the previous row's key combines into its record, which counts the repeat when `with_count`
     /// is set, and any other row starts a record. Returns the rows that started records. The caller
@@ -481,6 +627,13 @@ namespace
     size_t NO_INLINE stageBypassedRuns(
         LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
     {
+        /// A block of a lone `count` by a number key whose keys come in runs takes each run once (see
+        /// `stageBypassedKeyRuns`).
+        if constexpr (with_count && adaptive_stages_key_runs<RecordKey, LocalMethod, State>)
+        {
+            if (adaptiveRangeHasKeyRuns(find_state.getKeyData(), begin, end))
+                return stageBypassedKeyRuns<RecordKey>(local_method.data, find_state.getKeyData(), misses, begin, end);
+        }
         constexpr size_t chunk_rows = 4096;
         RecordKey previous_key{};
         bool has_previous = false;

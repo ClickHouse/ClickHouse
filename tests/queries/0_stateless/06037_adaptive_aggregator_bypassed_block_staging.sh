@@ -10,8 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # and the tails closed, and whether blocks were staged directly (`AdaptiveAggregationDirectlyStagedBlocks`).
 # The keys come in runs of 3 rows, so each shape both starts records and combines rows into them, and runs
 # cross the 4096-row chunks of a block. The keys also repeat within a lane, so a key has records staged before
-# and after the bypass. Three single-lane shapes also print the records staged and the rows that combined into
-# them, which equal those of the frozen kernel.
+# and after the bypass. In the shapes of runs of 3 and of 1, runs alternate with distinct keys every 1000 rows,
+# so a block of a lone `count()` switches between taking runs and taking rows. Four single-lane shapes also print
+# the records staged and the rows that combined into them, which equal those of the frozen kernel.
 #
 # Everything runs in one clickhouse-local process, so the counters in `system.events` belong to these queries.
 # Four UNION ALL lanes feed the four producers, one each, and every local table freezes at its first key.
@@ -53,6 +54,9 @@ do
         ${aggregates} FROM (${LANES}) GROUP BY a, b"
 done
 
+m="(if(intDiv(number, 1000) % 2 = 0, intDiv(number + 1, 3), number) % 30011)"
+add_shape "UInt64, runs of 3 and of 1, count()" "SELECT toUInt64($m) * 1000003 AS a, count() FROM (${LANES}) GROUP BY a"
+
 # The frozen kernel stages these blocks itself.
 n="(number % 100003)"
 add_shape "Nullable(UInt64), count()" "SELECT if($n % 5 = 0, NULL, toUInt64($n)) AS a, count() FROM (${LANES}) GROUP BY a"
@@ -73,6 +77,7 @@ function add_records()
 LANE="SELECT number FROM numbers(0, 196608)"
 add_records "UInt32, runs of 3, count()" "SELECT toUInt32(intDiv(number + 1, 3) % 30011) AS a, count() FROM (${LANE}) GROUP BY a"
 add_records "UInt64, runs of 3" "SELECT toUInt64(intDiv(number + 1, 3) % 30011) * 1000003 AS a FROM (${LANE}) GROUP BY a"
+add_records "UInt64, runs of 3 and of 1, count()" "SELECT toUInt64($m) * 1000003 AS a, count() FROM (${LANE}) GROUP BY a"
 add_records "UInt64 x 2, runs of 1, count()" "SELECT toUInt64(number % 100003) AS a, toUInt64(number % 100003) * 3 AS b, count()
     FROM (${LANE}) GROUP BY a, b"
 
